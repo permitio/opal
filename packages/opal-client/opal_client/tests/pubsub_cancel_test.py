@@ -36,15 +36,23 @@ async def refusing_server():
 async def test_cancelling_the_connection_task_stops_it(refusing_server):
     url, attempts = refusing_server
     client = OpalPubSubClient(["policy_data"], retry_config=pubsub_retry_config(url))
+    before = asyncio.all_tasks()
     task = asyncio.create_task(client.run(url))
-    while not attempts:
-        await asyncio.sleep(0.05)
+    try:
+        async with asyncio.timeout(30):
+            while not attempts:
+                await asyncio.sleep(0.01)
 
-    task.cancel()
-    # asyncio.wait, unlike wait_for, does not hang on a task that ignores cancel
-    done, _ = await asyncio.wait({task}, timeout=3)
-    assert task in done and task.cancelled()
+        task.cancel()
+        # asyncio.wait, unlike wait_for, does not hang on a task that ignores cancel
+        done, _ = await asyncio.wait({task}, timeout=30)
+        assert task in done and task.cancelled()
 
-    attempts_at_cancel = len(attempts)
-    await asyncio.sleep(1.5)
-    assert len(attempts) == attempts_at_cancel
+        # A further attempt needs a task to make it, and none is left once the
+        # server has closed the connections it refused.
+        async with asyncio.timeout(30):
+            while asyncio.all_tasks() - before:
+                await asyncio.sleep(0.01)
+    finally:
+        # ends a client that still reconnects, which no cancel stops
+        await client.disconnect()

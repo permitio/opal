@@ -12,12 +12,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_common.config import opal_common_config
-from opal_common.fetcher.providers.http_fetch_provider import (
-    HttpFetcherConfig,
-    HttpFetchEvent,
-    HttpFetchProvider,
-)
-from tenacity import stop_after_attempt
+from opal_common.fetcher.tests.conftest import fetch_once
 
 
 class Recorder:
@@ -52,14 +47,6 @@ async def recorder(monkeypatch):
         await server.server.close()
 
 
-async def _fetch(url: str):
-    provider = HttpFetchProvider(HttpFetchEvent(url=url, config=HttpFetcherConfig()))
-    provider.set_retry_config({"stop": stop_after_attempt(1), "reraise": True})
-    async with provider:
-        response = await provider.fetch()
-        return await provider.process(response)
-
-
 @pytest.mark.asyncio
 async def test_netrc_credentials_are_not_sent(recorder, monkeypatch, tmp_path):
     netrc = tmp_path / "netrc"
@@ -67,7 +54,7 @@ async def test_netrc_credentials_are_not_sent(recorder, monkeypatch, tmp_path):
     netrc.chmod(0o600)
     monkeypatch.setenv("NETRC", str(netrc))
 
-    assert await _fetch(str(recorder.server.make_url("/data"))) == {"ok": True}
+    assert await fetch_once(str(recorder.server.make_url("/data"))) == {"ok": True}
     assert recorder.requests[0]["authorization"] is None
 
 
@@ -75,7 +62,7 @@ async def test_netrc_credentials_are_not_sent(recorder, monkeypatch, tmp_path):
 async def test_an_environment_proxy_is_still_used(recorder, monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", str(recorder.server.make_url("")))
 
-    assert await _fetch("http://data.example.invalid/data") == {"ok": True}
+    assert await fetch_once("http://data.example.invalid/data") == {"ok": True}
     assert recorder.requests[0]["target"].endswith("/data")
 
 
@@ -84,4 +71,4 @@ async def test_no_proxy_is_honoured(recorder, monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9/")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
-    assert await _fetch(str(recorder.server.make_url("/data"))) == {"ok": True}
+    assert await fetch_once(str(recorder.server.make_url("/data"))) == {"ok": True}

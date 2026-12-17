@@ -49,7 +49,7 @@ def _option(argv: list, name: str) -> str:
     return values[0]
 
 
-def test_the_key_file_is_never_readable_by_others(tmp_path, monkeypatch):
+def test_the_key_file_is_never_readable_by_others(monkeypatch):
     """Not even before the key is in it whole: the file is made with mode
     0600, not chmod-ed after the write."""
     monkeypatch.setattr(env.os, "chmod", lambda *args, **kwargs: None)
@@ -63,7 +63,7 @@ def test_the_key_file_is_never_readable_by_others(tmp_path, monkeypatch):
     assert path.read_text() == "KEY\nLINE\n1\nKEY\nLINE\n2\n"
 
 
-def test_a_key_file_left_readable_by_an_earlier_release_is_closed(tmp_path):
+def test_a_key_file_left_readable_by_an_earlier_release_is_closed():
     key_file = Path(opal_common_config.GIT_SSH_KEY_FILE)
     key_file.parent.mkdir(parents=True)
     key_file.write_text("old key, longer than the new one\n")

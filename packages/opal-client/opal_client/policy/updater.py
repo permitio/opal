@@ -22,7 +22,7 @@ from opal_client.pubsub_connection import (
     pubsub_retry_config,
     wait_before_reconnect_reload,
 )
-from opal_common.async_utils import TakeANumberQueue, TasksPool
+from opal_common.async_utils import TasksPool
 from opal_common.config import opal_common_config
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import DataUpdateReport
@@ -158,12 +158,11 @@ class PolicyUpdater:
             message=message.model_dump(),
         )
 
-        directories = list(
-            set(message.changed_directories).intersection(
-                set(self._subscription_directories)
-            )
-        )
-        await self.trigger_update_policy(directories)
+        # Every subscribed directory, not only those the message names: the
+        # bundle is a diff from the store's hash, which the first fetch of an
+        # update moves to its commit, and an update may come as one message
+        # per directory. An unchanged directory adds nothing to a diff.
+        await self.trigger_update_policy(list(self._subscription_directories))
 
     async def trigger_update_policy(
         self, directories: List[str] = None, force_full_update: bool = False
@@ -183,7 +182,9 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
+        if reconnected and not await wait_before_reconnect_reload(
+            self._stop_requested, channel
+        ):
             return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:

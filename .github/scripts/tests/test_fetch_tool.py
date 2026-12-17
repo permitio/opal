@@ -22,6 +22,8 @@ PLATFORMS = ("darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64")
 WRONG_SHA = "f" * 64
 LINUX_AMD64 = ("Linux", "x86_64")
 LINUX_AMD64_BINARY = "fake_linux_x86_64/fake"
+# A release whose download is the binary itself, with no archive around it.
+BARE_URL = "https://downloads.example.invalid/fake/v{version}/fake_{os}_{arch}_static"
 
 FAKE_UNAME = r"""set -euo pipefail
 case $1 in
@@ -122,6 +124,15 @@ class Fetch:
         self.download.write_bytes(buffer.getvalue())
         return hashlib.sha256(buffer.getvalue()).hexdigest()
 
+    def bare(self) -> str:
+        """Write the binary itself as the download that the fake curl serves.
+
+        Returns:
+            The binary's sha256.
+        """
+        self.download.write_text(self.binary_text)
+        return hashlib.sha256(self.download.read_bytes()).hexdigest()
+
     def lock(self, text: str) -> None:
         self.repo.write(LOCK, text)
 
@@ -221,6 +232,93 @@ def test_keeps_the_download_out_of_the_repository(fetch, tmp_path):
     assert result.returncode == 0, result.output
     assert sorted(path.name for path in fetch.repo.root.iterdir()) == [".github", "bin"]
     assert [path.name.split(".")[0] for path in runner_temp.iterdir()] == ["fetch-tool"]
+
+
+def bare_entry(shas: dict[str, str] | None = None, **changes: str | None) -> str:
+    """Build a [fake] entry whose download is the binary itself."""
+    return entry(
+        shas=shas, **({"url": BARE_URL, "archive": "none", "binary": None} | changes)
+    )
+
+
+@pytest.mark.parametrize(
+    ("uname", "platform", "url_os", "url_arch"),
+    [
+        (("Linux", "x86_64"), "linux/amd64", "linux", "x86_64"),
+        (("Darwin", "arm64"), "darwin/arm64", "macOS", "arm64"),
+    ],
+)
+def test_installs_a_download_that_is_the_binary_itself(
+    fetch, uname, platform, url_os, url_arch
+):
+    sha = fetch.bare()
+    fetch.lock(bare_entry(shas={platform: sha}))
+
+    result = fetch.run("fake", uname=uname)
+
+    assert result.returncode == 0, result.output
+    assert Path(result.stdout.strip()).resolve() == fetch.installed.resolve()
+    assert f"installed fake 1.2.3 for {platform} as bin/fake" in result.stderr
+    assert fetch.urls == [BARE_URL.format(version="1.2.3", os=url_os, arch=url_arch)]
+    assert fetch.installed.read_text() == fetch.binary_text
+    assert fetch.installed.stat().st_mode & 0o777 == 0o755
+    assert sorted(path.name for path in fetch.installed.parent.iterdir()) == ["fake"]
+    assert not fetch.marker.exists(), "fetch-tool.sh ran the binary it downloaded"
+
+
+@pytest.mark.parametrize("installed_before", [None, "the old version\n"])
+def test_a_bare_binary_with_a_wrong_sha256_installs_nothing(fetch, installed_before):
+    fetch.bare()
+    fetch.lock(bare_entry())
+    if installed_before is not None:
+        fetch.installed.parent.mkdir()
+        fetch.installed.write_text(installed_before)
+
+    result = fetch.run("fake")
+
+    assert result.returncode == 2
+    assert "sha256 mismatch" in result.stderr
+    assert f"want {WRONG_SHA}" in result.stderr
+    assert "nothing was installed" in result.stderr
+    if installed_before is None:
+        assert not fetch.installed.parent.exists()
+    else:
+        assert fetch.installed.read_text() == installed_before
+        assert sorted(path.name for path in fetch.installed.parent.iterdir()) == [
+            "fake"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("uname", "url"),
+    [
+        (
+            ("Darwin", "x86_64"),
+            "https://downloads.example.invalid/fake/v1.2.3/fake_macOS",
+        ),
+        (
+            ("Linux", "x86_64"),
+            BARE_URL.format(version="1.2.3", os="linux", arch="x86_64"),
+        ),
+    ],
+    ids=["the platform with its own url", "another platform"],
+)
+def test_takes_the_url_of_the_platform_it_runs_on(fetch, uname, url):
+    """A release can name one platform's file apart from the others', such
+    as one without the suffix the others have."""
+    sha = fetch.bare()
+    fetch.lock(
+        bare_entry(
+            shas={"darwin/amd64": sha, "linux/amd64": sha},
+            url_darwin__amd64="https://downloads.example.invalid/fake/v{version}/fake_{os}",
+        )
+    )
+
+    result = fetch.run("fake", uname=uname)
+
+    assert result.returncode == 0, result.output
+    assert fetch.urls == [url]
+    assert fetch.installed.read_text() == fetch.binary_text
 
 
 @pytest.mark.parametrize("installed_before", [None, "the old version\n"])
@@ -328,6 +426,21 @@ def test_no_entry_for_the_name(fetch):
         ),
         pytest.param(
             entry(archive="zip"), "archive zip is not supported", id="a zip archive"
+        ),
+        pytest.param(
+            bare_entry(binary="fake"),
+            "[fake] binary fake is set, but archive none installs the download itself",
+            id="a binary in a download that is no archive",
+        ),
+        pytest.param(
+            bare_entry(url_linux__amd64="http://downloads.example.invalid/fake"),
+            "is not an https URL",
+            id="an http URL for the platform it runs on",
+        ),
+        pytest.param(
+            bare_entry(url_linux__amd64="https://downloads.example.invalid/{name}"),
+            "has an unknown placeholder",
+            id="an unknown placeholder in the platform's URL",
         ),
         pytest.param(
             entry(url="http://downloads.example.invalid/fake.tar.gz"),

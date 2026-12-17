@@ -1,23 +1,8 @@
-import os
-import sys
-
-import pytest
-
-# Add root opal dir to use local src as package for tests (i.e, no need for python -m pytest)
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        os.path.pardir,
-        os.path.pardir,
-        os.path.pardir,
-    )
-)
-sys.path.append(root_dir)
-
 from functools import partial
 from pathlib import Path
 from typing import List, Tuple
 
+import pytest
 from git import Diff, Repo
 from git.objects import Commit
 from opal_common.git_utils.commit_viewer import VersionedFile
@@ -77,7 +62,7 @@ def test_diff_viewer_filter_changes(repo_with_diffs: Tuple[Repo, Commit, Commit]
 
 
 def test_diff_viewer_filter_by_change_type(
-    repo_with_diffs: Tuple[Repo, Commit, Commit]
+    repo_with_diffs: Tuple[Repo, Commit, Commit],
 ):
     """Test added(), deleted(), renamed(), modified() return only appropriate
     diffs."""
@@ -124,50 +109,23 @@ def test_diff_viewer_affected_paths(repo_with_diffs: Tuple[Repo, Commit, Commit]
         assert Path("ignored2.json") in paths
 
 
-def test_diff_viewer_returns_blob_for_added_file(
-    repo_with_diffs: Tuple[Repo, Commit, Commit]
+@pytest.mark.parametrize(
+    "method, expected",
+    [
+        # a rename is a deleted file and an added one with the same contents
+        ("added_files", ["ignored2.json", "other/gbac.rego"]),
+        ("modified_files", ["mylist.txt"]),
+        ("deleted_files", ["ignored.json", "other/data.json"]),
+    ],
+)
+def test_diff_viewer_returns_the_files_of_each_change_type(
+    repo_with_diffs: Tuple[Repo, Commit, Commit], method, expected
 ):
-    """If we added a file, we expect the blob of the new version to be
-    returned."""
+    """added_files() and modified_files() return the new version of the files,
+    deleted_files() the old one; a renamed file is in both the added and the
+    deleted ones."""
     repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
-        # added files return a VersionedFile with the blob
-        # of the new version of both "added" files and "renamed" files
-        # (renames are technically deleting one file and adding another
-        # file with identical contents)
-        files: List[VersionedFile] = list(viewer.added_files())
-        assert len(files) == 2
-        paths = file_paths(files)
-        assert Path("other/gbac.rego") in paths
-        assert Path("ignored2.json") in paths
+        files: List[VersionedFile] = list(getattr(viewer, method)())
 
-
-def test_diff_viewer_returns_blob_for_modified_file(
-    repo_with_diffs: Tuple[Repo, Commit, Commit]
-):
-    """If we modified a file, we expect the blob of the new version to be
-    returned."""
-    repo, previous_head, new_head = repo_with_diffs
-    with DiffViewer(previous_head, new_head) as viewer:
-        files: List[VersionedFile] = list(viewer.modified_files())
-        assert len(files) == 1
-        paths = file_paths(files)
-        assert Path("mylist.txt") in paths
-
-
-def test_diff_viewer_returns_blob_for_deleted_file(
-    repo_with_diffs: Tuple[Repo, Commit, Commit]
-):
-    """If we deleted a file, we expect the blob of the *old* version to be
-    returned."""
-    repo, previous_head, new_head = repo_with_diffs
-    with DiffViewer(previous_head, new_head) as viewer:
-        # deleted files return a VersionedFile with the blob
-        # of the new version of both "deleted" files and "renamed" files
-        # (renames are technically deleting one file and adding another
-        # file with identical contents)
-        files: List[VersionedFile] = list(viewer.deleted_files())
-        assert len(files) == 2
-        paths = file_paths(files)
-        assert Path("other/data.json") in paths
-        assert Path("ignored.json") in paths
+    assert sorted(file_paths(files)) == [Path(path) for path in expected]

@@ -6,7 +6,6 @@ raise, so the server logs no "Exception in ASGI application" for an
 ordinary disconnect.
 """
 
-import asyncio
 import logging
 
 import pytest
@@ -45,5 +44,6 @@ async def test_a_peer_that_goes_away_leaves_no_asgi_error(how, caplog):
         else:
             await peer.close()
         await _wait_for(lambda: _endpoint_count(pubsub) == 0)
-        await asyncio.sleep(0.2)
+        # Leaving the block stops the server, which first waits for the /ws
+        # request to end, and so for any error it logs.
     assert not [r for r in caplog.records if ASGI_ERROR in r.getMessage()]

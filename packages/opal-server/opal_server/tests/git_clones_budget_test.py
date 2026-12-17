@@ -14,23 +14,23 @@ import shutil
 import uuid
 from pathlib import Path
 
-import pygit2
 import pytest
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_fetch
-from opal_server.git_fetcher import GitCallback, GitPolicyFetcher
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import clone_at as _clone_at
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_source as _source
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -56,12 +56,6 @@ def _limit(monkeypatch, value) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES", value)
 
 
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
-
-
 def _fetcher(base: Path, url: str, scope: str = "scope-a") -> GitPolicyFetcher:
     return GitPolicyFetcher(base, scope, _source(url))
 
@@ -80,14 +74,8 @@ def test_it_is_off_by_default(monkeypatch):
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MAX_TOTAL_CLONE_BYTES == 0
 
 
-@pytest.mark.parametrize("backend", ["cli", "libgit2"])
 @pytest.mark.asyncio
-async def test_at_the_limit_a_new_clone_is_refused(
-    backend, make_origin, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
+async def test_at_the_limit_a_new_clone_is_refused(make_origin, tmp_path, monkeypatch):
     first = make_origin(tmp_path / "first.git")
     second = make_origin(tmp_path / "second.git")
     base = tmp_path / "base"
@@ -96,7 +84,7 @@ async def test_at_the_limit_a_new_clone_is_refused(
     fetcher = _fetcher(base, second.url, "scope-b")
 
     with pytest.raises(LowDiskSpaceError) as refused:
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     message = str(refused.value)
     assert (
@@ -147,7 +135,7 @@ async def test_below_the_limit_clones_run_and_count(make_origin, tmp_path, monke
     await _fetcher(base, origins[1].url, "s1").fetch_and_notify_on_changes()
     third = _fetcher(base, origins[2].url, "s2")
     with pytest.raises(LowDiskSpaceError):
-        await third._clone_repository()
+        await third._clone_measured()
 
 
 @pytest.mark.asyncio
@@ -189,7 +177,7 @@ async def test_a_clone_removed_counts_no_more_once_read_again(
     await gone.fetch_and_notify_on_changes()
     _limit(monkeypatch, _taken(base))
     with pytest.raises(LowDiskSpaceError):
-        await _fetcher(base, second.url, "s2")._clone_repository()
+        await _fetcher(base, second.url, "s2")._clone_measured()
 
     shutil.rmtree(gone._repo_path)
 
@@ -200,24 +188,35 @@ async def test_a_clone_removed_counts_no_more_once_read_again(
 
 @pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.asyncio
-async def test_a_limit_of_zero_or_less_measures_nothing(
-    value, git_origin, tmp_path, monkeypatch, measured
+async def test_a_limit_of_zero_or_less_reads_no_other_clone(
+    value, make_origin, tmp_path, monkeypatch, measured
 ):
+    """Only the clone an op is on is measured, for SCOPES_GIT_MAX_CLONE_BYTES
+    (on by default)."""
     _limit(monkeypatch, value)
+    origins = [make_origin(tmp_path / f"o{n}.git") for n in range(2)]
+    base = tmp_path / "base"
+    for n, origin in enumerate(origins):
+        await _fetcher(base, origin.url, f"s{n}").fetch_and_notify_on_changes()
+    measured.clear()
+
+    fetcher = _fetcher(base, origins[0].url, "s0")
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    own = fetcher._repo_path
+    assert all(p == own or own in p.parents for p in measured), measured
+
+
+@pytest.mark.asyncio
+async def test_with_no_limit_on_a_clone_either_nothing_is_measured(
+    git_origin, tmp_path, monkeypatch, measured
+):
+    _limit(monkeypatch, 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 0)
 
     await _fetcher(tmp_path / "base", git_origin.url).fetch_and_notify_on_changes()
 
     assert measured == []
-
-
-def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pygit2.clone_repository(origin_url, str(path)).free()
-    repo = pygit2.Repository(str(path))
-    try:
-        repo.remotes.set_url("origin", url)
-    finally:
-        repo.free()
 
 
 @pytest.mark.asyncio
@@ -229,39 +228,24 @@ async def test_a_git_fetch_whose_download_crosses_the_limit_is_stopped(
     _limit(monkeypatch, git_cli.clones_total(clone.parent) + 1_000_000)
     pack = clone / ".git" / "objects" / "pack"
 
-    async def _download():
-        await asyncio.sleep(1)
+    def _download():
+        """Called as git starts: what the clone held is read by then."""
         (pack / "tmp_pack_test").write_bytes(b"x" * 2_000_000)
 
-    writing = asyncio.ensure_future(_download())
     with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"):
         await asyncio.wait_for(
             cli_fetch(
-                clone, "origin", _source(git_origin.url), prune=False, timeout=60
+                clone,
+                "origin",
+                _source(git_origin.url),
+                prune=False,
+                timeout=60,
+                on_started=_download,
             ),
             30,
         )
-    await writing
 
     assert not (pack / "tmp_pack_test").exists()
     fd = git_cli.take_clone_lock(clone)
     assert fd is not None
     git_cli.drop_clone_lock(fd)
-
-
-class _Stats:
-    def __init__(self, received_bytes: int) -> None:
-        self.received_bytes = received_bytes
-
-
-def test_libgit2_stops_a_download_that_crosses_the_limit(tmp_path, monkeypatch):
-    clones = tmp_path / "clones"
-    (clones / "a").mkdir(parents=True)
-    (clones / "a" / "pack").write_bytes(b"x" * 100_000)
-    taken = git_cli.clones_total(clones)
-    _limit(monkeypatch, taken + 50_000)
-    callback = GitCallback(_source("https://repo.example.test/r.git"), clones)
-
-    callback.transfer_progress(_Stats(10_000))
-    with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"):
-        callback.transfer_progress(_Stats(60_000))

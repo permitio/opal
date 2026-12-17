@@ -24,6 +24,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.store import StoreTransaction, TransactionType
+from opal_common.start_refusal import refuse_to_start
 from tenacity import retry
 
 
@@ -33,6 +34,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         cedar_server_url=None,
         cedar_auth_token: Optional[str] = None,
         auth_type: PolicyStoreAuth = PolicyStoreAuth.NONE,
+        data_updater_enabled: bool = True,
+        policy_updater_enabled: bool = True,
     ):
         base_url = cedar_server_url or opal_client_config.POLICY_STORE_URL
         self._cedar_url = f"{base_url}/v1"
@@ -41,6 +44,9 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         self._token = cedar_auth_token
         self._auth_type: PolicyStoreAuth = auth_type
 
+        # /ready and /healthy do not wait for an updater that is off
+        self._data_updater_disabled = not data_updater_enabled
+        self._policy_updater_disabled = not policy_updater_enabled
         self._had_successful_data_transaction = False
         self._had_successful_policy_transaction = False
         self._most_recent_data_transaction: Optional[StoreTransaction] = None
@@ -58,6 +64,14 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise TypeError("required variables for token auth are not set")
         elif auth_type == PolicyStoreAuth.OAUTH:
             raise ValueError("Cedar doesn't support OAuth.")
+        elif auth_type == PolicyStoreAuth.TLS:
+            refuse_to_start(
+                "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with "
+                "OPAL_POLICY_STORE_TYPE=CEDAR: cedar-agent takes no client "
+                "certificate, so the client would reach it with no credentials. "
+                "Set OPAL_POLICY_STORE_AUTH_TYPE to token, with "
+                "OPAL_POLICY_STORE_AUTH_TOKEN set to the agent's token, or to none."
+            )
 
         logger.info(f"Authentication mode for policy store: {auth_type}")
 
@@ -293,20 +307,23 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 self._had_successful_data_transaction = True
 
     async def is_ready(self) -> bool:
-        return (
-            self._had_successful_policy_transaction
-            and self._had_successful_data_transaction
+        return self._had_successful_policy_transaction and (
+            self._data_updater_disabled or self._had_successful_data_transaction
         )
 
+    async def is_policy_ready(self) -> bool:
+        return self._had_successful_policy_transaction
+
     async def is_healthy(self) -> bool:
-        transactions_healthy: bool = (
+        policy_healthy = self._policy_updater_disabled or (
             self._most_recent_policy_transaction is not None
             and self._most_recent_policy_transaction.success
-        ) and (
+        )
+        data_healthy = self._data_updater_disabled or (
             self._most_recent_data_transaction is not None
             and self._most_recent_data_transaction.success
         )
-        return transactions_healthy and self._engine_reachable
+        return policy_healthy and data_healthy and self._engine_reachable
 
     @property
     def _probe_log_label(self) -> str:

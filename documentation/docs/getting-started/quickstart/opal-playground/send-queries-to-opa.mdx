@@ -1,6 +1,10 @@
 # Step 2: Sending authorization queries to OPA
 
 As mentioned above, the **_OPA Agent_** & it's **REST API** is running on port `:8181`.
+OPA listens on `127.0.0.1` by default; the example's `docker-compose.yml` sets
+`OPAL_INLINE_OPA_CONFIG` to `{"addr": "0.0.0.0:8181"}` so that the port published on your machine
+reaches it. OPA checks no caller there: anyone who reaches the port can query it and change its
+policies and data, so keep the example to local use.
 
 Let's explore the current state and send some authorization queries to the agent.
 

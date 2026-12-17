@@ -1,12 +1,12 @@
-"""The git command-line fetch (SCOPES_GIT_FETCH_WITH_CLI) inside a scopes sync
-pass: the lanes of a clone's scopes, two passes side by side and the refreshes
-asked for meanwhile never find a clone's lock held by one another; a pass
-fetches or clones each clone once, whatever the op ends in and whether the
-pass honours the backoff or not, and its fetch of a clone does not stand in for
-the clone a phase-2 scope that finds it invalid makes (with libgit2 too); a
-fetch that fails on this server still lets the scope be checked against what
-its clone holds; a scope whose branch did not move gets no ref write; and a
-git that hangs ends phase 1 at its timeout plus the kill grace.
+"""The git fetch inside a scopes sync pass: the lanes of a clone's scopes, two
+passes side by side and the refreshes asked for meanwhile never find a clone's
+lock held by one another; a pass fetches or clones each clone once, whatever
+the op ends in and whether the pass honours the backoff or not, and its fetch
+of a clone does not stand in for the clone a phase-2 scope that finds it
+invalid makes; a fetch that fails on this server still lets the scope be
+checked against what its clone holds; a scope whose branch did not move gets no
+ref write; and a git that hangs ends phase 1 at its timeout plus the kill
+grace.
 
 Real git against local origins (see git_cli_test).
 """
@@ -21,32 +21,21 @@ from pathlib import Path
 import git
 import pygit2
 import pytest
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import git_clone
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore as _Scopes
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _AUTHOR = git.Actor("test", "test@example.com")
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        return list(self._scopes.values())
+_AN_HOUR = 3600.0
 
 
 class _PubSub:
@@ -92,8 +81,6 @@ def _service(tmp_path: Path, scopes, pubsub=None) -> ScopesService:
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -143,16 +130,6 @@ def ops(monkeypatch):
 
     monkeypatch.setattr(git_fetcher, "cli_fetch", fetch)
     monkeypatch.setattr(git_fetcher, "cli_clone", clone)
-    return calls
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
     return calls
 
 
@@ -366,10 +343,9 @@ def _readable(clone: Path, oid: str) -> bool:
         repo.free()
 
 
-@pytest.mark.parametrize("cli", [False, True], ids=["libgit2", "cli"])
 @pytest.mark.asyncio
 async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
-    cli, tmp_path, monkeypatch
+    tmp_path,
 ):
     """Phase 1's scope of the clone reads its branch, and phase 1 fetches the
     clone; the phase-2 scope whose branch head cannot be read finds the clone
@@ -379,7 +355,6 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     Mutation: one record of the sources a pass fetched or cloned, as
     before, leaves the clone invalid pass after pass.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     origin = _origin(tmp_path / "origin")
     on_main = origin.head.commit.hexsha
     origin.create_head("other").checkout()
@@ -407,22 +382,36 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     ] == [f"Deleting invalid repo: {clone}"]
 
 
+async def _out_one_timeout(synced: "asyncio.Future", git_runs) -> None:
+    """Once ``git_runs()``, let an hour go by, the timeout of the hung git, and
+    wait for ``synced``: a second hung git op would hold it for another hour."""
+    clock = LoopClock()
+    deadline = time.monotonic() + 30
+    while not git_runs():
+        assert time.monotonic() < deadline, "git never ran"
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
+    clock.advance(_AN_HOUR)
+    async with asyncio.timeout(30):
+        await synced
+
+
 @pytest.mark.asyncio
 async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per_scope(
-    tmp_path, blackhole, monkeypatch, ops
+    tmp_path, blackhole, monkeypatch, ops, processes_with
 ):
     """The refresh-all pass does not honour the backoff: without the pass's
     record of the clones it fetched, each scope of a hung source whose branch
     its clone lacks would fetch it again in phase 2, to its timeout."""
-    timeout, grace = 1.0, 0.5
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     origin = _origin(tmp_path / "origin")
     url = f"http://127.0.0.1:{blackhole}/hung-{uuid.uuid4().hex}.git"
     scopes = [_scope("m0", url)] + [_scope(f"g{i}", url, f"gone-{i}") for i in range(5)]
     clone = GitPolicyFetcher.repo_clone_path(tmp_path / "opal", scopes[0].policy)
     clone.parent.mkdir(parents=True, exist_ok=True)
-    repo = pygit2.clone_repository(origin.working_tree_dir, str(clone))
+    git_clone(origin.working_tree_dir, clone)
+    repo = pygit2.Repository(str(clone))
     try:
         repo.remotes.set_url("origin", url)
     finally:
@@ -430,12 +419,10 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
     git_cli.write_clone_id_marker(clone / ".git", clone.name)
     svc = _service(tmp_path, scopes)
 
-    start = time.monotonic()
-    await svc.sync_scopes(honor_backoff=False)
-    elapsed = time.monotonic() - start
+    synced = asyncio.ensure_future(svc.sync_scopes(honor_backoff=False))
+    await _out_one_timeout(synced, lambda: processes_with(url))
 
     assert ops.fetches == 1
-    assert elapsed <= timeout + grace + 3
 
 
 @pytest.mark.parametrize(
@@ -614,9 +601,9 @@ async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
     """A hung clone of one source holds phase 1, and with it every other
     clone's phase-2 scopes, until its timeout plus the kill grace: no
     longer."""
-    timeout, grace = 1.0, 0.5
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     origin = _origin(tmp_path / "origin")
     marker = f"hung-{uuid.uuid4().hex}"
     hung = _scope("hung", f"http://127.0.0.1:{blackhole}/{marker}.git")
@@ -624,10 +611,8 @@ async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
     svc = _service(tmp_path, [hung, *_scopes(origin, 4, 0)], pubsub)
     await svc.sync_scope(scope_id="m0")
 
-    start = time.monotonic()
-    await svc.sync_scopes()
-    elapsed = time.monotonic() - start
+    synced = asyncio.ensure_future(svc.sync_scopes())
+    await _out_one_timeout(synced, lambda: processes_with(marker))
 
-    assert elapsed <= timeout + grace + 3
     assert {f"m{i}" for i in range(4)} <= pubsub.notified()
     assert processes_with(marker) == []

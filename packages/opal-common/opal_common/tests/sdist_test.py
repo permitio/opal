@@ -1,4 +1,5 @@
-"""The source distributions the release uploads to PyPI build on their own.
+"""The distributions the release uploads to PyPI: the sdists build on their
+own, and neither the sdists nor the wheels carry the packages' tests.
 
 Each package's setup.py reads files the three packages share, which the
 repository keeps outside the package's folder: ``packages/__packaging__.py``,
@@ -6,10 +7,12 @@ repository keeps outside the package's folder: ``packages/__packaging__.py``,
 (pip install --no-binary, a source-only mirror, a distro build) has only what
 the sdist holds, so the sdist must carry them.
 
-Each test copies the packages to a temporary folder, builds the sdist as the
-release does (``python setup.py sdist``), unpacks it elsewhere and builds a
-wheel from the unpacked folder alone, as pip does when it installs the sdist,
-then reads the wheel's metadata.
+Each test copies the packages to a temporary folder and builds there as the
+release does (``python setup.py sdist bdist_wheel``). The sdist tests unpack
+the sdist elsewhere and build a wheel from the unpacked folder alone, as pip
+does when it installs the sdist, then read the wheel's metadata. The test of
+what they ship builds from a copy that holds the tests, as the release's
+checkout does, and lists the files of the sdist and of the wheel.
 """
 
 import email
@@ -21,6 +24,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from setuptools import find_packages
 
 REPOSITORY = Path(__file__).resolve().parents[4]
 PACKAGES = REPOSITORY / "packages"
@@ -114,3 +118,67 @@ def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, s
     if sibling is not None:
         assert sibling in metadata.get_all("Requires-Dist")
     assert "OPAL" in metadata.get_payload()
+
+
+@pytest.fixture(scope="module")
+def checkout_with_tests(tmp_path_factory) -> Path:
+    """The packages, their tests included, and the README, as the release's
+    checkout holds them."""
+    root = tmp_path_factory.mktemp("checkout-with-tests")
+    shutil.copytree(
+        PACKAGES,
+        root / "packages",
+        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", "build", "dist"),
+    )
+    shutil.copy(REPOSITORY / "README.md", root / "README.md")
+    return root
+
+
+def _packages_shipped(names: list, root: str) -> set:
+    """The import packages an archive ships: the folders, under root, of its
+    __init__.py files, as dotted names."""
+    return {
+        name[len(root) :].rsplit("/", 1)[0].replace("/", ".")
+        for name in names
+        if name.startswith(root) and name.endswith("/__init__.py")
+    }
+
+
+@pytest.mark.parametrize("package", ["opal-common", "opal-client", "opal-server"])
+def test_the_wheel_and_the_sdist_ship_every_package_but_the_tests(
+    checkout_with_tests, tmp_path, package
+):
+    source = checkout_with_tests / "packages" / package
+    module = package.replace("-", "_")
+    dist = tmp_path / "dist"
+    _run(
+        [
+            sys.executable,
+            "setup.py",
+            "-q",
+            "sdist",
+            "-d",
+            str(dist),
+            "bdist_wheel",
+            "-d",
+            str(dist),
+        ],
+        source,
+    )
+    (wheel,) = dist.glob("*.whl")
+    (sdist,) = dist.glob("*.tar.gz")
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_names = archive.namelist()
+    with tarfile.open(sdist) as archive:
+        sdist_names = archive.getnames()
+    top = sdist.name.removesuffix(".tar.gz") + "/"
+    # Every package setuptools finds in the source, but the tests packages and theirs.
+    expected = {
+        name
+        for name in find_packages(where=str(source), include=(f"{module}*",))
+        if "tests" not in name.split(".")
+    }
+
+    assert [n for n in wheel_names + sdist_names if "tests" in n.split("/")] == []
+    assert _packages_shipped(wheel_names, "") == expected
+    assert _packages_shipped(sdist_names, top) == expected

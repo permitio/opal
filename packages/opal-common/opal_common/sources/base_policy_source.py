@@ -1,7 +1,6 @@
 import asyncio
 import os
-from functools import partial
-from typing import Callable, Coroutine, List, Union
+from typing import Callable, Coroutine, List
 
 from git.objects.commit import Commit
 from opal_common.logger import logger
@@ -94,13 +93,6 @@ class BasePolicySource:
     async def _on_new_policy(self, old: Commit, new: Commit):
         """Triggers callbacks registered with on_new_policy()."""
         await self._run_callbacks(self._on_new_policy_callbacks, old, new)
-
-    async def _on_failed(self, exc: Exception):
-        """Will be triggered if a failure occurred.
-
-        triggers callbacks registered with on_git_failed().
-        """
-        await self._run_callbacks(self._on_failure_callbacks, exc)
 
     async def _run_callbacks(self, handlers, *args, **kwargs):
         """Triggers a list of callbacks."""

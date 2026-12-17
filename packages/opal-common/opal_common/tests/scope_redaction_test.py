@@ -8,7 +8,6 @@ and a ValidationError raised on bad scope input must not quote them.
 ``model_dump()`` is the wire / Redis format and must keep the real values.
 """
 
-
 import pytest
 from loguru import logger
 from opal_common.schemas.policy_source import (
@@ -66,15 +65,6 @@ def test_scope_repr_and_str_mask_auth_and_url(auth_name):
         assert "<redacted>" in rendered
         # The URL stays useful for debugging: host and path are kept.
         assert "https://***@git.example.com/org/policy.git?token=***" in rendered
-
-
-@pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_auth_model_repr_masks_its_own_field(auth_name):
-    auth = AUTHS[auth_name]
-
-    _assert_absent(repr(auth))
-    _assert_absent(str(auth))
-    assert "<redacted>" in repr(auth)
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))

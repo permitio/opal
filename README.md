@@ -119,7 +119,7 @@ curl -L https://raw.githubusercontent.com/permitio/opal/master/docker/docker-com
 
   - [How to extend OPAL to fetch data from your sources with FetchProviders](https://docs.opal.ac/tutorials/write_your_own_fetch_provider)
 
-  - [How to configure OPAL (basic concepts)](https://docs.opal.ac/tutorials/configure_opal)
+  - [How to configure OPAL (basic concepts)](https://docs.opal.ac/getting-started/configuration)
 
   - [How to Use OPAL with Cedar in a Multi-Language Project](https://www.permit.io/blog/scaling-authorization-with-cedar-and-opal)
 

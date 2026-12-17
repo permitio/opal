@@ -98,9 +98,7 @@ class _BlockingService:
 
 
 @pytest.mark.asyncio
-async def test_in_scopes_mode_a_burst_of_webhooks_costs_at_most_two_passes(
-    monkeypatch,
-):
+async def test_in_scopes_mode_a_burst_of_webhooks_costs_at_most_two_passes():
     service = _BlockingService()
     task = scopes_task_module.ScopesPolicyWatcherTask.__new__(
         scopes_task_module.ScopesPolicyWatcherTask

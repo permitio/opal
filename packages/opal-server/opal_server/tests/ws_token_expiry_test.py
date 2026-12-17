@@ -17,8 +17,9 @@ import jwt
 import pytest
 import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.utils import get_authorization_header
-from opal_server.pubsub import _expiry_of
+from opal_server.pubsub import _close_when_expired, _expiry_of
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -33,11 +34,11 @@ pytestmark = pytest.mark.filterwarnings(
     "ignore:The `copy` method is deprecated:DeprecationWarning"
 )
 
-# How long the short-lived tokens here live: long enough to connect on a
-# loaded machine before they expire.
-LIFETIME = 3.0
-# Time for the server to answer a close it was due to send.
-SLACK = 3.0
+# How long the tokens here live, in seconds. The server waits for a token's
+# expiry on the event loop's clock, which the tests move on.
+LIFETIME = 3600
+# Longer than any wait a test expects to end.
+STUCK_AFTER = 30
 
 
 def _token_expiring_in(seconds: Optional[float], exp_form=float) -> str:
@@ -66,38 +67,62 @@ def _connections(pubsub) -> int:
     return len(pubsub.endpoint.endpoint.manager.active_connections)
 
 
+def _expiry_waits() -> int:
+    """How many connections the server is due to close at their expiry."""
+    return sum(
+        task.get_coro().__name__ == _close_when_expired.__name__
+        for task in asyncio.all_tasks()
+    )
+
+
+async def _still_open(peer) -> None:
+    """Let the server send a close it is due to send, then wait for its answer
+    to a ping, which none comes to after a close."""
+    await loop_turns()
+    await asyncio.wait_for(await peer.ping(), STUCK_AFTER)
+    assert peer.close_code is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exp_form", [float, lambda at: str(int(at))], ids=["number", "numeric string"]
 )
 async def test_the_connection_closes_when_the_token_expires(exp_form):
+    """It is open a minute before the expiry, and closed at it."""
+    clock = LoopClock()
     pubsub = _pubsub()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
             peer = await _connect(host, _token_expiring_in(LIFETIME, exp_form))
             await _wait_for(lambda: _connections(pubsub) == 1)
-            started = time.monotonic()
-            await asyncio.wait_for(peer.wait_closed(), LIFETIME + SLACK)
-            took = time.monotonic() - started
+            clock.advance(LIFETIME - 60)
+            await _still_open(peer)
+            clock.advance(60)
+            await asyncio.wait_for(peer.wait_closed(), STUCK_AFTER)
             await _wait_for(lambda: _connections(pubsub) == 0)
     assert peer.close_code == 1008
     assert peer.close_reason == "token expired"
-    assert 0.5 <= took <= LIFETIME + SLACK
     [line] = starting_with(logs.emitted, "Closing a /ws connection")
     assert line["level"].name == "INFO"
     assert "token expired" in line["message"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("seconds", [None, 3600], ids=["no exp", "exp in an hour"])
-async def test_a_connection_whose_token_is_valid_stays_open(seconds):
+@pytest.mark.parametrize(
+    "seconds, after",
+    [(None, 365 * 24 * 3600), (LIFETIME, LIFETIME / 2)],
+    ids=["no exp", "exp in an hour"],
+)
+async def test_a_connection_whose_token_is_valid_stays_open(seconds, after):
+    """``after`` that many seconds: a year, or half of the token's hour."""
+    clock = LoopClock()
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         peer = await _connect(host, _token_expiring_in(seconds))
         try:
             await _wait_for(lambda: _connections(pubsub) == 1)
-            await asyncio.sleep(1.5)
-            assert peer.close_code is None
+            clock.advance(after)
+            await _still_open(peer)
             assert _connections(pubsub) == 1
         finally:
             await peer.close()
@@ -110,9 +135,10 @@ async def test_a_peer_that_leaves_first_leaves_no_timer_behind():
         async with _serving(_app(pubsub)) as host:
             peer = await _connect(host, _token_expiring_in(LIFETIME))
             await _wait_for(lambda: _connections(pubsub) == 1)
+            assert _expiry_waits() == 1
             await peer.close()
             await _wait_for(lambda: _connections(pubsub) == 0)
-            await asyncio.sleep(LIFETIME + 0.5)
+            await _wait_for(lambda: _expiry_waits() == 0, STUCK_AFTER)
     assert not starting_with(logs.emitted, "Closing a /ws connection")
 
 

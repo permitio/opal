@@ -1,6 +1,5 @@
-from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -69,8 +68,3 @@ class JSONPatchAction(BaseModel):
             # contract (a ValidationError) identical to v1.
             raise ValueError("'value' must be present when op is either add or replace")
         return self
-
-
-class ArrayAppendAction(JSONPatchAction):
-    op: str = Field("add", description="add action -> adds to the array")
-    path: str = Field("-", description="dash marks the last index of an array")

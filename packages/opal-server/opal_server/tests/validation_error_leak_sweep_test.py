@@ -13,8 +13,6 @@ and error tracker in front of it. It also bypasses `RedactedReprMixin`, because
 pydantic-core builds the error from the raw input and never consults the repr.
 """
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 from opal_server.config import opal_server_config
@@ -160,9 +158,9 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path):
         pytest.skip(f"[{app_name}] {method} {path} did not reach body validation")
 
     detail = response.json().get("detail")
-    assert (
-        isinstance(detail, list) and detail
-    ), f"no error detail: {response.text[:200]}"
+    assert isinstance(detail, list) and detail, (
+        f"no error detail: {response.text[:200]}"
+    )
     for error in detail:
         assert {"loc", "msg", "type"} <= set(error), f"lost diagnostics: {error}"
         for unsafe in ("input", "ctx", "url"):

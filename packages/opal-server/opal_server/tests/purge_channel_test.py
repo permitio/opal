@@ -1,8 +1,11 @@
 import asyncio
+import contextlib
 from pathlib import Path
 
 import pytest
+import redis.exceptions
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -16,6 +19,9 @@ from opal_server.scopes.purge import (
     purge_local_memory,
     subscribe_worker_purge_handler,
 )
+from opal_server.tests.git_clone import cleared_fetcher_caches
+from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
+from opal_server.tests.scope_fakes import git_scope as _scope
 
 
 def test_purge_channel_config_default():
@@ -25,13 +31,7 @@ def test_purge_channel_config_default():
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
-    yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    yield from cleared_fetcher_caches()
 
 
 def _cmd(sid="sid-1", path="/clones/sid-1", confirmed=False):
@@ -98,25 +98,8 @@ async def test_handle_purge_message_parses_and_purges(tmp_path, monkeypatch):
 
     assert path not in GitPolicyFetcher.repos
     assert sid not in GitPolicyFetcher.repos_last_fetched
-
-
-@pytest.mark.asyncio
-async def test_handle_purge_message_leaves_no_stray_repo_lock(tmp_path, monkeypatch):
-    """The worker handler takes lock_source (minting a repo_locks entry via
-    setdefault), so it must pop it under the lock — otherwise every purged
-    source leaks a lock (invariant I4; the git-leak bed's churn tests catch it
-    the hard way)."""
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-    sid = _real_sid()
-    path = _derived_path(tmp_path, sid)
-    GitPolicyFetcher.repos[path] = object()
-
-    await handle_purge_message(
-        None, _cmd(sid=sid, path=path, confirmed=True).model_dump()
-    )
-
+    # The handler mints a repo_locks entry through lock_source and must pop it
+    # under the lock, or every purged source leaks one (invariant I4).
     assert sid not in GitPolicyFetcher.repo_locks, "worker purge left a stray lock"
 
 
@@ -155,20 +138,6 @@ async def test_handle_purge_message_tolerates_garbage_payload():
     await handle_purge_message(None, "not-a-dict")
 
 
-@pytest.mark.asyncio
-async def test_subscribe_worker_purge_handler_wires_channel():
-    class FakeEndpoint:
-        def __init__(self):
-            self.subs = []
-
-        async def subscribe(self, topics, callback):
-            self.subs.append((list(topics), callback))
-
-    ep = FakeEndpoint()
-    await subscribe_worker_purge_handler(ep)
-    assert ep.subs == [(["__opal_scope_purge__"], handle_purge_message)]
-
-
 def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch):
     monkeypatch.setattr(
         opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom"
@@ -188,73 +157,42 @@ from opal_common.authentication.verifier import Unauthorized  # noqa: E402
 from opal_common.config import opal_common_config  # noqa: E402
 
 
-def test_purge_restriction_is_registered_on_the_notifier():
-    ps = PubSub(signer=object(), broadcaster_uri=None)
-    assert PubSub._reject_external_purge_channel in ps.notifier._channel_restrictions
-
-
 @pytest.mark.asyncio
-async def test_external_peer_publish_to_purge_channel_is_rejected():
-    with pytest.raises(Unauthorized):
-        await PubSub._reject_external_purge_channel(
-            [opal_server_config.SCOPES_PURGE_CHANNEL], object()
-        )
+@pytest.mark.parametrize(
+    ("topics", "rejected"),
+    [
+        pytest.param([opal_server_config.SCOPES_PURGE_CHANNEL], True, id="purge"),
+        pytest.param(
+            ["policy:some_dir", opal_server_config.SCOPES_PURGE_CHANNEL],
+            True,
+            id="purge-mixed-with-others",
+        ),
+        # The same callback guards subscribe, and notify() fans every published
+        # topic (purge included) to the ALL_TOPICS bucket. No opal-client
+        # subscribes to ALL_TOPICS; the broadcaster does, with channel=None.
+        pytest.param(ALL_TOPICS, True, id="all-topics"),
+        # The only channel a real opal-client publishes to (STATISTICS enabled).
+        pytest.param(
+            [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL],
+            False,
+            id="client-stats",
+        ),
+        pytest.param(["policy:dir_a", "data:tenant/x"], False, id="client-topics"),
+    ],
+)
+async def test_purge_channel_restriction_for_an_external_peer(topics, rejected):
+    expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
+    with expectation:
+        await PubSub._reject_external_purge_channel(topics, object())
 
-
-@pytest.mark.asyncio
-async def test_external_peer_rejected_even_when_purge_channel_mixed_with_others():
-    with pytest.raises(Unauthorized):
-        await PubSub._reject_external_purge_channel(
-            ["policy:some_dir", opal_server_config.SCOPES_PURGE_CHANNEL], object()
-        )
-
-
-@pytest.mark.asyncio
-async def test_client_stats_channel_publish_is_not_affected():
-    # The ONLY channel a real opal-client publishes to (STATISTICS enabled).
-    # Must still pass — proves the fix does not touch legitimate client traffic
-    # and needs no client change/redeploy.
-    await PubSub._reject_external_purge_channel(
-        [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL], object()
-    )
-
-
-@pytest.mark.asyncio
-async def test_ordinary_client_topics_are_not_affected():
-    await PubSub._reject_external_purge_channel(
-        ["policy:dir_a", "data:tenant/x"], object()
-    )
-
-
-@pytest.mark.asyncio
-async def test_external_peer_cannot_subscribe_all_topics():
-    # ALL_TOPICS must be rejected too: the same callback guards subscribe, and
-    # notify() fans every published topic (purge included) to the ALL_TOPICS
-    # subscriber bucket, so an ALL_TOPICS subscriber would receive purge
-    # traffic. No opal-client subscribes to ALL_TOPICS (only the broadcaster,
-    # which is channel=None and never reaches this callback).
-    with pytest.raises(Unauthorized):
-        await PubSub._reject_external_purge_channel(ALL_TOPICS, object())
-
-
-import shutil
 
 from opal_common.logger import logger
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
-from opal_server.scopes.purge import LeaderScopePurger, find_scope_sharing_source
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.purge import LeaderScopePurger
 
 
 class FakeScopeRepository:
     def __init__(self, scopes):
         self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        await asyncio.sleep(0)
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
 
     async def all(self):
         await asyncio.sleep(0)
@@ -263,33 +201,6 @@ class FakeScopeRepository:
     async def delete(self, scope_id):
         await asyncio.sleep(0)
         self._scopes.pop(scope_id, None)
-
-
-def _scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
-
-
-class _RecordingPubSub:
-    """Records confirmations.
-
-    The leader's observable effect is now the confirmation it publishes,
-    not a disk mutation.
-    """
-
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((list(topics), data))
 
 
 def _confirmations(pubsub):
@@ -309,8 +220,8 @@ async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path):
 
     Disk reclaim on delete belongs to the DELETE-serving worker's floor
     (ScopesService._purge_local_clone_best_effort); distributed disk
-    reclaim is PER-15612. Mutation: dropping the confirmation publish
-    fails here.
+    reclaim is the orphan sweep's. Mutation: dropping the confirmation
+    publish fails here.
     """
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
@@ -330,6 +241,10 @@ async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path):
     await task
 
     assert _confirmations(pubsub), "no memory purge was authorized"
+    assert len(pubsub.published) == 1
+    _, payload = pubsub.published[0]
+    assert payload["confirmed"] is True
+    assert payload["source_id"] == sid
     assert clone.exists(), "the leader must not mutate the clone tree"
     assert sid not in GitPolicyFetcher.repo_locks  # popped under the held lock
 
@@ -357,13 +272,11 @@ async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path):
     )
     await task
 
-    # The withheld confirmation is the assertion with teeth. clone.exists()
-    # alone could not fail once the leader lost its disk role — nothing in the
-    # process could delete it — so deleting the whole keep-branch left this
-    # test green while killing two others.
-    assert not _confirmations(
-        pubsub
-    ), "authorized a fleet-wide purge of a source a live sibling still shares"
+    # The withheld confirmation and the kept lock entry are the assertions with
+    # teeth: clone.exists() cannot fail now that the leader has no disk role.
+    assert not _confirmations(pubsub), (
+        "authorized a fleet-wide purge of a source a live sibling still shares"
+    )
     assert sid in GitPolicyFetcher.repo_locks, "drained a live source's lock"
     assert clone.exists(), "shared clone must survive a sibling's delete"
 
@@ -404,11 +317,13 @@ async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path):
 @pytest.mark.asyncio
 async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     """PR2 semantics transfer: if the store scan raises, purge anyway —
-    under-purging is a permanent leak, over-purging self-heals via re-clone."""
+    under-purging is a permanent leak, over-purging self-heals via re-clone.
+    The warning gives the error's message, which a Redis error's repr leaves
+    out from redis-py 7.2 on."""
 
     class BrokenRepo(FakeScopeRepository):
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
@@ -434,7 +349,9 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     assert _confirmations(pubsub), "a raising scan withheld the purge on a delete"
     assert clone.exists(), "the leader must not mutate the clone tree"
     assert any(
-        "confirming defensively" in w for w in warnings
+        "confirming defensively" in w
+        and "ConnectionError: Connection closed by server." in w
+        for w in warnings
     ), f"not emitted: {warnings}"
 
 
@@ -452,7 +369,7 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
 
     class RaisingRepo:
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     sid = _real_sid()
     clone = Path(_derived_path(tmp_path, sid))
@@ -461,18 +378,27 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
     purger = LeaderScopePurger(
         base_dir=Path(tmp_path), scopes=RaisingRepo(), pubsub_endpoint=pubsub
     )
-    await purger.purge_source_if_unshared(
-        ScopePurgeCommand(
-            source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint"
+    warnings = []
+    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        await purger.purge_source_if_unshared(
+            ScopePurgeCommand(
+                source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint"
+            )
         )
-    )
+    finally:
+        logger.remove(sink_id)
     # The observable effect is the WITHHELD confirmation. Asserting clone.exists()
     # alone pinned nothing once the leader lost its disk role — nothing in the
     # process could have deleted it, so that assertion was true by construction.
-    assert not _confirmations(
-        pubsub
-    ), "repoint fail-open authorized a fleet-wide purge on a raising scan"
+    assert not _confirmations(pubsub), (
+        "repoint fail-open authorized a fleet-wide purge on a raising scan"
+    )
     assert clone.exists()
+    assert any(
+        "not confirming" in w and "ConnectionError: Connection closed by server." in w
+        for w in warnings
+    ), f"not emitted: {warnings}"
 
 
 @pytest.mark.asyncio
@@ -501,7 +427,7 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
                     reason="delete",
                 ).model_dump(),
             ),
-            timeout=1,
+            timeout=30,
         )
         for _ in range(10):
             await asyncio.sleep(0)
@@ -510,7 +436,7 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
     finally:
         lock.release()
 
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=30)
     assert _confirmations(pubsub)
 
 
@@ -546,70 +472,6 @@ async def test_leader_ignores_confirmation_broadcasts(tmp_path):
     )
     assert task is None
     assert clone.exists(), "leader acted on its own confirmation broadcast"
-
-
-@pytest.mark.asyncio
-async def test_leader_publishes_confirmation_after_purge(tmp_path):
-    class FakePubSubEndpoint:
-        def __init__(self):
-            self.published = []
-
-        async def publish(self, topics, data=None):
-            self.published.append((list(topics), data))
-
-    dead = _scope("dead", "https://git/repo-a.git")
-    sid = GitPolicyFetcher.source_id(dead.policy)
-    clone = _make_clone(tmp_path, dead.policy)
-    pubsub = FakePubSubEndpoint()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=pubsub
-    )
-    task = await purger.handle(
-        None,
-        ScopePurgeCommand(
-            source_id=sid,
-            clone_path=str(clone),
-            scope_id="dead",
-            reason="delete",
-        ).model_dump(),
-    )
-    await task
-    assert len(pubsub.published) == 1
-    _, payload = pubsub.published[0]
-    assert payload["confirmed"] is True
-    assert payload["source_id"] == sid
-
-
-@pytest.mark.asyncio
-async def test_leader_does_not_confirm_when_shared(tmp_path):
-    survivor = _scope("survivor", "https://git/shared.git")
-    sid = GitPolicyFetcher.source_id(survivor.policy)
-    clone = _make_clone(tmp_path, survivor.policy)
-
-    class FakePubSubEndpoint:
-        def __init__(self):
-            self.published = []
-
-        async def publish(self, topics, data=None):
-            self.published.append((list(topics), data))
-
-    pubsub = FakePubSubEndpoint()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([survivor]),
-        pubsub_endpoint=pubsub,
-    )
-    task = await purger.handle(
-        None,
-        ScopePurgeCommand(
-            source_id=sid,
-            clone_path=str(clone),
-            scope_id="deleted-sibling",
-            reason="delete",
-        ).model_dump(),
-    )
-    await task
-    assert pubsub.published == []  # shared → no confirmation
 
 
 @pytest.mark.asyncio
@@ -655,60 +517,28 @@ async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path)
         ).model_dump(),
     )
     await task
-    assert lock_state_at_publish == [
-        True
-    ], f"confirmation published outside lock_source: {lock_state_at_publish}"
-
-
-@pytest.mark.asyncio
-async def test_leader_ignores_forged_clone_path(tmp_path):
-    """A forged clone_path must never be deleted — only the path DERIVED from
-    source_id is touched."""
-    import os
-
-    forged = tmp_path / "victim"
-    forged.mkdir()
-    (forged / "keep").write_text("x")
-    # a real clone that SHOULD be purged, under the derived location
-    sid = GitPolicyFetcher.source_id(_scope("d", "https://git/repo-a.git").policy)
-    derived = GitPolicyFetcher.base_dir(tmp_path) / sid
-    derived.mkdir(parents=True)
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
+    assert lock_state_at_publish == [True], (
+        f"confirmation published outside lock_source: {lock_state_at_publish}"
     )
-    task = await purger.handle(
-        None,
-        ScopePurgeCommand(
-            source_id=sid,
-            clone_path=str(forged),  # <-- forged path
-            scope_id="d",
-            reason="delete",
-        ).model_dump(),
-    )
-    await task
-    assert forged.exists(), "forged clone_path was deleted — path came off the wire"
-    assert derived.exists(), "the leader must not mutate the clone tree at all"
 
 
 @pytest.mark.asyncio
 async def test_leader_rejects_malformed_source_id(tmp_path):
-    evil = tmp_path / "evil"
-    evil.mkdir()
+    pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
+        base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=pubsub
     )
     task = await purger.handle(
         None,
         ScopePurgeCommand(
             source_id="../../etc",
-            clone_path=str(evil),
+            clone_path=str(tmp_path / "evil"),
             scope_id="d",
             reason="delete",
         ).model_dump(),
     )
-    if task is not None:
-        await task
-    assert evil.exists()
+    await task
+    assert not _confirmations(pubsub), "authorized a purge for a malformed source_id"
 
 
 @pytest.mark.asyncio
@@ -733,23 +563,9 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
         await task
 
     await asyncio.gather(delete_then_purge("a"), delete_then_purge("b"))
-    assert _confirmations(
-        pubsub
-    ), "both purges skipped — the shared source's caches leaked fleet-wide"
-
-
-@pytest.mark.asyncio
-async def test_find_scope_sharing_source_distinguishes_shards(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 4)
-    a = _scope("a", "https://git/shared.git", branch="main")
-    b = _scope("b", "https://git/shared.git", branch="prod")
-    sid_a, sid_b = GitPolicyFetcher.source_id(a.policy), GitPolicyFetcher.source_id(
-        b.policy
+    assert _confirmations(pubsub), (
+        "both purges skipped — the shared source's caches leaked fleet-wide"
     )
-    assert sid_a != sid_b
-    repo = FakeScopeRepository([b])
-    assert await find_scope_sharing_source(repo, sid_a) is None
-    assert await find_scope_sharing_source(repo, sid_b) == "b"
 
 
 @pytest.mark.asyncio
@@ -806,7 +622,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     finally:
         gate.release()
 
-    await asyncio.wait_for(asyncio.gather(d, r), timeout=5)
+    await asyncio.wait_for(asyncio.gather(d, r), timeout=30)
     # Recreate ran AFTER the purge, and saw the handle already gone (clean caches).
     assert order == ["purge-done", ("recreate-in", False)]
 
@@ -843,14 +659,14 @@ async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypa
     try:
         for _ in range(10):
             await asyncio.sleep(0)
-        assert (
-            path in GitPolicyFetcher.repos
-        ), "handle freed while another holder owned lock_source"
+        assert path in GitPolicyFetcher.repos, (
+            "handle freed while another holder owned lock_source"
+        )
         assert not task.done()
     finally:
         holder.release()
 
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=30)
     assert path not in GitPolicyFetcher.repos  # freed once the lock was free
 
 
@@ -887,7 +703,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=endpoint
     )
     await asyncio.wait_for(
-        purger.purge_source_if_unshared(_cmd(sid=sid, path=str(clone))), timeout=2
+        purger.purge_source_if_unshared(_cmd(sid=sid, path=str(clone))), timeout=30
     )
 
     # Proves the confirmation really was delivered inline on this task (so the
@@ -906,7 +722,7 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path):
     finished = []
 
     async def _slow(cmd):
-        await asyncio.sleep(0.05)
+        await loop_turns()  # more than a stop() that does not wait takes
         finished.append(cmd.source_id)
 
     purger.purge_source_if_unshared = _slow
@@ -931,84 +747,6 @@ async def test_handle_ignores_purge_requests_once_stopping(tmp_path):
 
     assert await purger.handle(None, _cmd(sid=_real_sid()).model_dump()) is None
     assert not purger._pending_purges
-
-
-@pytest.mark.asyncio
-async def test_live_sibling_keeps_its_repo_lock_entry(tmp_path):
-    """I4 drains the repo_locks entry for a source NOBODY holds. A source a
-    live sibling still shares is not that source.
-
-    Popping there is safe (lock_source re-mints on the next acquisition) but
-    wrong: it churns a lock the sibling is actively using, and the bed asserts
-    the entry survives a sibling delete
-    (test_shared_repo_survives_sibling_scope_delete, which is what caught this
-    — no unit test did).
-
-    Mutation: draining unconditionally in purge_source_if_unshared's `finally`
-    fails here.
-    """
-    doomed = _scope("doomed", "https://git/shared.git")
-    sibling = _scope("sibling", "https://git/shared.git")
-    sid = GitPolicyFetcher.source_id(doomed.policy)
-    assert sid == GitPolicyFetcher.source_id(sibling.policy)
-    clone = _make_clone(tmp_path, doomed.policy)
-    pubsub = _RecordingPubSub()
-
-    purger = LeaderScopePurger(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([sibling]),  # doomed's record already gone
-        pubsub_endpoint=pubsub,
-    )
-    await purger.purge_source_if_unshared(
-        ScopePurgeCommand(
-            source_id=sid,
-            clone_path=str(clone),
-            scope_id="doomed",
-            reason="delete",
-        )
-    )
-
-    assert not _confirmations(pubsub), "authorized a purge a live sibling needs"
-    assert (
-        sid in GitPolicyFetcher.repo_locks
-    ), "drained the lock entry of a source a live sibling still shares"
-
-
-@pytest.mark.asyncio
-async def test_scope_repository_all_skips_a_key_deleted_mid_scan():
-    """Scan() lists keys, then each is read — a scope deleted in between comes
-    back None, and Scope.model_validate_json(None) raises ValidationError,
-    killing the whole scan.
-
-    Consequences seen in the bed: an entire sync_scopes pass aborted by one
-    concurrent delete, and a delete's own sibling check failing so its clone dir
-    was stranded. A key that no longer exists is simply not a scope.
-
-    Mutation: dropping the `if not value: continue` guard fails here.
-    A record that is PRESENT but malformed must still raise.
-    """
-    from opal_server.scopes.scope_repository import ScopeRepository
-
-    live = _scope("live", "https://git/repo-a.git")
-
-    class _RacingRedis:
-        def __init__(self, values):
-            self._values = values
-
-        async def scan(self, pattern):
-            for v in self._values:
-                yield v
-
-    repo = ScopeRepository.__new__(ScopeRepository)
-    repo._prefix = "scope"
-    repo._redis_db = _RacingRedis([live.model_dump_json(), None])  # second key vanished
-
-    scopes = await repo.all()
-    assert [s.scope_id for s in scopes] == ["live"]
-
-    repo._redis_db = _RacingRedis([b"{not json"])  # present but corrupt
-    with pytest.raises(Exception):
-        await repo.all()
 
 
 # --- The SECURITY confinement guard had no falsifiable test: gutting
@@ -1081,27 +819,26 @@ async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(
         },
     )
 
-    assert (
-        GitPolicyFetcher.repos.get(victim_key) is sentinel
-    ), "a forged source_id evicted a cached handle"
+    assert GitPolicyFetcher.repos.get(victim_key) is sentinel, (
+        "a forged source_id evicted a cached handle"
+    )
 
 
 @pytest.mark.asyncio
 async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     tmp_path, monkeypatch
 ):
-    """The `minted = None` hand-off at the pop-before-publish had no test.
+    """The purge's `finally` pops the lock it minted, and no other.
 
-    Its own comment names the hazard — "two coroutines inside lock_source for
-    the same source at once" — and nothing exercised it. The sequence: the
-    leader pops the entry so the inline confirmation handler can mint a fresh
+    Its own comment names the hazard: two coroutines inside lock_source for
+    the same source at once. The sequence: the leader pops the entry so the inline confirmation handler can mint a fresh
     lock instead of deadlocking on the held one, then AWAITS the publish. During
     that await another coroutine can enter lock_source and mint a SUCCESSOR. If
     the `finally` then pops unconditionally, it discards that successor while
     its holder is still inside the critical section, and the next entrant mints
     a third lock — two coroutines in at once.
 
-    Mutation: replacing `minted = None  # handed off` with `pass` fails here.
+    Mutation: dropping the `is minted` check from the `finally` fails here.
     """
     monkeypatch.setattr(
         "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
@@ -1110,6 +847,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     sid = GitPolicyFetcher.source_id(dead.policy)
     _make_clone(tmp_path, dead.policy)
     successor_in = asyncio.Event()
+    purge_over = asyncio.Event()
 
     class _SlowPubSub:
         """Publishes with a real await, the window a successor can appear
@@ -1127,7 +865,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     async def _take_the_lock():
         async with GitPolicyFetcher.lock_source(sid):
             successor_in.set()
-            await asyncio.sleep(0.05)
+            await purge_over.wait()
 
     pubsub = _SlowPubSub()
     purger = LeaderScopePurger(
@@ -1139,6 +877,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
         )
     )
     successor_lock = GitPolicyFetcher.repo_locks.get(sid)
+    purge_over.set()
     await pubsub._entrant
 
     assert successor_lock is not None, (

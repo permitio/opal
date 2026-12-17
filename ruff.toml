@@ -1,0 +1,18 @@
+# ruff runs as hooks (.pre-commit-config.yaml): it formats the code and sorts the imports, and
+# fails on syntax errors, undefined names, unused imports and unused local variables.
+target-version = "py314"
+
+[lint]
+# Left off: F811 (redefinition), which flags a pytest fixture that a test module imports by name
+# and then takes as an argument, and ERA001 (commented-out code), which reads prose comments as
+# code.
+select = ["E9", "F401", "F63", "F7", "F82", "F841", "I"]
+
+[lint.per-file-ignores]
+# These packages re-export names from their modules; the files hold nothing but those imports.
+"packages/opal-common/opal_common/engine/__init__.py" = ["F401"]
+"packages/opal-common/opal_common/fetcher/__init__.py" = ["F401"]
+
+[lint.isort]
+# An OPAL package's own imports sort among the third-party ones, as isort sorted them.
+detect-same-package = false

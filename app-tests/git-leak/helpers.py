@@ -1,6 +1,9 @@
 """HTTP + infra helpers for the git-leak test bed."""
+
+import re
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -145,10 +148,10 @@ class OpalServerClient:
             # check can't catch a transient minted-not-yet-popped lock (a flaky
             # I4 on the offline-repo test).
             #
-            # NOTE: this does NOT wait for clone dirs to be reclaimed — nothing
-            # reclaims them. The flushed scopes' dirs stay on disk (no
-            # reconciliation in this PR; PER-15612), which is why the tests that
-            # call hard_reset carry an I1 exemption.
+            # NOTE: this does NOT wait for clone dirs to be reclaimed. The
+            # flushed scopes' dirs stay on disk: the orphan sweep is off in
+            # this bed (and refuses a store with no scope), which is why the
+            # tests that call hard_reset carry an I1 exemption.
             deadline = time.time() + 30
             settled = False
             last_err = None
@@ -170,20 +173,18 @@ class OpalServerClient:
                     f"(last stats error: {last_err!r})"
                 )
 
-    def delete_all_scopes(self, drain_timeout: int = 3) -> None:
+    def delete_all_scopes(self, drain_timeout: int = 60) -> None:
         """Delete every scope the *server* knows (not just this client's), then
-        best-effort wait for the caches to drain — a clean slate independent of
+        wait for every worker's caches to drain: a clean slate independent of
         what any prior, possibly-failed, test left behind.
 
-        Best-effort drain by design: on master, delete never purges the caches
-        (the leak this suite gates), so the wait can't succeed there — hence the
-        short ``drain_timeout`` (this runs in *every* test's setup and teardown,
-        so a long wait for a state that can't occur on master would be pure dead
-        time per test). Post-PR2 the purge is near-instant, so a few seconds is
-        ample. The DELETEs themselves are synchronous, so the scope store is
-        already clean before this wait — the wait only smooths the in-process
-        cache count. This runs in fixture setup/teardown, so a failure here must
-        not mask the test, hence the broad excepts and bounded wait.
+        A DELETE is answered before its purge is done: the scope store is
+        clean by then, the caches and the clone dirs may not be. A purge drops
+        its source's ``repo_locks`` entry last, so this waits for those to go.
+        ``drain_timeout`` only ends the wait when they never do, and leaves it
+        to the caller's checks to say so. This runs in fixture setup/teardown,
+        so a failure here must not mask the test, hence the broad excepts and
+        bounded wait.
         """
         try:
             for scope_id in self.list_scope_ids():
@@ -194,19 +195,15 @@ class OpalServerClient:
         except Exception:
             pass
         self._created_scopes.clear()
-        deadline = time.time() + drain_timeout
-        while time.time() < deadline:
-            try:
-                # Single snapshot: we're waiting for zero, so the peak-merge
-                # (max over samples) would only delay observing the drain.
-                if self.stats(samples=1)["repo_locks"] == 0:
-                    return
-            except Exception:
-                # A transient stats-read failure is not proof of a drain — keep
-                # polling until the deadline rather than returning early, which
-                # would let a not-yet-drained cache leak into the next test.
-                pass
-            time.sleep(1)
+
+        def _every_worker_drained() -> bool:
+            pids = worker_pids()
+            snaps = stats_by_pid(self, min_pids=len(pids))
+            return pids <= set(snaps) and all(
+                s["repo_locks"] == 0 for s in snaps.values()
+            )
+
+        wait_until(_every_worker_drained, timeout=drain_timeout, interval=0.5)
 
     def get_scope_policy(self, scope_id: str) -> requests.Response:
         """Fetch a scope's policy bundle (GET /scopes/{id}/policy).
@@ -225,6 +222,25 @@ class OpalServerClient:
         # is surfaced via raise_for_status.
         resp = requests.post(f"{self.base_url}/scopes/refresh", timeout=30)
         resp.raise_for_status()
+
+    def refresh_all_and_wait(self, passes: int = 2) -> None:
+        """Refresh every scope ``passes`` times, each time waiting until the
+        server has logged the end of a sync pass.
+
+        The server runs its passes one at a time. The first to end may
+        have been running already when this was called; each later one
+        started after the one before it ended. So with two, the last one
+        ran whole after this call.
+        """
+        for _ in range(passes):
+            ended = server_log_count(SYNC_PASS_ENDED)
+            self.refresh_all()
+            if not wait_until(
+                lambda ended=ended: server_log_count(SYNC_PASS_ENDED) > ended,
+                timeout=600,
+                interval=0.5,
+            ):
+                raise RuntimeError("no scope sync pass ended in 600s after a refresh")
 
     def refresh_scope(self, scope_id: str) -> None:
         # POST /scopes/{id}/refresh: the leader syncs that one scope (a forced
@@ -406,12 +422,12 @@ def worker_pids(service: str = "opal_server") -> set:
     The server runs ``gunicorn`` (master) + ``UvicornWorker`` children (see
     ``scripts/start.sh``). When a worker's broadcaster reader gives up on a
     backbone disconnect it triggers a graceful shutdown and gunicorn respawns
-    the worker with a *new* PID; the reconnecting broadcaster (PER-15065 / #915)
-    instead recovers the reader in place and the worker keeps its PID. Comparing
+    the worker with a *new* PID; the reconnecting broadcaster (#915) instead
+    recovers the reader in place and the worker keeps its PID. Comparing
     this set across a transient bounce is how the broadcaster test tells an
     in-place reconnect apart from a worker respawn.
 
-    Implemented over ``/proc`` (no ``ps`` in the slim image): every gunicorn
+    Implemented over ``/proc``, which needs no ``ps`` in the image: every gunicorn
     process' ``cmdline`` contains "gunicorn", and the master is the lowest PID
     (it exists before it forks any worker), so the workers are the rest. The
     match is done **host-side in Python**, not with ``grep gunicorn`` in the
@@ -444,50 +460,70 @@ def worker_pids(service: str = "opal_server") -> set:
     return set(pids[1:])  # drop the master (lowest PID); the rest are workers
 
 
-# The reconnecting broadcaster (PER-15065 / #915) logs this line every time its
-# reader (re)connects to the backbone channel — once at boot, and once more on
-# each reconnect after a backbone drop (pubsub_resilience.py `_reader_loop` ->
-# `_ensure_connected`). Counting it across a Postgres bounce positively proves a
-# disconnect+reconnect actually happened.
-_BROADCASTER_CONNECT_LOG = "Broadcaster listener connected to channel"
+# Logged by the leader at the end of each sync pass of every scope, its repacks
+# included (scopes/task.py `_SyncPassQueue`).
+SYNC_PASS_ENDED = "Scope sync pass for "
+
+# Logged by a worker's broadcast reader each time it has connected to the
+# backbone channel (at boot, and after each drop), and each time it has lost it
+# or failed to connect to it (pubsub_resilience.py `_read_and_reconnect`).
+BROADCASTER_CONNECTED = "Broadcaster listener connected to channel"
+BROADCASTER_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
+
+# A log line with OPAL_LOG_FORMAT_INCLUDE_PID on: "<time> | <pid> | <logger> | ...",
+# where the time may carry color codes.
+_LOG_PID = re.compile(r"^\S+ \| (\d+) \|")
 
 
-def broadcaster_connect_count(service: str = "opal_server") -> int:
-    """Count broadcaster reader (re)connect log lines for ``service``.
-
-    The postgres-bounce test asserts this COUNT *increased* across the bounce so
-    the gate positively confirms the backbone actually dropped and the reader
-    reconnected — without this, a bounce that failed to break the reader (a
-    future Postgres shutdown-signal change, connection pooling, etc.) would leave
-    the worker PIDs unchanged and pass the gate vacuously. Paired with
-    ``worker_pids()`` unchanged (which proves the recovery was *in place*, not a
-    respawn), the two together pin down the PER-15065 property.
-    """
-    # --no-log-prefix strips the "service | " column so the marker matches cleanly.
-    out = compose("logs", "--no-log-prefix", service).stdout
-    return out.count(_BROADCASTER_CONNECT_LOG)
+def _server_logs() -> str:
+    # --no-log-prefix strips the "service | " column, so a line starts as logged.
+    return compose("logs", "--no-log-prefix", "opal_server").stdout
 
 
-def bounce_postgres(down_seconds: int = 5, during=None) -> None:
+def server_log_count(text: str) -> int:
+    """How often ``text`` is in the logs of opal_server's container."""
+    return _server_logs().count(text)
+
+
+def worker_log_counts(*texts: str) -> Counter[int]:
+    """How many lines with any of ``texts`` each process of opal_server logged,
+    by pid."""
+    counts: Counter[int] = Counter()
+    for line in _server_logs().splitlines():
+        match = _LOG_PID.match(line)
+        if match and any(text in line for text in texts):
+            counts[int(match.group(1))] += 1
+    return counts
+
+
+def bounce_postgres(during=None) -> None:
     """Stop Postgres, optionally run ``during()`` while it is down, restart it.
 
     ``during`` lets a test act inside the outage window (e.g. publish a scope
-    while the backbone is down). It runs right after the stop; the remainder of
-    ``down_seconds`` is then slept so the outage lasts at least that long
-    regardless of how long the callback took. Postgres is brought back even if
-    the callback raises — otherwise one failed callback would leave the
-    session-scoped stack without its broadcaster for every later test — and the
-    callback's exception then propagates.
+    while the backbone is down). It runs once every worker has logged that it
+    lost the backbone, and the outage lasts until it returns: the server answers
+    a request only after it has tried to send what the request publishes.
+    Postgres is brought back even if the callback raises, otherwise one failed
+    callback would leave the session-scoped stack without its broadcaster for
+    every later test, and the callback's exception then propagates.
     """
+    workers = worker_pids()
+    before = worker_log_counts(*BROADCASTER_DROPPED)
+
+    def _every_worker_lost_it() -> bool:
+        now = worker_log_counts(*BROADCASTER_DROPPED)
+        return all(now[pid] > before[pid] for pid in workers)
+
     compose("stop", "postgres")
-    stopped_at = time.time()
     try:
+        if not wait_until(_every_worker_lost_it, timeout=60, interval=0.5):
+            raise RuntimeError(
+                f"not every worker of {sorted(workers)} logged that it lost the "
+                "broadcast backbone in 60s after Postgres stopped"
+            )
         if during is not None:
             during()
     finally:
-        remaining = down_seconds - (time.time() - stopped_at)
-        if remaining > 0:
-            time.sleep(remaining)
         # `up -d --wait` blocks until Postgres passes its healthcheck again (plain
         # `compose start` has no --wait), so a recovery poll that follows isn't
         # racing an unready broadcaster. --no-recreate keeps the same container.

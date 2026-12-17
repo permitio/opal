@@ -10,6 +10,7 @@ client-less non-leader worker could never drop an inherited handle.
 Clearing the caches in the master before fork means workers start (and
 stay) empty.
 """
+
 import asyncio
 import contextlib
 import gc
@@ -50,50 +51,46 @@ def _stub_redis_layer(no_redis, preload_sandbox):
     yield
 
 
-def test_preload_scopes_resets_fetcher_caches_after_shutdown(monkeypatch):
-    events = []
+class _StubService:
+    """A ScopesService that clones nothing: its sync records that it ran."""
 
-    class _StubService:
-        def __init__(self, *args, **kwargs):
-            pass
+    events: List[str] = []
 
-        async def sync_scopes(self, *args, **kwargs):
-            events.append("sync_scopes")
+    def __init__(self, *args, **kwargs):
+        pass
 
-    def _stub_shutdown_git_executor():
-        events.append("shutdown_git_executor")
+    async def sync_scopes(self, *args, **kwargs):
+        self.events.append("sync_scopes")
 
-    class _StubGitPolicyFetcher:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
 
+class _StubGPF:
+    """A GitPolicyFetcher whose reset_caches records that it ran."""
+
+    events: List[str] = []
+
+    @classmethod
+    def reset_caches(cls):
+        cls.events.append("reset_caches")
+
+
+@pytest.fixture
+def events(monkeypatch) -> List[str]:
+    """The preload's ScopesService and GitPolicyFetcher replaced by the stubs
+    above, which record into this test's own list: what they did, in order."""
+    recorded: List[str] = []
+    monkeypatch.setattr(_StubService, "events", recorded)
+    monkeypatch.setattr(_StubGPF, "events", recorded)
     monkeypatch.setattr(task_module, "ScopesService", _StubService)
-    monkeypatch.setattr(
-        task_module, "shutdown_git_executor", _stub_shutdown_git_executor
-    )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGitPolicyFetcher)
-    monkeypatch.setattr(opal_server_config, "SCOPES", True)
-
-    task_module.ScopesPolicyWatcherTask.preload_scopes()
-
-    assert events == ["sync_scopes", "shutdown_git_executor", "reset_caches"], events
+    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
+    return recorded
 
 
-def test_preload_scopes_noop_when_scopes_disabled(monkeypatch):
+def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
     """Guards the ordering test's premise: with SCOPES off, nothing in the
     block (including reset_caches) should run at all."""
-    events = []
-
-    class _StubGitPolicyFetcher:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
-
     monkeypatch.setattr(
         task_module, "shutdown_git_executor", lambda: events.append("shutdown")
     )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGitPolicyFetcher)
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
 
     task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -101,35 +98,34 @@ def test_preload_scopes_noop_when_scopes_disabled(monkeypatch):
     assert events == []
 
 
-def test_preload_scopes_drains_before_teardown(monkeypatch):
-    events = []
-
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            events.append("sync_scopes")
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
+def test_preload_scopes_drains_before_teardown(monkeypatch, events):
+    """The preload configures the metrics before its sync emits any, so the
+    master's gauges carry the workers' namespace; after the sync it drains the
+    git ops, then clears their bookkeeping, then the fetcher caches, so the
+    workers it forks inherit none of them."""
+    monkeypatch.setattr(
+        task_module, "configure_server_metrics", lambda: events.append("configure")
+    )
     monkeypatch.setattr(
         task_module, "drain_git_ops", lambda t: events.append("drain") or True
     )
     monkeypatch.setattr(
         task_module, "shutdown_git_executor", lambda: events.append("shutdown")
     )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     task_module.ScopesPolicyWatcherTask.preload_scopes()
-    assert events == ["sync_scopes", "drain", "shutdown", "reset_caches"], events
+    assert events == [
+        "configure",
+        "sync_scopes",
+        "drain",
+        "shutdown",
+        "reset_caches",
+    ], events
 
 
-def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeypatch):
+def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
+    monkeypatch, events
+):
     """A drain that times out means git threads survive into the forked
     workers, where they can race a worker on the shared clone dir.
 
@@ -140,23 +136,9 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeyp
     """
     from opal_common.logger import logger as opal_logger
 
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            return None
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            return None
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
     monkeypatch.setattr(task_module, "drain_git_ops", lambda t: False)  # timed out
     monkeypatch.setattr(task_module, "git_busy_count", lambda: 3)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []
@@ -171,31 +153,17 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeyp
     # Against the RENDERED payload, not the formatted record: a bare "3" is
     # supplied by the timestamp and the source line number, so `"3" in record`
     # holds for any drain warning at all and cannot fail.
-    assert (
-        "in flight (3)" in warned[0]
-    ), f"the in-flight count is missing from the warning: {warned[0]}"
+    assert "in flight (3)" in warned[0], (
+        f"the in-flight count is missing from the warning: {warned[0]}"
+    )
 
 
-def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch):
+def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch, events):
     """The inverse, so the test above cannot pass by always-warning."""
     from opal_common.logger import logger as opal_logger
 
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            return None
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            return None
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
     monkeypatch.setattr(task_module, "drain_git_ops", lambda t: True)  # drained
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []
@@ -205,9 +173,9 @@ def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch):
     finally:
         opal_logger.remove(sink)
 
-    assert not [
-        r for r in records if "Preload drain timed out" in r
-    ], f"warned on a clean drain: {records}"
+    assert not [r for r in records if "Preload drain timed out" in r], (
+        f"warned on a clean drain: {records}"
+    )
 
 
 async def _read_command(reader: asyncio.StreamReader) -> Optional[List[bytes]]:
@@ -224,13 +192,14 @@ async def _read_command(reader: asyncio.StreamReader) -> Optional[List[bytes]]:
 
 class _RedisServer:
     """A Redis server on 127.0.0.1, on a thread of its own: it answers every
-    GET with nil (no such key), a little late so that reads sent at once are in
-    flight at once, and anything else with OK.
+    GET with nil (no such key), once ``reads`` of them are in, so that they are
+    in flight at once, and anything else with OK.
 
     It counts the connections made to it and those still open.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, reads: int) -> None:
+        self._reads_in = asyncio.Barrier(reads)
         self.made = 0
         self.open = 0
         self.port = 0
@@ -240,11 +209,16 @@ class _RedisServer:
             target=self._serve, args=(started,), daemon=True
         )
         self._thread.start()
-        assert started.wait(10), "the Redis stand-in never started"
+        assert started.wait(30), "the Redis stand-in never started"
 
     @property
     def url(self) -> str:
-        return f"redis://127.0.0.1:{self.port}/0"
+        # The client's own limits, 5 seconds by default, end only a read that
+        # never gets its answer.
+        return (
+            f"redis://127.0.0.1:{self.port}/0"
+            "?socket_timeout=30&socket_connect_timeout=30"
+        )
 
     def _serve(self, started: threading.Event) -> None:
         asyncio.set_event_loop(self._loop)
@@ -262,12 +236,12 @@ class _RedisServer:
         try:
             while (command := await _read_command(reader)) is not None:
                 if command[0].upper() == b"GET":
-                    await asyncio.sleep(0.05)
+                    await self._reads_in.wait()
                     writer.write(b"$-1\r\n")
                 else:
                     writer.write(b"+OK\r\n")
                 await writer.drain()
-        except (ConnectionError, asyncio.IncompleteReadError):
+        except ConnectionError, asyncio.IncompleteReadError:
             pass
         finally:
             self.open -= 1
@@ -290,11 +264,10 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
     a preload that never closed them.
 
     Mutation: not closing the client leaves every connection open, and so
-    does closing it without its pool (a client from_url makes keeps its pool
-    open on close() alone in redis-py 4.x).
+    does closing it without its pool (aclose(close_connection_pool=False)).
     """
-    server = _RedisServer()
     reads = 5
+    server = _RedisServer(reads)
 
     class _ReadingService:
         def __init__(self, *, scopes, **kwargs):
@@ -319,7 +292,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
         task_module.ScopesPolicyWatcherTask.preload_scopes()
 
         assert server.made == reads, "the reads did not overlap; test proves nothing"
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while server.open and time.monotonic() < deadline:
             time.sleep(0.01)
         assert server.open == 0, f"{server.open} of {reads} connections left open"
@@ -329,8 +302,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
 
 
 class _CloseFails:
-    """A RedisDB whose close() fails, as a connection's disconnect can in
-    redis-py 4.x."""
+    """A RedisDB whose close() fails, as a connection's disconnect can."""
 
     def __init__(self, url):
         pass
@@ -356,7 +328,7 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
     class _SyncFailed(Exception):
         pass
 
-    class _StubService:
+    class _MaybeFailingService:
         def __init__(self, *a, **k):
             pass
 
@@ -365,7 +337,7 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
                 raise _SyncFailed("the sync's own error")
 
     monkeypatch.setattr(task_module, "RedisDB", _CloseFails)
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
+    monkeypatch.setattr(task_module, "ScopesService", _MaybeFailingService)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []
@@ -381,6 +353,6 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
 
     warned = [r for r in records if "closing its Redis client failed" in r]
     assert warned, f"the failed close was not logged: {records}"
-    assert (
-        "Timed out closing connection" in warned[0]
-    ), f"the close's error is missing from the warning: {warned[0]}"
+    assert "Timed out closing connection" in warned[0], (
+        f"the close's error is missing from the warning: {warned[0]}"
+    )

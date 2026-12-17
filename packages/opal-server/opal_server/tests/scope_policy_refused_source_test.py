@@ -18,8 +18,6 @@ clone lacks. Every request still gets its answer and its metrics event.
 """
 
 import socket
-import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -33,49 +31,16 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.git_clone import ManualClock, TimeWith
+from opal_server.tests.git_clone import run_git as _git
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
+from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
 LOCAL_SOURCES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 LOCAL_ADDRESSES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def all(self):
-        return list(self.scopes.values())
-
-
-class _PubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
 
 
 @pytest.fixture
@@ -98,6 +63,11 @@ def _settings(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "")
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the source check (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     GitPolicyFetcher.reset_caches()
     yield
     GitPolicyFetcher.reset_caches()
@@ -241,8 +211,13 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
     assert looked_up == []
 
 
-# The interval the throttle tests set, short enough to wait out.
-_SHORT_INTERVAL = 0.5
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the
+    test moves on."""
+    clock = ManualClock()
+    monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
+    return clock
 
 
 def _events(monkeypatch):
@@ -261,17 +236,16 @@ def _refused_counts(lines):
 
 
 def test_a_refused_source_is_logged_once_per_interval_with_the_count(
-    origin, monkeypatch
+    origin, clock, monkeypatch
 ):
     """Mutation: logging the ERROR on every request, or a line without the
     count of the requests it stands for, fails here."""
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     events = _events(monkeypatch)
     http = _client(_stored_with_clone("s", str(origin), origin))
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [503] * 5
@@ -298,11 +272,10 @@ def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
 
 
 def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
-    monkeypatch,
+    clock, monkeypatch
 ):
     """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
     clone; its ERROR is throttled like a refused source's."""
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     events = _events(monkeypatch)
     scope = Scope(
         scope_id="s",
@@ -317,7 +290,7 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [409] * 5
@@ -327,16 +300,17 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
 
 def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
-    origin, monkeypatch
+    origin, clock, monkeypatch
 ):
     """An unknown scope id is served the default scope's bundle; when the
-    default scope's branch is missing, its ERROR is throttled with one key for
-    every requested id, since a caller can send any number of them.
+    default scope's branch is missing, the answer stays that path's 503, and
+    its ERROR names the branch and is throttled with one key for every
+    requested id, since a caller can send any number of them.
 
     Mutation: keying the throttle by the requested id, or not throttling,
-    logs a line per id here.
+    logs a line per id here; dropping the path's BranchHeadNotFoundError arm
+    logs a WARNING; a message that does not name the branch fails too.
     """
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
     stored = _stored_with_clone(
         "default", "https://git.example.test/org/policy.git", origin
@@ -348,10 +322,12 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
     http = _client(missing)
 
     with capture_records() as logs:
-        first = [http.get(f"/scopes/unknown-{n}/policy").status_code for n in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
-        later = [http.get(f"/scopes/other-{n}/policy").status_code for n in range(2)]
+        first = [http.get(f"/scopes/unknown-{n}/policy") for n in range(3)]
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
+        later = [http.get(f"/scopes/other-{n}/policy") for n in range(2)]
 
-    assert first + later == [503] * 5
+    answers = [(r.status_code, r.headers.get("retry-after")) for r in first + later]
+    assert answers == [(503, "5")] * 5
     lines = [e for e in _errors(logs) if "Default-scope bundle" in e]
     assert _refused_counts(lines) == [1, 3], lines
+    assert "origin/no-such-branch" in lines[0], lines

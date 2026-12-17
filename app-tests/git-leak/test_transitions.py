@@ -2,18 +2,32 @@
 
 See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
 """
-import time
 
 import pytest
 from helpers import (
-    compose,
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
+    server_log_count,
     wait_until,
     worker_pids,
 )
-from invariants import clone_dirs, live_source_ids, source_id
+from invariants import source_id
+
+
+def _put_hung_scope(opal, scope_id: str, url: str) -> None:
+    """Store a scope whose remote never answers, and wait until the leader has
+    started to clone it.
+
+    The server logs the line under the source's lock, and holds that
+    lock until it stops git, 50 s later in this bed.
+    """
+    cloning = f"Cloning repo at '{url}'"
+    before = server_log_count(cloning)
+    opal.put_scope(scope_id, url)
+    assert wait_until(
+        lambda: server_log_count(cloning) > before, timeout=120, interval=0.5
+    ), f"the leader never started to clone {url}"
 
 
 @pytest.mark.timeout(900)
@@ -30,9 +44,9 @@ def test_delete_recreate_storm(opal, repo_count):
             lambda: opal.get_scope_policy("storm").status_code == 200, timeout=300
         ), f"round {i}: recreated scope never served"
         opal.delete_scope("storm")
-    assert wait_until(
-        lambda: opal.stats(samples=1)["repo_locks"] == 0, timeout=60
-    ), f"caches did not drain after the storm: {opal.stats()}"
+    assert wait_until(lambda: opal.stats(samples=1)["repo_locks"] == 0, timeout=60), (
+        f"caches did not drain after the storm: {opal.stats()}"
+    )
 
 
 @pytest.mark.timeout(1200)
@@ -83,13 +97,13 @@ def test_randomized_churn_holds_invariants(opal, repo_count):
                 live.pop(sid_)
         opal.delete_scope(f"ghost-{round_no}")  # delete-missing stays a 204 no-op
         drained = wait_until(
-            lambda: opal.stats(samples=1)["repo_locks"]
-            <= len({r for r in live.values()}),
+            lambda: (
+                opal.stats(samples=1)["repo_locks"] <= len({r for r in live.values()})
+            ),
             timeout=120,
         )
         assert drained, (
-            f"round {round_no}: locks exceed live sources (seed {seed}): "
-            f"{opal.stats()}"
+            f"round {round_no}: locks exceed live sources (seed {seed}): {opal.stats()}"
         )
 
 
@@ -99,9 +113,8 @@ def test_randomized_churn_holds_invariants(opal, repo_count):
 # green — exempting exactly the invariants the purge under test exists to
 # satisfy. Measured on this head: all three of these gates pass with I3/I4
 # enforced, so the exemptions were stale and are gone. I1 stays: a delete or
-# repoint that races a hung clone still leaves the DIR on disk (nothing
-# reconciles in this PR — PER-15612), which is the documented trade, not a
-# memory leak.
+# repoint that races a hung clone still leaves the DIR on disk (the orphan
+# sweep is off in this bed), which is the documented trade, not a memory leak.
 @pytest.mark.invariant_exempt("I1")
 def test_delete_during_hung_fetch_no_crash(opal):
     """Deleting a scope whose clone is hung must never crash a worker (the use-
@@ -112,16 +125,22 @@ def test_delete_during_hung_fetch_no_crash(opal):
     import requests as _requests
 
     pids = worker_pids()
-    opal.put_scope("hung-nc", make_repo_unreachable("hung-nc-repo"))
-    time.sleep(5)  # let the leader's clone start and block on the blackhole
+    url = make_repo_unreachable("hung-nc-repo")
     try:
+        _put_hung_scope(opal, "hung-nc", url)
         try:
             opal.delete_scope("hung-nc")
         except _requests.RequestException:
             pass  # a slow/blocked DELETE is the OTHER test's concern
-        assert (
-            worker_pids() == pids
-        ), "worker crashed/respawned during delete-vs-hung-fetch"
+        # The purge frees what the server holds of the source once the hung clone
+        # gives the source's lock back, and drops the lock's entry last.
+        assert wait_until(
+            lambda: source_id(url) not in opal.stats(samples=1)["repo_locks_keys"],
+            timeout=180,
+        ), "the deleted scope's source was never purged"
+        assert worker_pids() == pids, (
+            "worker crashed/respawned during delete-vs-hung-fetch"
+        )
     finally:
         opal.hard_reset()
 
@@ -137,14 +156,13 @@ def test_delete_during_hung_fetch_returns_bounded(opal):
     """
     import requests as _requests
 
-    opal.put_scope("hung-b", make_repo_unreachable("hung-b-repo"))
-    time.sleep(5)
     try:
-        start = time.time()
+        _put_hung_scope(opal, "hung-b", make_repo_unreachable("hung-b-repo"))
+        # The bound is the request's timeout: a DELETE still waiting then raises.
         resp = _requests.delete(f"{opal.base_url}/scopes/hung-b", timeout=90)
-        assert (
-            resp.status_code in (200, 204) and time.time() - start < 90
-        ), "DELETE of a hung-fetch scope did not return in bounded time"
+        assert resp.status_code in (200, 204), (
+            f"DELETE of a hung-fetch scope: {resp.status_code} {resp.text}"
+        )
     finally:
         opal.hard_reset()
 
@@ -161,9 +179,8 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
     """
     repo_b = list_seeded_repos(2)[1]
     old_url = make_repo_unreachable("repoint-hang-repo")
-    opal.put_scope("rp", old_url)
-    time.sleep(5)  # old source's clone is now in flight, holding its lock
     try:
+        _put_hung_scope(opal, "rp", old_url)
         opal.put_scope("rp", gitea_repo_url(repo_b))  # repoint while hung
         assert wait_until(
             lambda: opal.get_scope_policy("rp").status_code == 200, timeout=300
@@ -178,7 +195,9 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
                 and old_sid not in s["repos_last_fetched_keys"]
             )
 
-        assert wait_until(_old_entries_gone, timeout=60), (
+        # The purge takes the old source's lock only once its hung clone is stopped,
+        # after 50 s.
+        assert wait_until(_old_entries_gone, timeout=180), (
             f"old source {old_sid[:12]}… cache entries leaked after repoint "
             f"(PR3 update-path purge gate): {opal.stats()}"
         )
@@ -255,9 +274,9 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
     a publish on ``SCOPES_PURGE_CHANNEL``, which is droppable: the DELETE usually
     lands on a non-leader worker and must traverse the broadcaster, and that
     channel is freeze-exempt, so during a backbone gap the publish is *attempted
-    and lost* rather than deferred and replayed. With nothing else reclaiming
-    (the reconciliation sweep is split out, PER-15612), the dir would then
-    survive restart, redeploy and leader failover.
+    and lost* rather than deferred and replayed. With the orphan sweep off in
+    this bed (its code default is every 600 s), nothing else reclaims it, and
+    the dir would then survive restart, redeploy and leader failover.
 
     This is the only test in the bed that measures the floor: every other delete
     path here runs with a healthy backbone, where the confirmation arrives and
@@ -265,10 +284,10 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
 
     ATTRIBUTION. An earlier version of this docstring claimed the leader's purge
     would otherwise have removed the dir. That was true when written and is not
-    now: the leader's disk role was cut out of this PR (PER-15612), so the floor
-    is the ONLY path in the server that removes a clone dir. Nothing else can
-    satisfy this assertion, which is what makes it a gate rather than a
-    coincidence.
+    now: the leader's purge does no disk work, and the orphan sweep is off in
+    this bed (only the two orphan gates turn it on, for their own container).
+    So the floor is the ONLY path that can remove these dirs, which is what
+    makes this a gate rather than a coincidence.
 
     Runs 2 workers so the backbone is genuinely in the path (a single worker
     fans out in-process and never touches Postgres).
@@ -290,9 +309,9 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
     for i, repo in enumerate(list_seeded_repos(n)):
         opal.put_scope(f"lost-{i}", gitea_repo_url(repo))
 
-    assert wait_until(
-        lambda: len(clone_dirs() - baseline) >= n, timeout=600
-    ), f"clones never appeared on disk: {clone_dirs() - baseline}"
+    assert wait_until(lambda: len(clone_dirs() - baseline) >= n, timeout=600), (
+        f"clones never appeared on disk: {clone_dirs() - baseline}"
+    )
     ours = clone_dirs() - baseline
 
     def _delete_during_the_outage():
@@ -304,7 +323,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
             # before the publish precisely so this case reaches it.
             requests.delete(f"{opal.base_url}/scopes/lost-{i}", timeout=60)
 
-    bounce_postgres(down_seconds=10, during=_delete_during_the_outage)
+    bounce_postgres(during=_delete_during_the_outage)
 
     assert wait_until(lambda: not (clone_dirs() & ours), timeout=180), (
         "clone dirs survived deletes whose purge broadcast was lost — the local "

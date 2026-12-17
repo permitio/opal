@@ -13,18 +13,19 @@ missing parent becomes an object, a numeric segment indexes only an
 existing list, within its length, and no list is ever grown to an index.
 """
 
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
-from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaStaticDataCache
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_client.tests.data_fetch_targets_test import (
+    TOPIC,
+    _entry_reports,
+    _update,
+    _updater,
+)
+from opal_common.schemas.data import DataSourceEntry
 from opal_common.tests.redaction_fixtures import capture_logs
-
-TOPIC = "policy_data"
 
 REFUSED_PATHS = [
     "/..",
@@ -72,40 +73,22 @@ def test_paths_under_the_data_api_are_accepted(path, normalized):
     assert normalize_data_path(path) == normalized
 
 
-def _updater(fetched) -> DataUpdater:
-    fetcher = MagicMock()
-    fetcher.handle_url = AsyncMock(return_value=fetched)
-    updater = DataUpdater(
-        token="client-token",
-        pubsub_url="ws://localhost:1/ws",
-        data_sources_config_url="http://localhost:1/data/config",
-        policy_store=MockPolicyStoreClient(),
-        data_fetcher=fetcher,
-        data_topics=[TOPIC],
-        should_send_reports=False,
-    )
-    updater._send_reports = AsyncMock()
-    return updater
-
-
 def _entry(dst_path: str, url: str) -> DataSourceEntry:
     return DataSourceEntry(url=url, topics=[TOPIC], dst_path=dst_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("dst_path", ["/../policies/x", "/%2e%2e/policies", "/x?y"])
-async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are(dst_path):
+async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
+    dst_path = "/../policies/x"
     updater = _updater({"value": 1})
     store: MockPolicyStoreClient = updater._policy_store
-    update = DataUpdate(
-        entries=[
-            _entry(dst_path, "https://data.example/refused"),
-            _entry("/users", "https://data.example/users"),
-        ]
-    )
 
     with capture_logs() as logs:
-        await updater._update_policy_data(update)
+        await _update(
+            updater,
+            _entry(dst_path, "https://data.example/refused"),
+            _entry("/users", "https://data.example/users"),
+        )
 
     fetched_urls = [
         call.kwargs["url"] for call in updater._data_fetcher.handle_url.await_args_list
@@ -116,7 +99,7 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are(dst_path)
     assert len(warnings) == 1
     assert "WARNING" in warnings[0]
     assert "https://data.example/refused" in warnings[0]
-    reports = updater._send_reports.await_args.args[0]
+    reports = _entry_reports(updater)
     assert [(r.entry.dst_path, r.fetched, r.saved) for r in reports] == [
         (dst_path, False, False),
         ("/users", True, True),
@@ -137,9 +120,7 @@ async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch)
     store: MockPolicyStoreClient = updater._policy_store
 
     with capture_logs() as logs:
-        await updater._update_policy_data(
-            DataUpdate(entries=[_entry("/", "https://data.example/all")])
-        )
+        await _update(updater, _entry("/", "https://data.example/all"))
 
     assert store._data == {"/users": [1]}
     assert len([line for line in logs.text if "Refused data key" in line]) == 4

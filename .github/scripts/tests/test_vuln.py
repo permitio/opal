@@ -133,20 +133,23 @@ def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln):
 
     assert result.returncode == 0, result.output
     uv = vuln.logged("uv")
-    assert [entry.split()[0] for entry in uv] == [
-        "floor",
-        "floor",
-        "ceiling",
-        "ceiling",
-    ]
+    assert [entry.split()[0] for entry in uv] == ["floor", "ceiling"]
     pythons = [re.search(r"--python-version (\S+)", entry).group(1) for entry in uv]
-    assert pythons == ["3.11", "3.12", "3.11", "3.12"]
+    assert pythons == ["3.14", "3.14"]
     for entry in uv:
         assert all(f" {requirements} " in entry for requirements in REQUIREMENTS)
     trivy = vuln.logged("trivy")
     assert trivy[0].endswith("[pkg==1.0  # the floor]")
     assert trivy[1].endswith("[pkg==1.0  # the ceiling]")
     assert [entry.split()[0] for entry in vuln.logged("fetch-tool")] == ["uv", "trivy"]
+
+
+def test_resolves_for_the_python_the_packages_require(vuln):
+    result = vuln.run()
+
+    assert result.returncode == 0, result.output
+    for entry in vuln.logged("uv"):
+        assert " --python-version 3.14 " in entry
 
 
 def test_prepare_writes_the_trees_and_scans_nothing(vuln, tmp_path):
@@ -216,7 +219,7 @@ def test_a_tree_that_cannot_be_resolved(vuln, tmp_path, tree, prepare):
     result = vuln.run(*args, FAKE_UV_FAILS=tree)
 
     assert result.returncode == 2
-    assert f"vuln: resolving the {tree} for Python 3.11 failed" in result.stdout
+    assert f"vuln: resolving the {tree} for Python 3.14 failed" in result.stdout
     assert verdict(result.stdout) == "vuln: DID NOT RUN"
     assert vuln.logged("trivy") == []
 
@@ -254,7 +257,7 @@ def test_the_tools_run_without_the_github_tokens(vuln):
 
     assert result.returncode == 0, result.output
     logged = vuln.logged("fetch-tool") + vuln.logged("uv") + vuln.logged("trivy")
-    assert len(logged) == 8
+    assert len(logged) == 6
     for entry in logged:
         assert "gh-token" not in entry
         assert "github-token" not in entry

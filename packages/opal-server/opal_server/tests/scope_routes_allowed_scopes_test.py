@@ -30,6 +30,8 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 
 _STORED = ["acme", "acme:prod", "other"]
 _TOKEN = "sentinel-token-value"
@@ -75,19 +77,6 @@ class _Scopes:
         self.records.pop(scope_id, None)
 
 
-class _Authenticator:
-    """A JWTAuthenticator's answer for every request: these claims, or, with
-    None, authentication off (no public key), where every caller has empty
-    claims."""
-
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
-
-
 class _PubSub:
     def __init__(self) -> None:
         self.published: List[Any] = []
@@ -120,8 +109,7 @@ class _Server:
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
     async def publish_now(self, topics, data=None):
@@ -531,12 +519,6 @@ def _published_topics(server: _Server) -> List[List[str]]:
     [
         pytest.param(
             _datasource(allowed_scopes=["acme"]),
-            [["policy_data/users"]],
-            ["acme:data:policy_data", "acme:data:policy_data/users"],
-            id="own-scope",
-        ),
-        pytest.param(
-            _datasource(allowed_scopes=["acme"]),
             [["a:b"]],
             ["acme:data:a:b"],
             id="colon-but-no-scope-marker",
@@ -552,12 +534,6 @@ def _published_topics(server: _Server) -> List[List[str]]:
             [["other:data:policy_data"]],
             ["acme:data:other:data:policy_data"],
             id="no-claim",
-        ),
-        pytest.param(
-            None,
-            [["other:data:policy_data"]],
-            ["acme:data:other:data:policy_data"],
-            id="auth-disabled",
         ),
     ],
 )

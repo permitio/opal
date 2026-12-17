@@ -21,10 +21,22 @@ overrides:
   # webpack-dev-server, used by `pnpm start` only) declares ^8.3.2 and calls
   # require('uuid').v4, which 11.x still exports for CommonJS.
   sockjs>uuid: 11.1.1
+  # GHSA-v36f-rjg3-3v46 (critical), GHSA-7487-9gcw-9w8w, GHSA-9g4r-f5gq-qjrr,
+  # GHSA-c4gv-fww2-jp3r, GHSA-j7r2-xppq-m353, GHSA-mxfr-rg9v-vp3c, GHSA-pgmr-8h6h-x8vv,
+  # GHSA-v674-7268-hvqh: all fixed in 0.8.3; 0.7.x has no fix. sockjs 0.3.24 (its last
+  # release, pulled in by webpack-dev-server, used by `pnpm start` only) declares ^0.7.4 but
+  # never loads the driver itself; faye-websocket, which does, accepts 0.8.3 as it is.
+  # Remove once webpack-dev-server drops sockjs.
+  sockjs>websocket-driver: 0.8.3
   # GHSA-238p-pmpm-9mq7: fixed in 0.18.2; 0.16.x has no fix. mermaid 11 declares ^0.16.47
   # and loads katex only for $$math$$ in diagrams, which these docs do not use.
   # 0.18.10, not 0.18.11: 0.18.11 is deprecated upstream as accidentally breaking.
   katex: 0.18.10
+  # GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff: fixed in 8.1.0; 6.x and
+  # 7.x have no fix. css-select 4.3 and 5.2, cheerio-select 2.1 and svgo 3.3 (pulled in by
+  # @docusaurus) declare ^6. 8.x is ESM-only; Node 22.12+ loads it through require().
+  # Remove once each of them accepts ^8 (css-select 7 does; svgo 4.1 still declares ^7).
+  css-what: 8.1.0
 
 # Build-script permissions (pnpm blocks postinstall scripts by default).
 #   @parcel/watcher - native module for fast file-watching in `pnpm start`; allowed.

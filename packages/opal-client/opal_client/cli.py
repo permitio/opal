@@ -3,7 +3,6 @@ import sys
 
 import typer
 from fastapi.applications import FastAPI
-from typer.main import Typer
 from typer.models import Context
 
 # Add parent path to use local src as package for tests
@@ -11,16 +10,30 @@ root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardi
 sys.path.append(root_dir)
 
 from opal_client.config import opal_client_config
+from opal_common.authentication.startup_check import (
+    CLIENT_KEY_SETTINGS,
+    auth_settings_refusal,
+    public_key_refusal,
+)
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
+from opal_common.http_utils import redact_sensitive_text
 
 app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicron", help="uvicorn or gunicorn")):
+def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     """Run the client as a daemon."""
+    # Before an engine starts: with several workers, uvicorn starts a worker
+    # again each time it stops at startup, so the client's own refusal would not
+    # end the command. In the order the client checks them.
+    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
+    if refusal is not None:
+        # As the log masks it: a check may repeat a setting's value.
+        typer.echo(redact_sensitive_text(refusal), err=True)
+        raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL client (with {engine_type}) --")
     from opal_common.corn_utils import run_gunicorn, run_uvicorn
 

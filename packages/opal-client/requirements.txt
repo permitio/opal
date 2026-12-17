@@ -1,6 +1,6 @@
-aiofiles>=0.8.0,<1
+aiofiles>=25.1.0,<26 # below 23.2.0: NamedTemporaryFile(delete=False) fails on Python 3.12+, so the policy store backup is never written; 25.1.0 is the first for Python 3.14
 aiohttp>=3.14.4,<4 # below 3.14.4: CVE-2026-69244, CVE-2026-111064, CVE-2026-123817 (and 50 more since 3.9.2)
 psutil>=5.9.1
-tenacity>=8.0.1,<9
+tenacity>=8.0.1,<10
 dpath>=2.1.5,<3
 jsonpatch>=1.33,<2

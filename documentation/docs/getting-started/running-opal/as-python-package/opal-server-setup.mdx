@@ -9,7 +9,7 @@ As the first step, we need to **install** the OPAL server. Once installed, we wi
 pip install opal-server
 ```
 
-If the command continues to be unavailable, please try deactivationg and then activating your virtual-env.
+If the command continues to be unavailable, please try deactivating and then activating your virtual-env.
 
 You can run `opal-server --help` to see **all the options and commands** the package provides.
 
@@ -34,6 +34,10 @@ Running the OPAL server is simple.
 You can run the server by typing `opal-server run` in your terminal.
 :::
 
+Without keys, the server starts only with `OPAL_AUTH_DISABLED=true`, which turns authentication
+off: anyone who can reach it can use its API without a token, so keep that to local use. To run
+with keys, see [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
 Once the server is running you can check out its **Open-API live docs** at
 [as simple documentation](http://localhost:7002/docs) or [a redoc layout](http://localhost:7002/redoc).
 
@@ -50,7 +54,8 @@ The simplest of these is using a public repository, and simply polling on it wit
 #### Monitor the OPAL Server every 60 seconds
 
 ```sh
-OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo.git  opal-server --policy-repo-polling-interval 60 run
+# without keys: authentication off, for local use only
+OPAL_AUTH_DISABLED=true OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo.git opal-server --policy-repo-polling-interval 60 run
 ```
 
 #### A video example of running the above command
@@ -70,7 +75,7 @@ A better GIT watching can be achieved via configuring a webhook back to the `OPA
 Let's assume your server is hosted on `opal.yourdomain.com`. The **webhook URL** will be `opal.yourdomain.com/webhook`.
 
 :::tip
-If you need more guidance on configuting webhooks, checkout the **[GitHub Guide](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks)**.
+If you need more guidance on configuring webhooks, checkout the **[GitHub Guide](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks)**.
 :::
 
 #### Create a secret you can share with a webhook provider
@@ -83,12 +88,12 @@ Then use `OPAL_POLICY_REPO_WEBHOOK_SECRET` to configure a secret you can share w
 
 Here are some settings that will be useful in adding more control.
 
-#### `POLICY_REPO_SSH_KEY`
+#### `OPAL_POLICY_REPO_SSH_KEY`
 
 This will allow you to authenticate to a **private repository**. You can generate
 a [Github SSH key here](https://docs.github.com/en/github/authenticating-to-github/adding-a-new-ssh-key-to-your-github-account).
 
-The value you pass for the `POLICY_REPO_SSH_KEY` can either be a file path, or the contents of the SSH-key - with newlines replaced with `\_`.
+The value you pass for `OPAL_POLICY_REPO_SSH_KEY` is the contents of the private key, with each newline replaced with `_`.
 
 #### `OPAL_POLICY_REPO_CLONE_PATH` & `OPAL_POLICY_REPO_MAIN_BRANCH`
 

@@ -1,9 +1,15 @@
-"""The ``path`` parameters of ``GET /policy``: the folders of the policy repo
-the bundle is of, each relative to the repo's root, with or without a leading
-``/``.
+"""``GET /policy`` serves the bundle of the policy repo's clone at the location
+the server's configuration gives (``POLICY_REPO_CLONE_PATH``,
+``POLICY_REPO_CLONE_FOLDER_PREFIX``, ``POLICY_REPO_REUSE_CLONE_PATH``).
 
-Without one, the bundle is of the whole repo; a folder the repo does not
-have gets 404.
+The request has no say in which repository that is: the route takes no
+parameters for the clone's location, and ignores query parameters of
+those names.
+
+Its ``path`` parameters are the folders of the policy repo the bundle is of,
+each relative to the repo's root, with or without a leading ``/``. Without
+one, the bundle is of the whole repo; a folder the repo does not have gets
+404.
 """
 
 from pathlib import Path
@@ -15,34 +21,60 @@ from fastapi.testclient import TestClient
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles.api import router
 
+CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_path")
+
 
 @pytest.fixture
-def client(monkeypatch, tmp_path) -> TestClient:
-    """A client of the route, whose policy repo has ``root.rego`` and
-    ``team/team.rego``."""
+def configured(monkeypatch, tmp_path) -> Path:
+    """The clone's location in the server's configuration, a fixed path; no
+    repository is there yet."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
     monkeypatch.setattr(
         opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name
     )
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
-    _repo(clone)
+    return clone
+
+
+@pytest.fixture
+def head(configured) -> str:
+    """The head commit of the policy repo at the configured location, which
+    has ``root.rego`` and ``team/team.rego``."""
+    return _repo(configured)
+
+
+@pytest.fixture
+def client(head) -> TestClient:
+    """A client of the route, whose policy repo has ``root.rego`` and
+    ``team/team.rego``."""
+    return _route()
+
+
+def _route() -> TestClient:
     app = FastAPI()
     app.include_router(router)
     return TestClient(app, raise_server_exceptions=False)
 
 
-def _repo(path: Path) -> None:
+def _repo(path: Path, name: str = "root") -> str:
+    """A non-bare repository at ``path``, with one commit, of ``{name}.rego``
+    and ``team/team.rego``; the commit's hash."""
     repo = pygit2.init_repository(str(path))
     signature = pygit2.Signature("opal-test", "opal-test@example.com")
     blob_mode = pygit2.enums.FileMode.BLOB
     team = repo.TreeBuilder()
     team.insert("team.rego", repo.create_blob(b"package team\n"), blob_mode)
     root = repo.TreeBuilder()
-    root.insert("root.rego", repo.create_blob(b"package root\n"), blob_mode)
+    root.insert(
+        f"{name}.rego", repo.create_blob(f"package {name}\n".encode()), blob_mode
+    )
     root.insert("team", team.write(), pygit2.enums.FileMode.TREE)
-    repo.create_commit("HEAD", signature, signature, "commit", root.write(), [])
+    commit = repo.create_commit(
+        "HEAD", signature, signature, "commit", root.write(), []
+    )
     repo.free()
+    return str(commit)
 
 
 def _module_paths(response) -> list:
@@ -67,6 +99,52 @@ def test_a_path_the_repo_does_not_have_gets_404(client):
     response = client.get("/policy", params=[("path", "team"), ("path", "nope")])
 
     assert response.status_code == 404, response.text
+
+
+@pytest.fixture(params=["fixed path", "random suffix"])
+def other_location(request, tmp_path) -> dict:
+    """Query parameters naming another repository, with its own ``.git``, of
+    ``decoy.rego``."""
+    folder = tmp_path / "elsewhere"
+    if request.param == "fixed path":
+        _repo(folder / "decoy", "decoy")
+        use_fixed_path = "true"
+    else:
+        _repo(folder / "decoy-1", "decoy")
+        use_fixed_path = "false"
+    return {
+        "base_clone_path": str(folder),
+        "clone_subdirectory_prefix": "decoy",
+        "use_fixed_path": use_fixed_path,
+    }
+
+
+def test_the_route_takes_no_parameters_for_the_clones_location():
+    parameters = _route().app.openapi()["paths"]["/policy"]["get"]["parameters"]
+    names = {parameter["name"] for parameter in parameters}
+
+    assert names.isdisjoint(CLONE_LOCATION)
+    assert {"base_hash", "path"} <= names
+
+
+def test_parameters_naming_another_location_still_get_the_configured_repo(
+    client, head, other_location
+):
+    response = client.get("/policy", params=other_location)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["hash"] == head
+    assert "root.rego" in response.text
+    assert "decoy.rego" not in response.text
+
+
+def test_without_the_configured_clone_parameters_naming_another_location_get_503(
+    configured, other_location
+):
+    response = _route().get("/policy", params=other_location)
+
+    assert response.status_code == 503, response.text
+    assert "decoy.rego" not in response.text
 
 
 @pytest.fixture

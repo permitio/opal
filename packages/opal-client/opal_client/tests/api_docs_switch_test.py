@@ -2,13 +2,15 @@
 
 The same variable as the server's: true (the default) serves /docs,
 /redoc and /openapi.json, which need no token and map every route; false
-serves none of them (404). The other routes are unchanged.
+serves none of them (404). The other routes are unchanged. What the two
+pages load is checked in opal_common/tests/api_docs_test.py.
 """
 
 import pytest
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
+from opal_common.api_docs import REDOC_JS, SWAGGER_UI_JS
 from opal_common.config import opal_common_config
 
 DOCS_ROUTES = ["/docs", "/redoc", "/openapi.json"]
@@ -44,3 +46,12 @@ def test_other_routes_are_served_when_the_docs_are_disabled(monkeypatch):
 
     assert api.get("/callbacks").status_code == 200
     assert api.get("/policy-store/config").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)]
+)
+def test_the_pages_are_opals_own(monkeypatch, route, script):
+    """FastAPI's own pages load a floating version without an integrity
+    value; the client serves OPAL's, which pin both."""
+    assert script.integrity in _api(monkeypatch, True).get(route).text

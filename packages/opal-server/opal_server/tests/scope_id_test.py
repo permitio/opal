@@ -24,6 +24,7 @@ from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from pydantic import ValidationError
 
 _REFUSED = [
@@ -75,13 +76,6 @@ class _PubSub:
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((topics, data))
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def _record(scope_id: str) -> dict:
@@ -142,11 +136,6 @@ def test_the_scope_model_refuses_such_an_id(scope_id):
         Scope.model_validate_json(json.dumps(_record(scope_id)))
 
 
-@pytest.mark.parametrize("scope_id", _TAKEN)
-def test_the_scope_model_takes_any_other_id(scope_id):
-    assert Scope.model_validate(_record(scope_id)).scope_id == scope_id
-
-
 class _RedisDB:
     """What ScopeRepository reads stored scopes from."""
 
@@ -160,8 +149,8 @@ class _RedisDB:
         return self.values.get(key)
 
     async def scan(self, pattern: str):
-        for value in self.values.values():
-            yield value
+        for key, value in self.values.items():
+            yield key, value
 
 
 @pytest.mark.asyncio

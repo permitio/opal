@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import aiohttp
 from fastapi import status
 from fastapi.exceptions import HTTPException
+from git.objects import Commit
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
@@ -31,6 +32,11 @@ BundleHash = str
 #: The largest bundle the source downloads unless told otherwise: 1 GiB.
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
+#: Seconds the initial load waits after a failure, and after the first refusal
+#: of a bundle over the size limit.
+_INITIAL_RETRY_SECONDS = 5
+#: The longest the initial load waits after a bundle over the size limit.
+_TOO_LARGE_MAX_WAIT_SECONDS = 300
 
 
 class PolicyBundleTooLarge(ValueError):
@@ -97,40 +103,58 @@ class ApiPolicySource(BasePolicySource):
         self._update_lock = asyncio.Lock()
 
     async def get_initial_policy_state_from_remote(self):
-        """Commits the bundle to the local repo, retrying every 5 seconds until
-        it can; a check waits until it has.
+        """Commits the bundle to the local repo, retrying until it can; a
+        check waits until it has.
 
-        A repo that a restart finds gets a commit only if the bundle
-        differs from its last commit.
+        A failed attempt is retried after 5 seconds. A bundle over the size
+        limit is fetched again after 5 seconds the first time, and after
+        twice the last such wait each time after, up to 5 minutes. A repo
+        that a restart finds gets a commit only if the bundle differs from
+        its last commit.
         """
         async with self._update_lock:
             await self._apply_initial_bundle()
 
     async def _apply_initial_bundle(self):
-        async for attempt in AsyncRetrying(wait=wait_fixed(5)):
-            with attempt:
-                applied_versions = (self.etag, self.bundle_hash)
-                try:
-                    (
-                        _tmp_bundle_path,
-                        _prev_version,
-                        current_hash,
-                    ) = await self.fetch_policy_bundle_from_api_source(
-                        self.remote_source_url, self.token
-                    )
-                    self.local_git = self.tar_to_git.create_local_git(
-                        commit_msg=f"new version {current_hash}"
-                    )
-                except Exception:
-                    self.etag, self.bundle_hash = applied_versions
-                    logger.exception(
-                        "Failed to load initial policy from remote API bundle server"
-                    )
-                    raise
+        too_large_wait = 0
+        while True:
+            applied_versions = (self.etag, self.bundle_hash)
+            try:
+                (
+                    _tmp_bundle_path,
+                    _prev_version,
+                    current_hash,
+                ) = await self.fetch_policy_bundle_from_api_source(
+                    self.remote_source_url, self.token
+                )
+                self.local_git = self.tar_to_git.create_local_git(
+                    commit_msg=f"new version {current_hash}"
+                )
+                return
+            except PolicyBundleTooLarge as error:
+                self.etag, self.bundle_hash = applied_versions
+                too_large_wait = min(
+                    2 * too_large_wait or _INITIAL_RETRY_SECONDS,
+                    _TOO_LARGE_MAX_WAIT_SECONDS,
+                )
+                logger.error(
+                    "{error}; fetching it again in {seconds} seconds",
+                    error=str(error),
+                    seconds=too_large_wait,
+                )
+                await asyncio.sleep(too_large_wait)
+            except Exception:
+                self.etag, self.bundle_hash = applied_versions
+                logger.exception(
+                    "Failed to load initial policy from remote API bundle server"
+                )
+                await asyncio.sleep(_INITIAL_RETRY_SECONDS)
 
-    async def api_update_policy(self) -> Tuple[bool, str, str]:
+    async def api_update_policy(
+        self,
+    ) -> Tuple[bool, Optional[str], Optional[str], Optional[Commit], Optional[Commit]]:
         """Fetches the bundle, retrying until the bundle server answers, and
-        commits it if it is new.
+        commits it if it is new and its files differ from the last commit's.
 
         A bundle that is refused, or whose commit fails, raises here with no
         retry: the ETag or hash that the fetch recorded for it is put back,
@@ -162,7 +186,7 @@ class ApiPolicySource(BasePolicySource):
                         "Failed to fetch policy from remote API bundle server"
                     )
                     raise
-        if not (tmp_bundle_path and prev_version and current_hash):
+        if not tmp_bundle_path:
             return False, None, current_hash, None, None
         try:
             (
@@ -180,6 +204,8 @@ class ApiPolicySource(BasePolicySource):
                 version=current_hash,
             )
             raise
+        if new_commit is None:
+            return False, None, current_hash, None, None
         return True, prev_version, current_hash, prev_commit, new_commit
 
     def build_auth_headers(self, token=None, path=None):
@@ -284,6 +310,8 @@ class ApiPolicySource(BasePolicySource):
                             )
                             prev_bundle_hash = self.bundle_hash
                             self.bundle_hash = current_bundle_hash
+                            # The ETag, if any, is that of an earlier bundle.
+                            self.etag = None
                             return (
                                 tmp_file_path,
                                 prev_bundle_hash,
@@ -300,6 +328,8 @@ class ApiPolicySource(BasePolicySource):
                             return False, None, current_etag
                         prev_etag = self.etag
                         self.etag = current_etag
+                        # The hash, if any, is that of an earlier bundle.
+                        self.bundle_hash = None
                         return tmp_file_path, prev_etag, current_etag
 
             except PolicyBundleTooLarge:

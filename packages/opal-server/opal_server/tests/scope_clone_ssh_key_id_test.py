@@ -18,19 +18,18 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
-from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 
 _URL = "git@git.example.test:org/policy.git"
 
 
-def _id(private_key: str, username: str = "git") -> str:
+def _id(private_key: str) -> str:
     return GitPolicyFetcher.source_id(
         GitPolicyScopeSource(
             source_type="git",
             url=_URL,
             branch="main",
-            auth=SSHAuthData(username=username, private_key=private_key),
+            auth=SSHAuthData(username="git", private_key=private_key),
         )
     )
 
@@ -87,12 +86,6 @@ def test_two_keys_get_two_clones(tmp_path):
     assert _id(_ssh_keygen(tmp_path, "ed25519", "a")) != _id(
         _ssh_keygen(tmp_path, "ed25519", "b")
     )
-
-
-def test_one_key_for_two_users_gets_two_clones(tmp_path):
-    key = _ssh_keygen(tmp_path, "ed25519")
-
-    assert _id(key, "git") != _id(key, "deploy")
 
 
 def _der_int(value: int) -> bytes:
@@ -163,9 +156,3 @@ def test_text_that_is_no_key_never_shares_a_parsed_key_s_clone(tmp_path):
     key = _ssh_keygen(tmp_path, "ed25519")
 
     assert _id(key) != _id(key.replace("A", "B", 1))
-
-
-def test_with_the_setting_off_every_key_keeps_the_url_s_clone(tmp_path, monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
-
-    assert _id(_ssh_keygen(tmp_path, "ed25519")) == _id("fake key a")

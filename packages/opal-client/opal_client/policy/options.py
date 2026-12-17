@@ -1,5 +1,4 @@
 from enum import Enum
-from typing import Optional
 
 from pydantic import BaseModel, Field
 from tenacity import (
@@ -32,7 +31,8 @@ class ConnRetryOptions(BaseModel):
     attempts: int = Field(2, description="number of attempts (default 2)")
     max_wait: float = Field(
         _utils.MAX_WAIT,
-        description="max time to wait in total (for exponential strategies only)",
+        description="the most to wait between attempts with an exponential "
+        "strategy (no limit by default)",
     )
 
     def toTenacityConfig(self):

@@ -5,7 +5,12 @@ from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
 from opal_common.config import opal_common_config
-from opal_common.http_utils import FetchedResponseTooLargeError, read_limited_json
+from opal_common.http_utils import (
+    FetchCertificateError,
+    FetchedResponseTooLargeError,
+    certificate_failure,
+    read_limited_json,
+)
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
@@ -15,14 +20,18 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from pydantic import ValidationError
-from tenacity import retry, retry_if_exception, stop, wait
+from tenacity import retry, retry_if_exception
 
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
-    # tenacity hands BaseExceptions too: cancellation must end the fetch, and a
-    # bundle over the size limit would be refused again
+    # tenacity hands BaseExceptions too: cancellation must end the fetch, a
+    # bundle over the size limit would be refused again, a server
+    # certificate that did not verify would fail again, and a server with no
+    # policy for the request (404) would answer the same
+    if isinstance(error, HTTPException):
+        return error.status_code != status.HTTP_404_NOT_FOUND
     return isinstance(error, Exception) and not isinstance(
-        error, FetchedResponseTooLargeError
+        error, (FetchedResponseTooLargeError, FetchCertificateError)
     )
 
 
@@ -116,13 +125,14 @@ class PolicyFetcher:
                     **self._ssl_context_kwargs,
                 ) as response:
                     if response.status == status.HTTP_404_NOT_FOUND:
-                        logger.warning(
-                            "requested paths not found: {paths}",
-                            paths=directories,
+                        not_found = (
+                            f"the server has no policy at {self._policy_endpoint_url} "
+                            f"for paths {directories}: a scope it does not store, "
+                            "or paths not in the policy repo"
                         )
+                        logger.warning("{reason}", reason=not_found)
                         raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail=f"requested path {self._policy_endpoint_url} was not found in the policy repo!",
+                            status_code=status.HTTP_404_NOT_FOUND, detail=not_found
                         )
 
                     # may throw ValueError
@@ -145,5 +155,8 @@ class PolicyFetcher:
 
                     return bundle
             except aiohttp.ClientError as e:
+                failure = certificate_failure(e, self._policy_endpoint_url)
+                if failure is not None:
+                    raise failure from e
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise

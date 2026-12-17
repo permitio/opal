@@ -1,23 +1,8 @@
-import os
-import sys
-
-import pytest
-
-# Add root opal dir to use local src as package for tests (i.e, no need for python -m pytest)
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        os.path.pardir,
-        os.path.pardir,
-        os.path.pardir,
-    )
-)
-sys.path.append(root_dir)
-
 import json
 from pathlib import Path
 from typing import List, Tuple
 
+import pytest
 from git import Repo
 from git.objects import Commit
 from opal_common.git_utils.bundle_maker import BundleMaker
@@ -136,7 +121,7 @@ def test_bundle_maker_can_filter_on_directories(local_repo: Repo, helpers):
 
 
 def test_bundle_maker_detects_changes_in_source_files(
-    repo_with_diffs: Tuple[Repo, Commit, Commit]
+    repo_with_diffs: Tuple[Repo, Commit, Commit],
 ):
     """See that making changes to the repo results in different bundles."""
     repo, previous_head, new_head = repo_with_diffs

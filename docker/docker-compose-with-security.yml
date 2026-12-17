@@ -32,6 +32,9 @@ services:
       # however, it is better to utilize a git *webhook* to trigger the server to check for changes only when the repo has new commits.
       # for more info see: https://docs.opal.ac/tutorials/track_a_git_repo
       - OPAL_POLICY_REPO_POLLING_INTERVAL=30
+      # a server that only polls still takes webhooks on POST /webhook, so it needs a random
+      # webhook secret of at least 16 characters too: without one, a server with keys does not start.
+      - OPAL_POLICY_REPO_WEBHOOK_SECRET=${OPAL_POLICY_REPO_WEBHOOK_SECRET}
       # server secure mode
       # in order to run in "secure mode", meaning OPAL server will authenticate all API requests
       # by requiring a bearer token containing a valid OPAL JWT (all such JWTs are signed by the
@@ -60,7 +63,7 @@ services:
       - OPAL_AUTH_JWT_ISSUER=https://opal.ac/
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - broadcast_channel
   opal_client:
@@ -68,6 +71,10 @@ services:
     image: permitio/opal-client:latest
     environment:
       - OPAL_SERVER_URL=http://opal_server:7002
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
       - OPAL_CLIENT_TOKEN=${OPAL_CLIENT_TOKEN}
       # client secure mode: with the server's public key, the client's own API (the
       # update triggers, /callbacks, /policy-store/config) requires a listener token.
@@ -85,11 +92,11 @@ services:
       - OPAL_AUTH_JWT_ISSUER=https://opal.ac/
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7766
-      - "7766:7000"
+      - "127.0.0.1:7766:7000"
       # exposes the OPA agent (being run by OPAL) on the host machine
       # you can access the OPA api that you know and love at: http://localhost:8181
       # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments

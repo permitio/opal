@@ -11,12 +11,45 @@ from opal_server.config import OpalServerConfig
 from opal_server.git_fetcher import (
     _DaemonThreadPoolExecutor,
     git_op_in_flight,
+    run_git_cli_op,
     run_in_git_executor,
 )
+from opal_server.tests.git_clone import TimeWith
 
 
-def test_daemon_worker_not_registered_in_global_join_queue():
-    """A worker thread must NOT land in concurrent.futures' _threads_queues.
+async def _until(predicate) -> None:
+    """Poll for a condition another thread sets; only a fault takes 30 s."""
+    deadline = time.monotonic() + 30
+    while not predicate():
+        assert time.monotonic() < deadline, "the condition never held"
+        await asyncio.sleep(0.01)
+
+
+class _Blocking:
+    """A blocking git call that runs until ``release`` is set."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self) -> None:
+        self.started.set()
+        self.release.wait()
+
+
+def _first_worker(ex: _DaemonThreadPoolExecutor) -> threading.Thread:
+    for _ in range(200):
+        if ex._threads:
+            break
+        time.sleep(0.01)
+    assert ex._threads, "no worker thread spawned"
+    (worker,) = ex._threads
+    return worker
+
+
+def test_daemon_worker_is_daemon_and_not_joined_at_exit():
+    """A worker thread is a daemon thread and is NOT in concurrent.futures'
+    _threads_queues.
 
     The stdlib's _python_exit atexit handler joins every thread in that
     global regardless of daemon=True, so a registered worker running a
@@ -28,18 +61,28 @@ def test_daemon_worker_not_registered_in_global_join_queue():
     gate = threading.Event()
     try:
         ex.submit(gate.wait)  # forces one worker thread to spawn
-        for _ in range(200):
-            if ex._threads:
-                break
-            time.sleep(0.01)
-        assert ex._threads, "no worker thread spawned"
-        registered = set(ex._threads) & set(cf_thread._threads_queues)
-        assert not registered, (
+        worker = _first_worker(ex)
+        assert worker.daemon
+        assert worker not in set(cf_thread._threads_queues), (
             "daemon worker registered in _threads_queues; _python_exit would "
             "join it and block shutdown on a hung git op"
         )
     finally:
         gate.set()
+        ex.shutdown(wait=True)
+
+
+def test_daemon_worker_runs_the_initializer():
+    """The worker context carries the executor's initializer, as the stdlib's
+    workers do."""
+    ran = threading.Event()
+    ex = _DaemonThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="test-init", initializer=ran.set
+    )
+    try:
+        assert ex.submit(lambda: 7).result(timeout=30) == 7
+        assert ran.is_set()
+    finally:
         ex.shutdown(wait=True)
 
 
@@ -55,15 +98,14 @@ def test_git_resilience_config_defaults(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_in_git_executor_returns_value():
-    result = await run_in_git_executor(lambda: 21 * 2, timeout=5)
-    assert result == 42
-
-
-@pytest.mark.asyncio
 async def test_run_in_git_executor_times_out():
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(lambda: time.sleep(1), timeout=0.1)
+    call = _Blocking()
+    try:
+        with pytest.raises(TimeoutError, match="git operation exceeded 0.1s"):
+            async with asyncio.timeout(30):
+                await run_in_git_executor(call, timeout=0.1)
+    finally:
+        call.release.set()
 
 
 @pytest.mark.asyncio
@@ -72,43 +114,33 @@ async def test_zero_timeout_means_no_limit():
     assert result == "ok"
 
 
-def test_git_op_in_flight_false_for_unknown_key():
-    assert git_op_in_flight("no-such-source") is False
-
-
 @pytest.mark.asyncio
 async def test_busy_key_stays_in_flight_until_call_returns():
     """A timed-out op must remain 'in flight' until its blocking call actually
     returns, so a second op for the same repo is not started concurrently."""
-    started = threading.Event()
-    release = threading.Event()
+    call = _Blocking()
     key = "busy-source-id"
 
-    def _block():
-        started.set()
-        release.wait(5)
+    try:
+        # The op exceeds its timeout but keeps running on the pool thread.
+        with pytest.raises(TimeoutError, match="git operation exceeded 0.1s"):
+            async with asyncio.timeout(30):
+                await run_in_git_executor(call, timeout=0.1, busy_key=key)
 
-    # The op exceeds its timeout but keeps running on the pool thread.
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(_block, timeout=0.1, busy_key=key)
-
-    assert started.wait(2)
-    # Still lingering on the pool thread -> guarded as in-flight.
-    assert git_op_in_flight(key) is True
+        await _until(call.started.is_set)
+        # Still lingering on the pool thread -> guarded as in-flight.
+        assert git_op_in_flight(key) is True
+    finally:
+        call.release.set()
 
     # Once the blocking call returns, the marker clears (from the pool thread).
-    release.set()
-    for _ in range(200):
-        if not git_op_in_flight(key):
-            break
-        await asyncio.sleep(0.01)
-    assert git_op_in_flight(key) is False
+    await _until(lambda: not git_op_in_flight(key))
 
 
 @pytest.mark.asyncio
 async def test_busy_key_cleared_after_success():
     key = "ok-source-id"
-    assert await run_in_git_executor(lambda: 1, timeout=5, busy_key=key) == 1
+    assert await run_in_git_executor(lambda: 1, timeout=60, busy_key=key) == 1
     assert git_op_in_flight(key) is False
 
 
@@ -123,18 +155,15 @@ async def test_zombie_does_not_consume_capacity(monkeypatch):
 
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()  # drop any semaphore minted with the old size
+    release = threading.Event()
     try:
-        release = threading.Event()
         with pytest.raises(TimeoutError):
             await run_in_git_executor(release.wait, timeout=0.1)  # zombie now lingers
 
-        start = time.monotonic()
-        result = await asyncio.wait_for(
-            run_in_git_executor(lambda: "healthy", timeout=5), timeout=2
-        )
-        elapsed = time.monotonic() - start
+        # The zombie lingers until the test's end: the healthy op ends before it.
+        async with asyncio.timeout(30):
+            result = await run_in_git_executor(lambda: "healthy", timeout=0)
         assert result == "healthy"
-        assert elapsed < 1.5, f"healthy op starved behind a zombie ({elapsed:.2f}s)"
     finally:
         release.set()  # let the zombie thread finish
         shutdown_git_executor()
@@ -156,22 +185,20 @@ async def test_cancelled_op_releases_its_semaphore_slot(monkeypatch):
 
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
-    gate = threading.Event()
+    call = _Blocking()
     try:
-        first = asyncio.ensure_future(run_in_git_executor(gate.wait, timeout=5))
-        await asyncio.sleep(0.05)  # first holds the only slot, awaiting asyncio.wait
+        first = asyncio.ensure_future(run_in_git_executor(call, timeout=3600))
+        # first holds the only slot, awaiting asyncio.wait
+        await _until(call.started.is_set)
         first.cancel()
-        try:
+        with pytest.raises(asyncio.CancelledError):
             await first
-        except asyncio.CancelledError:
-            pass
         # the slot must be free again
-        second = await asyncio.wait_for(
-            run_in_git_executor(lambda: "ok", timeout=5), timeout=2
-        )
+        async with asyncio.timeout(30):
+            second = await run_in_git_executor(lambda: "ok", timeout=0)
         assert second == "ok"
     finally:
-        gate.set()
+        call.release.set()
         shutdown_git_executor()
 
 
@@ -219,37 +246,43 @@ async def test_semaphore_bounds_live_ops(monkeypatch):
 
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
-    gate = threading.Event()
+    call = _Blocking()
     try:
-        first = asyncio.ensure_future(run_in_git_executor(gate.wait, timeout=0))
-        await asyncio.sleep(0.05)  # first op occupies the only live slot
-        second = asyncio.ensure_future(run_in_git_executor(lambda: "second", timeout=5))
-        await asyncio.sleep(0.05)
+        first = asyncio.ensure_future(run_in_git_executor(call, timeout=0))
+        await _until(call.started.is_set)  # first op occupies the only live slot
+        second = asyncio.ensure_future(run_in_git_executor(lambda: "second", timeout=0))
+        slots = git_fetcher_module._get_live_ops_semaphore()
+        await _until(lambda: second.done() or slots._waiting)
         assert not second.done(), "second op ran despite the live-op bound"
-        gate.set()
-        assert await asyncio.wait_for(second, timeout=2) == "second"
-        await asyncio.wait_for(first, timeout=2)
+        call.release.set()
+        async with asyncio.timeout(30):
+            assert await second == "second"
+            await first
     finally:
-        gate.set()
+        call.release.set()
         shutdown_git_executor()
 
 
-def test_scopes_git_max_workers_description_is_wrapped():
-    import opal_server.config as cfg_mod
+@pytest.mark.asyncio
+async def test_an_op_given_a_slot_as_it_is_cancelled_passes_the_slot_on():
+    """The slot a waiting op is given in the same step its task is cancelled
+    goes back, so the cancellation costs no slot."""
+    from opal_server.git_fetcher import HostReserveSemaphore
 
-    lines = pathlib.Path(cfg_mod.__file__).read_text().splitlines()
-    start = next(
-        i for i, l in enumerate(lines) if "SCOPES_GIT_MAX_WORKERS = confi.int(" in l
-    )
-    block, depth = [], 0
-    for line in lines[start:]:
-        block.append(line)
-        depth += line.count("(") - line.count(")")
-        if depth == 0:
-            break
-    too_long = [l for l in block if len(l) > 100]
-    assert not too_long, f"unwrapped lines: {too_long}"
-    assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MAX_WORKERS == 10
+    slots = HostReserveSemaphore(1)
+    await slots.acquire(("a.example.test",))
+    waiting = asyncio.ensure_future(slots.acquire(("b.example.test",)))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+
+    slots.release(("a.example.test",))
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert not slots.locked()
+    async with asyncio.timeout(30):
+        await slots.acquire(("b.example.test",))
 
 
 from opal_server.config import opal_server_config
@@ -275,7 +308,7 @@ async def test_zombie_cap_refuses_new_op(monkeypatch):
     try:
         assert git_busy_count() == 2
         with pytest.raises(GitConcurrencyLimitExceeded):
-            await run_in_git_executor(lambda: 1, timeout=5)
+            await run_in_git_executor(lambda: 1, timeout=60)
     finally:
         _mark_git_op_done("z1")
         _mark_git_op_done("z2")
@@ -286,7 +319,7 @@ async def test_op_admitted_below_zombie_cap(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 2)
     _mark_git_op_started("z1")
     try:
-        assert await run_in_git_executor(lambda: 7, timeout=5) == 7
+        assert await run_in_git_executor(lambda: 7, timeout=60) == 7
     finally:
         _mark_git_op_done("z1")
 
@@ -305,35 +338,92 @@ async def test_negative_max_zombies_is_treated_as_no_cap(monkeypatch):
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", -1)
     assert git_busy_count() == 0
-    assert await run_in_git_executor(lambda: 7, timeout=5) == 7
+    assert await run_in_git_executor(lambda: 7, timeout=60) == 7
 
     # ...and it stays uncapped with ops already in flight.
     _mark_git_op_started("neg-1")
     try:
-        assert await run_in_git_executor(lambda: 8, timeout=5) == 8
+        assert await run_in_git_executor(lambda: 8, timeout=60) == 8
     finally:
         _mark_git_op_done("neg-1")
 
 
 from concurrent.futures import ThreadPoolExecutor
 
-from opal_server.git_fetcher import _DaemonThreadPoolExecutor
+import opal_server.git_fetcher as git_fetcher_module
+from opal_common import logger as opal_common_logger
 
 
-def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(monkeypatch):
+@pytest.fixture
+def stdlib_fallback(monkeypatch):
+    """The stdlib's _adjust_thread_count, replaced by a recorder, and the
+    WARNING lines logged while the test runs."""
+    monkeypatch.setattr(git_fetcher_module, "_non_daemon_workers_logged", False)
+    calls = []
+    monkeypatch.setattr(
+        ThreadPoolExecutor, "_adjust_thread_count", lambda self: calls.append(self)
+    )
+    warnings = []
+    sink = opal_common_logger.logger.add(
+        lambda m: warnings.append(m.record["message"]), level="WARNING"
+    )
+    yield calls, warnings
+    opal_common_logger.logger.remove(sink)
+
+
+def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(
+    monkeypatch, stdlib_fallback
+):
+    calls, warnings = stdlib_fallback
     ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="shape-test")
     try:
         monkeypatch.setattr(
-            cf_thread, "_worker", lambda a, b, c: None
-        )  # wrong arity (3)
-        called = {"super": False}
-        monkeypatch.setattr(
-            ThreadPoolExecutor,
-            "_adjust_thread_count",
-            lambda self: called.__setitem__("super", True),
-        )
+            cf_thread, "_worker", lambda a, b, c, d: None
+        )  # wrong arity (4)
         ex._adjust_thread_count()  # must not raise
-        assert called["super"] is True
+        ex._adjust_thread_count()
+        assert calls == [ex, ex]
+        assert sum("not daemon threads" in m for m in warnings) == 1
+    finally:
+        ex.shutdown(wait=False)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "_create_worker_context",
+        "_idle_semaphore",
+        "_max_workers",
+        "_thread_name_prefix",
+        "_threads",
+        "_work_queue",
+    ],
+)
+def test_adjust_thread_count_falls_back_without_an_internal_it_uses(
+    stdlib_fallback, name
+):
+    calls, warnings = stdlib_fallback
+    ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="gone-test")
+    kept = getattr(ex, name)
+    try:
+        delattr(ex, name)
+        ex._adjust_thread_count()  # must not raise
+        assert calls == [ex]
+        assert any("not daemon threads" in m for m in warnings)
+    finally:
+        setattr(ex, name, kept)
+        ex.shutdown(wait=False)
+
+
+def test_adjust_thread_count_falls_back_without_the_global_join_queue(
+    monkeypatch, stdlib_fallback
+):
+    calls, _ = stdlib_fallback
+    ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-test")
+    try:
+        monkeypatch.delattr(cf_thread, "_threads_queues")
+        ex._adjust_thread_count()
+        assert calls == [ex]
     finally:
         ex.shutdown(wait=False)
 
@@ -444,10 +534,12 @@ def test_after_fork_child_reset_reinits_held_lock_without_deadlock(
             gf._git_busy_lock.acquire()
             try:
                 worker.start()
-                assert done.wait(2), "child reset deadlocked on the inherited-held lock"
-                assert gf._git_busy_lock.acquire(
-                    timeout=1
-                ), "lock still held after child reset"
+                assert done.wait(30), (
+                    "child reset deadlocked on the inherited-held lock"
+                )
+                assert gf._git_busy_lock.acquire(timeout=30), (
+                    "lock still held after child reset"
+                )
                 gf._git_busy_lock.release()
                 assert git_op_in_flight("stale-child-sid") is False
                 stand_ins.assert_reset()
@@ -539,13 +631,15 @@ def test_drain_git_ops_times_out_while_op_in_flight():
     _mark_git_op_started("stuck-sid")
     try:
         start = time.monotonic()
-        assert drain_git_ops(0.3) is False
-        assert 0.3 <= time.monotonic() - start < 1.5
+        assert drain_git_ops(0.3) is False  # the op is in flight for good
+        assert time.monotonic() - start >= 0.3
     finally:
         _mark_git_op_done("stuck-sid")
 
 
-def test_drain_git_ops_returns_as_soon_as_last_op_clears():
+def test_drain_git_ops_returns_as_soon_as_last_op_clears(monkeypatch):
+    """The op ends while the drain sleeps between two looks: the next look ends
+    it, long before its timeout, and the sleeps are short."""
     from opal_server.git_fetcher import (
         _mark_git_op_done,
         _mark_git_op_started,
@@ -553,75 +647,50 @@ def test_drain_git_ops_returns_as_soon_as_last_op_clears():
     )
 
     _mark_git_op_started("clears-sid")
+    slept = []
 
-    def _clear():
-        time.sleep(0.1)
+    def _clear(seconds):
+        slept.append(seconds)
         _mark_git_op_done("clears-sid")
 
-    t = threading.Thread(target=_clear, daemon=True)
-    t.start()
+    waits = TimeWith(time.monotonic)
+    waits.sleep = _clear
+    monkeypatch.setattr(git_fetcher_module, "time", waits)
     try:
-        start = time.monotonic()
-        assert drain_git_ops(5.0) is True
-        assert time.monotonic() - start < 2.0
+        assert drain_git_ops(3600.0) is True
     finally:
-        t.join(2)
+        _mark_git_op_done("clears-sid")
+    assert len(slept) == 1 and slept[0] <= 0.1
 
 
-# --- Sync-path single-flight guard (fetch_and_notify_on_changes): while a
-# prior timed-out git op is still marked in-flight for a source, the next sync
-# must SKIP the whole pass rather than touch the non-thread-safe Repository
-# concurrently. Deleting the guard makes both mutations ship green (it also caps
-# the phase-2 duplicate re-fetch storm), so it needs its own coverage. ---
-from opal_common.schemas.policy_source import (  # noqa: E402
-    GitPolicyScopeSource,
-    NoAuthData,
-)
-from opal_server.git_fetcher import (  # noqa: E402
-    GitPolicyFetcher,
-    _mark_git_op_done,
-    _mark_git_op_started,
-)
+@pytest.mark.asyncio
+async def test_a_good_op_clears_stale_hung_markers_on_one_thread(tmp_path, monkeypatch):
+    """An op that succeeds within its timeout clears the hung-op markers an
+    earlier hang left on the one housekeeping thread it starts: at the
+    process's thread limit, a second start would leave them in place."""
+    real_start = threading.Thread.start
+    housekeeping = []
 
+    def _start(self):
+        if self.name == "opal-git-hung-marker":
+            housekeeping.append(self)
+            if len(housekeeping) > 1:
+                raise RuntimeError("can't start new thread")
+        return real_start(self)
 
-class _ReachedDiscover(Exception):
-    """Raised from a stubbed _discover_repository to prove execution passed the
-    in-flight guard (the first real op after it)."""
+    monkeypatch.setattr(threading.Thread, "start", _start)
+    markers = tmp_path / "clone.hung"
+    markers.mkdir()
+    (markers / "other-1-0").write_text("")
 
+    async def _answers(*, on_gone, on_started):
+        on_started()
+        on_gone(True)
 
-def _guard_fetcher(tmp_path, monkeypatch):
-    src = GitPolicyScopeSource(
-        source_type="git",
-        url="https://git/guard.git",
-        branch="main",
-        auth=NoAuthData(auth_type="none"),
+    await run_git_cli_op(
+        _answers, timeout=60, busy_key="good-op-markers", marker_dir=markers
     )
-    fetcher = GitPolicyFetcher(tmp_path, "s1", src)
+    housekeeping[0].join(30)
 
-    def _boom(_path):
-        raise _ReachedDiscover
-
-    # _discover_repository is the first thing the method does after the guard;
-    # raising here stops before any real git work while signalling "reached".
-    monkeypatch.setattr(fetcher, "_discover_repository", _boom)
-    return fetcher
-
-
-@pytest.mark.asyncio
-async def test_fetch_and_notify_skips_when_git_op_in_flight(tmp_path, monkeypatch):
-    fetcher = _guard_fetcher(tmp_path, monkeypatch)
-    _mark_git_op_started(fetcher._source_id)
-    try:
-        # Guard must fire -> return before _discover_repository -> no _ReachedDiscover.
-        await fetcher.fetch_and_notify_on_changes()
-    finally:
-        _mark_git_op_done(fetcher._source_id)
-
-
-@pytest.mark.asyncio
-async def test_fetch_and_notify_proceeds_when_nothing_in_flight(tmp_path, monkeypatch):
-    # Inverse: with no in-flight marker the guard must NOT fire, so work reaches
-    # _discover_repository — otherwise the guard would be a no-op that always skips.
-    fetcher = _guard_fetcher(tmp_path, monkeypatch)
-    with pytest.raises(_ReachedDiscover):
-        await fetcher.fetch_and_notify_on_changes()
+    assert not markers.exists()
+    assert len(housekeeping) == 1

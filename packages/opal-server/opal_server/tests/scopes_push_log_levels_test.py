@@ -1,14 +1,14 @@
-"""Scopes mode logs one INFO line per incremental policy push (PER-16361).
+"""Scopes mode logs one INFO line per incremental policy push.
 
 The kept line is ``NewCommitsCallbacks.trigger_notification``'s "Triggering
 policy update for scope", logged once per publish by each pod leader. The other
 lines of the push chain are DEBUG; their WARN/ERROR siblings keep their level.
 
-The exactly-one-INFO tests cover ``on_update``, a ``sync_scope`` force-fetch (a
-refresh without a hint) and ``sync_scopes`` (refresh-all, the periodic poll),
-which adds its one per-pass line. Other paths keep their own INFO lines: a
-scope's first sync, a hinted refresh and fetch anomalies. "INFO" means OPAL's
-own loggers; third-party loggers are excluded.
+The exactly-one-INFO tests cover a ``sync_scope`` force-fetch (a refresh
+without a hint, through ``on_update``) and ``sync_scopes`` (refresh-all, the
+periodic poll), which adds its one per-pass line. Other paths keep their own
+INFO lines: a scope's first sync, a hinted refresh and fetch anomalies. "INFO"
+means OPAL's own loggers; third-party loggers are excluded.
 """
 
 import datetime
@@ -26,41 +26,14 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
+from opal_server.tests.scope_fakes import RecordingPubSub
 
+# These syncs fetch real local origins with git.
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
-
-
-class FakeScopeRepository:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        return list(self._scopes.values())
-
-
-class FakeAuthenticator:
-    """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
-
-    enabled = False
-
-    def __call__(self):
-        return {}
-
-
-class RecordingPubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
 
 
 def _source(url="https://git.example.com/org/policy.git", poll_updates=False):
@@ -105,31 +78,6 @@ def scope_clone(tmp_path):
     source = _source()
     repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
     return source, repo
-
-
-@pytest.mark.asyncio
-async def test_policy_push_logs_exactly_one_info_line(tmp_path, scope_clone):
-    source, repo = scope_clone
-    old = _commit(repo, "policy/a.rego", "package a\n")
-    new = _commit(repo, "policy/a.rego", "package a\n\ndefault allow := false\n")
-    pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
-
-    with capture_records() as logs:
-        await callbacks.on_update(old.hexsha, new.hexsha)
-
-    assert len(pubsub.published) == 1
-    topics, _ = pubsub.published[0]
-    assert topics and all(t.startswith(f"{SCOPE_ID}:") for t in topics)
-
-    [info] = _opal_records(logs.emitted, "INFO")
-    assert info["message"].startswith(f"Triggering policy update for scope {SCOPE_ID}")
-    [found] = starting_with(logs.emitted, f"scope '{SCOPE_ID}': Found new commits")
-    assert found["level"].name == "DEBUG"
-    [publishing] = starting_with(logs.emitted, "Publishing to topics:")
-    assert publishing["level"].name == "DEBUG"
-    assert _opal_records(logs.emitted, "WARNING") == []
-    assert _opal_records(logs.emitted, "ERROR") == []
 
 
 @pytest.mark.asyncio
@@ -222,7 +170,8 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
     tmp_path, clear_fetcher_caches, only_poll_updates
 ):
     """Refresh-all and the periodic poll go through sync_scopes: one per-pass
-    INFO line, then one "Triggering policy update" per pushed scope."""
+    INFO line, the pass's fetch of the clone (a line kept for the 0.10
+    rollout), then one "Triggering policy update" per pushed scope."""
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     source = _source(url=str(tmp_path / "remote"), poll_updates=True)
@@ -240,8 +189,9 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
         await service.sync_scopes(only_poll_updates=only_poll_updates)
 
     assert len(pubsub.published) == 2
-    [pass_line, info] = _opal_records(logs.emitted, "INFO")
+    [pass_line, fetch, info] = _opal_records(logs.emitted, "INFO")
     assert pass_line["message"].startswith("OPAL Scopes: syncing 1 scopes")
+    assert fetch["message"].startswith("Sync pass fetching ")
     assert info["message"].startswith(f"Triggering policy update for scope {SCOPE_ID}")
     assert _opal_records(logs.emitted, "WARNING") == []
     assert _opal_records(logs.emitted, "ERROR") == []
@@ -302,9 +252,9 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
     source = _source()
     fetcher = GitPolicyFetcher(tmp_path, SCOPE_ID, source)
     req_time = datetime.datetime.now()
-    GitPolicyFetcher.repos_last_fetched[
-        GitPolicyFetcher.source_id(source)
-    ] = req_time + datetime.timedelta(seconds=1)
+    GitPolicyFetcher.repos_last_fetched[GitPolicyFetcher.source_id(source)] = (
+        req_time + datetime.timedelta(seconds=1)
+    )
     # Empty: no remote-tracking branch, so the target-branch check fetches.
     repo = pygit2.init_repository(str(tmp_path / "clone"))
 
@@ -313,8 +263,8 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
             repo, force_fetch=True, req_time=req_time
         )
 
-    # A fetch that started after the request already looked for the branch
-    # (PER-17978): no second fetch, and both lines stay at DEBUG.
+    # A fetch that started after the request already looked for the branch:
+    # no second fetch, and both lines stay at DEBUG.
     assert should_fetch is False
     [fetched] = starting_with(logs.emitted, "Repo was fetched after refresh request")
     assert fetched["level"].name == "DEBUG"
@@ -338,7 +288,7 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("from_a_bundle_request", [True, False])
 async def test_a_coalesced_sync_of_a_missing_branch(
-    tmp_path, clear_fetcher_caches, monkeypatch, from_a_bundle_request
+    tmp_path, clear_fetcher_caches, from_a_bundle_request
 ):
     """The whole sync, not only _should_fetch. One a bundle request asked for
     (it honours the backoff) rides a later fetch and logs nothing at ERROR,
@@ -349,7 +299,6 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     for every sync loses it in the second.
     """
     # It warms one branch and syncs another on the same clone.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     url = str(tmp_path / "remote")
@@ -360,9 +309,9 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     missing.branch = "no-such-branch"
     fetcher = GitPolicyFetcher(tmp_path / "opal", SCOPE_ID, missing)
     asked = datetime.datetime.now()
-    GitPolicyFetcher.repos_last_fetched[
-        fetcher._source_id
-    ] = asked + datetime.timedelta(seconds=1)
+    GitPolicyFetcher.repos_last_fetched[fetcher._source_id] = (
+        asked + datetime.timedelta(seconds=1)
+    )
 
     with capture_records() as logs:
         await fetcher.fetch_and_notify_on_changes(

@@ -1,12 +1,16 @@
-"""``OPAL_API_DOCS_ENABLED``: whether opal-server serves its API docs.
+"""``OPAL_API_DOCS_ENABLED``: whether opal-server serves its API docs, and
+the pages it serves are OPAL's own, not FastAPI's.
 
 ``/docs``, ``/redoc`` and ``/openapi.json`` are served without a token and
 map every route. They stay on by default; with the setting off, all three
-answer 404, and every other route is unchanged.
+answer 404, and every other route is unchanged. FastAPI's pages load a
+floating version of their script without an integrity value; what OPAL's
+pages load is checked in opal_common/tests/api_docs_test.py.
 """
 
 import pytest
 from fastapi.testclient import TestClient
+from opal_common.api_docs import REDOC_JS, SWAGGER_UI_JS
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.server import OpalServer
 from opal_server.tests.token_route_master_token_test import _signer
@@ -41,3 +45,10 @@ def test_with_the_setting_off_the_docs_are_not_served(monkeypatch, route):
 def test_the_docs_are_on_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_API_DOCS_ENABLED", raising=False)
     assert OpalServerConfig(prefix="OPAL_").API_DOCS_ENABLED is True
+
+
+@pytest.mark.parametrize(
+    "route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)]
+)
+def test_the_pages_are_opals_own(route, script):
+    assert script.integrity in _client().get(route).text

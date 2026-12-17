@@ -7,45 +7,119 @@ before its full reload, so the clients' reloads do not all reach the
 server and the data sources at once. The first connection after the
 updater starts (or is reset, as when connectivity is enabled again)
 reloads at once, and 0 turns the wait off.
+
+A stop, or the new connection closing, ends the wait at once: no reload
+follows, and after a close the updater connects again.
+
+The tests choose the time drawn: an hour, a wait only an event can end, or
+none. Each then follows the updater from event to event.
 """
 
 import asyncio
-import time
+import socket
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_asyncio
+import uvicorn
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from fastapi import FastAPI
+from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_rpc import RpcMethodsBase
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_client import pubsub_connection
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.data import DataSourceConfig
 
-DRAWN_DELAY = 0.3
+AN_HOUR = 3600
+#: How long a test waits for an event before it fails. Only a broken wait gets there.
+STUCK = 30
+#: The directory of a fetch queued after the others: once the server is asked
+#: for it, it was asked for everything queued before.
+LAST = "last-fetch"
 
 
-def _data_updater():
+class PolicyServer:
+    """Answers GET /policy with an empty bundle and counts the requests."""
+
+    def __init__(self):
+        self.requests = 0
+        self.asked_last = asyncio.Event()
+        app = web.Application()
+        app.router.add_get("/policy", self._policy)
+        self.server = TestServer(app)
+
+    async def _policy(self, request: web.Request) -> web.Response:
+        if request.query.getall("path", []) == [LAST]:
+            self.asked_last.set()
+        else:
+            self.requests += 1
+        return web.json_response(
+            {"manifest": [], "hash": "b" * 40, "data_modules": [], "policy_modules": []}
+        )
+
+
+@pytest_asyncio.fixture
+async def policy_server(monkeypatch):
+    stand_in = PolicyServer()
+    await stand_in.server.start_server()
+    base_url = str(stand_in.server.make_url("")).rstrip("/")
+    monkeypatch.setattr(opal_client_config, "SERVER_URL", base_url)
+    monkeypatch.setattr(opal_client_config, "SCOPE_ID", "default")
+    try:
+        yield stand_in
+    finally:
+        await stand_in.server.close()
+
+
+def _data_updater(_policy_server=None, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
+    """A data updater, its on_connect, and the count of its requests for the
+    data sources configuration."""
     updater = DataUpdater(
         token="client-token",
-        pubsub_url="ws://127.0.0.1:1/ws",
+        pubsub_url=pubsub_url,
         data_sources_config_url="http://127.0.0.1:1/data/config",
         data_topics=["policy_data"],
         policy_store=MockPolicyStoreClient(),
         should_send_reports=False,
+        **kwargs,
     )
-    reload = AsyncMock()
-    updater.get_base_policy_data = reload
-    return updater, updater.on_connect, reload
+    get_config = AsyncMock(return_value=DataSourceConfig(entries=[]))
+    updater.get_policy_data_config = get_config
+
+    async def requests() -> int:
+        return get_config.await_count
+
+    return updater, updater.on_connect, requests
 
 
-def _policy_updater():
+def _policy_updater(policy_server, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
+    """A policy updater, its on_connect, and the count of its requests for a
+    policy bundle, once every fetch it has queued ran."""
     updater = PolicyUpdater(
         token="client-token",
-        pubsub_url="ws://127.0.0.1:1/ws",
+        pubsub_url=pubsub_url,
         policy_store=MockPolicyStoreClient(),
+        **kwargs,
     )
-    reload = AsyncMock()
-    updater.trigger_update_policy = reload
-    return updater, updater._on_connect, reload
+
+    async def requests() -> int:
+        policy_server.asked_last.clear()
+        await updater.trigger_update_policy([LAST])
+        fetching = asyncio.create_task(updater.handle_policy_updates())
+        try:
+            async with asyncio.timeout(STUCK):
+                await policy_server.asked_last.wait()
+        finally:
+            fetching.cancel()
+            await fetching
+        return policy_server.requests
+
+    return updater, updater._on_connect, requests
 
 
 UPDATERS = pytest.mark.parametrize(
@@ -53,69 +127,111 @@ UPDATERS = pytest.mark.parametrize(
 )
 
 
-@pytest.fixture
-def drawn_delays(monkeypatch):
-    """Records each random draw and returns DRAWN_DELAY for it."""
-    draws = []
+class Draws:
+    """Stands in for the ``random`` module: each draw gives ``delay``."""
 
-    def uniform(low, high):
-        draws.append((low, high))
-        return DRAWN_DELAY
+    def __init__(self):
+        self.delay = AN_HOUR
+        self.ranges = []
+        self._drawn = asyncio.Event()
 
-    monkeypatch.setattr(pubsub_connection.random, "uniform", uniform)
-    return draws
+    def uniform(self, low, high):
+        self.ranges.append((low, high))
+        self._drawn.set()
+        return self.delay
+
+    async def next(self) -> None:
+        """Waits until an updater draws the time it is about to wait."""
+        async with asyncio.timeout(STUCK):
+            await self._drawn.wait()
+        self._drawn.clear()
 
 
-async def _connect(on_connect) -> float:
-    started = time.monotonic()
-    await on_connect(MagicMock(), MagicMock())
-    return time.monotonic() - started
+@pytest_asyncio.fixture
+async def draws(monkeypatch):
+    stand_in = Draws()
+    # this module's draws only: the retries of a connection attempt draw too
+    monkeypatch.setattr(pubsub_connection, "random", stand_in)
+    return stand_in
+
+
+def _channel() -> RpcChannel:
+    return RpcChannel(RpcMethodsBase(), AsyncMock())
+
+
+async def _connect(on_connect) -> None:
+    async with asyncio.timeout(STUCK):
+        await on_connect(MagicMock(), _channel())
+
+
+async def _ended(task: asyncio.Task) -> None:
+    """Waits for ``task`` to end, however it does."""
+    done, _ = await asyncio.wait({task}, timeout=STUCK)
+    assert done, "the wait did not end"
 
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_reloads_after_a_random_wait(make_updater, drawn_delays):
-    updater, on_connect, reload = make_updater()
+async def test_a_reconnect_reloads_after_the_time_drawn(
+    make_updater, policy_server, draws
+):
+    _, on_connect, requests = make_updater(policy_server)
+    await _connect(on_connect)
+    assert await requests() == 1
+    assert draws.ranges == []
 
-    first = await _connect(on_connect)
-    assert reload.await_count == 1
-    assert first < DRAWN_DELAY
-    assert drawn_delays == []
+    draws.delay = 0
+    await _connect(on_connect)
 
-    second = await _connect(on_connect)
-    assert reload.await_count == 2
-    assert second >= DRAWN_DELAY
-    assert drawn_delays == [(0, opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS)]
+    assert await requests() == 2
+    assert draws.ranges == [(0, opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS)]
+
+
+@pytest.mark.asyncio
+@UPDATERS
+async def test_a_reconnect_does_not_reload_during_the_wait(
+    make_updater, policy_server, draws
+):
+    _, on_connect, requests = make_updater(policy_server)
+    await _connect(on_connect)
+
+    reconnect = asyncio.create_task(on_connect(MagicMock(), _channel()))
+    await draws.next()
+
+    assert await requests() == 1
+    assert not reconnect.done()
+    reconnect.cancel()
+    await _ended(reconnect)
+    assert reconnect.cancelled()
+    assert await requests() == 1
 
 
 @pytest.mark.asyncio
 @UPDATERS
 async def test_the_first_connect_after_a_reset_reloads_at_once(
-    make_updater, drawn_delays
+    make_updater, policy_server, draws
 ):
-    updater, on_connect, reload = make_updater()
+    updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
 
     updater.reset()
-    elapsed = await _connect(on_connect)
+    await _connect(on_connect)
 
-    assert reload.await_count == 2
-    assert elapsed < DRAWN_DELAY
-    assert drawn_delays == []
+    assert await requests() == 2
+    assert draws.ranges == []
 
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_zero_turns_the_wait_off(make_updater, drawn_delays, monkeypatch):
+async def test_zero_turns_the_wait_off(make_updater, policy_server, draws, monkeypatch):
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0)
-    updater, on_connect, reload = make_updater()
+    _, on_connect, requests = make_updater(policy_server)
 
     await _connect(on_connect)
-    elapsed = await _connect(on_connect)
+    await _connect(on_connect)
 
-    assert reload.await_count == 2
-    assert elapsed < DRAWN_DELAY
-    assert drawn_delays == []
+    assert await requests() == 2
+    assert draws.ranges == []
 
 
 def test_the_default_wait_is_at_most_five_seconds():
@@ -123,35 +239,96 @@ def test_the_default_wait_is_at_most_five_seconds():
 
 
 @pytest.mark.asyncio
-async def test_stopping_during_the_wait_cancels_the_reload(monkeypatch):
-    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 60)
-    updater, on_connect, reload = _data_updater()
+@UPDATERS
+async def test_stop_ends_the_wait_and_skips_the_reload(
+    make_updater, policy_server, draws
+):
+    updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
+    reconnect = asyncio.create_task(on_connect(MagicMock(), _channel()))
+    await draws.next()
 
-    reconnect = asyncio.create_task(on_connect(MagicMock(), MagicMock()))
-    await asyncio.sleep(0.1)
-    reconnect.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await reconnect
+    await updater.stop()
 
-    assert reload.await_count == 1
+    await _ended(reconnect)
+    assert reconnect.exception() is None
+    assert await requests() == 1
 
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_stop_ends_the_wait_at_once_and_skips_the_reload(
-    make_updater, monkeypatch
+async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
+    make_updater, policy_server, draws
 ):
-    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 60)
-    updater, on_connect, reload = make_updater()
+    _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
-    reconnect = asyncio.create_task(on_connect(MagicMock(), MagicMock()))
-    await asyncio.sleep(0.1)
+    channel = _channel()
+    reconnect = asyncio.create_task(on_connect(MagicMock(), channel))
+    await draws.next()
 
-    started = time.monotonic()
-    await asyncio.wait_for(updater.stop(), timeout=5)
-    done, _ = await asyncio.wait({reconnect}, timeout=1)
+    await channel.close()
 
-    assert time.monotonic() - started < 1
-    assert reconnect in done
-    assert reload.await_count == 1
+    await _ended(reconnect)
+    assert isinstance(reconnect.exception(), ConnectionError)
+    assert await requests() == 1
+
+
+class PubSubServer:
+    """A pub/sub server that can close its clients' connections, as a worker
+    of the OPAL server does after a gap of its broadcast channel."""
+
+    def __init__(self):
+        self._endpoint = PubSubEndpoint()
+        app = FastAPI()
+        self._endpoint.register_route(app, "/ws")
+        self._server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        # Listening from here on, so a client may connect before the server runs.
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self.url = f"ws://127.0.0.1:{self._socket.getsockname()[1]}/ws"
+
+    async def __aenter__(self):
+        self._serving = asyncio.create_task(self._server.serve([self._socket]))
+        return self
+
+    async def __aexit__(self, *exc):
+        self._server.should_exit = True
+        await self._serving
+
+    async def close_connections(self) -> None:
+        for websocket in list(self._endpoint.endpoint.manager.active_connections):
+            await websocket.close(code=1012)
+
+
+@pytest.mark.asyncio
+@UPDATERS
+async def test_a_connection_closed_during_the_wait_is_made_again(
+    make_updater, policy_server, draws
+):
+    """The servers of a fleet resync their clients one after the other, so a
+    client that just connected again can lose that connection too."""
+    connections = asyncio.Queue()
+
+    async def on_connect(client, channel):
+        connections.put_nowait(channel.id)
+
+    async def next_connection() -> str:
+        async with asyncio.timeout(STUCK):
+            return await connections.get()
+
+    async with PubSubServer() as server:
+        updater, _, _ = make_updater(
+            policy_server, pubsub_url=server.url, on_connect=[on_connect]
+        )
+        await updater.start()
+        try:
+            first = await next_connection()
+            await server.close_connections()
+            second = await next_connection()
+            await draws.next()
+
+            await server.close_connections()
+
+            third = await next_connection()
+            assert len({first, second, third}) == 3
+        finally:
+            await updater.stop()

@@ -1,6 +1,7 @@
 """Fixtures shared by the opal-server tests."""
 
 import datetime
+import functools
 import gzip
 import ipaddress
 import os
@@ -12,61 +13,49 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import (
+    BaseHTTPRequestHandler,
+    SimpleHTTPRequestHandler,
+    ThreadingHTTPServer,
+)
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, NoReturn, Optional, Tuple, cast
 
+import opal_server
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
 
-# --- the scope fetch backend ---------------------------------------------------
-
-# What each name of the fetch_backend marker sets SCOPES_GIT_FETCH_WITH_CLI to.
-_FETCH_BACKENDS = {"cli": True, "libgit2": False}
-
-
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers",
-        "fetch_backend(name): pin the scope fetch backend for the test: "
-        '"cli" (the git command line), "libgit2", or "both" (the test runs '
-        "once with each)",
-    )
+_REPO_ROOT = Path(opal_server.__file__).parents[3]
+CONFIGURATION_MDX = (
+    _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"
+)
 
 
-def pytest_generate_tests(metafunc):
-    marker = metafunc.definition.get_closest_marker("fetch_backend")
-    if marker is not None and marker.args == ("both",):
-        metafunc.parametrize("fetch_backend", list(_FETCH_BACKENDS), indirect=True)
+def require_in_checkout(*paths: Path) -> None:
+    """Fail the test when one of ``paths`` is missing from a source checkout,
+    where it moved or was renamed; skip it in any other tree, such as an
+    installed package, which ships no docs.
 
-
-def fetch_backend_cli_setting(name: Optional[str]) -> bool:
-    """SCOPES_GIT_FETCH_WITH_CLI for the backend ``name`` names.
-
-    Raises:
-        ValueError: ``name`` is no backend's ("both" is resolved before).
+    Whether this is a checkout is asked of files that do not move with the
+    docs: asking the docs tree itself would skip, not fail, when
+    ``documentation/`` moves as a whole.
     """
-    if name not in _FETCH_BACKENDS:
-        raise ValueError(
-            f"fetch_backend({name!r}): use one of {sorted(_FETCH_BACKENDS)} or 'both'"
+    missing = [str(path) for path in paths if not path.exists()]
+    if not missing:
+        return
+    in_checkout = (_REPO_ROOT / ".git").exists() or (
+        _REPO_ROOT / "packages" / "opal-server" / "setup.py"
+    ).exists()
+    if in_checkout:
+        pytest.fail(
+            f"missing from this source checkout: {', '.join(missing)}. A file the "
+            "test reads moved or was renamed, so the test checks nothing: point it "
+            "at the file's new place."
         )
-    return _FETCH_BACKENDS[name]
-
-
-@pytest.fixture(autouse=True)
-def fetch_backend(request, monkeypatch) -> Optional[str]:
-    """The backend the test's fetch_backend marker pins, set for the test;
-    None, and the setting left as configured, for a test without one."""
-    marker = request.node.get_closest_marker("fetch_backend")
-    if marker is None:
-        return None
-    name = getattr(request, "param", None) or next(iter(marker.args), None)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", fetch_backend_cli_setting(name)
-    )
-    return name
+    pytest.skip("not a source checkout (installed package)")
 
 
 class NoScopes:
@@ -110,6 +99,39 @@ def no_redis(monkeypatch):
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
 
 
+@pytest.fixture
+def keep_log_sinks(monkeypatch):
+    """Keeps the server's log setup from removing the capturing sinks."""
+    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+
+
+@pytest.fixture
+def emitted(monkeypatch):
+    """Each metrics.increment, as (metric, tags); gauges are dropped. A module
+    that checks gauges or events too has an ``emitted`` of its own."""
+    calls = []
+    monkeypatch.setattr(
+        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
+    )
+    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
+    return calls
+
+
+@pytest.fixture
+def failures(monkeypatch):
+    """The opal_server.scopes.git_op_failures counted, by their tags."""
+    counted = []
+    increment = metrics.increment
+
+    def _increment(metric, tags=None):
+        if metric == "opal_server.scopes.git_op_failures":
+            counted.append(tags)
+        return increment(metric, tags=tags)
+
+    monkeypatch.setattr(metrics, "increment", _increment)
+    return counted
+
+
 @pytest.fixture(autouse=True)
 def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
     """Host keys trusted on first use only, whatever the known_hosts of whoever
@@ -119,6 +141,18 @@ def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
 
     missing = str(tmp_path / "no-home" / ".ssh" / "known_hosts")
     monkeypatch.setattr(git_cli, "_user_known_hosts_path", lambda: missing)
+
+
+@pytest.fixture(autouse=True)
+def start_lines_not_logged_yet(monkeypatch) -> None:
+    """A process that has logged none of the lines the start checks log once
+    per process, so a test's check logs them whatever an earlier test's
+    check logged."""
+    from opal_server import git_cli
+    from opal_server.scopes import missing_scope
+
+    monkeypatch.setattr(git_cli, "_start_lines_logged", set())
+    monkeypatch.setattr(missing_scope, "_cleartext_webhook_warned_pids", set())
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +167,19 @@ def allow_local_scope_sources(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def records_resealed_at_start(monkeypatch) -> None:
+    """The stored scope records already rewritten at start, as a preload
+    leaves them for the workers it forks: neither the preload nor
+    load_scopes reads the store for it then. Without this the start's
+    rewrite would read the scope store of a test's fake, or the Redis of
+    whoever runs the tests; scope_record_encryption_test's tests of it set
+    it back."""
+    from opal_server.scopes import scope_repository
+
+    monkeypatch.setattr(scope_repository, "_resealed_at_start", True)
+
+
+@pytest.fixture(autouse=True)
 def fresh_host_shares(monkeypatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
     another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
@@ -141,6 +188,8 @@ def fresh_host_shares(monkeypatch) -> None:
 
     monkeypatch.setattr(git_fetcher, "_host_ops", {})
     monkeypatch.setattr(git_fetcher, "_scope_ops", {})
+    monkeypatch.setattr(git_fetcher, "_scope_op_bounds", {})
+    monkeypatch.setattr(git_fetcher, "_scope_op_gone_waiters", {})
     # Never set back: an op of an earlier generation never counts again.
     git_fetcher._host_ops_generation += 1
 
@@ -340,11 +389,15 @@ class GitHttpServer(ThreadingHTTPServer):
     context, on the same port. ``authorization``: the exact Authorization
     header every request must carry, else 401. ``stall_after``: send only
     this many bytes of a pack (the answer to a fetch request), then hold
-    the connection open until the server closes. ``error``: answer every
+    the connection open until the server closes. The answer's
+    Content-Length is the whole pack's, so the client waits for the rest.
+    ``delay``: hold the answer
+    to a fetch request this many seconds, then send it whole. ``error``: answer every
     request (once authorized) with a git ``ERR`` packet carrying this
     message, which git prints as a remote error. Every request's headers
     are kept in ``requests``, and its scheme (http or https) at the same
-    index in ``schemes``.
+    index in ``schemes``; every POST's body, decompressed, in ``bodies``
+    (a protocol-v2 fetch's ``ref-prefix`` lines are in its ls-refs body).
     """
 
     daemon_threads = True
@@ -357,11 +410,13 @@ class GitHttpServer(ThreadingHTTPServer):
         self.tls: Optional[ssl.SSLContext] = None
         self.authorization: Optional[str] = None
         self.stall_after: Optional[int] = None
+        self.delay: Optional[float] = None
         self.error: Optional[str] = None
         self.stalled = threading.Event()
         self.release = threading.Event()
         self.requests: List[Tuple[str, str, Dict[str, str]]] = []
         self.schemes: List[str] = []
+        self.bodies: List[bytes] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def url(self, name: str, userinfo: str = "", scheme: str = "http") -> str:
@@ -474,6 +529,8 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Encoding"):
             env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
             plain = gzip.decompress(body)
+        if self.command == "POST":
+            server.bodies.append(plain)
         out = subprocess.run(
             [_git(), "http-backend"],
             input=body,
@@ -489,17 +546,18 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
                 status = int(value.split()[0])
             elif key:
                 headers.append((key, value.strip()))
-        stall = (
-            server.stall_after
-            if self.command == "POST"
-            and (b"command=fetch" in plain or b"want " in plain)
-            else None
+        asks_for_a_pack = self.command == "POST" and (
+            b"command=fetch" in plain or b"want " in plain
         )
+        stall = server.stall_after if asks_for_a_pack else None
+        if asks_for_a_pack and server.delay is not None:
+            if server.release.wait(server.delay):
+                return
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
-        # The whole answer's length, a stalled one's too: libgit2 1.9 fails
-        # an HTTP/1.0 answer without one at once, where a stall must hold it.
+        # The whole answer's length, a stalled one's too: a stall must hold the
+        # client, which waits for the rest.
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         if stall is None:
@@ -531,6 +589,75 @@ def make_git_http():
 def git_http(tmp_path, make_git_http):
     """A git HTTP server for the repositories in ``tmp_path / "served"``."""
     return make_git_http(tmp_path / "served")
+
+
+class DumbHttpServer(ThreadingHTTPServer):
+    """The files under ``root`` over HTTP on localhost, as a static web server
+    serves them: no smart answer at info/refs. A repository's info/refs is
+    written again (git update-server-info) each time it is asked for, as
+    the post-update hook of such a server's repositories does.
+    ``stall_after``: of a file larger than this, send this many bytes, then
+    hold the connection until the server closes (its Content-Length is the
+    whole file's, so the client waits for the rest)."""
+
+    daemon_threads = True
+
+    def __init__(self, root: Path) -> None:
+        handler = functools.partial(_DumbHttpHandler, directory=str(root))
+        super().__init__(("127.0.0.1", 0), handler)
+        self.root = root
+        self.stall_after: Optional[int] = None
+        self.stalled = threading.Event()
+        self.release = threading.Event()
+        self.paths: List[str] = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def url(self, name: str) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/{name}"
+
+    def close(self) -> None:
+        self.release.set()
+        self.shutdown()
+        self.server_close()
+
+
+class _DumbHttpHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def send_head(self):
+        server = cast(DumbHttpServer, self.server)
+        server.paths.append(self.path)
+        path = self.path.partition("?")[0]
+        if path.endswith("/info/refs"):
+            repo = server.root / path.removeprefix("/").removesuffix("/info/refs")
+            subprocess.run(
+                [shutil.which("git") or "git", "-C", str(repo), "update-server-info"],
+                check=True,
+                capture_output=True,
+            )
+        return super().send_head()
+
+    def copyfile(self, source, outputfile) -> None:
+        server = cast(DumbHttpServer, self.server)
+        size = os.fstat(source.fileno()).st_size
+        if server.stall_after is None or size <= server.stall_after:
+            shutil.copyfileobj(source, outputfile)
+            return
+        outputfile.write(source.read(server.stall_after))
+        outputfile.flush()
+        server.stalled.set()
+        server.release.wait()
+
+
+@pytest.fixture
+def dumb_http(tmp_path):
+    """A static HTTP server for the repositories in ``tmp_path / "served"``."""
+    root = tmp_path / "served"
+    root.mkdir()
+    server = DumbHttpServer(root)
+    yield server
+    server.close()
 
 
 @dataclass
@@ -636,9 +763,9 @@ def git_groups(monkeypatch):
     """Every group git_cli makes, as it makes it.
 
     A group is there once its op's start is over: a test that stops an
-    op with a cancel waits for one, as a cancel during the start is a
-    stop of another kind (asyncio kills sh, and the watchdog the rest:
-    no SIGTERM, no grace).
+    op with a cancel waits for one, so that the cancel stops git
+    (SIGTERM, then the grace) rather than an op that has not started it
+    yet.
     """
     from opal_server import git_cli
 
@@ -659,6 +786,14 @@ def process_table():
     return all_processes
 
 
+def _without_sshd(reason: str) -> NoReturn:
+    """Skip a test that needs sshd; fail it instead with TESTS_REQUIRE_SSHD=1
+    in the environment, where a skip would let it pass without running."""
+    if os.environ.get("TESTS_REQUIRE_SSHD") == "1":
+        pytest.fail(f"TESTS_REQUIRE_SSHD=1 and {reason}")
+    pytest.skip(reason)
+
+
 class Sshd:
     """An OpenSSH server on localhost, run as this user, that serves git
     through git-shell to a client with a key.
@@ -672,7 +807,7 @@ class Sshd:
     ) -> None:
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         if not os.path.exists(sshd):
-            pytest.skip("no sshd on this machine")
+            _without_sshd("no sshd on this machine")
         git = _git()
         exec_path = subprocess.run(
             [git, "--exec-path"], capture_output=True, text=True, check=True
@@ -724,14 +859,14 @@ class Sshd:
             if self._proc.poll() is not None:
                 assert self._proc.stderr is not None
                 err = self._proc.stderr.read().decode(errors="replace")
-                pytest.skip(f"sshd did not start: {err.strip()[-300:]}")
+                _without_sshd(f"sshd did not start: {err.strip()[-300:]}")
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.5).close()
                 break
             except OSError:
                 if time.monotonic() > deadline:
                     self.close()
-                    pytest.skip("sshd did not start listening")
+                    _without_sshd("sshd did not start listening")
                 time.sleep(0.05)
 
     def url(self, repo: Path) -> str:
@@ -776,3 +911,20 @@ def make_sshd(tmp_path):
 def sshd(make_sshd):
     """A local sshd serving git, or a skip where none can be started."""
     return make_sshd()
+
+
+@pytest.fixture(params=["Etc/GMT-5", "Etc/GMT+5"], ids=["utc+5", "utc-5"])
+def local_time_off_utc(request):
+    """The process's local time zone five hours east, then west, of UTC: a
+    local clock read as UTC is five hours off there."""
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = request.param
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = before
+        time.tzset()

@@ -24,6 +24,12 @@ test that needs a global config sets GIT_CONFIG_GLOBAL itself; one that needs a 
 unsets GIT_CONFIG_NOSYSTEM as well as setting GIT_CONFIG_SYSTEM, which git ignores while
 GIT_CONFIG_NOSYSTEM is set. libgit2 reads none of these variables, so where pygit2 is
 installed its global, XDG and system config search paths are an empty directory instead.
+
+Tests build servers and clients without keys, as local use does, so they run with
+OPAL_AUTH_DISABLED=true, which a server or client without OPAL_AUTH_PUBLIC_KEY needs to start.
+It is set in the environment, so that the servers and clients that tests start in other processes
+read it too. A test that sets a public key turns AUTH_DISABLED off again; the tests of the
+refusals build an environment of their own.
 """
 
 import atexit
@@ -37,6 +43,8 @@ for _name, _value in (
     ("DD_REMOTE_CONFIGURATION_ENABLED", "false"),
 ):
     os.environ.setdefault(_name, _value)
+
+os.environ["OPAL_AUTH_DISABLED"] = "true"
 
 _fd, _empty_git_config = tempfile.mkstemp(prefix="opal-tests-", suffix=".gitconfig")
 os.close(_fd)

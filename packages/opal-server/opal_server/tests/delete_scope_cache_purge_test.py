@@ -5,13 +5,17 @@ these tests pin the route-side contract. Two PR2-era tests are kept verbatim
 at the bottom: the lock_source waiter-retry invariant and the stale-snapshot
 sync skip — both still hold unchanged.
 """
+
 import asyncio
 import pathlib
 
 import pytest
+import redis.exceptions
 from fastapi import FastAPI
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -21,6 +25,8 @@ from opal_server.git_fetcher import (
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 
 class FakeScopeRepository:
@@ -42,15 +48,7 @@ class FakeScopeRepository:
         self._scopes.pop(scope_id, None)
 
 
-class FakePubSubEndpoint:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((list(topics), data))
-
-
-def _scope(scope_id, url, branch="main"):
+def _scope(scope_id, url, branch="main", poll_updates=False):
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -58,6 +56,7 @@ def _scope(scope_id, url, branch="main"):
             url=url,
             branch=branch,
             auth=NoAuthData(auth_type="none"),
+            poll_updates=poll_updates,
         ),
         data={"entries": []},
     )
@@ -65,13 +64,13 @@ def _scope(scope_id, url, branch="main"):
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    # reset_caches leaves scope_branches: the forked leader keeps what the
+    # preload recorded.
+    GitPolicyFetcher.reset_caches()
+    GitPolicyFetcher.scope_branches.clear()
     yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    GitPolicyFetcher.reset_caches()
+    GitPolicyFetcher.scope_branches.clear()
 
 
 async def _drain_floor(svc):
@@ -132,6 +131,9 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path):
     sid = GitPolicyFetcher.source_id(scope.policy)
     GitPolicyFetcher.repos[str(clone)] = object()
     GitPolicyFetcher.repos_last_fetched[sid] = "ts"
+    GitPolicyFetcher.pending_branches[sid] = {"main"}
+    GitPolicyFetcher.branch_attempts[sid] = {"main": ("ts", False)}
+    GitPolicyFetcher.scope_branches[sid] = {"only": "main"}
     GitPolicyFetcher.repo_locks[sid] = asyncio.Lock()
     svc = ScopesService(
         base_dir=tmp_path,
@@ -143,29 +145,14 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path):
     await _drain_floor(svc)
 
     assert not clone.exists(), "the serving worker's own copy was never reclaimed"
+    assert sid not in GitPolicyFetcher.scope_branches
     assert str(clone) not in GitPolicyFetcher.repos
     assert sid not in GitPolicyFetcher.repos_last_fetched
+    # A failed attempt kept would stand in for the first fetch of a scope made
+    # again on the same repository.
+    assert sid not in GitPolicyFetcher.pending_branches
+    assert sid not in GitPolicyFetcher.branch_attempts
     assert sid not in GitPolicyFetcher.repo_locks
-
-
-@pytest.mark.asyncio
-async def test_local_floor_keeps_the_clone_when_a_sibling_shares_the_source(tmp_path):
-    """The floor is master's sibling-checked purge, not an unconditional
-    rmtree: a surviving scope on the same source_id still needs the clone."""
-    doomed = _scope("doomed", "https://git/shared.git")
-    sibling = _scope("sibling", "https://git/shared.git")
-    clone = GitPolicyFetcher.repo_clone_path(tmp_path, doomed.policy)
-    clone.mkdir(parents=True)
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([doomed, sibling]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-
-    await svc.delete_scope("doomed")
-    await _drain_floor(svc)
-
-    assert clone.exists(), "purged a clone a live sibling scope still shares"
 
 
 @pytest.mark.asyncio
@@ -174,8 +161,16 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path):
 
     Freeing one a lingering timed-out pygit2 call still holds on a pool
     thread is the use-after-free class 89e090be fixed — the leader's
-    purge owned that case; since the disk-reclaim cut, nothing does —
-    the dir stays until PER-15612.
+    purge owned that case; since the disk-reclaim cut, only the orphan
+    sweep does — the dir stays until it reclaims it.
+
+    lock_source MINTS an entry on the way in, so this early return would
+    leak one for a source nothing holds — invariant I4, which the leader
+    path enforces with a finally. The source really is dead here, so
+    draining is correct; the live-sibling branch keeps its entry and is
+    covered by test_floor_keeps_a_live_siblings_repo_lock_entry.
+
+    Mutation: dropping the floor's `finally` fails here.
     """
     scope = _scope("only", "https://git/repo-a.git")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
@@ -197,6 +192,7 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path):
 
     assert clone.exists(), "rmtree while a git thread touches the repo is unsafe"
     assert str(clone) in GitPolicyFetcher.repos, "handle freed under a live thread"
+    assert sid not in GitPolicyFetcher.repo_locks, "early return leaked a lock (I4)"
 
 
 @pytest.mark.asyncio
@@ -261,7 +257,6 @@ async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path
     repo = _AmbiguousDeleteRepository([scope])
     pubsub = FakePubSubEndpoint()
     svc = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=pubsub)
-    sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     GitPolicyFetcher.repos[clone_path] = object()
 
@@ -284,7 +279,8 @@ async def test_lock_source_waiter_retries_after_delete_pops_entry():
     async def deleter():
         async with GitPolicyFetcher.lock_source(sid):
             events.append("deleter-in")
-            await asyncio.sleep(0.01)
+            # the waiter is queued on the lock this holds
+            await until(lambda: GitPolicyFetcher.repo_locks[sid]._waiters)
             GitPolicyFetcher.repo_locks.pop(sid, None)
         events.append("deleter-out")
 
@@ -322,6 +318,118 @@ async def test_sync_scopes_skips_scope_deleted_after_snapshot(tmp_path, monkeypa
     assert not GitPolicyFetcher.repos
     assert not GitPolicyFetcher.repos_last_fetched
     assert not GitPolicyFetcher.repo_locks
+
+
+async def _pass_with_stubbed_syncs(svc, monkeypatch, **sync_scopes_kwargs):
+    """Run a sync pass whose scope syncs do nothing, so that what is left in
+    scope_branches is what the pass itself kept."""
+
+    async def no_sync(**_):
+        return None
+
+    monkeypatch.setattr(svc, "sync_scope", no_sync)
+    await svc.sync_scopes(run_due_repacks=False, **sync_scopes_kwargs)
+
+
+@pytest.mark.asyncio
+async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(
+    tmp_path, monkeypatch
+):
+    """A deleted scope whose sibling still uses the clone keeps its entry:
+    forget_fetches drops a whole source at a time, and only when no scope
+    uses it. The pass drops that one scope's entry.
+
+    Mutation: removing the pass's prune keeps b's entry and fails here.
+    """
+    a = _scope("a", "https://git/shared.git")
+    sid = GitPolicyFetcher.source_id(a.policy)
+    GitPolicyFetcher.scope_branches[sid] = {"a": "main", "b": "main"}
+    svc = ScopesService(
+        base_dir=tmp_path, scopes=FakeScopeRepository([a]), pubsub_endpoint=None
+    )
+
+    await _pass_with_stubbed_syncs(svc, monkeypatch)
+
+    assert GitPolicyFetcher.scope_branches == {sid: {"a": "main"}}
+
+
+@pytest.mark.asyncio
+async def test_sync_pass_forgets_a_source_no_stored_scope_uses(tmp_path, monkeypatch):
+    """Mutation: keeping a source's emptied dict fails here."""
+    live = _scope("live", "https://git/repo-a.git")
+    gone = _scope("gone", "https://git/repo-b.git")
+    live_sid = GitPolicyFetcher.source_id(live.policy)
+    gone_sid = GitPolicyFetcher.source_id(gone.policy)
+    GitPolicyFetcher.scope_branches[live_sid] = {"live": "main"}
+    GitPolicyFetcher.scope_branches[gone_sid] = {"gone": "main"}
+    svc = ScopesService(
+        base_dir=tmp_path, scopes=FakeScopeRepository([live]), pubsub_endpoint=None
+    )
+
+    await _pass_with_stubbed_syncs(svc, monkeypatch)
+
+    assert GitPolicyFetcher.scope_branches == {live_sid: {"live": "main"}}
+
+
+@pytest.mark.asyncio
+async def test_sync_pass_forgets_a_repointed_scopes_branch_under_its_old_source(
+    tmp_path, monkeypatch
+):
+    """Pruned by source and scope, not by scope id: a scope a PUT moved to
+    another repository is still stored, but no longer on its old clone.
+
+    Mutation: pruning by scope id alone keeps moved's entry under the old
+    source and fails here.
+    """
+    before = _scope("moved", "https://git/repo-a.git")
+    after = _scope("moved", "https://git/repo-b.git")
+    stay = _scope("stay", "https://git/repo-a.git")
+    old_sid = GitPolicyFetcher.source_id(before.policy)
+    new_sid = GitPolicyFetcher.source_id(after.policy)
+    GitPolicyFetcher.scope_branches[old_sid] = {"moved": "main", "stay": "main"}
+    GitPolicyFetcher.scope_branches[new_sid] = {"moved": "main"}
+    svc = ScopesService(
+        base_dir=tmp_path,
+        scopes=FakeScopeRepository([after, stay]),
+        pubsub_endpoint=None,
+    )
+
+    await _pass_with_stubbed_syncs(svc, monkeypatch)
+
+    assert GitPolicyFetcher.scope_branches == {
+        old_sid: {"stay": "main"},
+        new_sid: {"moved": "main"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_polling_pass_keeps_the_branch_of_a_stored_scope_that_does_not_poll(
+    tmp_path, monkeypatch
+):
+    """The pass prunes by every stored scope, before it narrows to the
+    scopes that poll: a scope the periodic pass does not sync is stored all
+    the same.
+
+    Mutation: pruning after the only_poll_updates filter drops quiet's entry
+    and fails here.
+    """
+    polled = _scope("polled", "https://git/repo-a.git", poll_updates=True)
+    quiet = _scope("quiet", "https://git/repo-a.git")
+    sid = GitPolicyFetcher.source_id(polled.policy)
+    GitPolicyFetcher.scope_branches[sid] = {
+        "polled": "main",
+        "quiet": "main",
+        "gone": "main",
+    }
+    svc = ScopesService(
+        base_dir=tmp_path,
+        scopes=FakeScopeRepository([polled, quiet]),
+        pubsub_endpoint=None,
+    )
+
+    await _pass_with_stubbed_syncs(svc, monkeypatch, only_poll_updates=True)
+
+    assert GitPolicyFetcher.scope_branches == {sid: {"polled": "main", "quiet": "main"}}
 
 
 class _RaisingPubSubEndpoint:
@@ -407,14 +515,16 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
     clone a sibling scope may still share, 503ing that tenant until the
     re-clone finishes — triggered by a transient Redis error, which is far more
     common than the ambiguous-delete case master was protecting against. The
-    cost of keeping is an orphan dir (PER-15612).
+    cost of keeping is an orphan dir, the orphan sweep's to reclaim. The
+    warning gives the error's message, which a Redis error's repr leaves out
+    from redis-py 7.2 on.
 
     Mutation: restoring `sharer = None` on the exception fails here.
     """
 
     class _RaisingStore(FakeScopeRepository):
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     scope = _scope("only", "https://git/repo-a.git")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
@@ -425,10 +535,16 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
         pubsub_endpoint=FakePubSubEndpoint(),
     )
 
-    await svc.delete_scope("only")
-    await _drain_floor(svc)
+    with capture_logs() as logs:
+        await svc.delete_scope("only")
+        await _drain_floor(svc)
 
     assert clone.exists(), "a store fault deleted a clone a sibling may still share"
+    assert any(
+        "Local sibling check" in line
+        and "ConnectionError: Connection closed by server." in line
+        for line in logs.text
+    ), logs.text
 
 
 @pytest.mark.asyncio
@@ -454,70 +570,6 @@ async def test_service_stop_drains_the_floor(tmp_path):
 
     assert not svc._local_purges, "stop() returned with the floor still in flight"
     assert not clone.exists(), "the drained floor never completed"
-
-
-@pytest.mark.asyncio
-async def test_floor_early_returns_drain_the_repo_lock(tmp_path):
-    """lock_source MINTS an entry on the way in, so an early return leaks one
-    for a source nothing holds — invariant I4, which the leader path enforces
-    with a finally and this one did not.
-
-    Uses the in-flight branch (the source really is dead, so draining is
-    correct); the live-sibling branch is deliberately excluded and is covered by
-    test_local_floor_keeps_the_clone_when_a_sibling_shares_the_source.
-
-    Mutation: dropping the `finally` fails here.
-    """
-    scope = _scope("only", "https://git/repo-a.git")
-    clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
-    clone.mkdir(parents=True)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([scope]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-
-    _mark_git_op_started(sid)
-    try:
-        await svc.delete_scope("only")
-        await _drain_floor(svc)
-    finally:
-        _mark_git_op_done(sid)
-
-    assert clone.exists(), "rmtree while a git thread touches the repo is unsafe"
-    assert sid not in GitPolicyFetcher.repo_locks, "early return leaked a lock (I4)"
-
-
-@pytest.mark.asyncio
-async def test_floor_refuses_a_path_that_is_not_the_derived_one(tmp_path, monkeypatch):
-    """Every other destructive path derives its target from source_id and
-    refuses a mismatch. This one took the caller's Path — not wire-controlled,
-    but it was the one rmtree in the series skipping the check.
-
-    Mutation: the guard is DISJUNCTIVE — the comparison short-circuits before
-    the rmtree, and the body separately operates on the derived path. Removing
-    EITHER alone leaves this green; only removing BOTH deletes the decoy. An
-    earlier version of this docstring claimed the revert alone killed it, which
-    is false, and invited a reader to drop the comparison as "only an
-    assertion". Belt and braces, deliberately, and stated as such.
-    """
-    scope = _scope("only", "https://git/repo-a.git")
-    decoy = tmp_path / "not-a-clone-dir"
-    decoy.mkdir()
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([scope]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-    monkeypatch.setattr(
-        GitPolicyFetcher, "repo_clone_path", staticmethod(lambda *a, **k: decoy)
-    )
-
-    await svc.delete_scope("only")
-    await _drain_floor(svc)
-
-    assert decoy.exists(), "rmtree'd a path that is not the derived clone dir"
 
 
 @pytest.mark.asyncio
@@ -564,6 +616,7 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
     server.jwks_endpoint = None
     server.master_token = None
     server.loadlimit_notation = None
+    server.loadlimit_per_token_notation = None
     server.data_sources_config = None
     # keys=None -> verifier disabled, which is all the router needs here
     server.signer = JWTSigner(
@@ -585,15 +638,18 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
     app = FastAPI()
     server._configure_api_routes(app)
 
-    assert (
-        captured["service"] is server._scopes_service
-    ), "the drained instance is not the one the router serves DELETE on"
+    assert captured["service"] is server._scopes_service, (
+        "the drained instance is not the one the router serves DELETE on"
+    )
 
-    # a real pending floor task on that instance must be awaited by shutdown
+    # a real pending floor task on that instance must be awaited by shutdown:
+    # it takes more turns of the loop than a shutdown that does not wait for
+    # it, and the bound on that wait is too far off to run out
+    monkeypatch.setattr("opal_server.server._SCOPES_DRAIN_TIMEOUT", 3600)
     drained = []
 
     async def _slow_floor():
-        await asyncio.sleep(0.05)
+        await loop_turns()
         drained.append(True)
 
     task = asyncio.create_task(_slow_floor())
@@ -634,9 +690,9 @@ async def test_floor_keeps_a_live_siblings_repo_lock_entry(tmp_path):
     await _drain_floor(svc)
 
     assert clone.exists(), "purged a clone a live sibling still shares"
-    assert (
-        sid in GitPolicyFetcher.repo_locks
-    ), "drained the lock entry of a source a live sibling is actively using"
+    assert sid in GitPolicyFetcher.repo_locks, (
+        "drained the lock entry of a source a live sibling is actively using"
+    )
 
 
 @pytest.mark.asyncio

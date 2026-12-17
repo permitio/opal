@@ -150,7 +150,7 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
     frame in the walk is outside the ``logging`` module."""
     with _captured_records(ModuleFilter(exclude_list=["other"])) as records:
         _thread.start_new_thread(stdlib_logger.warning, ("probe",))
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while (
             not any(r["message"] == "probe" for r in records)
             and time.monotonic() < deadline
@@ -166,12 +166,12 @@ def test_record_without_a_module_name_reaches_the_sink(
     stdlib_logger: logging.Logger,
 ):
     """``exec`` with globals that lack ``__name__`` gives loguru no name for
-    the frame, which ``Formatter`` stores as an empty string."""
+    the frame, which ``Formatter`` shows as an empty name."""
     module_filter = ModuleFilter(exclude_list=["other"])
     formatter = Formatter("{name} {message}")
     with _captured_records(module_filter, formatter) as records:
         exec("stdlib.info('probe')", {"stdlib": stdlib_logger})
 
     (record,) = records
-    assert record["name"] == ""
+    assert record["name"] is None
     assert record["message"] == "probe"

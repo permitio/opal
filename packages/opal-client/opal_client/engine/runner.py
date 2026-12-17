@@ -18,7 +18,7 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.logger import logger
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logging_utils.errors import describe_error
 from tenacity import retry, stop_after_attempt, wait_exponential
 
@@ -69,14 +69,17 @@ _SECRET_NAME_WORDS = (
     "TOKEN",
     "SECRET",
     "SECRETS",
-    "PASSWORD",
-    "PASSWD",
-    "PASSPHRASE",
     "CREDENTIAL",
     "CREDENTIALS",
+    "JWT",
+    "DSN",
+    "CONNECTION_STRING",
 )
-# ...and so is one that ends in _<suffix> ("PWD" alone is the working directory)
+# ...and so is one that ends in one of these, whatever comes before (PGPASSWORD)
+_SECRET_NAME_ENDINGS = ("PASSWORD", "PASSWORDS", "PASSWD", "PASSPHRASE", "WEBHOOK_URL")
+# ...or in _<suffix> ("PWD" alone is the working directory)
 _SECRET_NAME_SUFFIXES = (
+    "PW",
     "PAT",
     "AUTH",
     "PASS",
@@ -86,10 +89,11 @@ _SECRET_NAME_SUFFIXES = (
     "KEY_PEM",
     "SECRET_VALUE",
 )
+# ...or that starts with this (SECRET_KEY_BASE)
+_SECRET_NAME_PREFIX = "SECRET_"
 # ...and so are these names, which commonly hold credentials
-_SECRET_NAMES = frozenset({"DATABASE_URL", "REDIS_URI", "REDIS_URL", "SENTRY_DSN"})
-# A value holding a URL with userinfo (user:password@, token@) is a credential,
-_URL_WITH_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
+_SECRET_NAMES = frozenset({"AUTHORIZATION", "DATABASE_URL", "REDIS_URI", "REDIS_URL"})
+# A value in which the log redaction masks a URL's credential is a credential,
 # except in the proxy variables, which OPA needs to reach its services.
 _PROXY_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
 
@@ -100,9 +104,13 @@ def _looks_like_a_secret(name: str, value: str) -> bool:
         return True
     if any(upper == word or upper.endswith(f"_{word}") for word in _SECRET_NAME_WORDS):
         return True
+    if upper.endswith(_SECRET_NAME_ENDINGS):
+        return True
     if any(upper.endswith(f"_{suffix}") for suffix in _SECRET_NAME_SUFFIXES):
         return True
-    return upper not in _PROXY_NAMES and _URL_WITH_USERINFO.search(value) is not None
+    if upper.startswith(_SECRET_NAME_PREFIX):
+        return True
+    return upper not in _PROXY_NAMES and redact_url_in_text(value) != value
 
 
 def _withheld_from_engine(name: str, value: str) -> bool:
@@ -118,19 +126,26 @@ def engine_environment() -> Dict[str, str]:
     look like credentials, case aside:
 
     - a name that is, or ends in ``_`` and, KEY, APIKEY, TOKEN, SECRET(S),
-      PASSWORD, PASSWD, PASSPHRASE or CREDENTIAL(S) (``PDP_API_KEY``,
-      ``AWS_SECRET_ACCESS_KEY``);
-    - a name that ends in _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS,
-      _KEY_PEM or _SECRET_VALUE;
-    - DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN;
-    - a value holding a URL with userinfo (``scheme://user:password@``),
-      except in HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA
-      needs to reach its services.
+      CREDENTIAL(S), JWT, DSN or CONNECTION_STRING (``PDP_API_KEY``,
+      ``AWS_SECRET_ACCESS_KEY``, ``SENTRY_DSN``);
+    - a name that ends in PASSWORD(S), PASSWD, PASSPHRASE or WEBHOOK_URL,
+      whatever comes before (``PGPASSWORD``, ``SLACK_WEBHOOK_URL``);
+    - a name that ends in _PW, _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS,
+      _KEY_PEM or _SECRET_VALUE (``LDAP_BIND_PW``);
+    - a name that starts with SECRET_ (``SECRET_KEY_BASE``);
+    - AUTHORIZATION, DATABASE_URL, REDIS_URI and REDIS_URL;
+    - a value holding a URL that carries a credential, as the log redaction
+      (``redact_url_in_text``) finds it: userinfo (``scheme://user:password@``,
+      ``scheme://token@``, ``user:password@host:path``) or a credential-named
+      parameter (``?token=``, ``&sig=``, ``;password=``...), except in
+      HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA needs to
+      reach its services.
 
     OPA exposes its environment to policies (``opa.runtime().env``) and so
     to anyone who may query it. A name listed in
     OPAL_INLINE_ENGINE_ENV_PASSTHROUGH is kept anyway, and so is everything
-    else (``PATH``, proxies, ``GO*``, ``AWS_ACCESS_KEY_ID``...).
+    else (``PATH``, proxies, ``GO*``, ``AWS_ACCESS_KEY_ID``, the path in
+    ``PGPASSFILE``...).
     """
     passthrough = set(opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH)
     return {

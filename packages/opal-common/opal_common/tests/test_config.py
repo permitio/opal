@@ -4,16 +4,11 @@ from opal_common.config import opal_common_config
 from opal_server.config import opal_server_config
 
 
-def test_opal_common_config_descriptions():
-    for name, entry in opal_common_config.entries.items():
-        assert entry.description is not None, f"{name} is missing a description"
-
-
-def test_opal_client_config_descriptions():
-    for name, entry in opal_client_config.entries.items():
-        assert entry.description is not None, f"{name} is missing a description"
-
-
-def test_opal_server_config_descriptions():
-    for name, entry in opal_server_config.entries.items():
+@pytest.mark.parametrize(
+    "config",
+    [opal_common_config, opal_client_config, opal_server_config],
+    ids=["opal_common", "opal_client", "opal_server"],
+)
+def test_every_setting_has_a_description(config):
+    for name, entry in config.entries.items():
         assert entry.description is not None, f"{name} is missing a description"

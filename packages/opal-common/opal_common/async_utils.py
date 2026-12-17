@@ -29,64 +29,6 @@ async def run_sync(
     )
 
 
-class TakeANumberQueue:
-    """Enables a task to hold a place in queue prior to having the actual item
-    to be sent over the queue.
-
-    The goal is executing concurrent tasks while still processing their
-    results by the original order of execution
-    """
-
-    class Number:
-        def __init__(self):
-            self._event = asyncio.Event()
-            self._item = None
-
-        def put(self, item: Any):
-            self._item = item
-            self._event.set()
-
-        async def get(self) -> Any:
-            await self._event.wait()
-            return self._item
-
-    def __init__(self, logger: loguru.Logger):
-        self._queue: asyncio.Queue | None = None
-        self._logger = logger
-
-    async def take_a_number(self) -> Number:
-        assert self._queue is not None, "Queue not initialized"
-        n = TakeANumberQueue.Number()
-        await self._queue.put(n)
-        return n
-
-    async def get(self) -> Any:
-        n: TakeANumberQueue.Number = await self._queue.get()
-        return await n.get()  # Wait for next in line to have a result
-
-    async def _handle_queue(self, handler: Coroutine):
-        self._queue = asyncio.Queue()
-        while True:
-            try:
-                item = await self.get()
-                await handler(item)
-            except asyncio.CancelledError:
-                if self._logger:
-                    self._logger.debug("queue handling task cancelled")
-                return
-            except Exception:
-                if self._logger:
-                    self._logger.exception("failed handling take-a-number queue item")
-
-    async def start_queue_handling(self, handler: Coroutine):
-        self._handler_task = asyncio.create_task(self._handle_queue(handler))
-
-    async def stop_queue_handling(self):
-        if self._handler_task:
-            self._handler_task.cancel()
-            self._handler_task = None
-
-
 class TasksPool:
     def __init__(self):
         self._tasks: Set[asyncio.Task] = set()

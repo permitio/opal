@@ -36,6 +36,8 @@ In addition we need to provide the server with a master-token (random secret) th
   export OPAL_AUTH_PRIVATE_KEY=~/opal
   export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   export OPAL_AUTH_MASTER_TOKEN="RANDOM-SECRET-STRING"
+  # needed with a git policy source, also when the server only polls (16 characters or more)
+  export OPAL_POLICY_REPO_WEBHOOK_SECRET="ANOTHER-RANDOM-SECRET-STRING"
   opal-server run
   ```
 
@@ -52,7 +54,7 @@ curl --request POST 'https://opal.yourdomain.com/token' \
 --header 'Authorization: Bearer MY_MASTER_TOKEN' \
 --header 'Content-Type: application/json' \
 --data-raw '{
-  "type": "client",
+  "type": "client"
 }'
 ```
 
@@ -65,17 +67,20 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
-- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
+- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server,
+  and with the server's public key, without which the client does not start
 
   ```sh
-  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
+  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE"
+  export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   opal-client run
   ```
 
 - give the client the server's public key via `OPAL_AUTH_PUBLIC_KEY` (and the same
   `OPAL_AUTH_JWT_ALGORITHM` as the server) so that its own API requires a token. A key that
-  cannot verify tokens of that algorithm stops the client at startup; without a key, the
-  client's API needs no token.
+  cannot verify tokens of that algorithm stops the client at startup. Without a key the
+  client does not start, unless `OPAL_AUTH_DISABLED=true` turns authentication off (for local
+  use only); its API then needs no token.
 
   With the key set, these client routes take only a token with `peer_type: listener`, and
   answer 401 to any other token or to a request without one:
@@ -98,5 +103,5 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   `GET /data/config` (answered 403), which serves the data sources config with its
   fetcher headers, and on `GET /policy` (answered 403), which serves the policy bundle.
   To revoke a listener token, list its `jti` (or `sub`) in `OPAL_AUTH_REVOKED_TOKEN_IDS`
-  on the clients and restart them; `OPAL_AUTH_REQUIRE_EXP=true` on the clients refuses
-  tokens that never expire.
+  on the clients and restart them. The clients refuse tokens that never expire unless
+  `OPAL_AUTH_REQUIRE_EXP` is `false`.

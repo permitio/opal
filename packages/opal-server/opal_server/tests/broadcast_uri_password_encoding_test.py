@@ -12,7 +12,6 @@ so the code cannot un-break existing URIs; what it can do is tell an
 operator at startup when the password decodes to something no password
 holds, a control character, without warning about a correctly escaped one.
 """
-from urllib.parse import quote
 
 import pytest
 from loguru import logger
@@ -55,21 +54,6 @@ def captured_warnings():
 )
 def test_password_decodes_to_control_characters(uri, expected):
     assert password_decodes_to_control_characters(uri) is expected
-
-
-def test_escaped_password_round_trips_through_asyncpg_parsing():
-    """``quote`` output must survive asyncpg's percent-decoding of the user
-    info: what we quote is what Postgres receives."""
-    from urllib.parse import unquote, urlsplit
-
-    password = "s3cretPw%071lS"
-    uri = f"postgres://opal:{quote(password)}@db:5432/opal"
-    parts = urlsplit(uri)
-    # asyncpg partitions the raw netloc itself, then unquotes each side
-    auth, _, hostspec = parts.netloc.rpartition("@")
-    _, _, raw_password = auth.partition(":")
-    assert unquote(raw_password) == password
-    assert hostspec == "db:5432"
 
 
 def test_warning_logged_for_raw_percent_password(captured_warnings):

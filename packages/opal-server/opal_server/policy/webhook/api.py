@@ -1,4 +1,4 @@
-from typing import Callable, List
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import SplitResult, urlparse
 
 from fastapi import APIRouter, Depends, Request, status
@@ -12,8 +12,10 @@ from opal_common.logger import logger
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.deps import (
+    REPEATED_DELIVERY_WINDOW_SECONDS,
     GitChanges,
     extracted_git_changes,
+    signed_delivery,
     validate_git_secret_or_throw,
 )
 
@@ -76,12 +78,10 @@ def get_webhook_router(
         webhook_config = opal_server_config.POLICY_REPO_WEBHOOK_PARAMS
     router = APIRouter()
 
-    @router.post(
-        "/webhook",
-        status_code=status.HTTP_200_OK,
-        dependencies=route_dependencies,
-    )
-    async def trigger_webhook(request: Request, git_changes: GitChanges = git_changes):
+    async def answer_webhook(
+        request: Request, git_changes: GitChanges
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """The answer to a webhook, and whether it starts a policy check."""
         # TODO: breaking change: change "repo_url" to "remote_url" in next major
         if source_type == PolicySourceTypes.Git:
             # look at values extracted from request
@@ -99,7 +99,7 @@ def get_webhook_router(
                     tracking=opal_server_config.POLICY_REPO_MAIN_BRANCH,
                     branch=branch,
                 )
-                return None
+                return None, False
 
             # parse event from header
             if webhook_config.event_header_name is not None:
@@ -125,15 +125,13 @@ def get_webhook_router(
                     repo=redact_url(policy_repo_url),
                     hook_event=event,
                 )
-                # Check if this it the right event (push)
-                if event == webhook_config.push_event_value:
-                    # notifies the webhook listener via the pubsub broadcaster
-                    await publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
-                return {
+                answer = {
                     "status": "ok",
                     "event": event,
                     "repo_url": redact_url(policy_repo_url),
                 }
+                # Check if this it the right event (push)
+                return answer, event == webhook_config.push_event_value
             else:
                 logger.warning(
                     "Got an unexpected webhook not matching the tracked repo ({repo}) - with these URLS: {urls} and those names: {names}.",
@@ -145,13 +143,45 @@ def get_webhook_router(
 
         elif source_type == PolicySourceTypes.Api:
             logger.info("Triggered webhook to check API bundle URL")
-            await publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
             return {
                 "status": "ok",
                 "event": "webhook_trigger",
                 "repo_url": redact_url(opal_server_config.POLICY_BUNDLE_URL),
-            }
+            }, True
 
-        return {"status": "ignored", "event": event}
+        return {"status": "ignored", "event": event}, False
+
+    @router.post(
+        "/webhook",
+        status_code=status.HTTP_200_OK,
+        dependencies=route_dependencies,
+    )
+    async def trigger_webhook(request: Request, git_changes: GitChanges = git_changes):
+        # A signed body this worker accepted in the window gets its first answer
+        # and starts no check. It is remembered before the publish awaits, so a
+        # copy that arrives meanwhile starts none either, and forgotten when the
+        # publish fails, so that a redelivery starts one.
+        delivery = signed_delivery(request)
+        first = delivery.first_answer() if delivery is not None else None
+        if first is not None:
+            logger.info(
+                "Answered a repeated webhook delivery as before, without a new "
+                "policy check: this worker accepted the same signed body in the "
+                "last {minutes} minutes",
+                minutes=REPEATED_DELIVERY_WINDOW_SECONDS // 60,
+            )
+            return first.answer
+        answer, starts_check = await answer_webhook(request, git_changes)
+        if delivery is not None:
+            delivery.remember(answer)
+        if starts_check:
+            try:
+                # notifies the webhook listener via the pubsub broadcaster
+                await publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
+            except BaseException:
+                if delivery is not None:
+                    delivery.forget()
+                raise
+        return answer
 
     return router

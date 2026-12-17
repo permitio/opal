@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Gate container images on Trivy and Grype before they are published.
 
-``image_gate.py [--waivers FILE] [--summary FILE] [--report-only IMAGE]... <image>...`` saves each
+``image_gate.py [--waivers FILE] [--cedar-source FILE] [--summary FILE] <image>...`` saves each
 image, which must be in the local Docker daemon, with ``docker image save`` and scans that one
 archive twice:
 
 * with Trivy, through ``.github/scripts/trivy.sh report archive:<file> <findings file>`` and the
   Trivy release ``.github/binaries.lock`` pins, which ``fetch-tool.sh trivy`` installs;
-* with Grype, run from the image ``.github/grype/Dockerfile`` pins by digest (Dependabot
+* with Grype, run from the image ``docker/grype/Dockerfile`` pins by digest (Dependabot
   proposes newer releases), as the caller's own uid, with ``--by-cve``, so a finding carries
   its CVE id where it has one. Grype is a second matcher with a vulnerability database of its
   own over the same archive.
@@ -16,23 +16,43 @@ A scan counts only when the scanner found the image's OS: trivy.sh checks Trivy'
 gate checks that Grype's report names a distro. Without one, neither would match any OS
 package, and an empty report would pass.
 
+The cedar-agent binary in permitio/opal-client-cedar has no crate list inside it, so neither
+scanner sees its Rust crates. For each image named opal-client-cedar, on any registry, the gate
+also scans the Cargo.lock the binary was built from. ``docker/cedar-agent/source.toml`` names the
+cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that tag's full
+commit (``commit``). Once per run, the gate checks with ``git ls-remote``, without a token or a
+git configuration, that the tag points to that commit (for an annotated tag, the commit it peels
+to), fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token
+or a curlrc, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings count as the
+Cedar image's own, seen by "Trivy on cedar-agent's Cargo.lock", and the same rule and waivers
+apply to them. ``--cedar-source FILE`` reads another such file instead: the one of the checkout
+the images were built from, when that is not the gate's own, so that the lock is the one their
+binary was built from.
+
 A finding blocks the image when it is of HIGH or CRITICAL severity, has a fixed version, and no
 waiver in force covers it. The waivers are in ``.github/image-waivers.toml``, as ``[[waiver]]``
 tables:
 
     id        a CVE or GHSA id; it matches a finding's id or any of its aliases
-    package   the package's name as the scanner reports it; case, "-", "_" and "." do not matter
+    package   the package's name as the scanner reports it, such as a crate of cedar-agent's
+              Cargo.lock; case, "-", "_" and "." do not matter
     version   optional: the installed version it covers, exactly
-    images    optional: the repositories (without the tag) it covers, such as
-              "permitio/opal-client"; without it, every image
+    images    optional: the repositories (without the tag, and without docker.io/ or
+              index.docker.io/) it covers, such as "permitio/opal-client"; without it, every
+              image
     expires   the last day it applies, at most MAX_WAIVER_DAYS days after the run
     reason    why the finding is accepted until then
 
 An expired waiver no longer applies: its findings block again, and the report says it expired.
-A waiver that covers no finding of any image scanned is reported, so it can be deleted. An
-image given with ``--report-only`` is scanned and reported the same way, but its findings never
-fail the gate: for an image whose findings no release can fix. Each image is named once, gated
-or reported only; an image named twice stops the gate.
+A waiver that covers no finding of any image scanned is reported, so it can be deleted; when
+none of the images it names was scanned, the report says so, since it may still be needed for
+them. Each image is named once; an image named twice stops the gate.
+
+``image_gate.py --list-waivers [--waivers FILE]`` scans nothing: it checks the waiver file as the
+gate does and prints its waivers, the soonest expiry first, one JSON object per line with the
+keys above (version and images are null when not set, expires is YYYY-MM-DD). It prints nothing
+else on stdout, and a line that starts with "{" cannot be a workflow command. The weekly
+security digest (digest.sh) reads the waivers this way.
 
 Everything it prints until the verdict is inside a stop-commands block, so that no scanner output
 can issue a workflow command; the verdict lines are workflow commands. Neither scanner gets
@@ -41,8 +61,11 @@ GITHUB_STEP_SUMMARY.
 
 Exit codes: 0 when no image has a finding that blocks; 1 when one has; 2 when the gate did not
 run for an image or at all: wrong arguments, a waiver file that cannot be read or has an
-unknown key, a missing field or an expiry too far ahead, an image that cannot be saved, or a
-scanner that failed or did not write its report.
+unknown key, a missing field or an expiry too far ahead, an image that cannot be saved, a
+scanner that failed or did not write its report, or, for a Cedar image, a cedar-agent source
+that cannot be read, a commit that is not its tag's, or a Cargo.lock that cannot be fetched or
+scanned. With --list-waivers: 0 when it printed the waivers, and 2, with the reason on stderr,
+for wrong arguments or a waiver file the gate refuses.
 """
 
 import argparse
@@ -60,16 +83,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WAIVERS = ROOT / ".github" / "image-waivers.toml"
-GRYPE_DOCKERFILE = ROOT / ".github" / "grype" / "Dockerfile"
+GRYPE_DOCKERFILE = ROOT / "docker" / "grype" / "Dockerfile"
 _GRYPE_FROM = re.compile(
     r"^FROM (anchore/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64})\s*$", re.MULTILINE
 )
+CEDAR_IMAGE = "opal-client-cedar"
+# The registry names of Docker Hub, which a reference without a registry is on.
+DOCKER_HUB = ("docker.io/", "index.docker.io/")
+CEDAR_SOURCE = ROOT / "docker" / "cedar-agent" / "source.toml"
+CEDAR_SOURCE_KEYS = {"tag", "commit"}
+CEDAR_REMOTE = "https://github.com/permitio/cedar-agent"
+CEDAR_LOCK_URL = (
+    "https://raw.githubusercontent.com/permitio/cedar-agent/{commit}/Cargo.lock"
+)
+CEDAR_LOCK_SCANNER = "Trivy on cedar-agent's Cargo.lock"
+FETCH_TIMEOUT_SECONDS = 300
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_WAIVER_DAYS = 180
 BLOCKING_SEVERITIES = ("critical", "high")
 WAIVER_KEYS = {"id", "package", "version", "images", "expires", "reason"}
 REQUIRED_WAIVER_KEYS = {"id", "package", "expires", "reason"}
 MAX_VALUE = 120
 SCANNER_TIMEOUT_SECONDS = 1800
+LIST_WAIVERS = "--list-waivers"
 
 _WHITESPACE = re.compile(r"[\s\x00-\x1f\x7f]+")
 _NAME_SEPARATORS = re.compile(r"[-_.]+")
@@ -149,7 +185,6 @@ class ImageResult:
         waived: The findings a waiver in force covers, with that waiver.
         expired: The blocking findings whose only waiver expired, with that waiver.
         error: Why the gate did not run for it; empty when it did.
-        report_only: Its findings are reported and never fail the gate.
     """
 
     image: str
@@ -158,13 +193,12 @@ class ImageResult:
     waived: list[tuple[Finding, list[str], Waiver]] = field(default_factory=list)
     expired: list[tuple[Finding, Waiver]] = field(default_factory=list)
     error: str = ""
-    report_only: bool = False
 
     @property
     def code(self) -> int:
         if self.error:
             return 2
-        return 1 if self.blocking and not self.report_only else 0
+        return 1 if self.blocking else 0
 
 
 def normalise_name(name: str) -> str:
@@ -180,11 +214,21 @@ def clip(value: object, limit: int = MAX_VALUE) -> str:
 
 
 def repository_of(image: str) -> str:
-    """The image's repository: the reference without its tag or digest."""
+    """The image's repository: the reference without its tag or digest, and
+    without a Docker Hub registry name."""
     name = image.split("@", 1)[0]
     slash = name.rfind("/")
     colon = name.rfind(":")
-    return name[:colon] if colon > slash else name
+    repository = name[:colon] if colon > slash else name
+    for registry in DOCKER_HUB:
+        repository = repository.removeprefix(registry)
+    return repository
+
+
+def is_cedar(image: str) -> bool:
+    """Whether the image is an OPAL Cedar image, whatever its registry or
+    organisation."""
+    return repository_of(image).rsplit("/", 1)[-1] == CEDAR_IMAGE
 
 
 def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
@@ -256,8 +300,12 @@ def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
     return waivers
 
 
-def trivy_findings(path: Path) -> list[Finding]:
+def trivy_findings(path: Path, scanner: str = "Trivy") -> list[Finding]:
     """The findings trivy.sh wrote, one JSON object per line.
+
+    Args:
+        path: The findings file.
+        scanner: The name the findings give their scanner.
 
     Raises:
         GateError: The file is missing, or a line is not a finding.
@@ -272,7 +320,7 @@ def trivy_findings(path: Path) -> list[Finding]:
             entry = json.loads(line)
             findings.append(
                 Finding(
-                    scanner="Trivy",
+                    scanner=scanner,
                     vuln_id=str(entry["id"]),
                     aliases=tuple(str(alias) for alias in entry.get("aliases") or []),
                     package=str(entry["package"]),
@@ -289,7 +337,7 @@ def trivy_findings(path: Path) -> list[Finding]:
 
 
 def grype_image(dockerfile: Path) -> str:
-    """The Grype image the FROM line of .github/grype/Dockerfile names.
+    """The Grype image the FROM line of docker/grype/Dockerfile names.
 
     Raises:
         GateError: The file cannot be read, or names no release tag pinned by digest.
@@ -454,6 +502,147 @@ def _scan_archive(
     return found
 
 
+def shown(path: Path) -> str:
+    """How messages name a file: from the repository root when it is in the
+    repository, else as given."""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def cedar_source(path: Path) -> tuple[str, str]:
+    """The cedar-agent tag and its commit that a source.toml, such as
+    docker/cedar-agent/source.toml, names.
+
+    Raises:
+        GateError: The file cannot be read or parsed, has a key other than tag and commit or
+            misses one, its tag is not text, or its commit is not a full commit id.
+    """
+    name = shown(path)
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except OSError as e:
+        raise GateError(f"{name} cannot be read: {e.strerror}") from e
+    except tomllib.TOMLDecodeError as e:
+        raise GateError(f"{name} cannot be read: {e}") from e
+    unknown = set(data) - CEDAR_SOURCE_KEYS
+    missing = CEDAR_SOURCE_KEYS - set(data)
+    if unknown or missing:
+        raise GateError(
+            f"{name}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}"
+        )
+    tag, commit = data["tag"], data["commit"]
+    if not isinstance(tag, str) or not tag.strip():
+        raise GateError(
+            f"{name}: tag must be text, the cedar-agent tag docker/Dockerfile pins"
+        )
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        raise GateError(
+            f"{name}: commit must be the tag's full commit, 40 lowercase hex digits"
+        )
+    return tag, commit
+
+
+def tag_commit(tag: str, env: dict[str, str]) -> str:
+    """The commit that cedar-agent's tag points to on GitHub: for an annotated
+    tag, the commit it peels to.
+
+    Raises:
+        GateError: git ls-remote failed, or cedar-agent has no such tag.
+    """
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    listed = run(
+        ["git", "ls-remote", "--", CEDAR_REMOTE, ref, peeled],
+        {
+            **env,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
+    if listed.returncode != 0:
+        raise GateError(
+            f"git ls-remote {CEDAR_REMOTE} failed: {last_line(listed.stderr)}"
+        )
+    refs = {}
+    for line in listed.stdout.splitlines():
+        commit, _, name = line.partition("\t")
+        refs[name] = commit
+    commit = refs.get(peeled) or refs.get(ref)
+    if commit is None:
+        raise GateError(f"cedar-agent has no tag {clip(tag)}")
+    return commit
+
+
+def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
+    """Fetch the Cargo.lock that the Cedar image's cedar-agent was built from,
+    as the source file names it, and scan it with Trivy.
+
+    Raises:
+        GateError: The source cannot be read, its commit is not its tag's, or the lock cannot
+            be fetched or scanned. The message says that cedar-agent's crates were not scanned.
+    """
+    try:
+        return _scan_cedar_lock(work, env, source)
+    except GateError as e:
+        raise GateError(f"cedar-agent's crates were not scanned: {e}") from e
+
+
+def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
+    tag, commit = cedar_source(source)
+    tagged = tag_commit(tag, env)
+    if tagged != commit:
+        raise GateError(
+            f"{shown(source)}: commit {commit} is not the commit of cedar-agent's tag "
+            f"{clip(tag)}, {clip(tagged)}, so its Cargo.lock may not be the one the binary "
+            "was built from"
+        )
+    url = CEDAR_LOCK_URL.format(commit=commit)
+    print(f"image-gate: cedar-agent {clip(tag)}'s crates, from {url}")
+    lock = work / "cedar-agent-Cargo.lock"
+    fetched = run(
+        [
+            "curl",
+            "--disable",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            str(FETCH_TIMEOUT_SECONDS),
+            "--retry",
+            "3",
+            "--output",
+            str(lock),
+            url,
+        ],
+        env,
+    )
+    if fetched.returncode != 0:
+        raise GateError(f"fetching {url} failed: {last_line(fetched.stderr)}")
+    findings_file = work / "trivy-cedar-agent.jsonl"
+    scanned = run(
+        [
+            ".github/scripts/trivy.sh",
+            "report",
+            f"cargo-lock:{lock}",
+            str(findings_file),
+        ],
+        env,
+    )
+    print(scanned.stdout, end="")
+    if scanned.returncode != 0:
+        raise GateError(
+            f"trivy.sh exited {scanned.returncode}: {last_line(scanned.stdout)}"
+        )
+    return trivy_findings(findings_file, CEDAR_LOCK_SCANNER)
+
+
 def judge(
     image: str,
     findings: list[Finding],
@@ -505,16 +694,13 @@ def render_summary(results: list[ImageResult]) -> str:
     for result in results:
         if result.error:
             verdict = f"did not run: {markdown(result.error)}"
-        elif result.blocking and result.report_only:
-            verdict = f"reported, not gated: {len(result.blocking)} findings"
         elif result.blocking:
             verdict = f"**{len(result.blocking)} findings block it**"
         else:
             verdict = "passes"
         lines.append(f"### `{markdown(result.image)}`: {verdict}")
         lines.append("")
-        status = "reported" if result.report_only else "blocks"
-        rows = [(status, finding, scanners) for finding, scanners in result.blocking]
+        rows = [("blocks", finding, scanners) for finding, scanners in result.blocking]
         rows += [
             (f"waived until {waiver.expires}", finding, scanners)
             for finding, scanners, waiver in result.waived
@@ -545,25 +731,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("images", nargs="+", help="images in the local Docker daemon")
     parser.add_argument("--waivers", type=Path, default=WAIVERS, help="the waiver file")
-    parser.add_argument("--summary", type=Path, help="a file to append the report to")
     parser.add_argument(
-        "--report-only",
-        action="append",
-        default=[],
-        metavar="IMAGE",
-        help="an image to scan and report whose findings never fail the gate",
+        "--cedar-source",
+        type=Path,
+        default=CEDAR_SOURCE,
+        help="the cedar-agent tag and commit of the Cedar images' binary",
     )
+    parser.add_argument("--summary", type=Path, help="a file to append the report to")
     return parser.parse_args(argv)
 
 
 def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
     """Scan and judge every image; the waiver file is read first."""
-    named = args.images + args.report_only
-    twice = sorted({image for image in named if named.count(image) > 1})
+    twice = sorted({image for image in args.images if args.images.count(image) > 1})
     if twice:
         raise GateError(
-            f"{', '.join(twice)} is named more than once: name each image once, gated or "
-            "with --report-only"
+            f"{', '.join(twice)} is named more than once: name each image once"
         )
     waivers = load_waivers(args.waivers, today)
     grype = grype_image(GRYPE_DOCKERFILE)
@@ -581,27 +764,37 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
         work = Path(tempfile.mkdtemp(prefix="image-gate.", dir=base))
     except OSError as e:
         raise GateError(f"creating a temporary directory failed: {e}") from e
+    cedar: list[Finding] = []
+    cedar_error = ""
+    if any(is_cedar(image) for image in args.images):
+        try:
+            cedar = scan_cedar_lock(work, env, args.cedar_source)
+        except GateError as e:
+            cedar_error = str(e)
     results = []
     used: set[Waiver] = set()
-    report_only = set(args.report_only)
-    for number, image in enumerate(args.images + args.report_only):
+    for number, image in enumerate(args.images):
         print(f"image-gate: {image}")
+        cedar_image = is_cedar(image)
+        if cedar_image and cedar_error:
+            results.append(ImageResult(image=image, error=cedar_error))
+            continue
         try:
             findings = scan(image, number, work, env, grype)
         except GateError as e:
             results.append(ImageResult(image=image, error=str(e)))
             continue
+        if cedar_image:
+            findings.extend(cedar)
         result = judge(image, findings, waivers, today, used)
-        result.report_only = image in report_only
         results.append(result)
         counts = ", ".join(f"{name} {count}" for name, count in result.counts.items())
         print(
             f"image-gate: {image}: findings by scanner: {counts or 'none'}; "
             f"{len(result.blocking)} block, {len(result.waived)} waived"
         )
-        status = "reported" if result.report_only else "blocks"
         for finding, scanners in result.blocking:
-            print(f"image-gate:   {status}: {finding_line(finding, scanners)}")
+            print(f"image-gate:   blocks: {finding_line(finding, scanners)}")
         for finding, waiver in result.expired:
             print(
                 f"image-gate:   the waiver of {waiver.label()} expired on {waiver.expires}"
@@ -612,13 +805,60 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
                 f"{finding_line(finding, scanners)}"
             )
     if all(not result.error for result in results):
+        scanned = {repository_of(image) for image in args.images}
         for waiver in waivers:
-            if waiver not in used:
-                print(f"image-gate: the waiver of {waiver.label()} covers no finding")
+            if waiver in used:
+                continue
+            note = ""
+            if waiver.images is not None and scanned.isdisjoint(waiver.images):
+                note = ": none of its images was scanned"
+            print(f"image-gate: the waiver of {waiver.label()} covers no finding{note}")
     return results
 
 
+def list_waivers(argv: list[str], today: datetime.date) -> int:
+    """Print the waivers of the waiver file, checked as the gate checks them,
+    the soonest expiry first, one JSON object per line.
+
+    Args:
+        argv: The arguments other than --list-waivers.
+        today: The day the expiries are checked against.
+
+    Returns:
+        0 when it printed the waivers; 2 for wrong arguments or a waiver file the gate refuses.
+    """
+    parser = argparse.ArgumentParser(
+        prog=f"image_gate.py {LIST_WAIVERS}",
+        description="Print the waivers as JSON lines, the soonest expiry first; scan nothing.",
+    )
+    parser.add_argument("--waivers", type=Path, default=WAIVERS, help="the waiver file")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        waivers = load_waivers(args.waivers, today)
+    except GateError as e:
+        print(f"image-gate: {e}", file=sys.stderr)
+        return 2
+    for waiver in sorted(waivers, key=lambda w: (w.expires, w.vuln_id, w.package)):
+        record = {
+            "id": waiver.vuln_id,
+            "package": waiver.package,
+            "version": waiver.version,
+            "images": list(waiver.images) if waiver.images is not None else None,
+            "expires": waiver.expires.isoformat(),
+            "reason": waiver.reason,
+        }
+        print(json.dumps(record))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    if LIST_WAIVERS in arguments:
+        arguments.remove(LIST_WAIVERS)
+        return list_waivers(arguments, datetime.date.today())
     token = secrets.token_hex(16)
     print(f"::stop-commands::{token}", flush=True)
     resumed = False
@@ -631,7 +871,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         try:
-            args = parse_args(argv)
+            args = parse_args(arguments)
         except SystemExit as e:
             resume()
             print("::error title=Image gate::wrong arguments; the gate did not run")
@@ -657,11 +897,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"::error title=Image gate::{result.image}: the gate did not run: "
                     f"{clip(result.error, 300)}"
-                )
-            elif result.blocking and result.report_only:
-                print(
-                    f"::warning title=Image gate::{result.image}: {len(result.blocking)} "
-                    "fixable HIGH or CRITICAL vulnerabilities (reported, not gated)"
                 )
             elif result.blocking:
                 print(

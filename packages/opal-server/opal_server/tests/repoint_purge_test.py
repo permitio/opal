@@ -1,18 +1,22 @@
-"""PUT /scopes re-pointing a scope to a new URL/branch must broadcast a purge
-for the OLD source — otherwise its clone + cache entries orphan (bed gate:
+"""PUT and DELETE on /scopes broadcast a purge for the source they release.
 
-test_scope_repoint_releases_old_repo_cache).
+PUT /scopes re-pointing a scope to a new URL/branch must broadcast a purge
+for the OLD source — otherwise its clone + cache entries orphan (bed gate:
+test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
+one for the deleted scope's source.
 """
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import cleared_fetcher_caches
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import git_scope as _scope
 
 
 class FakeScopeRepository:
@@ -43,26 +47,6 @@ class FakePubSubEndpoint:
         self.published.append((topics, data))
 
 
-class FakeAuthenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
-
-
-def _scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
-
-
 def _client(repo, pubsub, base_dir):
     service = ScopesService(base_dir=base_dir, scopes=repo, pubsub_endpoint=pubsub)
     app = FastAPI()
@@ -79,6 +63,11 @@ def _purge_messages(pubsub):
         for (t, d) in pubsub.published
         if t == [opal_server_config.SCOPES_PURGE_CHANNEL]
     ]
+
+
+@pytest.fixture(autouse=True)
+def clear_caches():
+    yield from cleared_fetcher_caches()
 
 
 def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
@@ -186,7 +175,7 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
 def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
     """A corrupted/unreadable prior record must not 500 the PUT that overwrites
     it; the purge is skipped, and the old clone dir then stays on disk until
-    PER-15612's sweep lands (nothing else will name that source)."""
+    the orphan sweep reclaims it (nothing else will name that source)."""
     monkeypatch.setattr(
         "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
     )
@@ -203,3 +192,28 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
 
     assert resp.status_code == 201
     assert _purge_messages(pubsub) == []
+
+
+# --- DELETE /scopes/{id} ----------------------------------------------------------
+
+
+def test_delete_route_missing_scope_stays_204(tmp_path):
+    """Deleting a nonexistent scope was a silent no-op (204) before the purge
+    wiring and must remain one."""
+    resp = _client(FakeScopeRepository([]), None, tmp_path).delete("/scopes/ghost")
+    assert resp.status_code == 204
+
+
+def test_delete_route_publishes_purge_request(tmp_path):
+    scope = _scope("only", "https://git/repo-a.git")
+    repo = FakeScopeRepository([scope])
+    pubsub = FakePubSubEndpoint()
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    resp = _client(repo, pubsub, tmp_path).delete("/scopes/only")
+    assert resp.status_code == 204
+    assert "only" not in repo._scopes
+    assert len(pubsub.published) == 1
+    topics, payload = pubsub.published[0]
+    assert topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
+    assert payload["source_id"] == sid and payload["scope_id"] == "only"
+    assert payload["reason"] == "delete" and payload["confirmed"] is False

@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import IO, Callable, Generator, List, Optional, Set
+from typing import Callable, Generator, List, Optional, Set
 
 from git import Repo
 from git.diff import Diff, DiffIndex

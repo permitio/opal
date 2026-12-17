@@ -20,7 +20,6 @@ from fastapi import FastAPI
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.pubsub import PubSub, _PeerNotifier
-from opal_server.pubsub_resilience import SafeConnectionManager
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 from uvicorn.protocols.utils import ClientDisconnected
 
@@ -159,29 +158,6 @@ async def test_a_client_with_no_token_is_still_refused_before_the_handshake():
 
     assert client.sent == [{"type": "websocket.close", "code": 1000, "reason": ""}]
     assert pubsub.endpoint.endpoint.manager.active_connections == []
-
-
-class _AcceptCounter:
-    def __init__(self, state: WebSocketState) -> None:
-        self.application_state = state
-        self.accepts = 0
-
-    async def accept(self) -> None:
-        self.accepts += 1
-        self.application_state = WebSocketState.CONNECTED
-
-
-@pytest.mark.asyncio
-async def test_the_connection_manager_accepts_only_a_socket_not_yet_accepted():
-    manager = SafeConnectionManager()
-    fresh = _AcceptCounter(WebSocketState.CONNECTING)
-    accepted = _AcceptCounter(WebSocketState.CONNECTED)
-
-    await manager.connect(fresh)
-    await manager.connect(accepted)
-
-    assert (fresh.accepts, accepted.accepts) == (1, 0)
-    assert manager.active_connections == [fresh, accepted]
 
 
 # --- deliveries to a peer that is leaving ------------------------------------------

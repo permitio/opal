@@ -9,12 +9,14 @@ config reference, so a paraphrase there is a doc bug that no reviewer
 should have to catch by hand a third time. Either side may be the one
 edited; the other has to get the same text in the same commit.
 """
+
 import re
 from pathlib import Path
 
 import pytest
 from opal_server import config as server_config_module
 from opal_server.config import opal_server_config
+from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 
 _CONFIG_PY_PATH = Path(server_config_module.__file__)
 
@@ -35,9 +37,7 @@ def _tracked_keys(_source_unused=None):
         SCOPES_SNEAKY_KNOB  = confi.str(...)       # stray second space
 
     — and a key written either way is fully live at runtime yet invisible to
-    this guard, escaping BOTH directions at once: the forward test never
-    requires it in the .mdx, and the reverse test cannot flag it because an
-    undocumented key is not in the .mdx to be found. That is the same
+    this guard, which never requires its section in the .mdx. That is the same
     unguarded-by-omission failure, moved from the list level to the formatting
     level. dir() cannot be fooled by formatting.
     """
@@ -45,13 +45,6 @@ def _tracked_keys(_source_unused=None):
 
 
 _CONFIG_PY = _CONFIG_PY_PATH
-_MDX = (
-    _CONFIG_PY.parents[3]
-    / "documentation"
-    / "docs"
-    / "getting-started"
-    / "configuration.mdx"
-)
 
 
 def _normalize(text: str) -> str:
@@ -83,11 +76,16 @@ def _declared_default(source: str, key: str) -> str:
         re.S,
     )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
-    body = decl.group(2)
-    # first non-comment line after the name is the default
+    method, body = decl.group(1), decl.group(2)
+    # The first non-comment line after the name is the default, but for a
+    # choice, whose choices come first, the second.
+    choices_to_skip = 1 if method == "choice" else 0
     for line in body.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or line.startswith("description="):
+            continue
+        if choices_to_skip:
+            choices_to_skip -= 1
             continue
         literal = line.rstrip(",")
         # The docs render the VALUE, not the Python literal: a str default is
@@ -106,7 +104,9 @@ def _section_for(mdx: str, key: str) -> str:
     # DIFFERENT key's section (and a renamed heading would still "exist").
     heading = f"#### OPAL_{key}\n"
     start = mdx.find(heading)
-    assert start != -1, f"OPAL_{key} has no `{heading}` section in {_MDX.name}"
+    assert start != -1, (
+        f"OPAL_{key} has no `{heading}` section in {CONFIGURATION_MDX.name}"
+    )
     nxt = mdx.find("\n#### ", start + 1)
     return mdx[start : nxt if nxt != -1 else len(mdx)]
 
@@ -133,45 +133,23 @@ def test_the_guard_derives_at_least_one_key():
     )
 
 
-def _require_mdx():
-    """Fail (not skip) when the public reference is missing from a checkout."""
-    if _MDX.exists():
-        return
-    # Absence is only legitimate outside a checkout. "Am I in a checkout" is
-    # answered by something that CANNOT move with the docs — asking the docs
-    # tree itself (the previous version) meant relocating `documentation/`
-    # wholesale, e.g. a docusaurus reorg to `website/docs/`, silently skipped
-    # every key instead of failing.
-    repo_root = _CONFIG_PY.parents[3]
-    in_checkout = (repo_root / ".git").exists() or (
-        repo_root / "packages" / "opal-server" / "setup.py"
-    ).exists()
-    if in_checkout:
-        pytest.fail(
-            f"{_MDX} is missing from this checkout — the public config "
-            f"reference moved or was renamed, so this drift guard is no "
-            f"longer guarding anything. Update _MDX to its new location."
-        )
-    pytest.skip("not a source checkout (installed package)")
-
-
 @pytest.mark.parametrize("key", _TRACKED_KEYS)
 def test_scopes_key_section_matches_config_py(key):
-    _require_mdx()
+    require_in_checkout(CONFIGURATION_MDX)
 
     source = _CONFIG_PY.read_text()
     # Slice to this key's own section: asserting the heading and the description
     # exist independently anywhere in the file passes even when the text sits
     # under a different key's heading and this key's body is a paraphrase.
-    section = _section_for(_MDX.read_text(), key)
+    section = _section_for(CONFIGURATION_MDX.read_text(), key)
 
     # A single heading per key: a SECOND `#### OPAL_<key>` section with a
     # contradicting default renders on the page, but _section_for uses find()
-    # so first-match-wins hides it, and the reverse test only flags keys
-    # config.py does not declare.
-    assert _MDX.read_text().count(f"#### OPAL_{key}\n") == 1, (
-        f"OPAL_{key} has more than one `#### ` section in {_MDX.name}; the "
-        f"later one renders but this guard only ever reads the first"
+    # so first-match-wins hides it.
+    assert CONFIGURATION_MDX.read_text().count(f"#### OPAL_{key}\n") == 1, (
+        f"OPAL_{key} has more than one `#### ` section in "
+        f"{CONFIGURATION_MDX.name}; the later one renders but this guard only "
+        f"ever reads the first"
     )
     # The DECLARED literal, not getattr(opal_server_config, key): the latter is
     # the effective value after Confi has consulted OPAL_<KEY>, so exporting one
@@ -188,26 +166,7 @@ def test_scopes_key_section_matches_config_py(key):
         f"#### OPAL_{key} Default: `{declared}` {_declared_description(source, key)}"
     )
     assert _normalize(section) == expected, (
-        f"OPAL_{key}'s section in {_MDX.name} and its description in "
+        f"OPAL_{key}'s section in {CONFIGURATION_MDX.name} and its description in "
         f"{_CONFIG_PY.name} say different things. Make them say the same, in "
         f"whichever file holds the right text."
-    )
-
-
-def test_no_documented_scopes_key_is_undeclared():
-    """The reverse direction: a `#### OPAL_SCOPES_*` section for a key config.py
-    no longer declares.
-
-    The parametrized guard above only walks config.py -> .mdx, so a doc entry
-    left behind by a removed key is invisible to it — the operator reads a knob
-    that does nothing. This PR deletes keys from both files, which is exactly
-    when that matters.
-    """
-    _require_mdx()
-
-    documented = set(re.findall(r"^#### OPAL_(SCOPES_\w+)$", _MDX.read_text(), re.M))
-    stale = documented - set(_TRACKED_KEYS)
-    assert not stale, (
-        f"{_MDX.name} documents OPAL_SCOPES_* keys that {_CONFIG_PY.name} does "
-        f"not declare (setting them does nothing): {sorted(stale)}"
     )

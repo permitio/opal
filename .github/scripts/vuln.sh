@@ -6,9 +6,9 @@
 #
 # opal-common, opal-client and opal-server read their install_requires from
 # packages/requirements.txt and packages/<pkg>/requirements.txt, and those ranges are what every
-# downstream install resolves. uv pip compile resolves the four files together for CPython 3.11
-# and for 3.12 (the versions the packages and images support) on manylinux x86_64, from wheels
-# only, into two trees of exact pins, each the union of its two Pythons' pins:
+# downstream install resolves. uv pip compile resolves the four files together for each Python the
+# packages and images support (CPython 3.14) on manylinux x86_64, from wheels only, into two trees
+# of exact pins, each the union of its Pythons' pins:
 #
 #   floor    every direct requirement at the lowest version its range admits (lowest-direct)
 #   ceiling  every requirement at the newest version its range admits
@@ -61,7 +61,7 @@ mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories 
 
 files=(packages/requirements.txt packages/opal-common/requirements.txt
   packages/opal-client/requirements.txt packages/opal-server/requirements.txt)
-pythons=(3.11 3.12)
+pythons=(3.14)
 compile=(bin/uv pip compile --no-config --no-header --quiet --no-build
   --index-url https://pypi.org/simple --python-platform x86_64-manylinux_2_28)
 resolved="$trees/resolved"

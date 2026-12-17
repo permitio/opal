@@ -10,14 +10,12 @@ Real git against local remotes only (see git_cli_test).
 """
 
 import asyncio
-import asyncio.base_subprocess
 import errno
-import logging
+import hashlib
 import os
 import shlex
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import textwrap
@@ -35,10 +33,10 @@ import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
-    NoAuthData,
     SSHAuthData,
 )
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -59,6 +57,14 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
+from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
+from opal_server.tests.git_clone import git_source as _source
+from opal_server.tests.git_clone import ignore_sigterm as _ignore_sigterm
+from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
+from opal_server.tests.git_clone import out_of_reach as _out_of_reach
+from opal_server.tests.git_clone import remote_refs as _refs
+from opal_server.tests.git_clone import run_on_loop as _run
+from opal_server.tests.git_clone import sigterm_seen as _sigterm_seen
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -68,17 +74,10 @@ _LOOPS = pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
-
-
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
 
 
 class _Recorder(PolicyFetcherCallbacks):
@@ -86,36 +85,12 @@ class _Recorder(PolicyFetcherCallbacks):
         pass
 
 
-def _run(loop: str, main):
-    """Run ``main()`` on a new event loop of this kind, then end the loop as
-    asyncio.run does: cancel every task left, let them finish, close it."""
-    if loop == "uvloop":
-        new_loop = pytest.importorskip("uvloop").new_event_loop()
-    else:
-        new_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(new_loop)
-    try:
-        return new_loop.run_until_complete(main())
-    finally:
-        try:
-            left = asyncio.all_tasks(new_loop)
-            for task in left:
-                task.cancel()
-            new_loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
-            new_loop.run_until_complete(new_loop.shutdown_default_executor())
-        finally:
-            asyncio.set_event_loop(None)
-            new_loop.close()
-
-
 # How long a test waits for what it acts on to be ready (a git, a shim, a
-# survivor started): long enough for a slow, loaded CI runner. Bounds on
-# what a test proves are its own.
+# survivor started), or for what ends to end: only a fault takes as long.
 _READY_SECONDS = 30.0
-# An op timeout long enough for git to have started a shim before it is
-# stopped, on such a runner too; the shim blocks git for good, so the timeout
-# is what stops it.
-_SHIM_TIMEOUT = 10.0
+# A timeout or kill grace that must not end by itself: the test moves the loop's
+# clock (LoopClock) on by as much, or proves that nothing waited for it.
+_AN_HOUR = 3600.0
 
 
 async def _until(predicate, timeout=_READY_SECONDS, interval=0.02):
@@ -123,6 +98,7 @@ async def _until(predicate, timeout=_READY_SECONDS, interval=0.02):
     while not predicate():
         assert time.monotonic() < deadline, "condition never held"
         await asyncio.sleep(interval)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 def _wait_until(predicate, timeout=_READY_SECONDS):
@@ -133,10 +109,8 @@ def _wait_until(predicate, timeout=_READY_SECONDS):
 
 
 def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    """A clone of ``origin_url`` (by libgit2) at ``path`` whose remote is
-    ``url``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pygit2.clone_repository(origin_url, str(path)).free()
+    """A clone of ``origin_url`` at ``path`` whose remote is ``url``."""
+    git_clone(origin_url, path)
     _point_at(path, url)
 
 
@@ -148,24 +122,17 @@ def _point_at(clone: Path, url: str) -> None:
         repo.free()
 
 
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
-    finally:
-        repo.free()
-
-
 def _lock_is_free(clone: Path) -> bool:
     fd = git_cli.take_clone_lock(clone)
     if fd is None:
         return False
     git_cli.drop_clone_lock(fd)
     return True
+
+
+def _sid(name: str) -> str:
+    """A clone's name in git_sources (a source id) made from ``name``."""
+    return f"{hashlib.sha256(name.encode()).hexdigest()}-0"
 
 
 def _plant_leftovers(clone: Path) -> list:
@@ -195,31 +162,6 @@ def _ssh_shim(tmp_path: Path, monkeypatch, body: str) -> Path:
     return shims / "ssh.started"
 
 
-def _ignore_sigterm(started: Path) -> str:
-    """An ssh body that ignores SIGTERM, then says so."""
-    return (
-        f'exec "{sys.executable}" -c "import signal, sys, time; '
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        f"open(sys.argv[1], 'w').close(); time.sleep(30)\" '{started}' \"$@\""
-    )
-
-
-def _out_of_reach(started: Path, release: Path) -> str:
-    """An ssh body that moves to a session of its own (out of the group's
-    reach, as a process in uninterruptible I/O is out of SIGKILL's), keeps the
-    op's stderr and lock, then says so, and exits once ``release`` exists (two
-    minutes at most)."""
-    script = (
-        "import os, sys, time\n"
-        "os.setsid()\n"
-        "open(sys.argv[1], 'w').close()\n"
-        "deadline = time.monotonic() + 120\n"
-        "while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:\n"
-        "    time.sleep(0.05)\n"
-    )
-    return f"exec \"{sys.executable}\" -c \"{script}\" '{started}' '{release}'"
-
-
 @pytest.fixture
 def released_keys():
     """busy_keys a test leaves in flight on purpose (an op whose loop ended
@@ -239,7 +181,7 @@ async def test_while_an_op_runs_no_other_op_repack_or_sweep_touches_its_clone(
 ):
     marker = f"held-{uuid.uuid4().hex}"
     clones = tmp_path / "clones"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{marker}.git")
     left = _plant_leftovers(clone)
     first = asyncio.ensure_future(
@@ -285,7 +227,7 @@ _ORPHAN = textwrap.dedent(
 
 
 @pytest.fixture
-def orphan(tmp_path):
+def orphan():
     """A function: start a process that holds a clone's lock, with its pid
     recorded in the lock file, as the git of an op whose worker died does,
     until it is killed."""
@@ -321,7 +263,6 @@ async def test_an_orphaned_git_s_clone_is_skipped_untouched_until_it_exits(
     Once it has exited, the next op finds its op unfinished, removes
     what it left, and fetches.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     emitted = []
     monkeypatch.setattr(
         metrics, "increment", lambda m, tags=None: emitted.append((m, tags))
@@ -432,7 +373,7 @@ def test_a_second_cancel_while_git_is_stopped_still_kills_it_and_cleans_up(
     """The caller is cancelled, and cancelled again while git is in its
     SIGTERM grace: the stop goes on to SIGKILL, the clone is cleaned up, and
     only then is the op over (busy_key released)."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 3.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
     )
@@ -444,6 +385,7 @@ def test_a_second_cancel_while_git_is_stopped_still_kills_it_and_cleans_up(
     key = f"twice-{uuid.uuid4().hex}"
 
     async def main():
+        clock = LoopClock()
         task = asyncio.ensure_future(
             run_git_cli_op(
                 partial(
@@ -452,19 +394,22 @@ def test_a_second_cancel_while_git_is_stopped_still_kills_it_and_cleans_up(
                     "origin",
                     _source(git_origin.url),
                     prune=False,
-                    timeout=60,
+                    timeout=2 * _AN_HOUR,
                 ),
-                timeout=60,
+                timeout=2 * _AN_HOUR,
                 busy_key=key,
             )
         )
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
-        await asyncio.sleep(0.3)  # inside the 3 s SIGTERM grace
+        await _until(_sigterm_seen(started).exists)  # in its SIGTERM grace
         assert git_op_in_flight(key)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            async with asyncio.timeout(_READY_SECONDS):  # not the grace, an hour
+                await task
+        assert git_op_in_flight(key) and stale.exists()
+        clock.advance(_AN_HOUR)  # the grace ends
         await _until(lambda: not git_op_in_flight(key))
         assert processes_with(marker) == []
         assert not stale.exists()
@@ -496,9 +441,15 @@ def test_a_cancelled_op_whose_git_outlives_sigkill_keeps_its_clone_until_it_exit
     key = f"survivor-{uuid.uuid4().hex}"
     released_keys.append(key)
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
         await cli_fetch(
-            clone, "origin", source, prune=False, timeout=60, on_gone=on_gone
+            clone,
+            "origin",
+            source,
+            prune=False,
+            timeout=60,
+            on_gone=on_gone,
+            on_started=on_started,
         )
 
     async def main():
@@ -521,94 +472,20 @@ def test_a_cancelled_op_whose_git_outlives_sigkill_keeps_its_clone_until_it_exit
         release.touch()
 
 
-@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc to be quick")
-@_LOOPS
-def test_a_cancel_while_git_is_being_started_still_ends_its_group(
-    loop, git_origin, tmp_path, blackhole, monkeypatch, processes_with, git_groups
-):
-    """Cancelled while create_subprocess_exec still sets up sh's pipes, with
-    git already running, the event loop kills sh only, and the op has no group
-    to stop.
+def _no_reaper_once(monkeypatch, started: Path) -> None:
+    """No pidfd to watch sh by, and the thread that would reap sh cannot start
+    ("can't start new thread"), once git has run as far as creating
+    ``started``: the start is given up on with git running."""
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    start = threading.Thread.start
 
-    The watchdog in sh's group kills the rest as sh's stdin closes, and
-    the op is over (on_gone, the clone cleaned up) only once nothing
-    holds the clone's lock any more: no process of it is left by then.
+    def _start(self):
+        if self.name.startswith("git-sh-"):
+            _wait_until(started.exists)
+            raise RuntimeError("can't start new thread")
+        return start(self)
 
-    The cancel is made to land there: a callback queued before the
-    loop's own for the new process holds the loop until git runs, then
-    cancels the op.
-    """
-    pytest.importorskip(loop)
-    marker = f"spawn-{uuid.uuid4().hex}"
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{marker}.git")
-    spawn = asyncio.create_subprocess_exec
-    ops = []
-    left_at_gone = []
-
-    def _git_runs() -> bool:
-        return any(
-            not args.startswith(git_cli._SH) for _, _, args in processes_with(marker)
-        )
-
-    def _cancel_once_git_runs() -> None:
-        _wait_until(_git_runs)
-        ops[0].cancel()
-
-    async def _cancelled_mid_start(*args, **kwargs):
-        asyncio.get_running_loop().call_soon(_cancel_once_git_runs)
-        return await spawn(*args, **kwargs)
-
-    monkeypatch.setattr(git_cli.asyncio, "create_subprocess_exec", _cancelled_mid_start)
-
-    def _gone(succeeded):
-        left_at_gone.append(processes_with(marker))
-
-    async def main():
-        ops.append(
-            asyncio.ensure_future(
-                cli_fetch(
-                    clone,
-                    "origin",
-                    _source(git_origin.url),
-                    prune=False,
-                    timeout=60,
-                    on_gone=_gone,
-                )
-            )
-        )
-        done, _ = await asyncio.wait(ops, timeout=10)
-        assert done and ops[0].cancelled()
-        # The start was given up on (no group was made): the op finishes on a
-        # task of its own.
-        assert git_groups == []
-        assert git_cli.background_ops() == 1
-        await _until(lambda: left_at_gone)
-
-    _run(loop, main)
-
-    assert left_at_gone == [[]]
-    assert clone_lock_path(clone).read_bytes() == b""
-
-
-def _open_pipes_and_files() -> set:
-    """This process's open pipes and files, as (fd, device, inode).
-
-    Sockets are left out, as in-process clients (metrics) open and close
-    theirs at any time. Compare with ``<=``: other tests' objects may
-    close fds of theirs meanwhile.
-    """
-    found = set()
-    for name in os.listdir("/dev/fd"):
-        try:
-            st = os.fstat(int(name))
-        except OSError as e:
-            if e.errno != errno.EBADF:
-                raise
-            continue  # closed since the listing: the listing's own
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISREG(st.st_mode):
-            found.add((int(name), st.st_dev, st.st_ino))
-    return found
+    monkeypatch.setattr(threading.Thread, "start", _start)
 
 
 async def _cancelled_within(
@@ -627,57 +504,6 @@ async def _cancelled_within(
     done, _ = await asyncio.wait({task}, timeout=seconds)
     assert done, f"the op was still running {seconds}s after its cancel"
     assert task.cancelled()
-
-
-def test_a_cancel_before_asyncio_has_connected_sh_s_pipes_ends_the_group(
-    git_origin, tmp_path, blackhole, monkeypatch, processes_with
-):
-    """The asyncio loop, giving up on a start it was cancelled in, kills sh and
-    closes the pipes it has connected, then waits for sh: since Python 3.12 for
-    the rest of its pipes too, which it goes on connecting, and which git holds
-    while it lives.
-
-    sh's pipes are the op's own, which asyncio does not wait for, so the
-    cancel ends the group at once however far asyncio got. Here the
-    cancel comes before asyncio has connected any.
-    """
-    real = asyncio.base_subprocess.BaseSubprocessTransport._connect_pipes
-    connect = asyncio.Event()
-
-    async def _late(self, waiter):
-        await connect.wait()
-        await real(self, waiter)
-
-    monkeypatch.setattr(
-        asyncio.base_subprocess.BaseSubprocessTransport, "_connect_pipes", _late
-    )
-    marker = f"unconnected-{uuid.uuid4().hex}"
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{marker}.git")
-    gone = []
-
-    async def main():
-        task = asyncio.ensure_future(
-            cli_fetch(
-                clone,
-                "origin",
-                _source(git_origin.url),
-                prune=False,
-                timeout=60,
-                on_gone=gone.append,
-            )
-        )
-        await _until(lambda: processes_with(marker))
-        await _cancelled_within(task, 10, then=connect)
-        await _until(lambda: gone)
-
-    fds = _open_pipes_and_files()
-    _run("asyncio", main)
-
-    assert gone == [False]
-    assert processes_with(marker) == []
-    assert clone_lock_path(clone).read_bytes() == b""
-    assert _open_pipes_and_files() <= fds  # sh's pipes and the lock's: all closed
 
 
 class _SetBlockingFails:
@@ -786,25 +612,13 @@ def test_a_pipe_whose_close_fails_still_lets_the_op_end(
     assert gone == [True]
 
 
-@pytest.mark.parametrize("cancelled", ["starting", "running"])
 def test_an_op_the_loop_s_end_overtakes_is_still_finished(
-    git_origin, tmp_path, blackhole, monkeypatch, processes_with, git_groups, cancelled
+    git_origin, tmp_path, blackhole, processes_with, git_groups
 ):
     """asyncio.run shuts the loop's executor down before it closes the loop,
     while what its end set going may still run: the stop of an op it
-    cancelled, or the clean-up after a start it cancelled. The op's files are
-    then seen to on the loop's own thread, and the op is finished."""
-    connect = asyncio.Event()
-    if cancelled == "starting":
-        real = asyncio.base_subprocess.BaseSubprocessTransport._connect_pipes
-
-        async def _late(self, waiter):
-            await connect.wait()
-            await real(self, waiter)
-
-        monkeypatch.setattr(
-            asyncio.base_subprocess.BaseSubprocessTransport, "_connect_pipes", _late
-        )
+    cancelled. The op's files are then seen to on the loop's own thread, and
+    the op is finished."""
     marker = f"overtaken-{uuid.uuid4().hex}"
     clone = tmp_path / "cli"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{marker}.git")
@@ -821,11 +635,9 @@ def test_an_op_the_loop_s_end_overtakes_is_still_finished(
                 on_gone=gone.append,
             )
         )
-        await _until(
-            lambda: processes_with(marker) and (cancelled == "starting" or git_groups)
-        )
+        await _until(lambda: processes_with(marker) and git_groups)
         await asyncio.get_running_loop().shutdown_default_executor()
-        await _cancelled_within(task, 10, then=connect)
+        await _cancelled_within(task, _READY_SECONDS)
         await _until(lambda: gone)
 
     fds = _open_pipes_and_files()
@@ -837,53 +649,38 @@ def test_an_op_the_loop_s_end_overtakes_is_still_finished(
     assert _open_pipes_and_files() <= fds  # sh's pipes and the lock's: all closed
 
 
-@pytest.mark.parametrize("ending", ["cancel", "OSError"])
 @_LOOPS
 def test_a_start_given_up_on_leaves_the_clone_held_until_its_last_process_exits(
-    loop, ending, git_origin, tmp_path, monkeypatch, processes_with
+    loop, git_origin, tmp_path, monkeypatch, processes_with
 ):
-    """The same, made certain: the event loop gives up on a start once git runs
-    (cancelled, or failing as it connects sh's pipes), with a process of git's
-    that left the group (beyond the watchdog's reach) holding the clone's lock,
-    which on_gone waits for."""
+    """A start given up on once git runs, as when no thread can be started to
+    reap sh.
+
+    sh's watchdog ends the group as its stdin closes, and a process of
+    git's that left the group (beyond the watchdog's reach) holds the
+    clone's lock, which on_gone waits for.
+    """
     pytest.importorskip(loop)
+    clone = tmp_path / "cli"
+    _clone_at(clone, git_origin.url, git_origin.url)
     marker = f"escaped-{uuid.uuid4().hex}"
     shims = tmp_path / "bin"
     shims.mkdir()
     started = shims / "escaped.started"
+    release = tmp_path / "release"
     (shims / "git").write_text(
-        "#!/bin/sh\n"
-        f'"{sys.executable}" -c "import os, sys, time; os.setsid(); '
-        f"open(sys.argv[1], 'w').close(); time.sleep(1.5)\" '{started}' {marker} &\n"
-        "exec sleep 30\n"
+        f"#!/bin/sh\n({_out_of_reach(started, release)} {marker}) &\nexec sleep 3600\n"
     )
     (shims / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    spawn = asyncio.create_subprocess_exec
-
-    async def _given_up_on(*args, **kwargs):
-        proc = await spawn(*args, **kwargs)
-        await _until(started.exists)
-        # What the event loop does as it gives up on a start: kill sh, close
-        # the pipes it had connected, raise the cancel.
-        proc.kill()
-        await proc.wait()
-        proc._transport.close()  # type: ignore[attr-defined]  # as git_cli does
-        if ending == "OSError":
-            raise OSError(24, "Too many open files")
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(git_cli.asyncio, "create_subprocess_exec", _given_up_on)
+    _no_reaper_once(monkeypatch, started)
     seen_at_gone = []
 
     def _gone(succeeded):
         seen_at_gone.append((processes_with(marker), _lock_is_free(clone)))
 
     async def main():
-        expected = asyncio.CancelledError if ending == "cancel" else GitCliLocalError
-        with pytest.raises(expected):
+        with pytest.raises(GitCliLocalError, match="cannot start a thread"):
             await cli_fetch(
                 clone,
                 "origin",
@@ -892,10 +689,16 @@ def test_a_start_given_up_on_leaves_the_clone_held_until_its_last_process_exits(
                 timeout=60,
                 on_gone=_gone,
             )
-        assert seen_at_gone == []
+        # sh and its watchdog, whose command lines name the clone, are gone.
+        await _until(lambda: processes_with(str(clone)) == [])
+        assert len(processes_with(marker)) == 1 and seen_at_gone == []
+        release.touch()
         await _until(lambda: seen_at_gone)
 
-    _run(loop, main)
+    try:
+        _run(loop, main)
+    finally:
+        release.touch()
 
     assert seen_at_gone == [([], True)]
     assert clone_lock_path(clone).read_bytes() == b""
@@ -954,17 +757,7 @@ async def test_a_given_up_start_cleans_up_after_an_op_that_held_the_clone_meanwh
             rmtree(path, *args, **kwargs)
 
         monkeypatch.setattr(git_cli.shutil, "rmtree", _busy)
-    spawn = asyncio.create_subprocess_exec
-
-    async def _given_up_on(*args, **kwargs):
-        proc = await spawn(*args, **kwargs)
-        await _until(started.exists)
-        proc.kill()
-        await proc.wait()
-        proc._transport.close()  # type: ignore[attr-defined]  # as git_cli does
-        raise OSError(24, "Too many open files")
-
-    monkeypatch.setattr(git_cli.asyncio, "create_subprocess_exec", _given_up_on)
+    _no_reaper_once(monkeypatch, started)
     gone = []
 
     with pytest.raises(GitCliLocalError):
@@ -1007,11 +800,11 @@ async def test_a_given_up_start_whose_lock_cannot_be_taken_again_still_ends(
     def _lock_fails(repo_path):
         raise error
 
-    async def _given_up_on(*args, **kwargs):
+    def _given_up_on(*args, **kwargs):
         monkeypatch.setattr(git_cli, "take_clone_lock", _lock_fails)
         raise OSError(errno.EMFILE, "Too many open files")
 
-    monkeypatch.setattr(git_cli.asyncio, "create_subprocess_exec", _given_up_on)
+    monkeypatch.setattr(git_cli.subprocess, "Popen", _given_up_on)
     gone = []
     errors = []
     sink = opal_common_logger.logger.add(
@@ -1094,16 +887,15 @@ def test_the_event_loop_ending_mid_stop_kills_git_and_leaves_the_clone_to_the_ne
 ):
     """asyncio.run (and uvicorn) cancel every task left as the loop ends,
     the stop of a cancelled op included: git gets SIGKILL there and then,
-    not once its SIGTERM grace is over. Nothing says the group is gone, so
+    not once its SIGTERM grace, an hour here, is over. Nothing says the group is gone, so
     its clone is not cleaned up: the op stays recorded in the clone's lock,
     and the next op on the clone cleans it up. It leaves flight (on_gone is
     told None), so the preload's drain does not wait for it."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
     )
     marker = f"loopend-{uuid.uuid4().hex}"
-    cancelled_at = []
     clone = tmp_path / "cli"
     _clone_at(clone, git_origin.url, f"ssh://git@127.0.0.1:1/{marker}.git")
     stale = clone / ".git" / "packed-refs.lock"
@@ -1128,15 +920,12 @@ def test_the_event_loop_ending_mid_stop_kills_git_and_leaves_the_clone_to_the_ne
         )
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
-        cancelled_at.append(time.monotonic())
-        await asyncio.sleep(0.3)
+        await _until(_sigterm_seen(started).exists)  # in its SIGTERM grace
 
     fds = _open_pipes_and_files()
     _run(loop, main)
     _wait_until(lambda: processes_with(marker) == [])
 
-    # Well inside the 30 s grace: the loop's end cut it short.
-    assert time.monotonic() - cancelled_at[0] < 15
     if loop == "asyncio":  # uvloop keeps pipes of its own past its close
         assert _open_pipes_and_files() <= fds  # sh's pipes and the lock's: all closed
     assert not git_op_in_flight(key)
@@ -1159,10 +948,9 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
     """An op past its timeout has written its hung-op marker.
 
     The loop ending while it is stopped says nothing of whether its git
-    ever ended, so the marker stays, as a libgit2 op's does while its
-    thread runs on.
+    ever ended, so the marker stays.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
     )
@@ -1173,11 +961,9 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
     markers.mkdir()
     key = f"hungmark-{marker}"
     released_keys.append(key)
-    # Stopped before git reaches ssh, git ends at once, and the loop's end
-    # has no stop to cut short.
-    timeout = _SHIM_TIMEOUT
 
     async def main():
+        clock = LoopClock()
         asyncio.ensure_future(
             run_git_cli_op(
                 partial(
@@ -1186,18 +972,19 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
                     "origin",
                     _source(git_origin.url),
                     prune=False,
-                    timeout=timeout,
+                    timeout=_AN_HOUR,
                 ),
-                timeout=timeout,
+                timeout=_AN_HOUR,
                 busy_key=key,
                 marker_dir=markers,
                 mark_when_hung=True,
             )
         )
         await _until(started.exists)
-        assert list(markers.iterdir()) == [], "git reached ssh only after its timeout"
-        await _until(lambda: list(markers.iterdir()), timeout=timeout + _READY_SECONDS)
-        await asyncio.sleep(0.1)  # inside the 30 s SIGTERM grace
+        assert list(markers.iterdir()) == []
+        clock.advance(_AN_HOUR)  # the op's timeout
+        await _until(lambda: list(markers.iterdir()))
+        await _until(_sigterm_seen(started).exists)  # in its SIGTERM grace
 
     _run("asyncio", main)
     _wait_until(lambda: processes_with(marker) == [])
@@ -1235,20 +1022,26 @@ def test_the_event_loop_ending_while_a_member_outlives_sigkill_leaves_it_the_clo
     released_keys.append(key)
 
     async def main():
-        with pytest.raises(GitCliTimeoutError):
-            await run_git_cli_op(
+        clock = LoopClock()
+        op = asyncio.ensure_future(
+            run_git_cli_op(
                 partial(
                     cli_fetch,
                     clone,
                     "origin",
                     source,
                     prune=False,
-                    timeout=_SHIM_TIMEOUT,
+                    timeout=_AN_HOUR,
                 ),
-                timeout=_SHIM_TIMEOUT,
+                timeout=_AN_HOUR,
                 busy_key=key,
             )
-        assert started.exists(), "git was stopped before its ssh left the group"
+        )
+        await _until(started.exists)
+        clock.advance(_AN_HOUR)
+        with pytest.raises(GitCliTimeoutError):
+            async with asyncio.timeout(_READY_SECONDS):
+                await op
 
     fds = _open_pipes_and_files()
     try:
@@ -1291,16 +1084,20 @@ def test_the_pre_fork_sweep_removes_what_dead_ops_left_and_skips_held_clones(
     disk.mkdir()
     monkeypatch.setattr(git_cli.tempfile, "tempdir", str(disk))
     clones = tmp_path / "git_sources"
-    free, held = clones / "free", clones / "held"
+    free, held = clones / _sid("free"), clones / _sid("held")
     for clone in (free, held):
         _clone_at(clone, git_origin.url, git_origin.url)
-    free_left = _plant_leftovers(free) + [clones / ".free.clone-0123456789abcdef"]
-    held_left = _plant_leftovers(held) + [clones / ".held.clone-0123456789abcdef"]
+    free_left = _plant_leftovers(free) + [
+        clones / f".{free.name}.clone-0123456789abcdef"
+    ]
+    held_left = _plant_leftovers(held) + [
+        clones / f".{held.name}.clone-0123456789abcdef"
+    ]
     for directory in (free_left[-1], held_left[-1]):
         directory.mkdir()
-    gone_clone = clones / ".deleted.clone-fedcba9876543210"
+    gone_clone = clones / f".{_sid('deleted')}.clone-fedcba9876543210"
     (gone_clone / ".git").mkdir(parents=True)
-    hung_markers = clones / "free.hung"
+    hung_markers = clones / f"{free.name}.hung"
     hung_markers.mkdir()
     dead_keys = [d / f"opal-git-ssh-{_dead_pid()}-x1" for d in (shm, disk)]
     other = [shm / "opal-git-ssh-x3", shm / "something-else"]
@@ -1328,6 +1125,42 @@ def test_the_pre_fork_sweep_of_no_clones_at_all_does_nothing(tmp_path):
     sweep_clone_leftovers(tmp_path / "none")
 
 
+def test_the_pre_fork_sweep_sweeps_only_real_directories_named_as_clones(
+    git_origin, tmp_path
+):
+    """A clone is a real directory named by its source id. The sweep does not
+    follow a symlink named like one out of the clones directory, and leaves
+    every other name alone: lost+found, where git_sources is a volume's root,
+    and a repository someone put there. It makes no lock file for any of
+    them.
+
+    Mutation: following the symlink removes the outside repository's
+    leftovers; taking every name without a dot for a clone's removes the
+    other repository's and makes .lost+found.lock.
+    """
+    clones = tmp_path / "git_sources"
+    outside = tmp_path / "outside"
+    _clone_at(outside, git_origin.url, git_origin.url)
+    linked = clones / _sid("linked")
+    clones.mkdir()
+    linked.symlink_to(outside)
+    other = clones / "a-repository"
+    _clone_at(other, git_origin.url, git_origin.url)
+    left = _plant_leftovers(outside) + _plant_leftovers(other)
+    (clones / "lost+found").mkdir()
+
+    sweep_clone_leftovers(clones)
+
+    assert [p for p in left if not p.exists()] == []
+    assert sorted(p.name for p in clones.iterdir()) == sorted(
+        [linked.name, clone_lock_path(linked).name, "a-repository", "lost+found"]
+    )
+
+
+def test_the_sweep_knows_a_clone_by_the_fetcher_s_source_id_pattern():
+    assert git_cli._SOURCE_ID_RE.pattern == git_fetcher_module.SOURCE_ID_RE.pattern
+
+
 @pytest.mark.parametrize("stuck", [True, False], ids=["stuck", "removable"])
 def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     stuck, git_origin, tmp_path
@@ -1336,7 +1169,7 @@ def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     would be) keeps the dead op recorded, for the next op on the clone to try
     again; the rest of what it left goes either way."""
     clones = tmp_path / "git_sources"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, git_origin.url)
     lock = clone / ".git" / "packed-refs.lock"
     lock.write_text("")
@@ -1354,7 +1187,7 @@ def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     assert (clone_lock_path(clone).read_bytes() != b"") is stuck
 
 
-@pytest.mark.parametrize("by", ["pre-fork sweep", "dead op's clean-up"])
+@pytest.mark.parametrize("by", ["pre-fork sweep", "next op"])
 def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names(
     by, git_origin, tmp_path
 ):
@@ -1369,7 +1202,7 @@ def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names
     stays.
     """
     clones = tmp_path / "git_sources"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, git_origin.url)
     for _ in range(2):
         git_origin.commit("master")
@@ -1403,7 +1236,9 @@ def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names
         sweep_clone_leftovers(clones)
     else:
         clone_lock_path(clone).write_text("4194303\n")
-        git_cli.clean_up_unfinished_op(clone)
+        asyncio.run(
+            cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60)
+        )
 
     assert [k for k in fetch_keeps if k.exists()] == []
     assert kept.exists()
@@ -1488,26 +1323,6 @@ def test_a_sweep_between_an_op_s_mkdtemp_and_its_lock_leaves_the_key_dir(
 
     assert len(swept) == 1
     assert not key.parent.exists()
-
-
-def test_the_sweep_removes_a_key_dir_with_no_key_once_it_is_old_enough(
-    tmp_path, monkeypatch
-):
-    """A key directory with no key in it, whose lock no process holds: one that
-    is new may be an op's that has not locked it yet, and stays; one older than
-    any op takes to lock it was a dead process's, and goes."""
-    monkeypatch.setattr(git_cli, "_SHM", str(tmp_path))
-    monkeypatch.setattr(git_cli.tempfile, "tempdir", str(tmp_path))
-    new, old = (tmp_path / f"opal-git-ssh-{_dead_pid()}-{n}" for n in ("x1", "x2"))
-    new.mkdir()
-    old.mkdir()
-    made = time.time() - git_cli._KEY_DIR_SETUP_SECONDS - 1
-    os.utime(old, (made, made))
-
-    git_cli.remove_dead_key_dirs()
-
-    assert new.exists()
-    assert not old.exists()
 
 
 def test_a_key_dir_with_no_key_is_left_alone_for_one_minute(tmp_path, monkeypatch):
@@ -1611,129 +1426,6 @@ def test_a_key_dir_the_sweep_cannot_lock_is_logged_and_left(tmp_path, monkeypatc
     assert [m for m in warnings if str(left) in m and "leaving it" in m]
 
 
-# --- the clean-up a libgit2 fetch runs first ------------------------------------
-
-
-@pytest.mark.parametrize("stuck", [True, False], ids=["stuck", "removable"])
-def test_unfinished_op_clean_up_keeps_the_record_until_all_it_left_is_gone(
-    stuck, git_origin, tmp_path
-):
-    """What a dead op left that cannot be removed (a directory where packed-
-    refs.new would be) keeps it recorded, for the next op on the clone to try
-    again; the rest goes either way."""
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    lock = clone / ".git" / "packed-refs.lock"
-    lock.write_text("")
-    new_packed_refs = clone / ".git" / "packed-refs.new"
-    if stuck:
-        (new_packed_refs / "x").mkdir(parents=True)
-    else:
-        new_packed_refs.write_text("")
-    clone_lock_path(clone).write_text("4194303\n")
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert not lock.exists()
-    assert new_packed_refs.exists() is stuck
-    assert (clone_lock_path(clone).read_bytes() != b"") is stuck
-    assert _lock_is_free(clone)
-
-
-def test_unfinished_op_clean_up_leaves_a_clone_whose_lock_another_op_holds(
-    git_origin, tmp_path
-):
-    """While an op holds the clone's lock (a git fetch of this process or
-    another), the locks of its git are its own, however recorded: they stay,
-    and the skip is logged at DEBUG.
-
-    Once the op is gone with its record left behind, they were a dead
-    op's: they go, and the record with them.
-    """
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    left = _plant_leftovers(clone)
-    debug: list = []
-    sink = opal_common_logger.logger.add(
-        lambda m: debug.append(m.record["message"]), level="DEBUG"
-    )
-    holder = git_cli.take_clone_lock(clone)
-    assert holder is not None
-    try:
-        git_cli.mark_op_started(holder)
-
-        git_cli.clean_up_unfinished_op(clone)
-
-        assert [p for p in left if not p.exists()] == []
-        assert clone_lock_path(clone).read_text().strip() == str(os.getpid())
-        assert [m for m in debug if "another op holds its lock" in m]
-    finally:
-        git_cli.drop_clone_lock(holder)
-        opal_common_logger.logger.remove(sink)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert [p for p in left if p.exists()] == []
-    assert clone_lock_path(clone).read_text() == ""
-
-
-def test_unfinished_op_clean_up_with_no_op_recorded_removes_nothing(
-    git_origin, tmp_path
-):
-    """No record, no dead op: a lock in the clone is someone's to finish (a
-    libgit2 op takes no clone lock and writes no record), never this clean-up's
-    to remove."""
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    left = _plant_leftovers(clone)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert [p for p in left if not p.exists()] == []
-
-
-@pytest.mark.parametrize("why", ["directory gone", "flock fails"])
-def test_unfinished_op_clean_up_of_a_clone_it_cannot_lock_is_a_debug_line(
-    why, git_origin, tmp_path, monkeypatch
-):
-    """A lock file that cannot be opened (its directory gone) or locked (on NFS
-    without local_lock=flock, ENOLCK) fails every fetch's clean-up the same
-    way, so it is logged at DEBUG only, no fd is left, and the fetch goes
-    on."""
-    if why == "directory gone":
-        clone = tmp_path / "gone" / "src"
-    else:
-        clone = tmp_path / "git_sources" / "src"
-        _clone_at(clone, git_origin.url, git_origin.url)
-        _flock_fails_with(monkeypatch, errno.ENOLCK)
-    debug: list = []
-    sink = opal_common_logger.logger.add(
-        lambda m: debug.append(m.record["message"]), level="DEBUG"
-    )
-    try:
-        git_cli.clean_up_unfinished_op(clone)
-    finally:
-        opal_common_logger.logger.remove(sink)
-
-    assert [m for m in debug if "Could not lock" in m and str(clone) in m]
-    assert git_cli._lock_fds == {}
-
-
-@pytest.mark.parametrize("recorded", [False, True], ids=["no-record", "record"])
-def test_unfinished_op_clean_up_releases_the_clone_lock(git_origin, tmp_path, recorded):
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    if recorded:
-        fd = git_cli.take_clone_lock(clone)
-        assert fd is not None
-        git_cli.mark_op_started(fd)
-        git_cli.drop_clone_lock(fd)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert _lock_is_free(clone)
-
-
 @pytest.fixture
 def preload(monkeypatch, preload_sandbox, no_redis):
     """preload_scopes with SCOPES on and the given sync_scopes, Redis and
@@ -1755,11 +1447,8 @@ def preload(monkeypatch, preload_sandbox, no_redis):
     return _preload
 
 
-def test_the_preload_sweeps_before_its_sync_with_the_cli_fetch_off(
-    git_origin, tmp_path, monkeypatch, preload
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
-    clone = GitPolicyFetcher.base_dir(tmp_path) / "0123abcd-0"
+def test_the_preload_sweeps_before_its_sync(git_origin, tmp_path, preload):
+    clone = GitPolicyFetcher.base_dir(tmp_path) / _sid("0123abcd")
     _clone_at(clone, git_origin.url, git_origin.url)
     left = _plant_leftovers(clone)
     seen = []
@@ -1778,8 +1467,11 @@ def test_the_preload_waits_for_ops_still_being_stopped_before_its_loop_ends(
     """A sync that leaves an op being stopped (a fetch cancelled twice, whose
     ssh sits out its SIGTERM grace): the preload's loop does not end, which
     would cut the stop short, until the op is over and its clone cleaned up."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 3.0)
+    grace = _AN_HOUR
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT", 2 * grace
+    )
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
     )
@@ -1787,15 +1479,28 @@ def test_the_preload_waits_for_ops_still_being_stopped_before_its_loop_ends(
     clone = GitPolicyFetcher.base_dir(tmp_path) / "0123abcd-0"
     _clone_at(clone, git_origin.url, f"ssh://git@127.0.0.1:1/{marker}.git")
     stale = clone / ".git" / "packed-refs.lock"
+    wait_for_background_ops = task_module.wait_for_background_ops
+    clocks = []
+
+    async def _wait(timeout):
+        # The grace ends once the preload waits for the op.
+        waiting = asyncio.ensure_future(wait_for_background_ops(timeout))
+        await asyncio.sleep(0)
+        assert git_cli.background_ops() == 1
+        clocks[0].advance(grace)
+        return await waiting
+
+    monkeypatch.setattr(task_module, "wait_for_background_ops", _wait)
 
     async def _sync(**kwargs):
+        clocks.append(LoopClock())
         task = asyncio.ensure_future(
-            cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60)
+            cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=0)
         )
         await _until(lambda: started.exists() and git_groups)
         stale.write_text("x")
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _until(_sigterm_seen(started).exists)  # in its SIGTERM grace
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1817,8 +1522,9 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
     timeout, not the grace, and warns. Its loop's end then SIGKILLs the op's
     group, and the op stays recorded in the clone's lock file, for the next
     op on the clone to clean up after."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    # Within the test's own time limit: a preload that waits for the grace fails
+    # this test, not the whole run.
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 40.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT", 1.0)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
@@ -1833,7 +1539,7 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
         )
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _until(_sigterm_seen(started).exists)  # in its SIGTERM grace
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1843,39 +1549,14 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
     sink = opal_common_logger.logger.add(
         lambda m: records.append(m.record), level="WARNING"
     )
-    begun = time.monotonic()
     try:
-        preload(_sync)
+        preload(_sync)  # returns with the stop not over, which the warning says
     finally:
         opal_common_logger.logger.remove(sink)
-    took = time.monotonic() - begun
 
-    assert took < 15, took
     assert any("still being stopped after 1.0s" in r["message"] for r in records)
-    deadline = time.monotonic() + 10
-    while processes_with(marker):
-        assert time.monotonic() < deadline, processes_with(marker)
-        time.sleep(0.05)
+    _wait_until(lambda: processes_with(marker) == [])
     assert clone_lock_path(clone).read_bytes() != b""
-
-
-def test_the_preload_drops_asyncio_s_warning_about_children_reaped_elsewhere(
-    preload, caplog
-):
-    """In the gunicorn master, whose SIGCHLD handler reaps every child, asyncio
-    warns of every git op it finds reaped already."""
-    reaped = "Unknown child process pid 4242, will report returncode 255"
-
-    async def _sync(**kwargs):
-        logging.getLogger("asyncio").warning(reaped)
-        logging.getLogger("asyncio").warning("something else")
-
-    with caplog.at_level(logging.WARNING, logger="asyncio"):
-        preload(_sync)
-        logging.getLogger("asyncio").warning(reaped)
-
-    messages = [r.getMessage() for r in caplog.records if r.name == "asyncio"]
-    assert messages == ["something else", reaped]
 
 
 def test_the_preload_closes_a_clone_lock_left_open_before_the_workers_are_forked(
@@ -1905,16 +1586,14 @@ def test_the_preload_closes_a_clone_lock_left_open_before_the_workers_are_forked
     assert any(str(clone_lock_path(clone)) in r["message"] for r in records)
 
 
-@pytest.mark.parametrize("cli", [True, False], ids=["cli", "libgit2"])
 def test_a_clone_the_sweep_cannot_read_neither_stops_the_preload_nor_the_sweep(
-    cli, git_origin, tmp_path, monkeypatch, preload
+    git_origin, tmp_path, preload
 ):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     clones = GitPolicyFetcher.base_dir(tmp_path)
-    good = clones / "9999ffff-0"
+    good = clones / f"{'f' * 64}-0"
     _clone_at(good, git_origin.url, git_origin.url)
     left = _plant_leftovers(good)
-    bad = clones / "0000aaaa-0"  # swept first
+    bad = clones / f"{'0' * 64}-0"  # swept first
     (bad / ".git").mkdir(parents=True)
     bad.chmod(0)
     synced = []
@@ -1960,9 +1639,7 @@ def test_a_clones_directory_the_sweep_cannot_list_is_logged_and_left(tmp_path):
     ]
 
 
-def test_a_sweep_that_fails_as_a_whole_does_not_stop_the_preload(
-    tmp_path, monkeypatch, preload
-):
+def test_a_sweep_that_fails_as_a_whole_does_not_stop_the_preload(monkeypatch, preload):
     def _broken(base_dir):
         raise RuntimeError("the sweep broke")
 
@@ -1990,7 +1667,7 @@ def _git_shim(tmp_path: Path, monkeypatch, body: str) -> None:
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
 
 
-@pytest.mark.parametrize("timeout", [60, 0], ids=["timeout", "no-timeout"])
+@pytest.mark.parametrize("timeout", [_AN_HOUR, 0], ids=["timeout", "no-timeout"])
 @_LOOPS
 def test_a_git_that_kills_its_own_sh_fails_at_once(
     loop, timeout, git_origin, tmp_path, monkeypatch, processes_with
@@ -2009,24 +1686,18 @@ def test_a_git_that_kills_its_own_sh_fails_at_once(
     _git_shim(tmp_path, monkeypatch, "kill -9 $PPID\nwhile :; do sleep 1; done")
 
     async def main():
-        start = time.monotonic()
         with pytest.raises(GitCliError) as info:
-            await asyncio.wait_for(
-                cli_fetch(
+            async with asyncio.timeout(_READY_SECONDS):
+                await cli_fetch(
                     clone,
                     "origin",
                     _source(git_origin.url),
                     prune=False,
                     timeout=timeout,
-                ),
-                90,
-            )
-        return time.monotonic() - start, info.value.returncode
+                )
+        return info.value.returncode
 
-    elapsed, returncode = _run(loop, main)
-
-    assert returncode == -1
-    assert elapsed < 30  # not at the 60 s timeout
+    assert _run(loop, main) == -1
     _wait_until(lambda: processes_with(marker) == [])
 
 
@@ -2040,24 +1711,40 @@ def test_the_kill_grace_holds_for_a_git_that_ignores_sigterm(
     gets its whole grace before SIGKILL: sh's end does not cut it short.
     """
     pytest.importorskip(loop)
-    timeout, grace = _SHIM_TIMEOUT, 2.0
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     marker = f"grace-{uuid.uuid4().hex}"
     clone = tmp_path / marker
     _clone_at(clone, git_origin.url, git_origin.url)
-    _git_shim(tmp_path, monkeypatch, "trap '' TERM\nwhile :; do sleep 1; done")
+    trapped, outlived = tmp_path / "trapped", tmp_path / "outlived"
+    _git_shim(
+        tmp_path,
+        monkeypatch,
+        "trap 'termed=1' TERM\n"
+        f": > '{trapped}'\n"
+        f"while :; do sleep 1; [ -z \"$termed\" ] || : > '{outlived}'; done",
+    )
 
     async def main():
-        start = time.monotonic()
-        with pytest.raises(GitCliTimeoutError):
-            await cli_fetch(
-                clone, "origin", _source(git_origin.url), prune=False, timeout=timeout
+        clock = LoopClock()
+        op = asyncio.ensure_future(
+            cli_fetch(
+                clone, "origin", _source(git_origin.url), prune=False, timeout=_AN_HOUR
             )
-        return time.monotonic() - start
+        )
+        await _until(trapped.exists)
+        clock.advance(_AN_HOUR)  # the timeout
+        await _until(outlived.exists)  # git ran on after the SIGTERM
+        assert processes_with(marker) and not op.done()
+        clock.advance(_AN_HOUR)  # the grace
+        with pytest.raises(GitCliTimeoutError):
+            async with asyncio.timeout(_READY_SECONDS):
+                await op
 
-    elapsed = _run(loop, main)
+    with capture_records() as logs:
+        _run(loop, main)
 
-    assert timeout + grace - 0.3 <= elapsed <= timeout + grace + 10
+    killed = f"still running {_AN_HOUR}s after SIGTERM; sending SIGKILL"
+    assert len([r for r in logs.emitted if killed in r["message"]]) == 1
     _wait_until(lambda: processes_with(marker) == [])
 
 
@@ -2068,21 +1755,31 @@ _GRACE_WORKER = textwrap.dedent(
     from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
     from opal_server.config import opal_server_config
     from opal_server.git_cli import cli_fetch
+    from opal_common.tests.loop_clock import LoopClock
 
-    opal_server_config.SCOPES_GIT_CLI_KILL_GRACE = 60.0
+    opal_server_config.SCOPES_GIT_CLI_KILL_GRACE = 3600.0
     source = GitPolicyScopeSource(
         source_type="git", url=sys.argv[3], branch="master",
         auth=NoAuthData(auth_type="none"),
     )
-    main = cli_fetch(
-        Path(sys.argv[2]), "origin", source, prune=False, timeout=float(sys.argv[4])
-    )
+
+    async def main():
+        clock = LoopClock()
+        op = asyncio.ensure_future(
+            cli_fetch(Path(sys.argv[2]), "origin", source, prune=False, timeout=3600.0)
+        )
+        while not Path(sys.argv[4]).exists():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0)  # the wait for git sets its limit
+        clock.advance(3600.0)  # the op's timeout
+        await op
+
     if sys.argv[1] == "uvloop":
         import uvloop
         loop = uvloop.new_event_loop()
     else:
         loop = asyncio.new_event_loop()
-    loop.run_until_complete(main)
+    loop.run_until_complete(main())
     """
 )
 
@@ -2102,11 +1799,13 @@ def test_a_worker_killed_during_the_kill_grace_takes_git_with_it(
     marker = f"midgrace-{uuid.uuid4().hex}"
     clone = tmp_path / marker
     _clone_at(clone, git_origin.url, git_origin.url)
-    termed = tmp_path / "termed"
+    trapped, termed = tmp_path / "trapped", tmp_path / "termed"
     _git_shim(
         tmp_path,
         monkeypatch,
-        f"trap ': > \"{termed}\"' TERM\nwhile :; do sleep 1; done",
+        # GitPython asks for git's version as the worker imports it.
+        f"[ \"$1\" != version ] || exec '{shutil.which('git')}' version\n"
+        f"trap ': > \"{termed}\"' TERM\n: > '{trapped}'\nwhile :; do sleep 1; done",
     )
     worker = subprocess.Popen(
         [
@@ -2116,16 +1815,16 @@ def test_a_worker_killed_during_the_kill_grace_takes_git_with_it(
             loop,
             str(clone),
             git_origin.url,
-            str(_SHIM_TIMEOUT),
+            str(trapped),
         ],
         stderr=subprocess.PIPE,
     )
     try:
-        _wait_until(termed.exists, timeout=_READY_SECONDS + _SHIM_TIMEOUT)
+        _wait_until(termed.exists)
         assert processes_with(marker), "git did not sit out its grace"
         worker.kill()
         worker.wait()
-        # Long before the 60 s grace could have ended.
+        # Nothing else would end the grace for an hour.
         _wait_until(lambda: processes_with(marker) == [])
     finally:
         worker.kill()
@@ -2150,28 +1849,32 @@ def test_a_worker_killed_mid_repack_takes_the_repack_with_it(
     marker = f"repack-{uuid.uuid4().hex}"
     clone = tmp_path / "clones" / marker
     _clone_at(clone, git_origin.url, git_origin.url)
-    _git_shim(tmp_path, monkeypatch, "while :; do sleep 1; done")
+    repacking = tmp_path / "repacking"
+    _git_shim(
+        tmp_path,
+        monkeypatch,
+        # The worker's other git commands, GitPython's "version" first, run.
+        f'case " $* " in *" repack "*) : > \'{repacking}\';; '
+        f"*) exec '{shutil.which('git')}' \"$@\";; esac\n"
+        "while :; do sleep 1; done",
+    )
     worker = subprocess.Popen(
         [sys.executable, "-c", _REPACK_WORKER, str(clone)], stderr=subprocess.PIPE
     )
     try:
-        _wait_until(
-            lambda: any("repack" in a for _, _, a in processes_with(marker)),
-            timeout=30,
-        )
+        _wait_until(repacking.exists)
+        assert not _lock_is_free(clone)
         worker.kill()
         worker.wait()
-        start = time.monotonic()
-        _wait_until(lambda: processes_with(marker) == [], timeout=5)
-        ended_in = time.monotonic() - start
+        # The repack would have run on for its whole timeout, 600 s.
+        _wait_until(lambda: processes_with(marker) == [])
     finally:
         worker.kill()
         worker.communicate()
 
-    assert ended_in <= 1.5
     # git's sleep, which holds the lock too and names no clone, dies with the
     # group a moment later.
-    _wait_until(lambda: _lock_is_free(clone), timeout=5)
+    _wait_until(lambda: _lock_is_free(clone))
 
 
 # --- the lock's own I/O, and the deletes of a clone -------------------------------
@@ -2233,6 +1936,8 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
     The loop ending while that thread takes it leaves no fd open once
     the thread is done.
     """
+    clone = tmp_path / "cli"
+    _clone_at(clone, git_origin.url, git_origin.url)
     real = git_cli.take_clone_lock
     calls = []
     taking, release = threading.Event(), threading.Event()
@@ -2244,13 +1949,11 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
             release.wait(_READY_SECONDS)
         return real(repo_path)
 
-    async def _refused(*args, **kwargs):
+    def _refused(*args, **kwargs):
         raise OSError(24, "Too many open files")
 
     monkeypatch.setattr(git_cli, "take_clone_lock", _held_after_the_first)
-    monkeypatch.setattr(git_cli.asyncio, "create_subprocess_exec", _refused)
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, git_origin.url)
+    monkeypatch.setattr(git_cli.subprocess, "Popen", _refused)
 
     async def main():
         with pytest.raises(GitCliLocalError):
@@ -2271,48 +1974,6 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
     assert _lock_is_free(clone)
 
 
-def _break_objects(clone: Path) -> None:
-    for name in ("pack",):
-        for path in (clone / ".git" / "objects" / name).iterdir():
-            path.unlink()
-    for path in (clone / ".git" / "objects").iterdir():
-        if len(path.name) == 2:
-            shutil.rmtree(path)
-
-
-@pytest.mark.parametrize("what", ["invalid clone", "not a clone"])
-@pytest.mark.asyncio
-async def test_a_clone_another_process_s_git_holds_is_never_deleted(
-    what, git_origin, tmp_path, orphan, monkeypatch
-):
-    """The deletes before a clone (an invalid clone's, or what is in the way of
-    one) skip a clone whose lock a git op of another process holds, as the git
-    command-line ops themselves do."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    emitted = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: emitted.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    source = _source(git_origin.url)
-    base = tmp_path / "base"
-    fetcher = GitPolicyFetcher(base, "scope-1", source, callbacks=_Recorder())
-    clone = GitPolicyFetcher.repo_clone_path(base, source)
-    if what == "invalid clone":
-        await fetcher.fetch_and_notify_on_changes()
-        GitPolicyFetcher.reset_caches()
-        _break_objects(clone)
-    else:
-        clone.mkdir(parents=True)
-        (clone / "file").write_text("x")
-    orphan(clone)
-
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-
-    assert clone.exists()
-    assert ("opal_server.scopes.git_op_skipped", {"reason": "clone_busy"}) in emitted
-
-
 @pytest.mark.asyncio
 async def test_a_deleted_scope_s_clone_another_process_s_git_holds_is_kept(
     git_origin, tmp_path, orphan
@@ -2330,41 +1991,42 @@ def _lock_files_of_clones_that_are_gone(clones: Path, orphan) -> dict:
     existed or was removed (one recording a dead op), one beside a directory a
     clone was being made in, one another process holds, and other dotted names;
     the paths by role."""
-    live = clones / "live"
+    live = clones / _sid("live")
     url = str(clones.parent / "origin-not-used")
     clones.mkdir(parents=True, exist_ok=True)
     live.mkdir()
     pygit2.init_repository(str(live))
     pygit2.Repository(str(live)).remotes.create("origin", url)
     for name, record in (("live", ""), ("gone", ""), ("dead", "4194303\n")):
-        clone_lock_path(clones / name).write_text(record)
-    clone_lock_path(clones / "half").write_text("")
-    half_made = clones / ".half.clone-0123456789abcdef"
+        clone_lock_path(clones / _sid(name)).write_text(record)
+    clone_lock_path(clones / _sid("half")).write_text("")
+    half_made = clones / f".{_sid('half')}.clone-0123456789abcdef"
     (half_made / ".git").mkdir(parents=True)
-    orphan(clones / "held")
+    orphan(clones / _sid("held"))
     others = [
-        clones / ".gone.known_hosts.lock",
+        clones / f".{_sid('gone')}.known_hosts.lock",
         clones / ".libgit2-home",
         clones / ".x.y.lock",
-        clones / "gone.hung",
+        clones / f"{_sid('gone')}.hung",
     ]
     for path in others:
         path.write_text("")
     return {
-        "removed": [clone_lock_path(clones / n) for n in ("gone", "dead", "half")],
-        "kept": [clone_lock_path(clones / n) for n in ("live", "held")] + others,
+        "removed": [
+            clone_lock_path(clones / _sid(n)) for n in ("gone", "dead", "half")
+        ],
+        "kept": [clone_lock_path(clones / _sid(n)) for n in ("live", "held")] + others,
         "half made": half_made,
     }
 
 
-@pytest.mark.fetch_backend("both")
 def test_the_pre_fork_sweep_removes_the_lock_files_of_clones_that_are_gone(
     tmp_path, orphan
 ):
     """Every op on a clone, and every delete of one, takes its lock file, a
     delete of a scope that was never cloned included; nothing else removes a
-    lock file whose clone is gone. With either fetch backend, the pre-fork
-    sweep removes each one it can lock whose clone is not there and has no
+    lock file whose clone is gone. The pre-fork sweep removes each one it
+    can lock whose clone is not there and has no
     directory being made, once what a dead op left is gone, and logs how many;
     a lock another process holds, the lock of a clone and other dotted names
     stay.
@@ -2393,7 +2055,7 @@ def test_a_lock_file_that_cannot_be_removed_is_logged_and_the_sweep_goes_on(
     base = tmp_path / "base"
     clones = GitPolicyFetcher.base_dir(base)
     paths = _lock_files_of_clones_that_are_gone(clones, orphan)
-    stuck = clone_lock_path(clones / "gone")
+    stuck = clone_lock_path(clones / _sid("gone"))
     unlink = os.unlink
 
     def _unlink(path, *args, **kwargs):
@@ -2447,8 +2109,8 @@ def test_the_lock_of_a_clone_whose_leftovers_stay_is_kept(
         git_fetcher_module.sweep_scope_clone_leftovers(base)
 
     assert paths["half made"].exists()
-    assert clone_lock_path(clones / "half").exists()
-    assert not clone_lock_path(clones / "gone").exists()
+    assert clone_lock_path(clones / _sid("half")).exists()
+    assert not clone_lock_path(clones / _sid("gone")).exists()
     assert [r["message"] for r in logs.emitted if "lock file" in r["message"]] == [
         f"Removed 2 lock files of clones no longer in {clones}"
     ]

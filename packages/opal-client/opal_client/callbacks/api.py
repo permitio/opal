@@ -114,7 +114,7 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
         return _for_response(saved_entry)
 
     @router.delete("/{key}", status_code=status.HTTP_204_NO_CONTENT)
-    async def get_callback_by_key(key: str):
+    async def unregister_callback(key: str):
         """Unregisters a callback identified by its key (if such callback is
         indeed registered)."""
         callback = register.get(key)

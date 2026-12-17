@@ -1,19 +1,6 @@
-import os
-import sys
-
-import aiohttp
-
-# Add parent path to use local src as package for tests
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__), os.path.pardir, os.path.pardir, os.path.pardir
-    )
-)
-print(root_dir)
-sys.path.append(root_dir)
-
 import asyncio
 
+import aiohttp
 import pytest
 import tenacity
 from opal_common.fetcher import FetchEvent, FetchingEngine
@@ -21,14 +8,6 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetchEvent,
     HttpFetchProvider,
 )
-
-# Configurable
-PORT = int(os.environ.get("PORT") or "9110")
-BASE_URL = f"http://localhost:{PORT}"
-DATA_ROUTE = f"/data"
-DATA_KEY = "Hello"
-DATA_VALUE = "World"
-DATA_SECRET_VALUE = "SecretWorld"
 
 
 @pytest.mark.asyncio

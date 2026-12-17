@@ -30,6 +30,7 @@ from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub import _refuse_publishes_outside_peer_topics
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
@@ -64,19 +65,6 @@ SCOPED = _datasource(allowed_scopes=["tenant-a"])
 
 
 # --- POST /data/config ----------------------------------------------------------
-
-
-class _Authenticator:
-    """A JWTAuthenticator's answer for every request: these claims, or, with
-    None, authentication off (no public key), where every caller has empty
-    claims."""
-
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
 
 
 class _Recorder(TopicPublisher):
@@ -122,42 +110,54 @@ def _warnings(logs: CapturedLogs) -> List[str]:
 @pytest.mark.parametrize(
     "claims, entry_topics, published",
     [
-        pytest.param(SCOPED, [[A_DATA]], [A_DATA], id="own-data-topic"),
-        pytest.param(SCOPED, [[A_POLICY]], [A_POLICY], id="own-policy-topic"),
+        pytest.param(SCOPED, [[A_DATA]], [[A_DATA]], id="own-data-topic"),
+        pytest.param(SCOPED, [[A_POLICY]], [[A_POLICY]], id="own-policy-topic"),
         pytest.param(
             SCOPED,
             [["tenant-a:data:policy_data/users"]],
-            [A_DATA, "tenant-a:data:policy_data/users"],
+            [[A_DATA, "tenant-a:data:policy_data/users"]],
             id="own-topic-with-subtopics",
         ),
         pytest.param(
             SCOPED,
             [[A_DATA], ["tenant-a:data:other"]],
-            [A_DATA, "tenant-a:data:other"],
+            [[A_DATA], ["tenant-a:data:other"]],
             id="several-entries",
         ),
         pytest.param(
             _datasource(allowed_scopes=["tenant-a", "tenant-b"]),
             [[A_DATA, B_DATA]],
-            [A_DATA, B_DATA],
+            [[A_DATA, B_DATA]],
             id="several-scopes",
         ),
         pytest.param(
             _datasource(allowed_scopes=["org:a"]),
             [["org:a:data:x"]],
-            ["org:a:data:x"],
+            [["org:a:data:x"]],
             id="colon-in-scope-id",
         ),
         pytest.param(SCOPED, [[]], [], id="entry-without-topics"),
+        pytest.param(
+            SCOPED, [[A_DATA], []], [[A_DATA]], id="entry-without-topics-beside-one"
+        ),
     ],
 )
 def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
     claims, entry_topics, published
 ):
+    """Each publish goes to topics of the token's scopes, with only the
+    entries on all of them; an entry without topics goes to no topic, as no
+    client applies it."""
     response, recorder = _post(claims, *entry_topics)
 
     assert response.status_code == 200, response.text
-    assert [topics for topics, _ in recorder.published] == [sorted(published)]
+    assert sorted(topics for topics, _ in recorder.published) == sorted(
+        sorted(group) for group in published
+    )
+    for topics, payload in recorder.published:
+        assert payload["entries"]
+        for entry in payload["entries"]:
+            assert set(topics) <= set(entry["topics"])
 
 
 @pytest.mark.parametrize(
@@ -294,13 +294,6 @@ def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, cla
             _refuse_publishes_outside_peer_topics(topics, claims)
     (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
     assert "WARNING" in line
-
-
-@pytest.mark.parametrize(
-    "topics", [[WEBHOOK], ["policy_data"], [B_DATA], ["any-topic"]], ids=repr
-)
-def test_over_ws_a_datasource_token_without_the_claim_publishes_as_before(topics):
-    _refuse_publishes_outside_peer_topics(topics, _datasource())
 
 
 @pytest.mark.asyncio

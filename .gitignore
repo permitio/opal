@@ -105,13 +105,33 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
+.env*
+!.env.example
 .venv
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Credentials: private keys and certificate bundles, Terraform state, credentials files
+*.pem
+*.key
+*.p12
+*.pfx
+# OpenSSH key files, which have no extension: ssh-keygen's default names and <name>_rsa and the like
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*_rsa
+*_ecdsa
+*_ed25519
+*.tfstate*
+credentials*
+# ...but Python modules of that name, and opal-common's fixture of public CA certificates (no key)
+!credentials*.py
+!packages/opal-common/opal_common/tests/emudhra_compromised_cas.pem
 
 # Spyder project settings
 .spyderproject

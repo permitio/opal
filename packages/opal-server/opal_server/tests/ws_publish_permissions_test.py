@@ -21,7 +21,6 @@ from typing import List
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_client.config import opal_client_config
@@ -39,16 +38,12 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
     B_DATA,
-    LONG_TOPICS,
-    REFUSED_COUNTS,
     TIMEOUT,
     _app,
     _assert_cut,
-    _assert_names,
     _long,
-    _numbered,
-    _peer,
     _Peer,
+    _peer,
     _publish,
     _pubsub,
     _pubsub_without_auth,
@@ -194,22 +189,10 @@ def test_a_refusal_is_logged_with_the_topics_refused():
     assert f"'{STATS}'" not in line
 
 
-@pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
-def test_a_refusal_names_at_most_ten_of_the_topics_refused(count, shown, suffix):
-    topics = _numbered("policy_data/t", count)
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refusal:
-            _check(topics, {"peer_type": "client"})
-    (line,) = [line for line in logs.text if "Refused" in line]
-    assert "Refused a pub/sub publish on topics [" in line
-    _assert_names(line, topics, shown, suffix)
-    _assert_names(refusal.value.detail["error"], topics, shown, suffix)
-    assert len(line) < 1000
-
-
-@pytest.mark.parametrize("length,count", LONG_TOPICS)
-def test_a_refusal_cuts_each_long_topic_refused(length, count):
-    topics = _long("policy_data/t", length, count)
+def test_a_refusal_cuts_each_long_topic_refused():
+    """Each case of the cut is in scoped_topic_subscriptions_test.py's
+    test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes."""
+    topics = _long("policy_data/t", 300_000, 11)
     with capture_logs() as logs:
         with pytest.raises(Unauthorized) as refusal:
             _check(topics, {"peer_type": "client"})
@@ -405,6 +388,10 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
         monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
         monkeypatch.setattr(opal_client_config, "SERVER_URL", f"http://{host}")
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", token)
+        # the data entry is on this test's server, on the loopback address
+        monkeypatch.setattr(
+            opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True
+        )
         store = MockPolicyStoreClient()
         data_updater = DataUpdater(
             token=token,

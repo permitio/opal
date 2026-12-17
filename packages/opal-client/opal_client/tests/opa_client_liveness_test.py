@@ -1,4 +1,4 @@
-"""Unit tests for the OpaClient policy-store liveness probe.
+"""Unit tests for the policy-store liveness probe of OpaClient and CedarClient.
 
 These tests cover the four-cell matrix from the spec:
 
@@ -7,23 +7,29 @@ These tests cover the four-cell matrix from the spec:
   (c) transactions OK + OPA unreachable      -> unhealthy
   (d) recovery from (c): OPA returns         -> healthy
 
-The probe makes a real HTTP call against `POLICY_STORE_URL/health`. We avoid
-mocking the OpaClient internals and instead spin up a tiny aiohttp server
+The OPA probe makes a real HTTP call against `POLICY_STORE_URL/health`. We
+avoid mocking the client internals and instead spin up a tiny aiohttp server
 to control reachability deterministically.
+
+CedarClient shares the probe lifecycle through `LivenessProbeMixin`; its test
+covers the Cedar-specific surface: the probe reaches the cedar-agent's `/v1/`
+endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 """
 
 import asyncio
 import contextlib
-import socket
 import time
 from typing import AsyncIterator, Optional, Tuple
 
 import pytest
 from aiohttp import web
 from opal_client.config import opal_client_config
+from opal_client.policy_store.cedar_client import CedarClient
+from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
+from opal_common.tests.keyless_start import free_port
 
 
 def _make_transaction(
@@ -48,6 +54,13 @@ def _record_successful_transactions(client: OpaClient) -> None:
     )
 
 
+def _record_successful_cedar_transactions(client: CedarClient) -> None:
+    client._most_recent_policy_transaction = _make_transaction(
+        True, TransactionType.policy
+    )
+    client._most_recent_data_transaction = _make_transaction(True, TransactionType.data)
+
+
 def _record_failed_data_transaction(client: OpaClient) -> None:
     client._transaction_state.process_transaction(
         _make_transaction(True, TransactionType.policy)
@@ -57,47 +70,33 @@ def _record_failed_data_transaction(client: OpaClient) -> None:
     )
 
 
-def _reserve_unused_port() -> int:
-    """Reserve a port that's likely free.
-
-    Used only by tests that need a *deliberately unbound* port (e.g. to
-    simulate connection-refused). For tests that bind a server, prefer the
-    `_ToggleHealthServer` flow which lets aiohttp pick the port and reads
-    it back — there is no race window between bind and connect there.
-    """
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
-
-
 class _ToggleHealthServer:
-    """Tiny aiohttp server that exposes `/health`.
+    """Tiny aiohttp server that exposes one health path.
 
-    The handler can be flipped between healthy (200), broken (503) or
-    hanging (sleeps long enough to exceed the probe timeout) at runtime.
+    The path is `/health` for OPA or `/v1/` for cedar-agent. The handler can
+    be flipped between healthy (200), broken (503) or hanging (sleeps long
+    enough to exceed the probe timeout) at runtime.
     """
 
     HEALTHY = "healthy"
     UNHEALTHY_5XX = "unhealthy_5xx"
     UNHEALTHY_HANG = "unhealthy_hang"
 
-    def __init__(self) -> None:
+    def __init__(self, path: str) -> None:
         self.mode: str = self.HEALTHY
+        self._path = path
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self.port: int = 0
 
     async def start(self) -> str:
         app = web.Application()
-        app.router.add_get("/health", self._handle)
+        app.router.add_get(self._path, self._handle)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         # Let aiohttp bind to an ephemeral port; reading the bound port back
         # avoids the bind-then-close-then-rebind race that
-        # `_reserve_unused_port` would have.
+        # `free_port` would have.
         self._site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await self._site.start()
         sockets = self._site._server.sockets  # type: ignore[union-attr]
@@ -123,8 +122,10 @@ class _ToggleHealthServer:
 
 
 @contextlib.asynccontextmanager
-async def _toggle_server() -> AsyncIterator[Tuple[_ToggleHealthServer, str]]:
-    server = _ToggleHealthServer()
+async def _toggle_server(
+    path: str = "/health",
+) -> AsyncIterator[Tuple[_ToggleHealthServer, str]]:
+    server = _ToggleHealthServer(path)
     base_url = await server.start()
     try:
         yield server, base_url
@@ -145,18 +146,17 @@ async def _override_config(**overrides):
 
 
 async def _wait_for_engine_reachable(
-    client: OpaClient, expected: bool, timeout: float = 5.0
+    client: LivenessProbeMixin, expected: bool, timeout: float = 5.0
 ) -> None:
-    """Poll until the transaction state's `engine_reachable` matches
-    `expected`."""
+    """Poll until the client's engine reachability matches `expected`."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if client._transaction_state.engine_reachable is expected:
+        if client._get_engine_reachable() is expected:
             return
         await asyncio.sleep(0.05)
     raise AssertionError(
         f"engine_reachable did not become {expected} within {timeout}s "
-        f"(actual={client._transaction_state.engine_reachable})"
+        f"(actual={client._get_engine_reachable()})"
     )
 
 
@@ -181,6 +181,14 @@ def _make_client(
         tls_client_cert=None,
         tls_client_key=None,
         tls_ca=None,
+    )
+
+
+def _make_cedar_client(cedar_base_url: str) -> CedarClient:
+    return CedarClient(
+        cedar_server_url=cedar_base_url,
+        cedar_auth_token=None,
+        auth_type=PolicyStoreAuth.NONE,
     )
 
 
@@ -248,6 +256,8 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx():
                 await client.stop_liveness_probe()
 
 
+# Stopping the test server waits out the hung /health request's 60-second sleep.
+@pytest.mark.timeout(180)
 @pytest.mark.asyncio
 async def test_unhealthy_when_engine_hangs_then_recovers():
     """Matrix cell (c) with hang + cell (d) recovery.
@@ -285,13 +295,13 @@ async def test_unhealthy_when_engine_hangs_then_recovers():
 @pytest.mark.asyncio
 async def test_unhealthy_when_engine_url_unreachable_connection_refused():
     """OPA process gone (connection refused) -> probe trips to unhealthy."""
-    free_port = _reserve_unused_port()
+    unused_port = free_port()
     async with _override_config(
         POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
         POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
         POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
     ):
-        client = _make_client(f"http://127.0.0.1:{free_port}")
+        client = _make_client(f"http://127.0.0.1:{unused_port}")
         _record_successful_transactions(client)
         try:
             await client.start_liveness_probe()
@@ -370,7 +380,7 @@ async def test_probe_ignores_oauth_failures():
         # Point OAuth at an obviously-broken host. If the probe were calling
         # `_get_auth_headers()` the token fetch would hang or fail and the
         # probe would (incorrectly) report unreachable.
-        unreachable_oauth_port = _reserve_unused_port()
+        unreachable_oauth_port = free_port()
         async with _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
@@ -387,6 +397,33 @@ async def test_probe_ignores_oauth_failures():
             try:
                 await client.start_liveness_probe()
                 await _wait_for_engine_reachable(client, True, timeout=5.0)
+                assert await client.is_healthy() is True
+            finally:
+                await client.stop_liveness_probe()
+
+
+@pytest.mark.asyncio
+async def test_recovery_after_cedar_returns():
+    """Cedar's probe on `/v1/`: reachable, then 503 trips it, then recovers."""
+    async with _toggle_server("/v1/") as (server, base_url):
+        async with _override_config(
+            POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
+            POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
+            POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
+        ):
+            client = _make_cedar_client(base_url)
+            _record_successful_cedar_transactions(client)
+            try:
+                await client.start_liveness_probe()
+                await _wait_for_engine_reachable(client, True)
+                assert await client.is_healthy() is True
+
+                server.mode = _ToggleHealthServer.UNHEALTHY_5XX
+                await _wait_for_engine_reachable(client, False, timeout=10.0)
+                assert await client.is_healthy() is False
+
+                server.mode = _ToggleHealthServer.HEALTHY
+                await _wait_for_engine_reachable(client, True, timeout=10.0)
                 assert await client.is_healthy() is True
             finally:
                 await client.stop_liveness_probe()

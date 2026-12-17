@@ -33,7 +33,8 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.git_clone import run_git as _git
+from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -59,13 +60,9 @@ def _id(source: GitPolicyScopeSource) -> str:
 
 
 def _url_only_id(source: GitPolicyScopeSource) -> str:
-    """The clone id of earlier releases: the URL's alone."""
-    base = hashlib.sha256(source.url.encode("utf-8")).hexdigest()
-    index = (
-        hashlib.sha256(source.branch.encode("utf-8")).digest()[0]
-        % opal_server_config.SCOPES_REPO_CLONES_SHARDS
-    )
-    return f"{base}-{index}"
+    """The clone id of earlier releases, with one clone per repository (their
+    default): the URL's alone."""
+    return f"{hashlib.sha256(source.url.encode('utf-8')).hexdigest()}-0"
 
 
 @pytest.mark.parametrize(
@@ -202,31 +199,6 @@ def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch)
 # --- the routes -----------------------------------------------------------------
 
 
-class _Scopes:
-    def __init__(self):
-        self.stored = {}
-
-    async def get(self, scope_id):
-        if scope_id not in self.stored:
-            raise ScopeNotFoundError(scope_id)
-        return self.stored[scope_id]
-
-    async def put(self, scope):
-        self.stored[scope.scope_id] = scope
-
-    async def all(self):
-        return list(self.stored.values())
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
-
-
 @pytest.fixture
 def served(tmp_path, monkeypatch):
     """Scope tenant-b, whose source is a private repository fetched with its
@@ -236,6 +208,11 @@ def served(tmp_path, monkeypatch):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about which clone a scope is served (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     source = _source(GitHubTokenAuthData(token="tenant-b-token"))
     upstream = tmp_path / "upstream"
     _git("init", "-q", "-b", "main", str(upstream))

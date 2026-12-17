@@ -58,11 +58,17 @@ def test_free_text_masks_private_token_and_scp_passwords(text):
 
 def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time():
     """Every log record goes through this: 48 KB of ``=a:`` took two seconds
-    when an scp password could run to the end of the text."""
-    text = "=a:" * 16000
-    started = time.perf_counter()
-    assert redact_sensitive_text(text) == text
-    assert time.perf_counter() - started < 1.0
+    when an scp password could run to the end of the text. Sixteen times the
+    text takes about 16 times the CPU time, and took about 250 times."""
+
+    def cpu_seconds(repeats: int) -> float:
+        text = "=a:" * repeats
+        started = time.thread_time()
+        assert redact_sensitive_text(text) == text
+        return time.thread_time() - started
+
+    short = min(cpu_seconds(1_000) for _ in range(3))
+    assert min(cpu_seconds(16_000) for _ in range(3)) < 64 * short
 
 
 def test_free_text_keeps_what_comes_before_an_scp_url():
@@ -333,7 +339,11 @@ def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
 
 
 def test_scrubbing_stream_masks_auth_header_in_traceback():
+    """A third-party exception is no OPAL model, so only the stream masks the
+    header and the URL its traceback renders."""
     buffer = io.StringIO()
+    # named, so the source line in the traceback holds no URL of its own
+    url = f"https://user:{FAKE_KEY}@host/path"
     sink_id = logger.add(
         CredentialScrubbingStream(buffer),
         level="DEBUG",
@@ -343,7 +353,9 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
     )
     try:
         try:
-            raise RuntimeError(repr(response_error({"Authorization": FAKE_KEY})))
+            raise RuntimeError(
+                f"{response_error({'Authorization': FAKE_KEY})!r} for {url}"
+            )
         except RuntimeError:
             logger.exception("request failed")
     finally:
@@ -351,6 +363,7 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
 
     assert FAKE_KEY not in buffer.getvalue()
     assert "'Authorization': '***'" in buffer.getvalue()
+    assert "***@host/path" in buffer.getvalue()
 
 
 def _log_credential_in_extra_and_traceback():

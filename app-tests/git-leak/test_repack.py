@@ -1,9 +1,11 @@
 """Scope clone repack: repeated pushes must not pile up pack files.
 
-libgit2 writes one pack file per fetch and never merges them, so without
-the repack a scope clone's objects/pack dir holds one pack per fetch that
-brought something, forever.
+Each scope fetch writes a pack file of its own (git runs with
+fetch.unpackLimit=1 and no automatic maintenance), and nothing else merges
+them, so without the repack a scope clone's objects/pack dir holds one pack
+per fetch that brought something, forever.
 """
+
 import os
 import re
 import time
@@ -56,26 +58,26 @@ def _pack_dir_names(sid: str) -> List[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _settled_pack_count(sid: str, timeout: float = 60) -> int:
-    """The clone's ``pack-*.pack`` count once its pack dir is quiet.
+def _pack_count_within_the_limit(sid: str) -> int:
+    """The clone's ``pack-*.pack`` count, once it is at most PACK_LIMIT.
 
     The served hash moves as soon as the fetch lands, while the repack
-    runs at the end of the sync pass that fetched, so a single read can
-    catch the new pack next to the old ones (limit + 1). Quiet means no
-    git temp file and two reads in a row agree.
+    runs at the end of the sync pass that fetched, so a read can catch
+    the new pack next to the old ones (limit + 1) until the repack is
+    over. Without the repack it grows by one per fetch, and stays.
     """
-    deadline = time.time() + timeout
-    previous = None
-    names: List[str] = []
-    while time.time() < deadline:
-        names = _pack_dir_names(sid)
-        count = sum(1 for n in names if n.startswith("pack-") and n.endswith(".pack"))
-        quiet = all(n.startswith("pack-") for n in names)
-        if quiet and count == previous:
-            return count
-        previous = count if quiet else None
-        time.sleep(0.5)
-    raise AssertionError(f"pack dir of {sid} never settled in {timeout}s: {names}")
+    counts: List[int] = []
+
+    def _within_the_limit() -> bool:
+        packs = [n for n in _pack_dir_names(sid) if re.fullmatch(r"pack-.*\.pack", n)]
+        counts.append(len(packs))
+        return len(packs) <= PACK_LIMIT
+
+    assert wait_until(_within_the_limit, timeout=60, interval=0.5), (
+        f"the clone of {sid} still holds {counts[-1]} packs, over {PACK_LIMIT}: "
+        "no repack merged them"
+    )
+    return counts[-1]
 
 
 def _repack_log_entries(sid: str) -> List[Dict[str, str]]:
@@ -98,8 +100,8 @@ def _recreate_opal_server(opal) -> float:
 @pytest.mark.allow_worker_restart
 @pytest.mark.parametrize("refresh", ["all", "scope"])
 def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
-    """Push PUSHES commits, refreshing after each: the clone must never hold
-    more than PACK_LIMIT packs, and the scope must serve the last push.
+    """Push PUSHES commits, refreshing after each: the clone must come back to
+    at most PACK_LIMIT packs each time, and the scope must serve the last push.
 
     Both ways a repack runs: ``all`` refreshes every scope (a sync pass,
     which repacks at its end), ``scope`` refreshes this one scope (outside
@@ -128,7 +130,7 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
             lambda: opal.get_scope_policy(_SCOPE).status_code == 200, timeout=300
         ), "scope never served its first clone"
 
-        counts = [_settled_pack_count(sid)]
+        counts = [_pack_count_within_the_limit(sid)]
         mutator = RepoMutator(_REPO, tmp_path)
         loop_started = time.monotonic()
         for push in range(1, PUSHES + 1):
@@ -140,7 +142,7 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
             assert wait_until(
                 lambda sha=sha: _served_hash(opal) == sha, timeout=120, interval=0.5
             ), f"push {push} ({sha}) never served after a refresh"
-            counts.append(_settled_pack_count(sid))
+            counts.append(_pack_count_within_the_limit(sid))
         loop_seconds = time.monotonic() - loop_started
         print(
             f"[repack gate] {PUSHES} pushes in {loop_seconds:.1f}s; pack count "
@@ -159,10 +161,6 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
         assert [m["data"] for m in bundle["data_modules"]] == [
             f'{{"push": {PUSHES}}}\n'
         ], "the served bundle does not hold the last push's data.json"
-        assert max(counts) <= PACK_LIMIT, (
-            f"the clone's pack count went over {PACK_LIMIT}: {counts} "
-            "(without the repack it grows by one per fetch)"
-        )
         assert counts[0] >= 1, f"the clone of {sid} holds no pack: {counts}"
         peak = counts.index(max(counts))
         assert max(counts) >= PACK_LIMIT - 1 and min(counts[peak:]) < max(counts), (

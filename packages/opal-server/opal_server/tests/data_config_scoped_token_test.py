@@ -124,18 +124,10 @@ def test_a_token_without_allowed_scopes_is_served(claims):
     assert response.json()["entries"][0]["url"] == "https://data.example.com/all"
 
 
-def test_a_token_without_allowed_scopes_is_redirected_to_the_external_source():
-    response = _get(_client(EXTERNAL), _token(peer_type="client"))
-
-    assert response.status_code == 307
-    assert response.headers["location"].startswith(
-        "https://config.example.com/data/config?token="
-    )
-
-
 def test_with_authentication_off_every_request_is_served():
     client = _client(CONFIG, with_keys=False)
 
     response = client.get(opal_server_config.DATA_CONFIG_ROUTE)
 
     assert response.status_code == 200
+    assert DataSourceConfig.model_validate(response.json()) == CONFIG.config

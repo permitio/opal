@@ -7,10 +7,14 @@ name any of those, or ``nbf`` or ``jti``, is refused with 400 instead of
 issuing a token whose peer type, subject, audience or lifetime are not what
 the request's own fields say. A ``ttl`` longer than
 ``OPAL_AUTH_MAX_TOKEN_TTL_SECONDS`` (ten years by default) is refused the
-same way. The tests run the real OpalServer app.
+same way. The response reports the token's expiry as naive UTC (no offset),
+as it always has on the wire: callers compare it with naive datetimes. It
+comes from the UTC clock whatever the local time zone
+(``local_time_off_utc``). The tests run the real OpalServer app.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import jwt
 import pytest
@@ -28,6 +32,7 @@ from opal_server.tests.token_route_master_token_test import (
 
 RESERVED = ["peer_type", "sub", "aud", "iss", "exp", "iat", "nbf", "jti"]
 TEN_YEARS = timedelta(days=3653)
+TTL = timedelta(hours=1)
 
 
 def _request_token(body: dict):
@@ -126,5 +131,18 @@ def test_zero_sets_no_limit(monkeypatch):
     assert response.status_code == 200
 
 
-def test_the_limit_is_ten_years_by_default():
-    assert opal_server_config.AUTH_MAX_TOKEN_TTL_SECONDS == TEN_YEARS.total_seconds()
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def test_the_reported_expiry_is_naive_utc_ttl_from_now(local_time_off_utc):
+    before = _utc_now_naive()
+    response = _request_token(
+        {"id": str(uuid4()), "type": "client", "ttl": TTL.total_seconds()}
+    )
+    after = _utc_now_naive()
+
+    assert response.status_code == 200, response.text
+    expired = datetime.fromisoformat(response.json()["details"]["expired"])
+    assert expired.tzinfo is None
+    assert before + TTL <= expired <= after + TTL

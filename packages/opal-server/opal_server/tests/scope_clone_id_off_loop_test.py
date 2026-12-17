@@ -33,8 +33,8 @@ class _Redis:
         }
 
     async def scan(self, pattern):
-        for value in list(self.values.values()):
-            yield value
+        for key, value in list(self.values.items()):
+            yield key, value
 
     async def get(self, key):
         return self.values.get(key)

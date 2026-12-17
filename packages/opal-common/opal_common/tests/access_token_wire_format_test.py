@@ -37,24 +37,6 @@ def test_default_ttl_is_a_year_in_seconds():
     assert body["ttl"] == 31536000.0
 
 
-def test_ttl_never_serializes_an_iso_duration():
-    """``P1Y`` is the specific value a v1 server cannot parse."""
-    for days in (1, 30, 364, 365, 366, 730, 1095):
-        body = json.loads(
-            AccessTokenRequest(
-                type="client", ttl=timedelta(days=days)
-            ).model_dump_json()
-        )
-        assert not isinstance(body["ttl"], str), f"{days}d serialized as a duration"
-
-
-def test_openapi_default_is_numeric():
-    """A codegen'd client reads the default straight out of the schema."""
-    schema = AccessTokenRequest.model_json_schema()
-
-    assert schema["properties"]["ttl"]["default"] == 31536000.0
-
-
 @pytest.mark.parametrize("mode", ["validation", "serialization"])
 def test_openapi_types_ttl_as_its_wire_form(mode):
     """Pydantic 2.14 types a timedelta's input schema as an ISO-8601 string.

@@ -180,12 +180,14 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     identity. If all clients need the same config, this is the way to
     go.
 
-    2) A redirect url (external_source_url), to which the opal client
-    will be redirected when requesting its DataSourceConfig. The client
-    will issue the same request (with the same headers, including the
-    JWT token identifying it) to the url configured. This option is good
-    if each client must receive a different base data configuration, for
-    example for a multi-tenant deployment.
+    2) An external url (external_source_url), from which the opal server
+    fetches each client's DataSourceConfig when the client requests it,
+    sending the JWT token identifying the client in an Authorization:
+    Bearer header (with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, the
+    server redirects the client there instead, with the token in the
+    url's token query param). This option is good if each client must
+    receive a different base data configuration, for example for a
+    multi-tenant deployment.
 
     By providing the server that serves external_source_url the value of
     OPAL_AUTH_PUBLIC_KEY, that server can validate the JWT and get it's
@@ -202,7 +204,8 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     external_source_url: Optional[AnyHttpUrl] = Field(
         None,
         description="external url to serve data sources dynamically."
-        + " if set, the clients will be redirected to this url when requesting to fetch data sources.",
+        + " if set, the server gets each client's data sources from this url"
+        + " (or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, redirects the client to it).",
     )
 
     @model_validator(mode="after")
@@ -271,7 +274,7 @@ class DataUpdate(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    # a UUID to identify this update (used as part of an updates complition callback)
+    # a UUID to identify this update (used as part of an updates completion callback)
     id: Optional[str] = None
     # ``SerializeAsAny`` because pydantic v2 serializes a nested model with the
     # DECLARED type's serializer, so a ``DataSourceEntryWithPollingInterval``

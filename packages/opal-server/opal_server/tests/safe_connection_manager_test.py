@@ -1,26 +1,23 @@
 import pytest
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import SafeConnectionManager
+from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 from starlette.websockets import WebSocketState
 
 
 class _FakeWebSocket:
-    def __init__(self):
-        self.accepted = False
+    def __init__(self, state: WebSocketState = WebSocketState.CONNECTING):
+        self.accepts = 0
         self.closed_code = None
-        self.application_state = WebSocketState.CONNECTING
+        self.application_state = state
 
     async def accept(self):
-        self.accepted = True
+        self.accepts += 1
         self.application_state = WebSocketState.CONNECTED
 
     async def close(self, code: int = 1000):
         self.closed_code = code
-
-
-def test_disconnect_unknown_socket_does_not_raise():
-    manager = SafeConnectionManager()
-    # A socket that was never connected must not raise on disconnect.
-    manager.disconnect(object())
 
 
 def test_double_disconnect_is_idempotent():
@@ -38,17 +35,16 @@ def test_double_disconnect_is_idempotent():
 
 
 @pytest.mark.asyncio
-async def test_connect_then_double_disconnect():
+async def test_the_connection_manager_accepts_only_a_socket_not_yet_accepted():
     manager = SafeConnectionManager()
-    websocket = _FakeWebSocket()
+    fresh = _FakeWebSocket(WebSocketState.CONNECTING)
+    accepted = _FakeWebSocket(WebSocketState.CONNECTED)
 
-    await manager.connect(websocket)
-    assert websocket.accepted
-    assert websocket in manager.active_connections
+    await manager.connect(fresh)
+    await manager.connect(accepted)
 
-    manager.disconnect(websocket)
-    manager.disconnect(websocket)
-    assert websocket not in manager.active_connections
+    assert (fresh.accepts, accepted.accepts) == (1, 0)
+    assert manager.active_connections == [fresh, accepted]
 
 
 @pytest.mark.asyncio
@@ -70,3 +66,20 @@ async def test_close_all_staggered_closes_every_connection():
 async def test_close_all_staggered_on_empty_is_noop():
     manager = SafeConnectionManager()
     assert await manager.close_all_staggered(min_interval=0, max_interval=0) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_resync_logs_how_many_connections_it_closed_once_it_is_done(
+    monkeypatch,
+):
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", True)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
+    pubsub = _pubsub(broadcaster_uri="memory://")
+    websocket = _FakeWebSocket()
+    await pubsub.endpoint.endpoint.manager.connect(websocket)
+
+    with capture_logs() as logs:
+        await pubsub.broadcaster._on_reconnect()
+
+    assert websocket.closed_code == 1012
+    assert "Resynced this worker's clients: closed 1 connection(s)" in logs.text[-1]

@@ -22,10 +22,7 @@ from opal_server.tests.data_config_scoped_token_test import _token
 from opal_server.tests.policy_bundle_paths_test import _repo
 from opal_server.tests.token_route_master_token_test import _signer
 
-
-@pytest.fixture(autouse=True)
-def keep_log_sinks(monkeypatch):
-    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 @pytest.fixture(autouse=True)

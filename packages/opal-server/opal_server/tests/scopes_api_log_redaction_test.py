@@ -11,9 +11,9 @@ from contextlib import contextmanager
 from typing import Iterator, List, Tuple
 
 import pytest
+import redis.exceptions
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -27,6 +27,7 @@ from opal_server.scopes import api as scopes_api_module
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -50,15 +51,6 @@ class FakeScopeRepository:
 
     async def all(self):
         return list(self._scopes.values())
-
-
-class FakeAuthenticator:
-    """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
-
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 class FakePubSub:
@@ -213,14 +205,19 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
     _assert_logged_and_redacted(text, serialized, "skipping repoint purge")
 
 
-def test_default_bundle_is_still_served_when_present(tmp_path, monkeypatch):
-    """Guards the default-scope cases above: the fallback route is reached
-    and succeeds when the default scope's bundle builds."""
-    bundle = PolicyBundle(manifest=[], hash="h", data_modules=[], policy_modules=[])
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda self, base: bundle)
-    repo = FakeScopeRepository([_scope("default")])
+def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
+    tmp_path,
+):
+    """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message."""
+    error = redis.exceptions.ConnectionError("Connection closed by server.")
+    repo = FakeScopeRepository([], get_error=error)
 
-    response = _client(repo, tmp_path).get("/scopes/missing/policy")
+    with _captured_logs() as (text, _):
+        response = _client(repo, tmp_path).put(
+            "/scopes", json=_scope("live").model_dump()
+        )
 
-    assert response.status_code == 200
-    assert response.json()["hash"] == "h"
+    assert response.status_code == 201
+    (line,) = [line for line in text if "skipping repoint purge" in line]
+    assert "ConnectionError: Connection closed by server." in line

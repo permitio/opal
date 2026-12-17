@@ -12,10 +12,11 @@ invalid clone is, and the policy route answers as for a clone not made
 yet.
 """
 
+import errno
 import hashlib
 import json
+import os
 import pathlib
-import subprocess
 
 import pytest
 from fastapi import FastAPI
@@ -27,41 +28,32 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_server import git_cli
+from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import CLONE_ID_MARKER, clone_id_problem
 from opal_server.git_fetcher import (
     CloneNotPopulatedError,
     GitPolicyFetcher,
-    PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
-
-
-class _Recorder(PolicyFetcherCallbacks):
-    def __init__(self) -> None:
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import run_git as _git
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
+from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the clone id marker (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
 
 
 @pytest.fixture
@@ -83,13 +75,10 @@ def _source(url: str, auth=None) -> GitPolicyScopeSource:
     )
 
 
-def _rc69_id(url: str, branch: str = "master") -> str:
-    """The id rc.6.9 and earlier gave every source of ``url``."""
-    index = (
-        hashlib.sha256(branch.encode("utf-8")).digest()[0]
-        % opal_server_config.SCOPES_REPO_CLONES_SHARDS
-    )
-    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-{index}"
+def _rc69_id(url: str) -> str:
+    """The id rc.6.9 and earlier gave every source of ``url``, with one clone
+    per repository (their default)."""
+    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
 def _earlier_release_clone(origin, url: str) -> pathlib.Path:
@@ -113,7 +102,6 @@ def _marker(clone: pathlib.Path) -> dict:
     return json.loads((clone / ".git" / CLONE_ID_MARKER).read_text())
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.parametrize("per_credentials", [True, False])
 @pytest.mark.asyncio
 async def test_a_clone_made_now_says_how_its_id_was_derived(
@@ -150,7 +138,6 @@ async def test_an_earlier_release_s_clone_is_not_served(git_origin):
     assert not fetcher.has_branch_ref()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
     source = _source(git_origin.url)
@@ -167,7 +154,6 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
     assert fetcher.make_bundle().hash == head
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
     git_origin, tmp_path
@@ -250,35 +236,99 @@ def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(
         assert clone_id_problem(clone) is None
 
 
+def _clone_dir(tmp_path) -> pathlib.Path:
+    clone = tmp_path / ("a" * 64 + "-0")
+    clone.mkdir(parents=True)
+    return clone
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file it has no right to")
+def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path):
+    """The server's side, not the clone's: the sync keeps the clone for the
+    next one (git_op_skipped clone_unreadable), where a problem named would
+    have it deleted and cloned again.
+
+    Mutation: answering any OSError of the read with a problem fails here.
+    """
+    marker = _clone_dir(tmp_path) / ".git" / CLONE_ID_MARKER
+    marker.parent.mkdir()
+    marker.write_text("{}")
+    marker.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            clone_id_problem(marker.parent.parent)
+    finally:
+        marker.chmod(0o644)
+
+
+@pytest.mark.asyncio
+async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_yet(
+    git_origin, monkeypatch
+):
+    """The serving calls answer for a clone whose marker the server cannot
+    read for a reason of its own (too many open files) as for a clone they
+    cannot use yet."""
+    fetcher = await _sync(_source(git_origin.url))
+    assert fetcher.has_branch_ref()
+
+    def _unreadable(repo_path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(git_fetcher, "clone_id_problem", _unreadable)
+
+    assert fetcher.has_branch_ref() is False
+    assert fetcher.branch_behind("0" * 40) is False
+    with pytest.raises(CloneNotPopulatedError, match="cannot be read"):
+        fetcher._get_current_branch_head()
+
+
+@pytest.mark.parametrize("per_credentials", [True, False])
+def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
+    per_credentials, tmp_path, monkeypatch
+):
+    """``.git`` a file (NotADirectoryError reading the marker in it): no
+    marker there, the same answer as for a git directory without one.
+
+    Mutation: re-raising NotADirectoryError, or answering it as a marker
+    that cannot be read, fails here.
+    """
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
+    )
+    no_marker = _clone_dir(tmp_path / "no-marker")
+    (no_marker / ".git").mkdir()
+    git_file = _clone_dir(tmp_path / "git-file")
+    (git_file / ".git").write_text("gitdir: elsewhere\n")
+
+    answer = clone_id_problem(git_file)
+
+    assert answer == clone_id_problem(no_marker)
+    assert (answer is None) is not per_credentials
+
+
+@pytest.mark.parametrize(
+    "make_marker",
+    [
+        lambda marker: marker.mkdir(),
+        lambda marker: marker.write_bytes(b'{"source_id": "\xff"}'),
+    ],
+    ids=["a-directory", "not-utf-8"],
+)
+def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path):
+    """A marker that is a directory, or not UTF-8, is the clone's fault: it is
+    named as a problem, so the sync deletes the clone and clones it again.
+    Raised, every sync would keep that clone and skip it for good.
+
+    Mutation: re-raising IsADirectoryError or UnicodeDecodeError fails here.
+    """
+    clone = _clone_dir(tmp_path)
+    (clone / ".git").mkdir()
+    make_marker(clone / ".git" / CLONE_ID_MARKER)
+
+    assert "cannot be read" in clone_id_problem(clone)
+
+
 # --- the routes, after an upgrade -----------------------------------------------
-
-
-class _Scopes:
-    def __init__(self):
-        self.stored = {}
-
-    async def get(self, scope_id):
-        if scope_id not in self.stored:
-            raise ScopeNotFoundError(scope_id)
-        return self.stored[scope_id]
-
-    async def put(self, scope):
-        self.stored[scope.scope_id] = scope
-
-    async def all(self):
-        return list(self.stored.values())
-
-
-class _PubSub:
-    async def publish(self, topics, data=None):
-        pass
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def test_a_scope_with_the_url_of_an_earlier_release_s_clone_is_not_served_it(

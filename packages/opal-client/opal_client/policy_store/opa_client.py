@@ -22,15 +22,13 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
+from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
-from opal_common.schemas.policy import DataModule, PolicyBundle, RegoModule
+from opal_common.schemas.policy import DataModule, PolicyBundle
 from opal_common.schemas.store import JSONPatchAction, StoreTransaction, TransactionType
 from pydantic import BaseModel
-from tenacity import RetryError, retry
-
-JSONPatchDocument = List[JSONPatchAction]
-
+from tenacity import retry
 
 RETRY_CONFIG = opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig()
 
@@ -55,7 +53,7 @@ def fail_silently(fallback=None):
         async def wrapper(*args, **kwargs):
             try:
                 return await func(*args, **kwargs)
-            except aiohttp.ClientError as e:
+            except aiohttp.ClientError:
                 return fallback
 
         return wrapper
@@ -70,23 +68,48 @@ def affects_transaction(func):
     return func
 
 
+#: How much of a policy store's error reply that is not JSON goes into the
+#: error raised for it.
+_ERROR_REPLY_EXCERPT_LENGTH = 200
+
+
+def _error_reply_detail(body: str) -> Any:
+    """A policy store's error reply as the error raised for it shows it.
+
+    The reply parsed, when it is JSON. Otherwise (a proxy's error page,
+    cedar-agent's HTML 422) the start of its text on one line, with any
+    credential in it masked: a proxy's error page may echo the request's
+    Authorization header.
+    """
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    text = redact_sensitive_text(" ".join(body.split()))
+    if len(text) > _ERROR_REPLY_EXCERPT_LENGTH:
+        return f"{text[:_ERROR_REPLY_EXCERPT_LENGTH]}..."
+    return text
+
+
 async def proxy_response_unless_invalid(
     raw_response: aiohttp.ClientResponse, accepted_status_codes: List[int]
 ) -> Response:
-    """Throws value error if the http response received has an unexpected
-    status code."""
-    response = await proxy_response(raw_response)
-    if response.status_code not in accepted_status_codes:
-        try:
-            error = await raw_response.json()
-        except json.JSONDecodeError:
-            error = ""
+    """The policy store's reply, proxied.
+
+    Raises:
+        ValueError: the reply's status is not one of
+            ``accepted_status_codes``. The message names the status and the
+            reply: parsed when it is JSON, else the start of its text, whatever
+            its content type and charset.
+    """
+    if raw_response.status not in accepted_status_codes:
+        error = _error_reply_detail(await raw_response.text(errors="replace"))
         raise ValueError(
-            "OPA Client: unexpected status code: {}, error: {}".format(
-                response.status_code, error
+            "Policy store: unexpected status code: {}, error: {}".format(
+                raw_response.status, error
             )
         )
-    return response
+    return await proxy_response(raw_response)
 
 
 class OpaTransactionLogState:
@@ -94,9 +117,6 @@ class OpaTransactionLogState:
 
     can persist to OPA as hardcoded policy
     """
-
-    POLICY_ACTIONS = ["set_policies", "set_policy", "delete_policy"]
-    DATA_ACTIONS = ["set_policy_data", "delete_policy_data"]
 
     def __init__(
         self,
@@ -125,8 +145,12 @@ class OpaTransactionLogState:
         self._engine_reachable: bool = True
 
     @property
+    def policy_ready(self) -> bool:
+        return self._num_successful_policy_transactions > 0
+
+    @property
     def ready(self) -> bool:
-        is_ready: bool = self._num_successful_policy_transactions > 0 and (
+        is_ready: bool = self.policy_ready and (
             self._data_updater_disabled or self._num_successful_data_transactions > 0
         )
         return is_ready
@@ -372,8 +396,6 @@ class OpaStaticDataCache:
 
 class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     """Communicates with OPA via its REST API."""
-
-    POLICY_NAME = "rbac"
 
     def __init__(
         self,
@@ -698,7 +720,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @staticmethod
     async def _attempt_operations_with_postponed_failure_retry(
-        ops: List[Callable[[], Awaitable[Response]]]
+        ops: List[Callable[[], Awaitable[Response]]],
     ):
         """Attempt to execute the given operations in the given order, where
         failed operations are tried again at the end (recursively).
@@ -1051,6 +1073,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     async def is_ready(self) -> bool:
         return self._transaction_state.ready
+
+    async def is_policy_ready(self) -> bool:
+        return self._transaction_state.policy_ready
 
     async def is_healthy(self) -> bool:
         # `_transaction_state.healthy` already factors in the engine reachability
