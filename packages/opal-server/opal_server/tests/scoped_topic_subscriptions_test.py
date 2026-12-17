@@ -395,7 +395,7 @@ def test_an_unscoped_token_may_not_use_a_scopes_topics(
     ],
 )
 def test_an_unscoped_token_may_use_topics_outside_every_scope(
-    topics: object, claims: JWTClaims
+    topics: str | Iterable[object], claims: JWTClaims
 ) -> None:
     _refuse_scope_topics_to_unscoped_tokens(topics, claims)
 

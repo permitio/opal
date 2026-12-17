@@ -7,7 +7,7 @@ import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import thread as cf_thread
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import opal_server.git_fetcher as git_fetcher_module
 import pytest
@@ -24,6 +24,7 @@ from opal_server.git_fetcher import (
     drain_git_ops,
     git_busy_count,
     git_op_in_flight,
+    local_now,
     run_git_cli_op,
     run_in_git_executor,
     shutdown_git_executor,
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
+    import pygit2
     from opal_server.git_cli import OnGone
 
 
@@ -239,9 +241,9 @@ def test_reset_caches_frees_and_clears_all() -> None:
             freed.append(True)
 
     try:
-        GitPolicyFetcher.repos["/clones/x"] = _Handle()
-        GitPolicyFetcher.repos_last_fetched["sid"] = "ts"
-        GitPolicyFetcher.repo_locks["sid"] = object()
+        GitPolicyFetcher.repos["/clones/x"] = cast("pygit2.Repository", _Handle())
+        GitPolicyFetcher.repos_last_fetched["sid"] = local_now()
+        GitPolicyFetcher.repo_locks["sid"] = cast("asyncio.Lock", object())
 
         GitPolicyFetcher.reset_caches()
 
@@ -560,8 +562,8 @@ def test_reset_caches_skips_free_for_in_flight_source() -> None:
     busy_path = "/base/git_sources/busysha-0"
     free_path = "/base/git_sources/freesha-1"
     try:
-        GitPolicyFetcher.repos[busy_path] = _Handle("busy")
-        GitPolicyFetcher.repos[free_path] = _Handle("free")
+        GitPolicyFetcher.repos[busy_path] = cast("pygit2.Repository", _Handle("busy"))
+        GitPolicyFetcher.repos[free_path] = cast("pygit2.Repository", _Handle("free"))
         _mark_git_op_started("busysha-0")  # basename(busy_path) == source_id
         GitPolicyFetcher.reset_caches()
         assert freed == ["free"], f"in-flight handle was freed: {freed}"

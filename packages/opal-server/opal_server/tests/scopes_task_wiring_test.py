@@ -27,10 +27,12 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
     from pathlib import Path
 
+    import pygit2
     from fastapi_websocket_pubsub.event_notifier import Subscription
     from opal_common.schemas.scopes import Scope
     from opal_server.pubsub_resilience import ReconnectCallback
     from opal_server.scopes.orphans import OrphanCloneSweeper
+    from opal_server.scopes.scope_repository import ScopeRepository
     from opal_server.scopes.service import ScopesService
 
     type _Callback = Callable[[Subscription, object], Awaitable[object]]
@@ -256,7 +258,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
     sid = "a" * 64 + "-0"
     cached_path = str(GitPolicyFetcher.base_dir(tmp_path) / sid)
-    GitPolicyFetcher.repos[cached_path] = object()
+    GitPolicyFetcher.repos[cached_path] = cast("pygit2.Repository", object())
 
     leader_calls: list[object] = []
 
@@ -327,7 +329,11 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
     sid = dead_dir.name
 
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
+    purger = LeaderScopePurger(
+        base_dir=tmp_path,
+        scopes=cast("ScopeRepository", _EmptyStore()),
+        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+    )
 
     holding = asyncio.Event()
 
@@ -374,7 +380,11 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
 
     holder = asyncio.create_task(_a_delete_floor_holding_the_lock())
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
+    purger = LeaderScopePurger(
+        base_dir=tmp_path,
+        scopes=cast("ScopeRepository", _EmptyStore()),
+        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+    )
     t = _task(purger)
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, confirmed=False))  # waits for the lock
@@ -573,7 +583,11 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
                 await asyncio.sleep(3600)  # a fetch against a black-holed remote
 
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
+    purger = LeaderScopePurger(
+        base_dir=tmp_path,
+        scopes=cast("ScopeRepository", _EmptyStore()),
+        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+    )
     t = _task(_StuckService(), purger=purger)
     t._webhook_tasks.append(asyncio.create_task(t.trigger(topic=_TOPIC, data=None)))
 

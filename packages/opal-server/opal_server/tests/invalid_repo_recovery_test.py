@@ -8,7 +8,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterator
+    from collections.abc import Iterator
     from functools import partial
     from pathlib import Path
 
@@ -75,7 +75,7 @@ async def test_clone_caches_the_fresh_handle(
 ) -> None:
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
 
-    async def _clone(op: partial[Awaitable[None]], **_kwargs: Any) -> None:
+    async def _clone(op: partial[object], **_kwargs: Any) -> None:
         land_git_op(op)
 
     monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)

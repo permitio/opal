@@ -18,7 +18,7 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager, suppress
-from typing import TYPE_CHECKING, Any, NoReturn, Self
+from typing import TYPE_CHECKING, Any, NoReturn, Self, cast
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -186,7 +186,7 @@ async def _publish(pubsub: PubSub, number: int, pad: int = 0) -> None:
 
 def _held(broadcaster: ReconnectingBroadcaster) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [data["n"] for _, data in broadcaster._outbound_buffer]
+    return [cast("dict[str, int]", data)["n"] for _, data in broadcaster._outbound_buffer]
 
 
 async def _subscribed(backbone: _Backbone, times: int = 1) -> None:
@@ -376,7 +376,11 @@ async def test_a_first_subscription_during_a_recovery_asks_for_no_resync(
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone)
     running = asyncio.Event()
-    in_flight = asyncio.create_task(running.wait())
+
+    async def _until_running() -> None:
+        await running.wait()
+
+    in_flight = asyncio.create_task(_until_running())
     broadcaster._recovery_task = in_flight
     async with _listening(broadcaster):
         await _publish(pubsub, 1)

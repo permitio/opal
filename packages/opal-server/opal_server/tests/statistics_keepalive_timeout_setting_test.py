@@ -12,12 +12,15 @@ and the next round started at once.
 
 import asyncio
 import os
-from typing import Never
+from typing import TYPE_CHECKING, Never, cast
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.statistics import OpalStatistics
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub import PubSubEndpoint
 
 _KEY = "OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT"
 _FAILED = "Statistics: periodic server keepalive failed"
@@ -99,7 +102,7 @@ async def test_a_failed_round_is_logged_once_and_the_next_waits_the_interval(
         events.append(f"sleep {delay}")
 
     monkeypatch.setattr(asyncio, "sleep", recording_sleep)
-    stats = OpalStatistics(endpoint=_FailingEndpoint(events))
+    stats = OpalStatistics(endpoint=cast("PubSubEndpoint", _FailingEndpoint(events)))
 
     with capture_records() as logs:
         await stats._periodic_server_keepalive()

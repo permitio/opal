@@ -615,5 +615,6 @@ def test_the_flag_description_mentions_scopes_mode() -> None:
     the flag really controls in scopes mode.
     """
     description = opal_server_config.entries["REPO_WATCHER_ENABLED"].description
+    assert description is not None
     assert "scopes" in description.lower(), description
     assert "purge" in description.lower(), description

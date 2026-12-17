@@ -18,7 +18,7 @@ limit gets a WARNING that cuts them the same way.
 """
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import Subscription
@@ -33,10 +33,14 @@ from opal_server.statistics import (
     SyncRequest,
     SyncResponse,
 )
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scoped_topic_subscriptions_test import _peer, _response, _token, _wait_for
 from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
 )
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub import PubSubEndpoint
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -131,7 +135,7 @@ def _assert_refused_once(logs: CapturedRecords, prefix: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_client_record_that_is_not_an_object_is_refused(message: object) -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._add_client(ON_ADD_CLIENT, message)
@@ -144,7 +148,7 @@ async def test_a_client_record_that_is_not_an_object_is_refused(message: object)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_sync_response_that_is_not_an_object_is_refused(message: object) -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, message)
@@ -157,7 +161,7 @@ async def test_a_sync_response_that_is_not_an_object_is_refused(message: object)
 
 @pytest.mark.asyncio
 async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     response = SyncResponse(
         requesting_worker_id="worker-1",
         clients={"client-0": [ChannelStats(**_record())]},
@@ -179,7 +183,7 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
 async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(
     message: object,
 ) -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._receive_other_worker_keepalive_message(ON_KEEPALIVE, message)
@@ -191,7 +195,7 @@ async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(
 
 @pytest.mark.asyncio
 async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     for message in (LIST, STRING, None, {"id": "worker-1"}):
         await stats._receive_other_worker_keepalive_message(ON_KEEPALIVE, message)
@@ -207,7 +211,7 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_sync_request_that_is_not_an_object_is_refused(message: object) -> None:
     endpoint = _Endpoint()
-    stats = OpalStatistics(endpoint)
+    stats = OpalStatistics(cast("PubSubEndpoint", endpoint))
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     with capture_records() as logs:
@@ -224,7 +228,7 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
 ) -> None:
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     endpoint = _Endpoint()
-    stats = OpalStatistics(endpoint)
+    stats = OpalStatistics(cast("PubSubEndpoint", endpoint))
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     for message in (LIST, STRING, None):
@@ -243,7 +247,7 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_STRINGS)
 async def test_a_remove_client_message_that_is_not_a_string_is_refused(message: object) -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     with capture_records() as logs:
@@ -255,7 +259,7 @@ async def test_a_remove_client_message_that_is_not_a_string_is_refused(message: 
 
 @pytest.mark.asyncio
 async def test_a_remove_client_message_after_ones_that_are_not_strings_removes() -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     for message in (LIST, {"rpc_id": "rpc-0"}, None):
@@ -311,7 +315,7 @@ async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
 @pytest.mark.asyncio
 async def test_a_refusal_lists_its_problems_up_to_five() -> None:
     """Five problems are each named, where and how; six are only counted."""
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._add_client(ON_ADD_CLIENT, _topics_not_strings(5))
@@ -352,7 +356,7 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
     A problem's place holds the message's own dict keys, so it is cut; one
     problem is still named, where and how.
     """
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, _sync_response(clients))
@@ -406,7 +410,7 @@ async def _line_for(record: dict[str, Any]) -> dict[str, Any]:
 
     As a sink at the deployed level receives it.
     """
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         await stats._add_client(ON_ADD_CLIENT, record)
@@ -488,7 +492,7 @@ async def test_a_record_past_the_per_client_limit_gets_a_short_warning(
 ) -> None:
     """It names the setting, and cuts the client id and the channel id."""
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 1)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     client_id = "c" * LONG_ID_CHARS
 
     with capture_records() as logs:

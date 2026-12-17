@@ -36,6 +36,7 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import git_clone, unpack_refs
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
@@ -69,7 +70,9 @@ def _app(repo: FakeScopeRepository, base_dir: Path) -> tuple[FastAPI, ScopesServ
     service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=None)
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, cast("JWTAuthenticator", FakeAuthenticator()), None, service),
+        init_scope_router(
+            scopes, cast("JWTAuthenticator", FakeAuthenticator()), NO_PUBSUB_ENDPOINT, service
+        ),
         prefix="/scopes",
     )
     return app, service

@@ -36,7 +36,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import git_cli, git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
-from opal_server.tests.git_clone import fresh_fetcher_state, on_path
+from opal_server.tests.git_clone import fresh_fetcher_state, on_path, updates_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -144,7 +144,7 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
     ), [w["message"] for w in warnings]
 
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    assert fetcher.callbacks.updates[-1][1] == new_head
+    assert updates_of(fetcher)[-1][1] == new_head
     assert _inode(git_dir) == before
 
 

@@ -37,6 +37,7 @@ from opal_common.utils import get_authorization_header
 from opal_server import statistics
 from opal_server.config import opal_server_config
 from opal_server.statistics import ChannelStats, OpalStatistics, SyncResponse
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     B_DATA,
@@ -223,7 +224,7 @@ async def test_another_tokens_synced_records_leave_a_clients_own_record_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     response = SyncResponse(
         requesting_worker_id="worker-1",
         clients={
@@ -244,7 +245,7 @@ async def test_one_tokens_records_for_a_client_past_the_limit_are_not_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     for number in range(SLOTS + 1):
         await stats._add_client(ADDED, _reported(number, reporter="token-b"))
@@ -262,7 +263,7 @@ async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
     The one past the limit leaves nothing behind.
     """
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     for number in range(SLOTS + 1):
         await stats._add_client(ADDED, _record(number, client_id="client-a"))

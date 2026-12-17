@@ -203,7 +203,11 @@ async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped
     with capture_records() as logs:
         await broadcaster._flush_outbound_buffer()
 
-    assert [d["n"] for _, d in broadcaster._outbound_buffer] == ["c", "d", "e"]
+    assert [cast("dict[str, str | int]", d)["n"] for _, d in broadcaster._outbound_buffer] == [
+        "c",
+        "d",
+        "e",
+    ]
     assert _info(logs, "Replayed") == [
         (
             "Replayed 1 of 3 buffered broadcasts after a backbone gap of an unknown "
@@ -253,7 +257,7 @@ async def test_the_replay_line_tells_each_count_apart() -> None:
         )
     ]
     assert backbone.published == sent
-    assert [d["n"] for _, d in broadcaster._outbound_buffer] == [
+    assert [cast("dict[str, str | int]", d)["n"] for _, d in broadcaster._outbound_buffer] == [
         *range(15, 21),
         *refill,
     ]

@@ -8,10 +8,11 @@ rolling restart, and permanently whenever replicas run uneven worker counts.
 
 import pytest
 from opal_server.statistics import OpalStatistics, ServerStatsBrief
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 
 
 def _stats_with(servers: int, workers: int) -> OpalStatistics:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     stats._workers_count = workers
     stats._state.servers = {f"worker-{i}" for i in range(servers)}
     return stats

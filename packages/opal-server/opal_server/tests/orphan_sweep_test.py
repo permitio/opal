@@ -66,6 +66,7 @@ from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
 
 if TYPE_CHECKING:
+    import datetime as dt
     from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from opal_server.scopes.orphans import SweepOutcome
@@ -1389,8 +1390,8 @@ async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
 
     for source_id in (orphan, live[0]):
         path = str(clones / source_id)
-        GitPolicyFetcher.repos[path] = Handle(source_id)
-        GitPolicyFetcher.repos_last_fetched[source_id] = object()
+        GitPolicyFetcher.repos[path] = cast("pygit2.Repository", Handle(source_id))
+        GitPolicyFetcher.repos_last_fetched[source_id] = cast("dt.datetime", object())
         GitPolicyFetcher.pending_branches[source_id] = {"main": 1}
         GitPolicyFetcher.fetch_failures[source_id] = 3
         _repacks_due[source_id] = _DueRepack(
@@ -2042,7 +2043,9 @@ async def test_the_sweep_looks_once_an_interval(
             looked_four_times.set()
 
     with idle_clock.driving():
-        sweeper = OrphanCloneSweeper(tmp_path, FakeStore(), clock=loop.time)
+        sweeper = OrphanCloneSweeper(
+            tmp_path, cast("ScopeRepository", FakeStore()), clock=loop.time
+        )
         monkeypatch.setattr(sweeper, "sweep_once", _look)
         started = loop.time()
         running = asyncio.ensure_future(sweeper.run())
@@ -2076,7 +2079,7 @@ async def test_run_survives_a_sweep_that_raises(
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await Raising(tmp_path, FakeStore(), clock=loop.time).run()
+        await Raising(tmp_path, cast("ScopeRepository", FakeStore()), clock=loop.time).run()
 
     assert len(calls) == 2
     assert any(level == "ERROR" and "Orphan sweep" in m for level, m in logs)

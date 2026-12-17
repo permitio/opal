@@ -41,7 +41,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.api import init_scope_router
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
@@ -132,7 +132,7 @@ async def test_a_clone_made_now_says_how_its_id_was_derived(
         "source_id": clone.name,
     }
     assert clone_id_problem(clone) is None
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     assert fetcher.make_bundle().hash == head
 
 

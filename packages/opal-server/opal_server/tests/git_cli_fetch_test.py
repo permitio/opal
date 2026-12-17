@@ -61,10 +61,12 @@ from opal_server.tests.git_clone import (
     on_path,
     out_of_reach,
     sigterm_seen,
+    updates_of,
 )
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -164,7 +166,7 @@ async def test_git_clones_and_fetches(git_origin: GitOrigin, tmp_path: Path) -> 
     before = (clone / ".git" / "FETCH_HEAD").stat().st_mtime_ns
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert fetcher.callbacks.updates == [(None, first), (first, second)]
+    assert updates_of(fetcher) == [(None, first), (first, second)]
     assert (clone / ".git" / "FETCH_HEAD").stat().st_mtime_ns > before
     assert fetcher.clone_source_id in GitPolicyFetcher.repos_last_fetched
     bundle = fetcher.make_bundle()
@@ -191,7 +193,7 @@ async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(
     second = git_origin.commit(branch, {"policy.rego": "package p\n# two\n"})
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert fetcher.callbacks.updates == [(None, first), (first, second)]
+    assert updates_of(fetcher) == [(None, first), (first, second)]
     assert fetcher.make_bundle().hash == second
 
 
@@ -217,7 +219,7 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
     fetcher = _fetcher(tmp_path / "base", source)
     await fetcher.fetch_and_notify_on_changes()
     fetched = GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id]
-    updates = list(fetcher.callbacks.updates)
+    updates = list(updates_of(fetcher))
     big = origin.commit("master", {"big.bin": os.urandom(2 * 1024 * 1024)})
     git_http.stall_after = 1024
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
@@ -230,14 +232,14 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
         await sync
 
     assert GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id] == fetched
-    assert fetcher.callbacks.updates == updates
+    assert updates_of(fetcher) == updates
     assert {"op": "fetch", "reason": "timeout"} in _failures(emitted)
     assert GitPolicyFetcher.source_backoff[fetcher.clone_source_id].consecutive_failures == 1
     assert not git_op_in_flight(fetcher.clone_source_id)
     git_http.stall_after = None
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    assert fetcher.callbacks.updates[-1][1] == big
+    assert updates_of(fetcher)[-1][1] == big
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
 
 
@@ -338,7 +340,7 @@ async def test_stalled_clones_hold_a_healthy_clone_one_fetch_timeout_a_round(
     async with asyncio.timeout(30):
         await synced
 
-    assert healthy.callbacks.updates == [(None, head)]
+    assert updates_of(healthy) == [(None, head)]
     assert _in_flight(stalled) == 4
     assert not any(sync.done() for sync in syncs)
     await _until(lambda: all(processes_with(f"{marker}-{i}.git") for i in range(len(stalled))))
@@ -572,7 +574,7 @@ async def test_a_git_error_is_counted_and_backed_off(
     await missing.fetch_and_notify_on_changes()  # logged, not raised
     assert _failures(emitted)[-1] == {"op": "clone", "reason": "git_error"}
     assert missing.clone_source_id in GitPolicyFetcher.source_backoff
-    assert missing.callbacks.updates == []
+    assert updates_of(missing) == []
 
 
 @pytest.mark.asyncio
@@ -660,11 +662,11 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
         init_scope_router(
             cast("ScopeRepository", _Scopes(scope)),
             cast("JWTAuthenticator", _NoAuth()),
-            None,  # ty: ignore[invalid-argument-type]  # handled as no pubsub
+            NO_PUBSUB_ENDPOINT,
             ScopesService(
                 base_dir=tmp_path,
                 scopes=cast("ScopeRepository", _Scopes(scope)),
-                pubsub_endpoint=None,  # ty: ignore[invalid-argument-type]  # handled as no pubsub
+                pubsub_endpoint=None,
             ),
         ),
         prefix="/scopes",
@@ -703,7 +705,7 @@ async def test_scopes_git_fetch_timeout_zero_syncs_with_the_cli(
     await fetcher.fetch_and_notify_on_changes()
     new = git_origin.commit("master")
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    assert fetcher.callbacks.updates[-1][1] == new
+    assert updates_of(fetcher)[-1][1] == new
 
 
 @pytest.mark.asyncio
@@ -1083,7 +1085,7 @@ async def test_a_fetch_whose_fetch_head_cannot_be_written_still_counts_as_one(
     finally:
         logger.remove(sink)
 
-    assert fetcher.callbacks.updates[-1][1] == new
+    assert updates_of(fetcher)[-1][1] == new
     started, succeeded = GitPolicyFetcher.branch_attempts[fetcher.clone_source_id]["master"]
     assert succeeded
     assert started > before

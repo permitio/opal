@@ -655,7 +655,7 @@ async def test_a_blocked_clone_holds_one_phase_two_slot_and_the_other_clones_fin
     real_concurrently = svc._sync_scopes_concurrently
 
     async def sync_scopes_concurrently(
-        groups: object, semaphore: asyncio.Semaphore, **kwargs: Any
+        groups: Iterable[list[Scope]], semaphore: asyncio.Semaphore, **kwargs: Any
     ) -> object:
         if kwargs["force_fetch"]:
             return await real_concurrently(groups, semaphore, **kwargs)

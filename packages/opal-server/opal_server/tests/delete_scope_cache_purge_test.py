@@ -26,6 +26,7 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     _mark_git_op_done,
     _mark_git_op_started,
+    local_now,
 )
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.purge import confined_clone_path
@@ -38,6 +39,7 @@ from opal_server.tests.scope_policy_clone_wait_test import until
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
+    import pygit2
     from fastapi_websocket_pubsub import PubSubEndpoint
     from opal_common.authentication.deps import JWTAuthenticator
     from opal_server.pubsub import PubSub
@@ -117,8 +119,8 @@ async def test_delete_publishes_request_without_touching_local_memory(tmp_path: 
 
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = object()
-    GitPolicyFetcher.repos_last_fetched[sid] = "ts"
+    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     await svc.delete_scope("only")
 
     # Only the publish contract is asserted here. The cache state at this
@@ -155,8 +157,8 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = object()
-    GitPolicyFetcher.repos_last_fetched[sid] = "ts"
+    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     GitPolicyFetcher.pending_branches[sid] = {"main": 1}
     GitPolicyFetcher.branch_attempts[sid] = {"main": (dt.datetime.now(dt.UTC), False)}
     GitPolicyFetcher.scope_branches[sid] = {"only": "main"}
@@ -198,7 +200,7 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = object()
+    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
     svc = _service(tmp_path, FakeScopeRepository([scope]), FakePubSubEndpoint())
 
     _mark_git_op_started(sid)
@@ -226,8 +228,8 @@ async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path: P
     svc = _service(tmp_path, repo, None)
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = object()
-    GitPolicyFetcher.repos_last_fetched[sid] = "ts"
+    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
 
     await svc.delete_scope("only")
     await _drain_floor(svc)
@@ -280,7 +282,7 @@ async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path
     pubsub = FakePubSubEndpoint()
     svc = _service(tmp_path, repo, pubsub)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = object()
+    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
 
     with pytest.raises(ConnectionError):
         await svc.delete_scope("only")
@@ -488,8 +490,8 @@ async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = object()
-    GitPolicyFetcher.repos_last_fetched[sid] = "ts"
+    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     svc = _service(tmp_path, FakeScopeRepository([scope]), _RaisingPubSubEndpoint())
 
     # The broadcaster error still propagates — the caller must not be told the
@@ -620,8 +622,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
         scopes_service: ScopesService,
     ) -> APIRouter:
         captured["service"] = scopes_service
-        # init_scope_router has no return annotation; it returns its APIRouter.
-        return cast("APIRouter", real_init(scopes, authenticator, pubsub_endpoint, scopes_service))
+        return real_init(scopes, authenticator, pubsub_endpoint, scopes_service)
 
     monkeypatch.setattr("opal_server.server.init_scope_router", _capture)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -632,12 +633,12 @@ async def test_shutdown_drains_the_routers_scopes_service(
     server._scopes = cast(
         "ScopeRepository", FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
     )
-    server.watcher = None  # ty: ignore[invalid-assignment]  # OpalServer.__init__ sets None too
+    server.watcher = None
     server.publisher = None
     server.broadcast_keepalive = None
     server.opal_statistics = None
     server.jwks_endpoint = None
-    server.master_token = None  # ty: ignore[invalid-assignment]  # None when no master token is set
+    server.master_token = None
     server.loadlimit_notation = None
     server.loadlimit_per_token_notation = None
     server.data_sources_config = ServerDataSourceConfig(config=DataSourceConfig(entries=[]))
@@ -738,7 +739,9 @@ async def test_floor_aborts_when_the_derived_path_disagrees(
     """
     scope = _scope("only", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(scope.policy)
-    derived = _populated_dir(confined_clone_path(tmp_path, sid))
+    confined = confined_clone_path(tmp_path, sid)
+    assert confined is not None
+    derived = _populated_dir(confined)
 
     elsewhere = tmp_path / "somewhere-else"
     elsewhere.mkdir()

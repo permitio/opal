@@ -26,9 +26,11 @@ from opal_server.statistics import (
     SyncResponse,
     held_bytes,
 )
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+
 
 _FULL = "The statistics table is full"
 # What the broadcaster hands each statistics callback with its message.
@@ -74,7 +76,7 @@ async def test_records_past_the_limit_are_dropped_with_one_warning(
     limit: _Limit,
 ) -> None:
     limit(records=3)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     with capture_records() as logs:
         for number in range(6):
@@ -93,7 +95,7 @@ async def test_a_removed_record_makes_room_and_the_next_overflow_warns_again(
     limit: _Limit,
 ) -> None:
     limit(records=2)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     with capture_records() as logs:
         await stats._add_client(STATISTICS, _record("client-0", "rpc-0"))
         await stats._add_client(STATISTICS, _record("client-1", "rpc-1"))
@@ -111,7 +113,7 @@ async def test_a_record_for_a_channel_in_the_table_replaces_it(
     limit: _Limit,
 ) -> None:
     limit(records=2)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     for _ in range(5):
         await stats._add_client(STATISTICS, _record("client-0", "rpc-0", ["a"]))
@@ -127,7 +129,7 @@ async def test_a_record_bigger_than_the_whole_table_is_dropped(
     limit: _Limit,
 ) -> None:
     limit(records=2)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     big = _record("client-0", "rpc-0", [f"topic-{n}" for n in range(1000)])
     await stats._add_client(STATISTICS, big)
@@ -141,7 +143,7 @@ async def test_another_workers_state_is_taken_up_to_the_limit(
     limit: _Limit,
 ) -> None:
     limit(records=2)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     clients: dict[str, Any] = {
         f"client-{n}": [ChannelStats(**_record(f"client-{n}", f"rpc-{n}"))] for n in range(5)
     }
@@ -162,7 +164,7 @@ async def test_another_workers_state_is_taken_up_to_the_limit(
 @pytest.mark.asyncio
 async def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", 0)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     for number in range(200):
         await stats._add_client(STATISTICS, _record(f"client-{number}", f"rpc-{number}"))
     assert len(_records(stats)) == 200
@@ -205,7 +207,7 @@ async def test_the_limit_bounds_the_memory_the_records_hold(
     """
     max_bytes = 4 * 1024 * 1024
     monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", max_bytes)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     texts = [json.dumps(make(n), separators=(",", ":")) for n in range(offered)]
     logger.disable("opal_server.statistics")
     tracemalloc.start()

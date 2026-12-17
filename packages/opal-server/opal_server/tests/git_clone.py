@@ -180,6 +180,13 @@ class RecordedUpdates(PolicyFetcherCallbacks):
         self.updates.append((old_head, head))
 
 
+def updates_of(fetcher: GitPolicyFetcher) -> list[tuple[str | None, str]]:
+    """The updates ``fetcher`` reported to its RecordedUpdates callbacks, as (old head, head)."""
+    callbacks = fetcher.callbacks
+    assert isinstance(callbacks, RecordedUpdates), callbacks
+    return callbacks.updates
+
+
 def git_op_failures(
     calls: Iterable[tuple[str, dict[str, str] | None]],
 ) -> list[dict[str, str] | None]:

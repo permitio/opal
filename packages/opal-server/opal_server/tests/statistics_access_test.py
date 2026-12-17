@@ -28,6 +28,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID
 from opal_server.server import OpalServer
 from opal_server.statistics import ChannelStats, OpalStatistics, init_statistics_router
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     AUDIENCE,
@@ -82,7 +83,7 @@ def _authenticator(*, auth_on: bool = True) -> JWTAuthenticator:
 
 
 def _stats_with_one_client() -> OpalStatistics:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     stats.state.clients[CLIENT_ID] = [
         ChannelStats(rpc_id=RPC_ID, client_id=CLIENT_ID, topics=[A_DATA])
     ]

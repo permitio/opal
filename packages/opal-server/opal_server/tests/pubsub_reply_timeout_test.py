@@ -275,7 +275,11 @@ async def _server(pubsub: PubSub) -> AsyncGenerator[tuple[str, asyncio.Queue[obj
             JWTAuthenticator(_signer()),
         )
     )
-    keepalive = PeriodicPublisher(publisher, 0.1, opal_server_config.BROADCAST_KEEPALIVE_TOPIC)
+    keepalive = PeriodicPublisher(
+        publisher,
+        0.1,  # ty: ignore[invalid-argument-type]  # it sleeps any number of seconds; opal-common types it int
+        opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
+    )
     keepalives: asyncio.Queue[object] = asyncio.Queue()
 
     async def note_keepalive(_subscription: Subscription, data: object) -> None:

@@ -41,7 +41,7 @@ from opal_server.git_cli import (
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import clone_at as _clone_at
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.scope_policy_clone_wait_test import until
 
@@ -170,7 +170,7 @@ async def test_a_limit_of_zero_or_less_limits_nothing(
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert failures == []
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
 
 
 @pytest.mark.asyncio
@@ -190,7 +190,7 @@ async def test_a_clone_past_the_limit_is_not_kept(
 
     assert failures == [{"op": "clone", "reason": "too_large"}]
     assert not fetcher._repo_path.exists()
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
@@ -206,7 +206,7 @@ async def test_a_fetch_past_the_limit_is_not_served(
     _limit(monkeypatch, _MIB)
     fetcher = _fetcher(git_http.url("repo.git"))
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    first = list(fetcher.callbacks.updates)
+    first = list(updates_of(fetcher))
     assert failures == []
     assert first
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
@@ -215,7 +215,7 @@ async def test_a_fetch_past_the_limit_is_not_served(
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert failures == [{"op": "fetch", "reason": "too_large"}]
-    assert fetcher.callbacks.updates == first
+    assert updates_of(fetcher) == first
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
@@ -236,7 +236,7 @@ async def test_a_clone_within_the_limit_is_served(
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert failures == []
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
 
 
 @pytest.mark.asyncio
@@ -256,7 +256,7 @@ async def test_git_takes_a_static_server_s_repository_over_the_dumb_transport(
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert failures == []
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
     assert any(p.startswith("/repo.git/objects/") for p in dumb_http.paths)
     assert not any("git-upload-pack" in p.partition("?")[0] for p in dumb_http.paths)
 
@@ -288,7 +288,7 @@ async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
     assert http_server.stalled.is_set(), "git was not stopped while it downloaded"
     assert not fetcher._repo_path.exists()
     assert _partial_clones(fetcher) == []
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
@@ -310,7 +310,7 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
     _limit(monkeypatch, _MIB)
     fetcher = _fetcher(http_server.url("repo.git"))
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    first = list(fetcher.callbacks.updates)
+    first = list(updates_of(fetcher))
     refs = _refs(fetcher._repo_path)
     assert failures == []
     assert first
@@ -325,7 +325,7 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
     assert http_server.stalled.is_set(), "git was not stopped while it downloaded"
     assert _refs(fetcher._repo_path) == refs
     assert _partial_downloads(fetcher._repo_path) == []
-    assert fetcher.callbacks.updates == first
+    assert updates_of(fetcher) == first
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
@@ -374,7 +374,7 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
     fetcher = _fetcher(git_http.url("repo.git"))
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert failures == []
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     _limit(monkeypatch, _MIB)
     origin.commit("master")
     git_http.delay = _OP_TIMEOUT
@@ -408,7 +408,7 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     fetcher = _fetcher(git_http.url("repo.git"))
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert failures == []
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     _limit(monkeypatch, _MIB)
     origin.commit("master")
     git_http.delay = _OP_TIMEOUT

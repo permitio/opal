@@ -27,7 +27,7 @@ from opal_server.git_cli import (
 )
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
 
 if TYPE_CHECKING:
@@ -125,8 +125,8 @@ async def test_the_first_op_records_the_host_key_and_later_ones_pass(
     second = await _sync(source)
 
     assert _failures(emitted) == []
-    assert first.callbacks.updates
-    assert second.callbacks.updates[-1][1] == head
+    assert updates_of(first)
+    assert updates_of(second)[-1][1] == head
     record = _record(source)
     assert sshd.public_key("host_key") in _key_of(record, sshd)
     recorded = [m for m in log_lines("INFO") if "Recorded the SSH host key" in m]
@@ -168,7 +168,7 @@ async def test_a_changed_host_key_is_refused_and_backed_off(
 
     assert _failures(emitted) == [{"op": op, "reason": "host_key"}]
     assert GitPolicyFetcher.source_id(source) in GitPolicyFetcher.source_backoff
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert record.read_text() == f"{_name(sshd)} {sshd.public_key('other_host_key')}\n"
     errors = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
     assert len(errors) == 1, errors
@@ -195,7 +195,7 @@ async def test_deleting_the_record_lets_the_next_op_record_the_host_key_again(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     assert _key_of(record, sshd) == {sshd.public_key("host_key")}
 
 
@@ -252,7 +252,7 @@ async def test_a_reclone_keeps_the_recorded_host_key(
 
     fetcher = await _sync(source)
 
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     assert record.read_text() == kept
     record.write_text(f"{_name(sshd)} {sshd.public_key('other_host_key')}\n")
     GitPolicyFetcher.forget_repo(str(clone))
@@ -312,7 +312,7 @@ async def test_a_new_clone_of_a_source_on_a_known_host_checks_its_recorded_key(
     fetcher = await _sync(after)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
 
 
 @pytest.mark.parametrize(
@@ -354,7 +354,7 @@ async def test_with_a_known_hosts_file_only_its_hosts_and_keys_are_accepted(
 
     if accepted:
         assert _failures(emitted) == []
-        assert fetcher.callbacks.updates
+        assert updates_of(fetcher)
     else:
         assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
     assert path.read_text() == contents
@@ -491,7 +491,7 @@ async def test_with_a_relative_base_dir_a_changed_key_is_still_refused(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "fetch", "reason": "host_key"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
 
 
 @pytest.mark.asyncio
@@ -515,7 +515,7 @@ async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
     recorded = [m for m in log_lines("INFO") if "Recorded the SSH host key" in m]
     assert len(recorded) == 1
 
@@ -627,7 +627,7 @@ async def test_a_host_the_user_s_known_hosts_lists_is_taken_with_its_key(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     record = _record(source)
     assert not record.exists() or record.read_text() == ""
     assert await asyncio.to_thread(user_known_hosts.read_text) == (
@@ -654,7 +654,7 @@ async def test_a_host_the_user_s_known_hosts_lists_with_another_key_is_refused(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     errors = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
     assert len(errors) == 1, errors
     assert str(user_known_hosts) in errors[0], errors
@@ -677,7 +677,7 @@ async def test_a_host_the_user_s_known_hosts_does_not_list_is_trusted_on_first_u
     fetcher = await _sync(source)
 
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     assert _key_of(_record(source), sshd) == {sshd.public_key("host_key")}
 
 
@@ -734,7 +734,7 @@ async def test_a_rotated_host_key_is_followed_through_the_user_s_known_hosts(
     origin.commit("master")
     refused = await _sync(source)
     assert _failures(emitted) == [{"op": "fetch", "reason": "host_key"}]
-    assert refused.callbacks.updates == []
+    assert updates_of(refused) == []
     refusals = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
     assert len(refusals) == 1, refusals
     assert str(user_known_hosts) in refusals[0], refusals
@@ -746,7 +746,7 @@ async def test_a_rotated_host_key_is_followed_through_the_user_s_known_hosts(
     head = origin.commit("master")
     synced = await _sync(source)
     assert _failures(emitted) == [{"op": "fetch", "reason": "host_key"}]
-    assert synced.callbacks.updates[-1][1] == head
+    assert updates_of(synced)[-1][1] == head
     assert not _record(source).exists() or _record(source).read_text() == ""
 
 
@@ -789,7 +789,7 @@ async def test_a_host_that_offers_another_key_than_libgit2_recorded_is_refused(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert _record(source).read_text() == _line(sshd, "other_host_key")
 
 
@@ -806,7 +806,7 @@ async def test_the_key_libgit2_recorded_lets_the_host_in(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates
+    assert updates_of(fetcher)
     assert _record(source).read_text() == _line(sshd, "host_key")
 
 
@@ -895,7 +895,7 @@ async def test_a_host_the_user_s_known_hosts_lists_takes_no_libgit2_key(
     fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert not _record(source).exists()
 
 
@@ -919,7 +919,7 @@ async def test_a_libgit2_record_that_cannot_be_read_fails_the_op(
         fetcher = await _sync(source)
 
     assert _failures(emitted) == [{"op": "clone", "reason": "local"}]
-    assert fetcher.callbacks.updates == []
+    assert updates_of(fetcher) == []
     assert not _record(source).exists()
     (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
     assert f"cannot read {_libgit2_record()}" in error

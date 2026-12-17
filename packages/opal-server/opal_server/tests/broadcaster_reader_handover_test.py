@@ -166,7 +166,7 @@ def _hold_the_first_reader_ending(
     release = asyncio.Event()
     cancel_pending_tasks = broadcaster._cancel_pending_tasks
 
-    async def held_once(tasks: set[asyncio.Task[object]]) -> None:
+    async def held_once(tasks: set[asyncio.Task[None]]) -> None:
         if not held.is_set():
             held.set()
             await release.wait()

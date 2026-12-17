@@ -18,6 +18,7 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_server import statistics
 from opal_server.config import opal_server_config
 from opal_server.statistics import OpalStatistics
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 
 # What the broadcaster hands the keepalive callback with each message.
 KEEPALIVES = Subscription(
@@ -55,7 +56,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> type[_StillClock]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("local_time_off_utc", "clock")
 async def test_a_worker_just_heard_from_stays_listed() -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     await stats._receive_other_worker_keepalive_message(KEEPALIVES, {"worker_id": "other"})
     await stats._expire_old_servers()
@@ -68,7 +69,7 @@ async def test_a_worker_just_heard_from_stays_listed() -> None:
 async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
     clock: type[_StillClock],
 ) -> None:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
 
     await stats._receive_other_worker_keepalive_message(KEEPALIVES, {"worker_id": "other"})
     clock.seconds += opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT + 1
@@ -80,7 +81,7 @@ async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
 @pytest.mark.usefixtures("local_time_off_utc")
 def test_the_uptime_is_naive_utc_from_the_start() -> None:
     before = datetime.now(UTC).replace(tzinfo=None)
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     after = datetime.now(UTC).replace(tzinfo=None)
 
     assert stats.state.uptime.tzinfo is None

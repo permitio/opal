@@ -30,6 +30,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 
 if TYPE_CHECKING:
@@ -107,7 +108,10 @@ class _Server:
         app = FastAPI()
         app.include_router(
             init_scope_router(
-                store, cast("JWTAuthenticator", _Authenticator(claims)), endpoint, service
+                store,
+                cast("JWTAuthenticator", _Authenticator(claims)),
+                NO_PUBSUB_ENDPOINT if endpoint is None else endpoint,
+                service,
             ),
             prefix="/scopes",
         )

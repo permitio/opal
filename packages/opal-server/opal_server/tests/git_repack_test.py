@@ -1328,9 +1328,9 @@ def test_timeout_description_states_the_real_bounds() -> None:
     The operator-facing bound, timeout plus 30 seconds, is these
     constants: change one and the description must change with it.
     """
-    described = " ".join(
-        opal_server_config.entries["SCOPES_GIT_REPACK_TIMEOUT"].description.split()
-    )
+    description = opal_server_config.entries["SCOPES_GIT_REPACK_TIMEOUT"].description
+    assert description is not None
+    described = " ".join(description.split())
     grace = git_fetcher._REPACK_TERM_GRACE_SECONDS
     stopping = grace + git_fetcher._REPACK_KILL_WAIT_SECONDS
     slack = git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS

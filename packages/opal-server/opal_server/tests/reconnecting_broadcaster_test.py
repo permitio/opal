@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Never, Self, cast, override
 
 import pytest
+from broadcaster import Event
 from fastapi import WebSocketDisconnect
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -65,9 +66,9 @@ def _noop_listening_context() -> AbstractAsyncContextManager[None]:
     return _ctx()
 
 
-class _Event:
-    def __init__(self, message: str) -> None:
-        self.message = message
+def _event(message: str) -> Event:
+    """A broadcast on the test channel that carries ``message``."""
+    return Event(channel="test", message=message)
 
 
 class FakeNotifier:
@@ -132,7 +133,7 @@ class FakeBus:
 
     async def push(self, topics: list[str], data: object, notifier_id: str) -> None:
         note = BroadcastNotification(notifier_id=notifier_id, topics=topics, data=data)
-        await self.queue.put(_Event(note.model_dump_json()))
+        await self.queue.put(_event(note.model_dump_json()))
 
 
 class _FakeChannel:
@@ -898,11 +899,11 @@ async def test_skips_own_broadcasts() -> None:
     notifier = FakeNotifier()
     broadcaster = ReconnectingBroadcaster("memory://", notifier=notifier, channel="test")
     own = BroadcastNotification(notifier_id=broadcaster._id, topics=["policy_data"], data={"x": 1})
-    await broadcaster._handle_broadcast_event(_Event(own.model_dump_json()))
+    await broadcaster._handle_broadcast_event(_event(own.model_dump_json()))
     assert notifier.notified == []
 
     other = BroadcastNotification(notifier_id="other-server", topics=["policy_data"], data={"x": 2})
-    await broadcaster._handle_broadcast_event(_Event(other.model_dump_json()))
+    await broadcaster._handle_broadcast_event(_event(other.model_dump_json()))
     await _wait_for(lambda: notifier.notified)
     assert notifier.notified[0][0] == ["policy_data"]
 
@@ -947,7 +948,7 @@ async def test_malformed_broadcast_log_hides_payload(message: str) -> None:
     notifier = FakeNotifier()
     broadcaster = ReconnectingBroadcaster("memory://", notifier=notifier, channel="test")
     with capture_logs() as logs:
-        await broadcaster._handle_broadcast_event(_Event(message))
+        await broadcaster._handle_broadcast_event(_event(message))
 
     assert notifier.notified == []
     assert any("Dropping malformed incoming broadcast" in line for line in logs.text), logs.text

@@ -21,7 +21,7 @@ from opal_server.git_cli import clone_timeout, validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.source_url import ResolvedHosts
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
 
 if TYPE_CHECKING:
@@ -217,7 +217,7 @@ async def test_scopes_are_cloned_and_fetched_by_git_over_protocol_v2(
 
     fetcher = await _sync(tmp_path / "base", source)
 
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
     agents = {headers.get("User-Agent", "") for _, _, headers in git_http.requests}
     assert agents, agents
     assert all(a.startswith("git/") for a in agents), agents
@@ -246,7 +246,7 @@ async def test_the_branches_of_a_repository_share_its_one_clone(
     served = {}
     for i, branch in enumerate(branches):
         fetcher = await _sync(base, _source(git_origin.url, branch), f"scope-{i}")
-        served[branch] = fetcher.callbacks.updates[-1][1]
+        served[branch] = updates_of(fetcher)[-1][1]
 
     assert served == heads
     clones = _clone_dirs(base)
@@ -291,7 +291,7 @@ async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
 
     assert cloned == []
     assert GitPolicyFetcher.repo_clone_path(base, _source(git_origin.url, on_1)) == clone_0
-    assert fetcher.callbacks.updates == [(None, new_on_1)]
+    assert updates_of(fetcher) == [(None, new_on_1)]
     assert _remote_ref(clone_0, on_1) == new_on_1
     assert _remote_ref(clone_1, on_1) == old_on_1
 
@@ -328,10 +328,10 @@ async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_time
 
     if not lands:
         assert _failures(emitted) == [{"op": "clone", "reason": "timeout"}]
-        assert fetcher.callbacks.updates == []
+        assert updates_of(fetcher) == []
         return
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates == [(None, head)]
+    assert updates_of(fetcher) == [(None, head)]
     origin.commit("master")
     await _sync(tmp_path / "base", source)
     assert _failures(emitted) == [{"op": "fetch", "reason": "timeout"}]

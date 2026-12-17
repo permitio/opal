@@ -26,7 +26,7 @@ from opal_server.git_fetcher import (
     RepoInterface,
 )
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 
 if TYPE_CHECKING:
     from opal_server.tests.conftest import GitOrigin
@@ -63,7 +63,7 @@ async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
     newer = git_origin.commit("dev")
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    updates = fetcher.callbacks.updates
+    updates = updates_of(fetcher)
     assert [new for _, new in updates] == [head, newer]
     assert fetcher.make_bundle().hash == newer
     clone = pygit2.Repository(str(fetcher._repo_path))
@@ -115,5 +115,5 @@ async def test_a_scope_whose_id_is_another_s_hex_keeps_its_own_head(git_origin: 
         await plain.fetch_and_notify_on_changes(force_fetch=True)
         await odd.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert plain.callbacks.updates == [(None, base), (base, base)]
-    assert odd.callbacks.updates == [(None, dev), (dev, dev)]
+    assert updates_of(plain) == [(None, base), (base, base)]
+    assert updates_of(odd) == [(None, dev), (dev, dev)]

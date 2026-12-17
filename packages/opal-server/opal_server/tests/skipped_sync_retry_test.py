@@ -54,7 +54,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -395,7 +395,7 @@ async def test_a_refresh_behind_a_lingering_op_fetches_after_it(tmp_path: Path) 
     async with asyncio.timeout(30):
         await refresh
     assert _remote_ref(fetcher, "main") == new_head
-    assert fetcher.callbacks.updates[-1][1] == new_head
+    assert updates_of(fetcher)[-1][1] == new_head
 
 
 @pytest.mark.asyncio
@@ -813,10 +813,10 @@ async def test_a_scope_repointed_during_its_hung_clone_clones_the_new_source_aft
     async with asyncio.timeout(30):
         await repoint
 
-    assert new.callbacks.updates == [(None, _head(git_origin))]
+    assert updates_of(new) == [(None, _head(git_origin))]
     assert not git_op_in_flight(old.clone_source_id)
     await old_sync
-    assert old.callbacks.updates == []
+    assert updates_of(old) == []
 
 
 @pytest.mark.asyncio
@@ -832,14 +832,14 @@ async def test_a_scope_repointed_during_an_ordinary_clone_clones_the_new_source_
     new = _scope_fetcher(base, "rp", git_origin.url)
     repoint = asyncio.create_task(new.fetch_and_notify_on_changes(force_fetch=True))
     await _waits_for_the_op_of(git_fetcher._scope_op_gone_waiters, "rp", repoint)
-    assert new.callbacks.updates == []
+    assert updates_of(new) == []
 
     held_clones.let_go()
     async with asyncio.timeout(30):
         await repoint
     await old_sync
 
-    assert new.callbacks.updates == [(None, _head(git_origin))]
+    assert updates_of(new) == [(None, _head(git_origin))]
 
 
 @pytest.mark.asyncio
@@ -866,7 +866,7 @@ async def test_a_scope_repointed_during_a_lingering_clone_clones_the_new_source_
     async with asyncio.timeout(30):
         await repoint
 
-    assert new.callbacks.updates == [(None, _head(git_origin))]
+    assert updates_of(new) == [(None, _head(git_origin))]
 
 
 @pytest.mark.asyncio
@@ -899,7 +899,7 @@ async def test_a_repoint_right_after_the_old_clone_started_syncs_once_git_is_kil
             await repoint
     await old_sync
 
-    assert new.callbacks.updates == [(None, _head(git_origin))]
+    assert updates_of(new) == [(None, _head(git_origin))]
     assert not [r for r in captured.emitted if "still running" in r["message"]]
 
 
@@ -936,7 +936,7 @@ async def test_a_repoint_gives_up_once_the_old_op_outlives_its_bound(
             await repoint
     await old_sync
 
-    assert new.callbacks.updates == []
+    assert updates_of(new) == []
     assert not (base / new.clone_source_id).exists()
     assert git_fetcher._scope_op_gone_waiters == {}, "the wait left its waiter"
     assert [
@@ -993,7 +993,7 @@ async def test_a_repoint_that_gives_up_on_a_shared_clone_writes_no_fetch_mark(
     async with asyncio.timeout(30):
         await repoint
 
-    assert new.callbacks.updates == []
+    assert updates_of(new) == []
     assert fetch_mark_after(clone, "dev", before) is None
     assert fetch_mark_after(clone, "master", before) is None
 

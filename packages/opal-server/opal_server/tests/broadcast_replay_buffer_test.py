@@ -20,7 +20,7 @@ payload limit emulated; no Postgres is contacted.
 """
 
 import json
-from typing import TYPE_CHECKING, Protocol, override
+from typing import TYPE_CHECKING, Protocol, cast, override
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -197,7 +197,7 @@ async def _publish(pubsub: PubSub, number: int, size: int = SMALL, topic: str = 
 
 def _held(pubsub: PubSub) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [data["n"] for _, data in _broadcaster(pubsub)._outbound_buffer]
+    return [cast("dict[str, int]", data)["n"] for _, data in _broadcaster(pubsub)._outbound_buffer]
 
 
 async def _replay(pubsub: PubSub) -> None:
@@ -355,7 +355,7 @@ async def test_what_a_failed_replay_puts_back_stays_within_the_byte_bound(
     pubsub = _server(backbone)
     await _publish(pubsub, 3, 1000)
     await _publish(pubsub, 4, 1000)
-    unsent = [("t", _data(1, 1000)), ("t", _data(2, 1000))]
+    unsent: list[tuple[str, object]] = [("t", _data(1, 1000)), ("t", _data(2, 1000))]
     with capture_logs() as logs:
         await _broadcaster(pubsub)._requeue_unsent(unsent)
     assert _held(pubsub) == [2, 3, 4]

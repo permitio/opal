@@ -27,7 +27,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
-from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
+from opal_server.tests.git_clone import fresh_fetcher_state, git_clone, updates_of
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
     head = origin.commit("master")
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
     config = (fetcher._repo_path / ".git" / "config").read_text()
     assert "s3cret" not in config
     assert "tok3n" not in config
@@ -158,7 +158,7 @@ async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
     origin.commit("master")
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert fetcher.callbacks.updates[0][1] == head
+    assert updates_of(fetcher)[0][1] == head
     assert _config_url(clone) == git_http.url("repo.git")
     # The reflogs set aside are removed on a thread of their own.
     await until(lambda: _files_with_token(clone) == [])

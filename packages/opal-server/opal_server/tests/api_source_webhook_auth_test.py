@@ -147,6 +147,7 @@ def test_git_source_webhook_without_a_secret_is_unchanged(
     )
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Git)
     event_header = opal_server_config.POLICY_REPO_WEBHOOK_PARAMS.event_header_name
+    assert event_header is not None
     body = {
         "ref": "refs/heads/master",
         "repository": {"clone_url": "https://git.example.com/org/policy.git"},

@@ -42,7 +42,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher as git_fetcher_module
-from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
@@ -587,8 +587,9 @@ def test_the_defaults_are_the_wait_off_and_no_prune() -> None:
     Read from the declaration, which the fixture's values do not touch: a
     deployment gets neither without opting in.
     """
-    assert OpalServerConfig.SCOPES_POLICY_BRANCH_REFRESH_INTERVAL.default == 0.0
-    assert OpalServerConfig.SCOPES_GIT_FETCH_PRUNE.default is False
+    entries = opal_server_config.entries
+    assert entries["SCOPES_POLICY_BRANCH_REFRESH_INTERVAL"].default == 0.0
+    assert entries["SCOPES_GIT_FETCH_PRUNE"].default is False
 
 
 def test_no_clone_wait_means_no_branch_wait_either(monkeypatch: pytest.MonkeyPatch) -> None:

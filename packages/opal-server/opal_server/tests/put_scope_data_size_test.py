@@ -12,7 +12,7 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from opal_server.config import opal_server_config
@@ -82,7 +82,7 @@ def _data_parts(server: _Server) -> list[tuple[list[str], list[str]]]:
     """Each data publish's topics and the destinations of its entries."""
     assert server.pubsub is not None
     return sorted(
-        (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
+        (sorted(topics), [entry["dst_path"] for entry in cast("dict[str, Any]", data)["entries"]])
         for topics, data in server.pubsub.published
         if isinstance(topics, list) and any(":data:" in t for t in topics)
     )
