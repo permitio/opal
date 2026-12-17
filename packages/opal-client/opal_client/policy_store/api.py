@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends
 from opal_client.config import opal_client_config
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreDetails
 from opal_common.authentication.authz import require_peer_type
-from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.deps import (
+    JWTAuthenticator,  # noqa: TC002  # inspect.signature() evaluates annotations
+)
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.http_utils import redact_url
@@ -12,7 +14,8 @@ from opal_common.logger import logger
 from opal_common.schemas.security import PeerType
 
 
-def init_policy_store_router(authenticator: JWTAuthenticator):
+def init_policy_store_router(authenticator: JWTAuthenticator) -> APIRouter:
+    """Build the router of the policy store routes, authenticated by ``authenticator``."""
     router = APIRouter()
 
     @router.get(
@@ -22,7 +25,9 @@ def init_policy_store_router(authenticator: JWTAuthenticator):
         # Deprecating this route
         deprecated=True,
     )
-    async def get_policy_store_details(claims: Annotated[JWTClaims, Depends(authenticator)]):
+    async def get_policy_store_details(
+        claims: Annotated[JWTClaims, Depends(authenticator)],
+    ) -> PolicyStoreDetails:
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:

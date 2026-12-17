@@ -26,7 +26,9 @@ from opal_client.logger import logger
 
 
 class LivenessProbeMixin:
-    _liveness_probe_task: asyncio.Task | None
+    """Runs a background liveness probe of a policy store client's engine."""
+
+    _liveness_probe_task: asyncio.Task[None] | None
     _liveness_probe_lock: asyncio.Lock
     _liveness_probe_session: aiohttp.ClientSession | None
 
@@ -48,7 +50,7 @@ class LivenessProbeMixin:
         raise NotImplementedError
 
     @abstractmethod
-    def _set_engine_reachable(self, value: bool) -> None:
+    def _set_engine_reachable(self, *, value: bool) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -90,7 +92,7 @@ class LivenessProbeMixin:
             )
 
             initial_reachable = await self._sample_reachable(session)
-            self._set_engine_reachable(initial_reachable)
+            self._set_engine_reachable(value=initial_reachable)
 
             task = asyncio.create_task(self._liveness_probe_loop(session, interval_seconds))
             task.add_done_callback(self._on_probe_task_done)
@@ -99,7 +101,8 @@ class LivenessProbeMixin:
             self._liveness_probe_task = task
 
             logger.info(
-                "Started {label} liveness probe (interval={interval}s, timeout={timeout}s, initial_reachable={reachable})",
+                "Started {label} liveness probe (interval={interval}s, timeout={timeout}s, "
+                "initial_reachable={reachable})",
                 label=self._probe_log_label,
                 interval=interval_seconds,
                 timeout=timeout_seconds,
@@ -120,7 +123,7 @@ class LivenessProbeMixin:
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:
+            except Exception:  # noqa: BLE001  # logged by logger.exception (loguru)
                 logger.exception(
                     "Error while stopping {label} liveness probe task",
                     label=self._probe_log_label,
@@ -129,7 +132,7 @@ class LivenessProbeMixin:
         if session is not None:
             await session.close()
 
-    def _on_probe_task_done(self, task: asyncio.Task) -> None:
+    def _on_probe_task_done(self, task: asyncio.Task[None]) -> None:
         if task.cancelled():
             return
         exc = task.exception()
@@ -166,7 +169,7 @@ class LivenessProbeMixin:
                 reachable = await self._sample_reachable(session)
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  # survival net: logged, engine counted unreachable
                 # Survival net: an unexpected error here means a bug in the
                 # probe path itself, not a real engine outage. Log clearly so
                 # operators can distinguish the two.
@@ -178,7 +181,7 @@ class LivenessProbeMixin:
                 )
                 reachable = False
 
-            self._set_engine_reachable(reachable)
+            self._set_engine_reachable(value=reachable)
 
             if reachable != last_reachable:
                 if reachable:

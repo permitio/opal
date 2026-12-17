@@ -3,21 +3,23 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class PolicyStoreTypes(Enum):
+class PolicyStoreTypes(Enum):  # noqa: D101  # a docstring would change the OpenAPI schema
     OPA = "OPA"
     CEDAR = "CEDAR"
     MOCK = "MOCK"
 
 
-class PolicyStoreAuth(Enum):
+class PolicyStoreAuth(Enum):  # noqa: D101  # a docstring would change the OpenAPI schema
     NONE = "none"
-    TOKEN = "token"
+    TOKEN = "token"  # noqa: S105  # the name of an auth type, not a credential
     OAUTH = "oauth"
     TLS = "tls"
 
 
 class PolicyStoreDetails(BaseModel):
-    """represents a policy store endpoint - contains the policy store's:
+    """Represents a policy store endpoint.
+
+    Contains the policy store's:
     - location (url)
     - type
     - credentials.
@@ -55,7 +57,8 @@ class PolicyStoreDetails(BaseModel):
 
     @field_validator("type")
     @classmethod
-    def force_enum(cls, v):
+    def force_enum(cls, v: object) -> PolicyStoreTypes:
+        """Turn the stored value of ``type`` (its enum value) back into the enum member."""
         if isinstance(v, str):
             return PolicyStoreTypes(v)
         if isinstance(v, PolicyStoreTypes):
