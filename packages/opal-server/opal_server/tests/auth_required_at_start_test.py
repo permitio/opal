@@ -34,6 +34,8 @@ import time
 from collections.abc import Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import jwt
@@ -100,7 +102,7 @@ _REPEATED_KID_KEYS = _jwks(_further_jwk("b"), _further_jwk("b"))
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
-def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch, with_keys: bool, auth_disabled: bool) -> None:
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
@@ -110,7 +112,7 @@ def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
 
 
-def _server(**kwargs) -> OpalServer:
+def _server(**kwargs: Any) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -121,7 +123,7 @@ def _server(**kwargs) -> OpalServer:
     )
 
 
-def test_without_a_public_key_the_server_refuses_to_start(monkeypatch) -> None:
+def test_without_a_public_key_the_server_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=False)
 
     with capture_records() as logs, pytest.raises(ValueError) as refusal:
@@ -135,7 +137,7 @@ def test_without_a_public_key_the_server_refuses_to_start(monkeypatch) -> None:
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch) -> None:
+def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=True)
 
     with capture_records() as logs, pytest.raises(ValueError) as refusal:
@@ -148,7 +150,9 @@ def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch) -> None:
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch) -> None:
+def test_auth_disabled_without_a_key_starts_with_authentication_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=True)
 
     with capture_records() as logs:
@@ -159,24 +163,30 @@ def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch)
     assert warning["level"].name == "WARNING"
 
 
-def test_with_keys_the_server_starts_with_authentication_on(monkeypatch) -> None:
+def test_with_keys_the_server_starts_with_authentication_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
 
     assert _server().signer.enabled
 
 
-def test_a_signer_passed_in_is_not_checked(monkeypatch) -> None:
+def test_a_signer_passed_in_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=False)
 
     assert not _server(signer=_signer(with_keys=False)).signer.enabled
 
 
-def _key_set_settings(monkeypatch, signing_kid: str | None, verification_keys: str | None) -> None:
+def _key_set_settings(
+    monkeypatch: pytest.MonkeyPatch, signing_kid: str | None, verification_keys: str | None
+) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
     monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
 
 
-def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch) -> None:
+def test_the_server_signs_and_verifies_with_its_key_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
     _key_set_settings(monkeypatch, "a", _jwks(_further_jwk("b")))
     signer = _server().signer
@@ -205,7 +215,7 @@ def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch) -> Non
     ids=["kty oct", "repeated kid"],
 )
 def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
-    monkeypatch, verification_keys, refusal
+    monkeypatch: pytest.MonkeyPatch, verification_keys, refusal
 ) -> None:
     """The start check refuses, with one ERROR, before the signer is built:
     the signer's own refusal would be logged a second time where an engine
@@ -235,7 +245,7 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
     ids=["another pair", "another key type", "no private key", "no public key"],
 )
 def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
-    monkeypatch, private_key, public_key, algorithm, auth_disabled, refusal
+    monkeypatch: pytest.MonkeyPatch, private_key, public_key, algorithm, auth_disabled, refusal
 ) -> None:
     """The ERROR and the refusal name both key settings, and the refusal is
     a StartRefused, which opal_server.main ends with exit code 3.
@@ -273,7 +283,7 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     ids=["no keys", "key cannot verify", "further keys"],
 )
 def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
-    settings, with_keys, expected, tmp_path
+    settings, with_keys, expected, tmp_path: Path
 ) -> None:
     """With two workers, which uvicorn starts again each time one stops at
     startup, only a refusal before the engine starts ends the command: at
@@ -320,7 +330,7 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     ],
     ids=["gunicorn", "uvicorn"],
 )
-def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path) -> None:
+def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path: Path) -> None:
     """Mutation: without the exit in opal_server.main, the worker ends with a
     Traceback (and uvicorn with exit code 1); logging the refusal there again
     puts it in the log twice.
@@ -354,7 +364,7 @@ def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path) -> 
     ],
     ids=["gunicorn", "uvicorn"],
 )
-def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path) -> None:
+def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path: Path) -> None:
     """RSA keys for RS256, with two workers: the server answers ``GET /``, and its log has no ERROR.
 
     Mutation: a key check that refuses a key able to verify the algorithm,
@@ -407,7 +417,7 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path) -> No
     ],
 )
 def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
-    settings, refusal, tmp_path
+    settings, refusal, tmp_path: Path
 ) -> None:
     """A server with keys that refuses one setting at start: whether its check
     logs the refusal or not, the log has it once, with no Traceback.
@@ -427,7 +437,7 @@ def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
     assert "Traceback" not in result.stderr
 
 
-def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path) -> None:
+def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path: Path) -> None:
     """A ValueError that stops the app's creation and that no check logged,
     as a bug's would be: one ERROR line still, and with
     ``OPAL_LOG_LEVEL=DEBUG`` its Traceback, which says where it was raised.
@@ -463,7 +473,7 @@ class _TokenRoute(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
@@ -485,14 +495,14 @@ def token_route() -> Iterator[str]:
     [["print-config"], ["generate-secret"], ["run", "--help"]],
     ids=lambda command: " ".join(command),
 )
-def test_other_commands_work_without_keys(command, tmp_path) -> None:
+def test_other_commands_work_without_keys(command, tmp_path: Path) -> None:
     result = run([*_CLI, *command], keyless_env(), tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert "Cannot start" not in result.stderr
 
 
-def test_obtain_token_works_without_keys(token_route, tmp_path) -> None:
+def test_obtain_token_works_without_keys(token_route: str, tmp_path: Path) -> None:
     command = ["obtain-token", "--master-token", "master", "--server-url", token_route]
 
     result = run([*_CLI, *command], keyless_env(), tmp_path)

@@ -17,6 +17,7 @@ import shutil
 import socket
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
@@ -34,6 +35,7 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import clone_at as _clone_at
 
@@ -92,7 +94,7 @@ def listener():
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 1024**3)
 
@@ -108,7 +110,7 @@ class _SizeRead:
         self.ended: list[float] = []
 
 
-def _hold_size_reads(monkeypatch) -> _SizeRead:
+def _hold_size_reads(monkeypatch: pytest.MonkeyPatch) -> _SizeRead:
     """From now on each read of a clone's size waits for the test."""
     real = git_cli.git_dir_bytes
     read = _SizeRead()
@@ -125,7 +127,7 @@ def _hold_size_reads(monkeypatch) -> _SizeRead:
 
 
 @pytest.fixture
-def size_read(monkeypatch):
+def size_read(monkeypatch: pytest.MonkeyPatch):
     """The read of a clone's size waits for the test (_SizeRead)."""
     read = _hold_size_reads(monkeypatch)
     yield read
@@ -153,7 +155,7 @@ def _source(url: str) -> GitPolicyScopeSource:
 
 @pytest.mark.asyncio
 async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_takes(
-    git_origin, tmp_path, listener, size_read
+    git_origin: GitOrigin, tmp_path: Path, listener, size_read
 ) -> None:
     """The read takes longer than the timeout; git, started after it, runs until
     the timeout has passed once more.
@@ -200,7 +202,7 @@ async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_ta
 
 @pytest.mark.asyncio
 async def test_a_clone_says_once_when_git_starts_after_the_size_read(
-    git_origin, tmp_path, size_read
+    git_origin: GitOrigin, tmp_path: Path, size_read
 ) -> None:
     """What runs the op counts its timeout from git's start, as git's own
     timeout counts: a slow read never makes an op git ran within its timeout
@@ -236,7 +238,7 @@ async def test_a_clone_says_once_when_git_starts_after_the_size_read(
 
 @pytest.mark.asyncio
 async def test_an_op_cancelled_while_the_size_is_read_never_starts_git(
-    git_origin, tmp_path, listener, size_read, git_groups
+    git_origin: GitOrigin, tmp_path: Path, listener, size_read, git_groups: list[git_cli._Group]
 ) -> None:
     """The op lets go of the clone's lock, and no git was ever started.
 
@@ -273,7 +275,7 @@ async def test_an_op_cancelled_while_the_size_is_read_never_starts_git(
 
 @pytest.mark.asyncio
 async def test_an_on_started_that_raises_stops_git_and_lets_go_of_the_clone(
-    git_origin, tmp_path, listener
+    git_origin: GitOrigin, tmp_path: Path, listener
 ) -> None:
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
@@ -318,7 +320,10 @@ def _remote_head(clone: Path) -> str:
 
 @pytest.mark.asyncio
 async def test_a_scope_fetch_whose_git_ran_within_its_timeout_is_no_hang(
-    git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fetch's timeout counts from git's start (on_started), as git's own
     does: a read of the clone's size longer than the timeout neither marks
@@ -395,7 +400,7 @@ class _GitOp:
 
 @pytest.mark.asyncio
 async def test_a_git_past_its_timeout_counted_from_its_start_is_marked_and_timed_out(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """What runs before git took longer than the timeout; git then runs past it too.
 
@@ -455,7 +460,7 @@ async def test_an_op_hung_before_git_starts_counts_as_stuck_past_its_bound() -> 
 
 @pytest.mark.asyncio
 async def test_once_git_starts_an_op_counts_as_stuck_only_past_its_bound_from_there(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutation: leaving the op's deadline at its start counts a git that
     started late as stuck within its bound.

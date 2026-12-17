@@ -17,6 +17,7 @@ as each topic is sent only its own entries.
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -84,7 +85,7 @@ _BACKBONE = {
 
 
 @pytest.fixture(autouse=True)
-def publish_within_the_request(monkeypatch) -> None:
+def publish_within_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """The routes publish in a task of their own; publish within the request
     instead, so that an update that went out (or did not) is seen.
     """
@@ -96,7 +97,7 @@ def publish_within_the_request(monkeypatch) -> None:
 
 
 @pytest.fixture
-def frozen_counts(monkeypatch) -> list[Any]:
+def frozen_counts(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The tags of each ``opal_server.broadcast.frozen_publishes`` count."""
     counted: list[Any] = []
 
@@ -176,7 +177,7 @@ async def _post_data_config(server: _Server, update: Any) -> tuple[int, Any]:
     return await _post(app, opal_server_config.DATA_CONFIG_ROUTE, update, _HEADERS)
 
 
-async def _post_scope_update(server: _Server, tmp_path) -> tuple[int, Any]:
+async def _post_scope_update(server: _Server, tmp_path: Path) -> tuple[int, Any]:
     scopes = _Scopes([_scope(SCOPE)])
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=server.endpoint)
     app = FastAPI()
@@ -187,7 +188,7 @@ async def _post_scope_update(server: _Server, tmp_path) -> tuple[int, Any]:
     return await _post(app, f"/scopes/{SCOPE}/data/update", _UPDATE)
 
 
-async def _post_route(route: str, server: _Server, tmp_path) -> tuple[int, Any]:
+async def _post_route(route: str, server: _Server, tmp_path: Path) -> tuple[int, Any]:
     """POST _UPDATE to ``route``, with the subscriber on the first topic the route publishes it on."""
     await server.subscribe(_PUBLISHED_ON[route][0])
     if route == "data-config":
@@ -200,7 +201,9 @@ async def _post_route(route: str, server: _Server, tmp_path) -> tuple[int, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_path, route) -> None:
+async def test_a_route_answers_not_delivered_during_a_gap(
+    frozen_counts: list[Any], tmp_path: Path, route
+) -> None:
     async with _serving(freeze=True, backbone="lost") as server:
         status, body = await _post_route(route, server, tmp_path)
         received = server.received
@@ -221,7 +224,7 @@ async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_pat
     ],
 )
 async def test_a_route_answers_as_before_when_nothing_freezes(
-    frozen_counts, tmp_path, route, freeze, backbone
+    frozen_counts: list[Any], tmp_path: Path, route, freeze, backbone
 ) -> None:
     """The update goes out once, with its topics expanded once: asking
     whether it would freeze leaves the update to publish as it was.
@@ -238,7 +241,7 @@ async def test_a_route_answers_as_before_when_nothing_freezes(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
 async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
-    frozen_counts, tmp_path, route
+    frozen_counts: list[Any], tmp_path: Path, route
 ) -> None:
     """A gap freezes no publish whose topics are all exempt: the update
     reaches its subscriber, is not counted, and the route answers as
@@ -267,7 +270,7 @@ async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
     ],
 )
 async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
-    frozen_counts, exempt, topics
+    frozen_counts: list[Any], exempt, topics
 ) -> None:
     """The update goes out in one publish, on its topics and their parents ('a/b' on 'a' and 'a/b').
 
@@ -287,7 +290,7 @@ async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
 
 @pytest.mark.asyncio
 async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted(
-    frozen_counts,
+    frozen_counts: list[Any],
 ) -> None:
     """Entries on two topics are two publishes, one for each topic with its
     own entry: a gap freezes both, and counts each.
@@ -315,7 +318,7 @@ async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
 async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
-    monkeypatch, frozen_counts, tmp_path, route
+    monkeypatch: pytest.MonkeyPatch, frozen_counts: list[Any], tmp_path: Path, route
 ) -> None:
     """The route asks before it publishes, and publishes in a task of its own.
 
@@ -340,7 +343,7 @@ async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
 async def test_an_update_too_big_during_a_gap_is_refused_and_not_counted(
-    monkeypatch, frozen_counts, tmp_path, route
+    monkeypatch: pytest.MonkeyPatch, frozen_counts: list[Any], tmp_path: Path, route
 ) -> None:
     """OPAL_DATA_UPDATE_MAX_BYTES refuses an update before it reaches the
     pub/sub endpoint, during a gap as outside one: 413, and nothing a gap

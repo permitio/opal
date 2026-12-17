@@ -15,6 +15,7 @@ import base64
 import fnmatch
 import secrets
 import threading
+from typing import Any, Self
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -26,7 +27,6 @@ from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from pydantic import ValidationError
 from redis.exceptions import ResponseError
-from typing import Self
 
 
 def _encoded(key) -> bytes:
@@ -42,7 +42,7 @@ class _Pipeline:
     async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc) -> None:
+    async def __aexit__(self, *exc: Any) -> None:
         pass
 
     def get(self, key) -> _Pipeline:
@@ -180,7 +180,9 @@ async def test_a_record_that_does_not_parse_still_raises() -> None:
 
 @pytest.mark.parametrize("read", ["all", "get_many"])
 @pytest.mark.asyncio
-async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read) -> None:
+async def test_parsing_the_records_never_stalls_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, read
+) -> None:
     """Every record is parsed on another thread than the loop's.
 
     Mutation: parsing on the loop (no run_sync) fails here.
@@ -191,7 +193,7 @@ async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read
     parse = Scope.model_validate_json
     threads = []
 
-    def _recording_parse(*args, **kwargs):
+    def _recording_parse(*args: Any, **kwargs: Any):
         threads.append(threading.get_ident())
         return parse(*args, **kwargs)
 
@@ -291,7 +293,9 @@ async def test_get_many_raises_for_a_sealed_record_that_does_not_open() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(monkeypatch) -> None:
+async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Every reader computes a scope's clone id next; its slow part runs
     once, over every scope found, not once per scope.
     """

@@ -94,7 +94,7 @@ def _serve(signer) -> tuple:
 
 
 @pytest.fixture
-def library_logs(caplog):
+def library_logs(caplog: pytest.LogCaptureFixture):
     with caplog.at_level(logging.DEBUG, logger="fastapi_ws_rpc"):
         yield caplog
 

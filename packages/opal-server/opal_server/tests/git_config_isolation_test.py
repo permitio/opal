@@ -6,10 +6,12 @@ that serve the git_http and sshd fixtures' repositories.
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
 import pytest
+from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 
 _LEVELS = (
     pygit2.enums.ConfigLevel.GLOBAL,
@@ -42,7 +44,7 @@ def test_libgit2_searches_an_empty_directory_for_config(level) -> None:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_git_reads_no_system_or_global_config(tmp_path) -> None:
+def test_git_reads_no_system_or_global_config(tmp_path: Path) -> None:
     listed = subprocess.run(
         ["git", "config", "--list", "--show-origin"],
         cwd=tmp_path,
@@ -52,7 +54,7 @@ def test_git_reads_no_system_or_global_config(tmp_path) -> None:
     assert listed.stdout == "", listed.stdout
 
 
-def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path) -> None:
+def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path: Path) -> None:
     repo = pygit2.init_repository(str(tmp_path / "repo"))
     try:
         # Only what init wrote into the repository's own config.
@@ -101,7 +103,10 @@ def _hidden(listed: str) -> set:
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
-    git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fixture runs git http-backend with an env of its own, not the
     session's, so it reads the global config of the HOME it is given, and the
@@ -133,7 +138,7 @@ def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(
-    make_sshd, make_origin, tmp_path
+    make_sshd: Callable[..., Sshd], make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """The fixture's sshd gives git-shell an env of its own (from the user
     database, and from SetEnv here), so git-shell and upload-pack read the

@@ -32,6 +32,7 @@ Linux and macOS, where git reads ``C:/repo`` as the scp-like host ``C``,
 not as a drive.
 """
 
+import contextlib
 import ipaddress
 import re
 import socket
@@ -42,7 +43,6 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from opal_common.local_addresses import is_local_host as _is_local_host
 from opal_server.config import opal_server_config
-import contextlib
 
 ALLOW_LOCAL_SOURCES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 ALLOWED_HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"

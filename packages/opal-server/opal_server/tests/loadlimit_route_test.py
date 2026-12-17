@@ -62,7 +62,7 @@ def _client(notation: str | None, with_keys: bool, per_token: str | None = None)
 
 
 @pytest.fixture
-def logs(monkeypatch) -> Iterator[CapturedLogs]:
+def logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[CapturedLogs]:
     """What the test's server logs.
 
     Building an OpalServer runs configure_logs(), which removes every
@@ -181,7 +181,9 @@ def test_one_token_spelled_with_and_without_base64_padding_is_one_caller() -> No
     assert _statuses(client, _bearer(token), 1) == [429]
 
 
-def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(logs, caplog) -> None:
+def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(
+    logs: CapturedLogs, caplog: pytest.LogCaptureFixture
+) -> None:
     client = _client(None, True, "1 per minute")
     token = _token(peer_type="client")
 
@@ -210,7 +212,7 @@ def test_with_authentication_off_a_per_token_limit_has_no_effect() -> None:
 )
 @pytest.mark.parametrize("with_keys", [True, False])
 def test_a_notation_the_limiter_cannot_read_stops_the_start(
-    logs, setting, notation, per_token, with_keys
+    logs: CapturedLogs, setting, notation, per_token, with_keys
 ) -> None:
     with pytest.raises(ValueError, match=setting):
         _client(notation, with_keys, per_token)
@@ -222,7 +224,7 @@ def test_a_notation_the_limiter_cannot_read_stops_the_start(
 
 @pytest.mark.parametrize("per_token", [None, ""])
 def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once(
-    logs, per_token
+    logs: CapturedLogs, per_token
 ) -> None:
     # A worker builds its app once, then starts it and serves from it: one
     # WARNING, however many requests the worker answers or refuses.
@@ -247,7 +249,9 @@ def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once
         (None, False, "1 per minute"),
     ],
 )
-def test_no_warning_in_any_other_configuration(logs, notation, with_keys, per_token) -> None:
+def test_no_warning_in_any_other_configuration(
+    logs: CapturedLogs, notation, with_keys, per_token
+) -> None:
     with _client(notation, with_keys, per_token) as client:
         client.get("/loadlimit", headers=_with_a_client_token())
 

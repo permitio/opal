@@ -27,7 +27,7 @@ REPO_URL = "https://github.com/permitio/opal"
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
     published: list[str] = []
 

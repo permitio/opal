@@ -206,7 +206,7 @@ class _SyncPassQueue:
 
 
 class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Set in start(); None means "nothing to unsubscribe" (stop() without a
         # successful start, or a second stop()).

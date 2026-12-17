@@ -20,6 +20,9 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import socket
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -38,6 +41,7 @@ from opal_server.scopes.source_url import (
     check_stored_source,
     source_url_refusal,
 )
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
@@ -136,7 +140,7 @@ _TAKEN = [
 
 
 @pytest.fixture(autouse=True)
-def _refuse_local_addresses(monkeypatch) -> None:
+def _refuse_local_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
@@ -162,33 +166,34 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url) -> None:
 
 
 @pytest.fixture
-def other_address_resolver(monkeypatch) -> None:
+def other_address_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every host name resolves to 192.0.2.10, which is not a local address.
 
     A real resolver may not answer a made-up name at all (systemd-resolved answers a single-label
     one with EAI_AGAIN), which is a lookup that failed, not a refusal.
     """
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
 
 
 @pytest.mark.parametrize("url", _TAKEN)
-def test_a_source_on_another_address_is_taken(url, other_address_resolver) -> None:
+@pytest.mark.usefixtures("other_address_resolver")
+def test_a_source_on_another_address_is_taken(url) -> None:
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch) -> None:
+def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
 
 
-def test_the_allowlist_is_checked_as_before(monkeypatch) -> None:
+def test_the_allowlist_is_checked_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
     the local-address rule, and an unlisted one is refused for the list.
     """
@@ -199,7 +204,7 @@ def test_the_allowlist_is_checked_as_before(monkeypatch) -> None:
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal("https://gitlab.com/org/r.git")
 
 
-def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch) -> None:
+def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git")
 
     check_stored_source("http://localhost/policy.git")
@@ -227,7 +232,9 @@ def _scope(scope_id: str, url: str) -> Scope:
         "git@localhost:org/r.git",
     ],
 )
-def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypatch) -> None:
+def test_put_refuses_a_local_address_and_stores_nothing(
+    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
@@ -246,7 +253,10 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
-    git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Refused before any git op: no clone, and an ERROR that names the setting.
 

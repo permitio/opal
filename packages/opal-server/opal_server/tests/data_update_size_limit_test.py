@@ -23,6 +23,7 @@ refused whole, with nothing published on any of its topics.
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -142,7 +143,7 @@ def _sized(target: int) -> dict:
     return _update(target - overhead)
 
 
-def _load(monkeypatch, value: int | None) -> None:
+def _load(monkeypatch: pytest.MonkeyPatch, value: int | None) -> None:
     """Set ``OPAL_DATA_UPDATE_MAX_BYTES`` to ``value`` (None: unset it), and
     give the server the setting as it reads it from the environment.
     """
@@ -155,12 +156,12 @@ def _load(monkeypatch, value: int | None) -> None:
 
 
 @pytest.fixture
-def unset(monkeypatch) -> None:
+def unset(monkeypatch: pytest.MonkeyPatch) -> None:
     _load(monkeypatch, None)
 
 
 @pytest.fixture
-def max_bytes(monkeypatch):
+def max_bytes(monkeypatch: pytest.MonkeyPatch):
     def set_max(value: int) -> None:
         _load(monkeypatch, value)
 
@@ -334,7 +335,9 @@ def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_by
     assert line["message"].startswith(f"{_REFUSED} ['policy_data']: ")
 
 
-def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(tmp_path, max_bytes) -> None:
+def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
+    tmp_path: Path, max_bytes
+) -> None:
     max_bytes(5000)
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
@@ -397,7 +400,7 @@ async def test_at_0_a_big_ws_publish_goes_out_with_a_warning() -> None:
 # --- at startup -----------------------------------------------------------------
 
 
-def _start_server(monkeypatch) -> list[str]:
+def _start_server(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Start the real server app; the startup log's messages."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     with capture_records() as logs:
@@ -412,16 +415,18 @@ def _start_server(monkeypatch) -> list[str]:
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_at_0_the_server_warns_at_startup(monkeypatch) -> None:
+def test_at_0_the_server_warns_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     [line] = [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
     assert "983040" in line
 
 
 @pytest.mark.usefixtures("unset")
-def test_by_default_the_server_does_not_warn_at_startup(monkeypatch) -> None:
+def test_by_default_the_server_does_not_warn_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
 
 
-def test_set_the_server_does_not_warn_at_startup(monkeypatch, max_bytes) -> None:
+def test_set_the_server_does_not_warn_at_startup(
+    monkeypatch: pytest.MonkeyPatch, max_bytes
+) -> None:
     max_bytes(5000)
     assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]

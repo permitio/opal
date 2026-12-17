@@ -36,6 +36,8 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Never
 
 import opal_server.scopes.task as task_module
 import pytest
@@ -62,10 +64,10 @@ from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 from typer.testing import CliRunner
-from typing import Never
 
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _UVICORN = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
@@ -105,7 +107,9 @@ class _Recorded:
 
 
 @pytest.fixture
-def recorded(monkeypatch, tmp_path, git_origin, no_redis) -> Iterator[_Recorded]:
+def recorded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_origin: GitOrigin, no_redis: None
+) -> Iterator[_Recorded]:
     """A preload in scopes mode over one scope on ``git_origin``, with
     logging already configured (as ``when_ready`` leaves it), and what it
     uses recorded.
@@ -136,11 +140,11 @@ def recorded(monkeypatch, tmp_path, git_origin, no_redis) -> Iterator[_Recorded]
     real_cli_clone = git_fetcher.cli_clone
     real_cli_fetch = git_fetcher.cli_fetch
 
-    async def cli_clone(url, *args, **kwargs):
+    async def cli_clone(url, *args: Any, **kwargs: Any):
         seen.clones.append(url)
         return await real_cli_clone(url, *args, **kwargs)
 
-    async def cli_fetch(repo_path, remote, source, **kwargs):
+    async def cli_fetch(repo_path, remote, source, **kwargs: Any):
         seen.fetches.append(source.url)
         return await real_cli_fetch(repo_path, remote, source, **kwargs)
 
@@ -157,7 +161,7 @@ def recorded(monkeypatch, tmp_path, git_origin, no_redis) -> Iterator[_Recorded]
 
 
 def _settings(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     *,
     keys: bool,
     auth_disabled: bool,
@@ -222,7 +226,7 @@ def _settings(
     ],
 )
 def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
-    recorded, monkeypatch, settings, refusal
+    recorded: _Recorded, monkeypatch: pytest.MonkeyPatch, settings, refusal
 ) -> None:
     """Mutation: the refusals after the sync, or not in the preload at all,
     let the preload read and clone the scope first.
@@ -265,7 +269,7 @@ def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
     ],
 )
 def test_the_preload_clones_the_scopes_when_nothing_is_refused(
-    recorded, monkeypatch, git_origin, settings
+    recorded: _Recorded, monkeypatch: pytest.MonkeyPatch, git_origin: GitOrigin, settings
 ) -> None:
     _settings(monkeypatch, **settings)
 
@@ -277,7 +281,8 @@ def test_the_preload_clones_the_scopes_when_nothing_is_refused(
     assert recorded.metrics_configured == 1
 
 
-def test_the_preload_logs_no_webhook_warning_of_its_own(recorded, monkeypatch) -> None:
+@pytest.mark.usefixtures("recorded")
+def test_the_preload_logs_no_webhook_warning_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """The workers that serve ``POST /webhook`` warn about a weak secret; the
     preload only refuses, so the master's log says no more than before.
     """
@@ -306,7 +311,7 @@ def test_the_preload_logs_no_webhook_warning_of_its_own(recorded, monkeypatch) -
     ids=["no keys", "short secret", "RSA keys, ES256"],
 )
 def test_under_gunicorn_the_master_refuses_before_the_preload(
-    keys, settings, refusal, tmp_path
+    keys, settings, refusal, tmp_path: Path
 ) -> None:
     """The images' engine, with scopes on: the master stops with the refusal
     in its log once, no Traceback, and exit code 3, and never starts the
@@ -358,7 +363,7 @@ def test_under_gunicorn_the_master_refuses_before_the_preload(
 
 
 @pytest.fixture
-def engine_starts(monkeypatch) -> list[str]:
+def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The engine of each start of ``opal-server run``: ``uvicorn.run`` and
     ``run_gunicorn`` are replaced, since they would start the server.
     """
@@ -369,7 +374,7 @@ def engine_starts(monkeypatch) -> list[str]:
 
 
 @pytest.fixture
-def logs_configured_by_run(monkeypatch) -> list[None]:
+def logs_configured_by_run(monkeypatch: pytest.MonkeyPatch) -> list[None]:
     """Each configuration of OPAL's logging ``opal-server run`` makes, in a
     process where nothing configured it yet; recorded, since a real one would
     replace the log sinks of the test run.
@@ -380,7 +385,7 @@ def logs_configured_by_run(monkeypatch) -> list[None]:
     return configured
 
 
-def _start_scopes_server(monkeypatch, tmp_path, *, scopes: bool) -> None:
+def _start_scopes_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: bool) -> None:
     """Keys, no default scope, two workers (which uvicorn starts again each
     time one stops), the clones under ``tmp_path``, and ``OPAL_SCOPES``.
     """
@@ -422,7 +427,7 @@ _REFUSED_SCOPE_SETTINGS = [
 
 @pytest.mark.parametrize(("check", "setting", "value"), _REFUSED_SCOPE_SETTINGS)
 def test_opal_server_run_refuses_a_scope_setting_before_the_engine(
-    monkeypatch, tmp_path, engine_starts, check, setting, value
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engine_starts: list[str], check, setting, value
 ) -> None:
     """Exit code 1, the check's own message on stderr, and no engine.
 
@@ -443,7 +448,9 @@ def test_opal_server_run_refuses_a_scope_setting_before_the_engine(
     assert "Starting OPAL Server" not in result.stdout
 
 
-def test_opal_server_run_masks_a_credential_in_the_refusal(monkeypatch, engine_starts) -> None:
+def test_opal_server_run_masks_a_credential_in_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, engine_starts: list[str]
+) -> None:
     """The refusal stands in for a check that repeats a setting's URL with
     its credentials; stderr has it masked, as OPAL's log would.
 
@@ -465,7 +472,11 @@ def test_opal_server_run_masks_a_credential_in_the_refusal(monkeypatch, engine_s
 
 @pytest.mark.parametrize("scopes", [True, False], ids=["scopes", "no scopes"])
 def test_opal_server_run_starts_the_engine_when_no_scope_check_refuses(
-    monkeypatch, tmp_path, engine_starts, logs_configured_by_run, scopes
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    engine_starts: list[str],
+    logs_configured_by_run: list[None],
+    scopes,
 ) -> None:
     """With valid scope settings the engine starts, after OPAL's logging is
     configured for what the checks log. Without ``OPAL_SCOPES`` no check
@@ -485,7 +496,7 @@ def test_opal_server_run_starts_the_engine_when_no_scope_check_refuses(
     assert len(logs_configured_by_run) == (1 if scopes else 0)
 
 
-def _scopes_server_env(tmp_path, **settings: str) -> dict[str, str]:
+def _scopes_server_env(tmp_path: Path, **settings: str) -> dict[str, str]:
     """A scopes server's environment, as a deployment sets it: keys, no
     default scope, two uvicorn workers, a scope store on a closed port, and
     ``settings``.
@@ -504,7 +515,7 @@ def _scopes_server_env(tmp_path, **settings: str) -> dict[str, str]:
     return env
 
 
-def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path) -> None:
+def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path: Path) -> None:
     """The app started with ``uvicorn --workers 2`` directly, which no check of
     ``opal-server run`` guards: each worker logs the refusal once and exits
     with status 3, which uvicorn's supervisor takes as a failed start, so it
@@ -523,7 +534,7 @@ def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path) -> 
     assert "Traceback" not in result.stderr
 
 
-def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path) -> None:
+def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path: Path) -> None:
     """The settings load ends the command before any check runs: exit code
     1 and one line, naming the setting and the two modes, with no Traceback.
 
@@ -541,7 +552,7 @@ def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path) 
     assert "Starting OPAL Server" not in result.stdout
 
 
-def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_path) -> None:
+def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_path: Path) -> None:
     """A new interpreter, as a deployment runs it: with two uvicorn workers,
     which would start each other again without end, the command ends at once
     with the check's message. The git settings' WARNING for a shared clone
@@ -611,7 +622,10 @@ def _no_user_entry(uid) -> Never:
 
 
 def _start_checks_that_log(
-    monkeypatch, tmp_path, settings: dict[str, object], no_user_entry: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    settings: dict[str, object],
+    no_user_entry: bool,
 ) -> None:
     """A scopes server whose start checks pass on ``settings`` and log a line
     for them; with ``no_user_entry``, under a uid with no entry in the user
@@ -634,7 +648,7 @@ def _logged(logs, line: str) -> list[str]:
 
 @pytest.mark.parametrize(("settings", "no_user_entry", "line"), _LOGGED_START_LINES)
 def test_a_start_check_logs_its_line_once_per_process(
-    monkeypatch, tmp_path, settings, no_user_entry, line
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings, no_user_entry, line
 ) -> None:
     """``opal-server run`` with one worker checks the scope settings, and the
     worker it starts in its own process checks them again: the line is
@@ -659,7 +673,9 @@ def test_a_start_check_logs_its_line_once_per_process(
     assert len(_logged(in_forked_worker, line)) == 1, _logged(in_forked_worker, line)
 
 
-def test_a_refused_scope_setting_is_refused_by_every_check(monkeypatch, tmp_path) -> None:
+def test_a_refused_scope_setting_is_refused_by_every_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A line logged once spares the line only: each check after it still
     refuses a setting it refuses, here the record key, which the last
     check reads.

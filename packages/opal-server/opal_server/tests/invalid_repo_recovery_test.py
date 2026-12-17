@@ -1,12 +1,13 @@
 from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
-from typing import Never
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
@@ -35,7 +36,7 @@ def _reset_class_state():
 
 @pytest.mark.asyncio
 async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
-    monkeypatch, tmp_path, git_origin
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_origin: GitOrigin
 ) -> None:
     """The sync found the clone, which is gone by the time its delete runs
     (deleted meanwhile): the delete's FileNotFoundError is the end it was
@@ -60,10 +61,12 @@ async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
 
 
 @pytest.mark.asyncio
-async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path) -> None:
+async def test_clone_caches_the_fresh_handle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
 
-    async def _clone(op, **kwargs) -> None:
+    async def _clone(op, **kwargs: Any) -> None:
         land_git_op(op)
 
     monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)
@@ -130,7 +133,9 @@ class _GuttedProbe:
 
 
 @pytest.mark.asyncio
-async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path) -> None:
+async def test_gutted_object_store_triggers_recovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Refs intact + objects missing on disk must be treated as invalid even
     though the warm cached handle still reads everything via its mmaps:
     fetch would negotiate "up to date" and the scope would serve 500s
@@ -175,7 +180,9 @@ class _PoisonRepo:
         raise AssertionError(msg)
 
 
-def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path) -> None:
+def test_branch_head_does_not_touch_shared_handle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
     _made_here(fetcher)
     path = str(fetcher._repo_path)
@@ -230,7 +237,9 @@ class _BranchNotFetchedProbe:
         self.freed = True
 
 
-def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path) -> None:
+def test_get_valid_repo_tolerates_branch_not_yet_fetched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The fetch path is responsible for missing branches -- the probe must not
     treat that as corruption and must still return the cached repo.
     """

@@ -16,6 +16,7 @@ import re
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Never
 
 import pytest
@@ -175,7 +176,7 @@ async def test_redis_connect_log_masks_password() -> None:
 
 
 @pytest.fixture
-def redirect_mode(monkeypatch) -> None:
+def redirect_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """GET /data/config redirects to the external source, as it does with
     OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
     fetches the config instead (data_config_external_fetch_test.py).
@@ -185,7 +186,9 @@ def redirect_mode(monkeypatch) -> None:
 
 @PATCHER_STATES
 @pytest.mark.usefixtures("redirect_mode")
-def test_data_config_redirect_log_masks_external_source_url(capfd, scrub) -> None:
+def test_data_config_redirect_log_masks_external_source_url(
+    capfd: pytest.CaptureFixture[str], scrub
+) -> None:
     """With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``.
     """
@@ -297,7 +300,9 @@ def test_data_config_redirect_with_auth_passes_the_clients_token() -> None:
 
 
 @PATCHER_STATES
-def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub) -> None:
+def test_default_callback_report_log_masks_entry_url_and_config(
+    capfd: pytest.CaptureFixture[str], scrub
+) -> None:
     client = _client(ServerDataSourceConfig(config={"entries": []}))
 
     with _captured_logs_with_patcher(scrub) as logs:
@@ -349,7 +354,7 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub) ->
     ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
 )
 def test_default_callback_report_log_masks_a_token_in_an_odd_url(
-    capfd, scrub, url, expected
+    capfd: pytest.CaptureFixture[str], scrub, url, expected
 ) -> None:
     """The report sits in a dict extra, which the patcher leaves alone, so only
     ``redact_url`` masks its entry URLs.
@@ -387,7 +392,7 @@ def test_scrub_patcher_masks_str_extras_only() -> None:
     assert FAKE_PASSWORD not in record["message"]
 
 
-def test_sink_health_check_detects_a_failing_sink(capfd) -> None:
+def test_sink_health_check_detects_a_failing_sink(capfd: pytest.CaptureFixture[str]) -> None:
     def failing_sink(message: str) -> None:
         msg = "sink failed"
         raise RuntimeError(msg)
@@ -531,7 +536,9 @@ WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.rsplit(maxsplit=1)[-1]]
 
 @WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch, make_error, kept) -> None:
+async def test_policy_watcher_failure_log_masks_remote_auth(
+    monkeypatch: pytest.MonkeyPatch, make_error, kept
+) -> None:
     monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
     watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
 
@@ -581,7 +588,7 @@ def _closed_port() -> int:
 @pytest.mark.parametrize("form", ["private_token", "scp-like"])
 @pytest.mark.asyncio
 async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
-    form, tmp_path, monkeypatch
+    form, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A source whose URL carries GitLab's private_token, or a password in
     git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
@@ -643,7 +650,8 @@ def _emit_rpc_library_records() -> None:
     channel_logger.info("Client connected")
 
 
-def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_loguru) -> None:
+@pytest.mark.usefixtures("stdlib_logs_to_loguru")
+def test_no_rpc_logs_drops_library_debug_records(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "NO_RPC_LOGS", True)
     server_module.configure_rpc_library_logs()
 
@@ -658,8 +666,9 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_log
     _assert_absent([FAKE_HEADER], text, serialized)
 
 
+@pytest.mark.usefixtures("stdlib_logs_to_loguru")
 def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(
-    monkeypatch, stdlib_logs_to_loguru
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The inverse, so the test above cannot pass because the records never
     reach loguru in the first place.

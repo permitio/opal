@@ -13,6 +13,7 @@ key's public half but not its private one gets a clone of its own.
 
 import base64
 import subprocess
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -34,7 +35,7 @@ def _id(private_key: str) -> str:
     )
 
 
-def _ssh_keygen(tmp_path, key_type: str, name: str = "key") -> str:
+def _ssh_keygen(tmp_path: Path, key_type: str, name: str = "key") -> str:
     path = tmp_path / name
     subprocess.run(
         ["ssh-keygen", "-q", "-t", key_type, "-N", "", "-f", str(path)],
@@ -62,7 +63,7 @@ def _pem(openssh_key: str, private_format) -> str:
 
 
 @pytest.mark.parametrize("key_type", ["ed25519", "ecdsa", "rsa"])
-def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path) -> None:
+def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path: Path) -> None:
     key = _ssh_keygen(tmp_path, key_type)
     lines = key.strip().split("\n")
     spellings = {
@@ -81,7 +82,7 @@ def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path) -> None:
     assert set(ids.values()) == {_id(key)}, ids
 
 
-def test_two_keys_get_two_clones(tmp_path) -> None:
+def test_two_keys_get_two_clones(tmp_path: Path) -> None:
     assert _id(_ssh_keygen(tmp_path, "ed25519", "a")) != _id(_ssh_keygen(tmp_path, "ed25519", "b"))
 
 
@@ -149,7 +150,7 @@ def test_text_that_is_no_key_is_compared_with_its_line_ends_normalized(spelling)
     assert _id(spelling) == _id("fake key a")
 
 
-def test_text_that_is_no_key_never_shares_a_parsed_key_s_clone(tmp_path) -> None:
+def test_text_that_is_no_key_never_shares_a_parsed_key_s_clone(tmp_path: Path) -> None:
     key = _ssh_keygen(tmp_path, "ed25519")
 
     assert _id(key) != _id(key.replace("A", "B", 1))

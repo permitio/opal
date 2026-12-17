@@ -275,7 +275,7 @@ def setup_server(event, webhook_config) -> None:
 
 
 @pytest.fixture
-def webhook_server(request):
+def webhook_server(request: pytest.FixtureRequest):
     """A webhook server, in its own process, reading webhooks with the
     GitWebhookRequestParams the test passes (indirect parametrization).
     """

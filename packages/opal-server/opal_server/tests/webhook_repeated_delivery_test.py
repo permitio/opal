@@ -63,7 +63,7 @@ class _Server:
 
     def __init__(
         self,
-        monkeypatch,
+        monkeypatch: pytest.MonkeyPatch,
         params: GitWebhookRequestParams = SIGNATURE,
         secret: str | None = SECRET,
     ) -> None:
@@ -114,7 +114,7 @@ class _Server:
         return self.client.post("/webhook", content=body, headers=self.headers(body, secret, event))
 
 
-def test_the_same_signed_body_twice_starts_one_check(monkeypatch) -> None:
+def test_the_same_signed_body_twice_starts_one_check(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
 
@@ -126,7 +126,7 @@ def test_the_same_signed_body_twice_starts_one_check(monkeypatch) -> None:
     assert server.published == [TOPIC]
 
 
-def test_a_different_body_starts_its_own_check(monkeypatch) -> None:
+def test_a_different_body_starts_its_own_check(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch)
 
     assert server.post(_body("a1")).status_code == 200
@@ -135,7 +135,9 @@ def test_a_different_body_starts_its_own_check(monkeypatch) -> None:
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatch) -> None:
+def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The event header is not signed: a signed ping sent again as a push is
     still the ping, and starts no check.
     """
@@ -150,7 +152,9 @@ def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatc
     assert server.published == []
 
 
-def test_after_the_window_the_same_body_starts_a_check_again(monkeypatch) -> None:
+def test_after_the_window_the_same_body_starts_a_check_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The window runs from the first delivery: a repeat does not extend it."""
     server = _Server(monkeypatch)
     body = _body("a1")
@@ -167,7 +171,7 @@ def test_after_the_window_the_same_body_starts_a_check_again(monkeypatch) -> Non
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_entry_1025_drops_the_oldest(monkeypatch) -> None:
+def test_entry_1025_drops_the_oldest(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch)
     bodies = [_body(f"commit-{number}") for number in range(1025)]
     for body in bodies:
@@ -181,7 +185,9 @@ def test_entry_1025_drops_the_oldest(monkeypatch) -> None:
     assert len(server.published) == 1026
 
 
-def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(monkeypatch) -> None:
+def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
 
@@ -190,7 +196,9 @@ def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(monkeypat
     assert server.published == [TOPIC]
 
 
-def test_a_remembered_body_with_a_bad_signature_still_answers_401(monkeypatch) -> None:
+def test_a_remembered_body_with_a_bad_signature_still_answers_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
     server.post(body)
@@ -202,7 +210,7 @@ def test_a_remembered_body_with_a_bad_signature_still_answers_401(monkeypatch) -
     assert server.published == [TOPIC]
 
 
-def test_a_secret_of_the_token_type_is_unchanged(monkeypatch) -> None:
+def test_a_secret_of_the_token_type_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, params=TOKEN)
     body = _body("a1")
 
@@ -210,7 +218,7 @@ def test_a_secret_of_the_token_type_is_unchanged(monkeypatch) -> None:
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_without_a_secret_every_webhook_starts_a_check(monkeypatch) -> None:
+def test_without_a_secret_every_webhook_starts_a_check(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, secret=None)
     body = _body("a1")
 
@@ -219,7 +227,9 @@ def test_without_a_secret_every_webhook_starts_a_check(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch) -> None:
+async def test_the_same_body_twice_at_once_starts_one_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The second delivery arrives while the first one's publish is still under way."""
     server = _Server(monkeypatch)
     server.hold_first_publish = asyncio.Event()
@@ -241,7 +251,9 @@ async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch) -> None
     assert server.published == [TOPIC]
 
 
-def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch) -> None:
+def test_a_delivery_whose_check_did_not_start_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A publish that fails answers 500, and a redelivery of the same body starts the check."""
     server = _Server(monkeypatch)
     server.fail_first_publish = True
@@ -252,7 +264,7 @@ def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch) -> 
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_a_repeat_is_logged(monkeypatch) -> None:
+def test_a_repeat_is_logged(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
     server.post(body)

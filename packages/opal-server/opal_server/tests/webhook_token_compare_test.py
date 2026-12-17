@@ -95,7 +95,7 @@ async def test_non_ascii_tokens_compare_without_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_token_is_compared_in_constant_time(monkeypatch) -> None:
+async def test_the_token_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
     compared = []
     compare_digest = hmac.compare_digest
 

@@ -14,6 +14,7 @@ import json
 import re
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
+from typing import Any, Never
 
 import pytest
 from fastapi import WebSocketDisconnect
@@ -32,7 +33,6 @@ from opal_server.pubsub_resilience import (
     ReconnectingBroadcaster,
 )
 from opal_server.tests.broadcaster_held_order_test import _clock
-from typing import Never
 
 _END = object()
 _FAIL = object()
@@ -72,12 +72,12 @@ class FakeNotifier:
         # PubSubEndpoint.__init__ mints a server id from the notifier.
         return "fake-subscriber-id"
 
-    async def subscribe(self, *args, **kwargs) -> None:
+    async def subscribe(self, *args: Any, **kwargs: Any) -> None:
         # The broadcaster's sharing context registers itself on the notifier
         # (EventBroadcaster._subscribe_to_all_topics); a no-op suffices here.
         pass
 
-    async def unsubscribe(self, *args, **kwargs) -> None:
+    async def unsubscribe(self, *args: Any, **kwargs: Any) -> None:
         # The sharing context's __aexit__ unsubscribes after every delivered
         # publish; without this the teardown path raises AttributeError (swallowed
         # upstream) instead of unwinding cleanly.
@@ -148,7 +148,7 @@ class _FakeChannel:
             raise ConnectionError(msg)
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     async def publish(self, channel, payload) -> None:
@@ -193,7 +193,7 @@ class _FakeSubscription:
             raise ConnectionError(msg)
         return _FakeSubscriber(self._bus)
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -217,7 +217,7 @@ class _SlowToUnsubscribeChannel(_FakeChannel):
 
 
 class _SlowToUnsubscribeSubscription(_FakeSubscription):
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         self._bus.unsubscribes_started += 1
         await self._bus.let_unsubscribe.wait()
         return False
@@ -471,7 +471,7 @@ async def test_is_reader_healthy_false_when_reader_done() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reader_survives_slow_connect(monkeypatch) -> None:
+async def test_reader_survives_slow_connect(monkeypatch: pytest.MonkeyPatch) -> None:
     # A slow (but not failed) backbone connect must keep the reader pending. Completing
     # the reader task is exactly what cancels every client websocket in production, so a
     # slow connection must never be mistaken for a dead reader.
@@ -529,7 +529,7 @@ async def test_reader_reconnects_when_subscribe_fails() -> None:
             await task
 
 
-def _waiting_to_reconnect(bus, notifier=None, **kwargs):
+def _waiting_to_reconnect(bus, notifier=None, **kwargs: Any):
     """A broadcaster whose reader, once its subscription ends, waits at
     least 30 seconds before it connects again.
     """
@@ -544,7 +544,7 @@ def _waiting_to_reconnect(bus, notifier=None, **kwargs):
     )
 
 
-async def _end_tasks(*tasks) -> None:
+async def _end_tasks(*tasks: Any) -> None:
     """Cancel and await each task given that is still running."""
     for task in tasks:
         if task is not None and not task.done():
@@ -1177,7 +1177,9 @@ async def test_flap_loop_counts_toward_give_up() -> None:
 
 
 @pytest.mark.asyncio
-async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeypatch) -> None:
+async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A subscription that held, healthy but carrying no broadcast, and then was
     lost is a reconnect that worked: the attempts start over, so the backoff
     does not grow and reconnect_max_retries does not trip.
@@ -1607,7 +1609,7 @@ FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 
 
 @pytest.fixture
-def frozen_counts(monkeypatch):
+def frozen_counts(monkeypatch: pytest.MonkeyPatch):
     """The ``kind`` tag of each ``opal_server.broadcast.frozen_publishes``
     count sent through the metrics facade.
     """
@@ -1710,7 +1712,9 @@ async def test_workers_restart_at_most_once_per_max_backoff_with_the_backbone_do
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_gives_up_early_says_when_it_restarts(monkeypatch) -> None:
+async def test_a_worker_that_gives_up_early_says_when_it_restarts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clock = _clock(monkeypatch)
     bus = FakeBus(fail_connect=True)
     broadcaster = _worker_broadcaster(bus, backoff_max=AN_HOUR)
@@ -1737,7 +1741,9 @@ async def test_a_worker_that_gives_up_early_says_when_it_restarts(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once(monkeypatch) -> None:
+async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clock = _clock(monkeypatch)
     bus = FakeBus()
     broadcaster = _worker_broadcaster(bus, backoff_max=AN_HOUR)

@@ -16,6 +16,7 @@ CLONE_ID_MARKER, is cloned again anyway; with it off it is kept.
 
 import base64
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
@@ -25,6 +26,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 from opal_server.tests.scope_policy_clone_wait_test import until
@@ -33,7 +35,7 @@ _TOKEN = "ghp_reflogTOKENvalue0123"
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
@@ -107,7 +109,7 @@ def test_the_url_a_clone_keeps(url, stored) -> None:
 @pytest.mark.parametrize("userinfo", ["alice:s3cret", "tok3n"])
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
-    userinfo, git_http, make_origin
+    userinfo, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     user, _, password = userinfo.partition(":")
@@ -129,7 +131,10 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 @pytest.mark.parametrize("per_credentials", [False, True])
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
-    per_credentials, git_http, make_origin, monkeypatch
+    per_credentials,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     origin = make_origin(git_http.root / "repo.git")

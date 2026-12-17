@@ -14,6 +14,7 @@ The tests run the real OpalServer app with a small limit.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 import starlette.requests
@@ -63,7 +64,9 @@ def _datasource_headers() -> dict:
     }
 
 
-def _server(monkeypatch, tmp_path, limit: int | None = LIMIT) -> OpalServer:
+def _server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, limit: int | None = LIMIT
+) -> OpalServer:
     """The real server, with scopes on so that their routes are mounted."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
@@ -88,7 +91,7 @@ def _server(monkeypatch, tmp_path, limit: int | None = LIMIT) -> OpalServer:
 class _Calls:
     """Counts what runs behind the limit: body reads, token checks and published updates."""
 
-    def __init__(self, monkeypatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.body_reads = 0
         self.token_checks = 0
         self.published: list[object] = []
@@ -112,17 +115,17 @@ class _Calls:
 
 
 @pytest.fixture
-def server(monkeypatch, tmp_path) -> OpalServer:
+def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> OpalServer:
     return _server(monkeypatch, tmp_path)
 
 
 @pytest.fixture
-def client(server) -> TestClient:
+def client(server: OpalServer) -> TestClient:
     return TestClient(server.app, raise_server_exceptions=False)
 
 
 @pytest.fixture
-def calls(monkeypatch) -> _Calls:
+def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
     return _Calls(monkeypatch)
 
 
@@ -181,7 +184,7 @@ async def _send_in_chunks(
 
 @pytest.mark.parametrize(("method", "path"), ROUTES_WITH_A_BODY)
 def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
-    client, calls, method, path
+    client: TestClient, calls: _Calls, method, path
 ) -> None:
     response = client.request(
         method,
@@ -195,7 +198,9 @@ def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
     assert calls.token_checks == 0
 
 
-def test_a_body_over_the_limit_gets_413_with_a_valid_token(client, calls) -> None:
+def test_a_body_over_the_limit_gets_413_with_a_valid_token(
+    client: TestClient, calls: _Calls
+) -> None:
     response = client.post(
         "/data/config", content=_update(LIMIT + 1), headers=_datasource_headers()
     )
@@ -205,7 +210,9 @@ def test_a_body_over_the_limit_gets_413_with_a_valid_token(client, calls) -> Non
     assert calls.published == []
 
 
-def test_under_the_limit_an_update_without_a_token_gets_401(client, calls) -> None:
+def test_under_the_limit_an_update_without_a_token_gets_401(
+    client: TestClient, calls: _Calls
+) -> None:
     response = client.post(
         "/data/config",
         content=_update(LIMIT - 1),
@@ -218,7 +225,7 @@ def test_under_the_limit_an_update_without_a_token_gets_401(client, calls) -> No
 
 @pytest.mark.parametrize("size", [LIMIT - 1, LIMIT], ids=["under", "at the limit"])
 def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
-    client, calls, size
+    client: TestClient, calls: _Calls, size
 ) -> None:
     response = client.post("/data/config", content=_update(size), headers=_datasource_headers())
     assert response.status_code == 200
@@ -227,7 +234,7 @@ def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
 
 
 @pytest.mark.asyncio
-async def test_a_chunked_body_is_not_read_past_the_limit(server, calls) -> None:
+async def test_a_chunked_body_is_not_read_past_the_limit(server: OpalServer, calls: _Calls) -> None:
     body = _update(100 * 256)
     chunks = [body[start : start + 256] for start in range(0, len(body), 256)]
     status, response_body, chunks_read = await _send_in_chunks(server.app, "/data/config", chunks)
@@ -240,7 +247,9 @@ async def test_a_chunked_body_is_not_read_past_the_limit(server, calls) -> None:
 
 
 @pytest.mark.asyncio
-async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls) -> None:
+async def test_chunks_that_add_up_to_the_limit_are_read_whole(
+    server: OpalServer, calls: _Calls
+) -> None:
     body = _update(LIMIT)
     chunks = [body[start : start + 256] for start in range(0, len(body), 256)]
     status, _, chunks_read = await _send_in_chunks(
@@ -256,7 +265,7 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls) -> 
 
 @pytest.mark.asyncio
 async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(
-    server, calls
+    server: OpalServer, calls: _Calls
 ) -> None:
     """The Content-Length alone refuses the request: none of the body is read,
     however little of it follows.
@@ -275,7 +284,9 @@ async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read
 
 
 @pytest.mark.asyncio
-async def test_a_body_longer_than_its_content_length_is_still_counted(server, calls) -> None:
+async def test_a_body_longer_than_its_content_length_is_still_counted(
+    server: OpalServer, calls: _Calls
+) -> None:
     """The server frames the body by its Content-Length, so this does not
     happen behind uvicorn; the count does not depend on it.
     """
@@ -296,7 +307,9 @@ async def test_a_body_longer_than_its_content_length_is_still_counted(server, ca
     [b"ten", b"-1", b"1.5", b"+10", b"1_0", b"0x10", b"", "²".encode("latin-1")],
     ids=repr,
 )
-async def test_a_malformed_content_length_gets_400(server, calls, content_length) -> None:
+async def test_a_malformed_content_length_gets_400(
+    server: OpalServer, calls: _Calls, content_length
+) -> None:
     status, body, chunks_read = await _send_in_chunks(
         server.app,
         "/data/config",
@@ -310,7 +323,8 @@ async def test_a_malformed_content_length_gets_400(server, calls, content_length
 
 
 @pytest.mark.asyncio
-async def test_a_content_length_too_long_to_convert_gets_400(server, calls) -> None:
+@pytest.mark.usefixtures("calls")
+async def test_a_content_length_too_long_to_convert_gets_400(server: OpalServer) -> None:
     status, _, chunks_read = await _send_in_chunks(
         server.app,
         "/data/config",
@@ -321,7 +335,8 @@ async def test_a_content_length_too_long_to_convert_gets_400(server, calls) -> N
     assert chunks_read == 0
 
 
-def test_a_refused_request_is_logged_once_without_its_body(client, calls) -> None:
+@pytest.mark.usefixtures("calls")
+def test_a_refused_request_is_logged_once_without_its_body(client: TestClient) -> None:
     canary = b"body-limit-canary"
     with capture_logs() as logs:
         declared = client.post(
@@ -347,7 +362,7 @@ def test_a_refused_request_is_logged_once_without_its_body(client, calls) -> Non
     assert canary.decode() not in logs.combined
 
 
-def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client) -> None:
+def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client: TestClient) -> None:
     headers = {"content-type": "application/json", "origin": "https://app.example"}
     refused = client.post("/data/config", content=_update(LIMIT + 1), headers=headers)
     unauthenticated = client.post("/data/config", content=_update(LIMIT), headers=headers)
@@ -362,7 +377,10 @@ def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client) -> 
     assert {name: refused.headers.get(name) for name in cors} == cors
 
 
-def test_the_server_applies_the_default_limit(monkeypatch, tmp_path, calls) -> None:
+@pytest.mark.usefixtures("calls")
+def test_the_server_applies_the_default_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.delenv("OPAL_MAX_REQUEST_BODY_BYTES", raising=False)
     monkeypatch.setattr(
         opal_server_config,
@@ -378,7 +396,9 @@ def test_the_server_applies_the_default_limit(monkeypatch, tmp_path, calls) -> N
     assert at.status_code == 401
 
 
-def test_a_limit_of_0_sets_no_limit(monkeypatch, tmp_path, calls) -> None:
+def test_a_limit_of_0_sets_no_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: _Calls
+) -> None:
     client = TestClient(_server(monkeypatch, tmp_path, limit=0).app)
     response = client.post(
         "/data/config", content=_update(10 * MIB + 1), headers=_datasource_headers()
@@ -387,12 +407,14 @@ def test_a_limit_of_0_sets_no_limit(monkeypatch, tmp_path, calls) -> None:
     assert len(calls.published) == 1
 
 
-def test_a_negative_limit_stops_the_server_from_starting(monkeypatch, tmp_path) -> None:
+def test_a_negative_limit_stops_the_server_from_starting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     with pytest.raises(ValueError, match="OPAL_MAX_REQUEST_BODY_BYTES"):
         _server(monkeypatch, tmp_path, limit=-1)
 
 
-def test_a_websocket_connection_is_not_limited(client) -> None:
+def test_a_websocket_connection_is_not_limited(client: TestClient) -> None:
     """Neither its handshake, though it declares a Content-Length over the
     limit, nor a message larger than the limit.
     """

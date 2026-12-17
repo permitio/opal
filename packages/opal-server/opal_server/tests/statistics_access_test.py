@@ -57,7 +57,7 @@ REFUSED_LOG = {
 
 
 @pytest.fixture(autouse=True)
-def one_cached_repo(monkeypatch) -> None:
+def one_cached_repo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", {SOURCE_ID: object()})
 
 
@@ -205,7 +205,7 @@ def test_with_the_flag_off_the_cache_stats_route_is_not_mounted() -> None:
     assert response.status_code == 404
 
 
-def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
+def _server_app(monkeypatch: pytest.MonkeyPatch, debug_internal_stats: bool) -> FastAPI:
     monkeypatch.setattr(opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats)
     return OpalServer(
         init_policy_watcher=False,
@@ -214,7 +214,7 @@ def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
     ).app
 
 
-def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch) -> None:
+def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is on.
 
     The tests above exercise register_internal_stats_route() on a bare
@@ -238,6 +238,6 @@ def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch) -> None:
     }
 
 
-def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch) -> None:
+def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     response = TestClient(_server_app(monkeypatch, False)).get(CACHE_STATS)
     assert response.status_code == 404

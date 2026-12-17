@@ -42,7 +42,7 @@ def _records(stats: OpalStatistics) -> list[str]:
 
 
 @pytest.fixture
-def limit(monkeypatch):
+def limit(monkeypatch: pytest.MonkeyPatch):
     def set_limit(records: int) -> None:
         monkeypatch.setattr(
             opal_server_config,
@@ -134,7 +134,7 @@ async def test_another_workers_state_is_taken_up_to_the_limit(limit) -> None:
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_limit(monkeypatch) -> None:
+async def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", 0)
     stats = OpalStatistics(endpoint=None)
     for number in range(200):
@@ -171,7 +171,7 @@ def _many_topics(number: int) -> dict:
 )
 @pytest.mark.asyncio
 async def test_the_limit_bounds_the_memory_the_records_hold(
-    monkeypatch, make: Callable[[int], dict], offered: int
+    monkeypatch: pytest.MonkeyPatch, make: Callable[[int], dict], offered: int
 ) -> None:
     """Records as the server gets them, parsed from JSON, take no more memory
     than the limit, and fill most of it.

@@ -20,14 +20,15 @@ to boot.
 """
 
 import asyncio
+import contextlib
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.config import opal_common_config
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
-import contextlib
-from typing import Never
 
 
 class _FakeReaderTask:
@@ -112,7 +113,7 @@ class _FakePublisher:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -121,13 +122,13 @@ class _BlockingLock:
     (the case that matters — leaders always listen for their own reasons).
     """
 
-    def __init__(self, *a, **k) -> None:
+    def __init__(self, *a: Any, **k: Any) -> None:
         pass
 
     async def __aenter__(self):
         await asyncio.Event().wait()  # block until cancelled
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -138,13 +139,13 @@ class _GrantingLock:
 
     acquired = 0
 
-    def __init__(self, *a, **k) -> None:
+    def __init__(self, *a: Any, **k: Any) -> None:
         _GrantingLock.acquired += 1
 
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -152,12 +153,12 @@ class _FakeStatistics:
     async def run(self) -> None:
         await asyncio.Event().wait()
 
-    def remove_client(self, *a, **k) -> None:
+    def remove_client(self, *a: Any, **k: Any) -> None:
         pass
 
 
 @pytest.fixture
-def scopes_config(tmp_path):
+def scopes_config(tmp_path: Path):
     saved = {
         "SCOPES": opal_server_config.SCOPES,
         "REDIS_URL": opal_server_config.REDIS_URL,
@@ -172,7 +173,7 @@ def scopes_config(tmp_path):
 
 
 @pytest.fixture
-def statistics(monkeypatch):
+def statistics(monkeypatch: pytest.MonkeyPatch):
     def _set(enabled: bool) -> None:
         monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", enabled)
 
@@ -180,7 +181,7 @@ def statistics(monkeypatch):
 
 
 @pytest.fixture
-def log_calls(monkeypatch):
+def log_calls(monkeypatch: pytest.MonkeyPatch):
     """(level, message) of every call on the server module's logger.
 
     OpalServer.__init__ reconfigures loguru (removes every sink), so a sink
@@ -200,7 +201,7 @@ def log_calls(monkeypatch):
     )
     for level in levels:
 
-        def _record(msg, *a, _level=level, **k) -> None:
+        def _record(msg, *a: Any, _level=level, **k: Any) -> None:
             calls.append((_level, str(msg)))
 
         monkeypatch.setattr(server_module.logger, level, _record)
@@ -216,7 +217,7 @@ def _build(broadcaster_uri, init_policy_watcher=False):
     )
 
 
-async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
+async def _run_until_entered(server, ctx, monkeypatch: pytest.MonkeyPatch, timeout=5.0):
     """Drive start_server_background_tasks on a non-leader worker until the
     listening context is entered (or the timeout), then cancel it.
     """
@@ -242,7 +243,7 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
     return subscribed
 
 
-async def _run_to_completion(server, monkeypatch, timeout=5.0):
+async def _run_to_completion(server, monkeypatch: pytest.MonkeyPatch, timeout=5.0):
     """Drive start_server_background_tasks on a worker that WINS leadership,
     with no keepalive and no watcher, so the whole background task returns and
     the exit path (listening-context __aexit__) actually executes.
@@ -267,14 +268,15 @@ async def _run_to_completion(server, monkeypatch, timeout=5.0):
     return subscribed
 
 
-async def _never_called(*a, **k) -> Never:
+async def _never_called(*a: Any, **k: Any) -> Never:
     msg = "load_scopes is leader-only and this worker is not the leader"
     raise AssertionError(msg)
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_config")
 async def test_scopes_worker_enters_the_listening_context_without_statistics(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     statistics(False)
     server = _build("postgres://localhost/test")
@@ -297,7 +299,8 @@ async def test_scopes_worker_enters_the_listening_context_without_statistics(
     )
 
 
-def test_no_broadcaster_means_no_listening_context(scopes_config, statistics) -> None:
+@pytest.mark.usefixtures("scopes_config")
+def test_no_broadcaster_means_no_listening_context(statistics) -> None:
     statistics(False)
     server = _build(None)
     assert server.broadcast_listening_context is None, (
@@ -305,8 +308,9 @@ def test_no_broadcaster_means_no_listening_context(scopes_config, statistics) ->
     )
 
 
+@pytest.mark.usefixtures("scopes_config")
 def test_legacy_broadcaster_does_not_get_a_scopes_reader(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """BROADCAST_RECONNECT_ENABLED=false builds the legacy EventBroadcaster,
     whose reader connects EAGERLY in __aenter__ and re-raises: with the
@@ -325,8 +329,9 @@ def test_legacy_broadcaster_does_not_get_a_scopes_reader(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_config")
 async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_still_runs(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Belt and braces: if entering the context raises anyway, the worker must
     still subscribe the purge handler and take the leadership lock; the failure
@@ -357,8 +362,9 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
     assert ctx.listen_count == 0, "listen count must be back to 0 after the unwind"
 
 
+@pytest.mark.usefixtures("scopes_config")
 def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Statistics arm the context on ANY broadcaster (pre-existing behaviour),
     and then purges are delivered too — so the "not guaranteed" INFO line must
@@ -378,13 +384,13 @@ class _FakeWatcher:
     (watcher stops -> _graceful_shutdown -> exit path).
     """
 
-    def __init__(self, *a, **k) -> None:
+    def __init__(self, *a: Any, **k: Any) -> None:
         pass
 
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     async def wait_until_should_stop(self) -> None:
@@ -392,8 +398,9 @@ class _FakeWatcher:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_config")
 async def test_exit_path_through_the_mainline_watcher_shape(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The exit path through the shape prod actually takes: leader runs the
     watcher, the watcher stops, the worker asks for a graceful shutdown and
@@ -435,8 +442,9 @@ async def test_exit_path_through_the_mainline_watcher_shape(
     assert ctx.listen_count == 0
 
 
+@pytest.mark.usefixtures("scopes_config")
 def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Pins the SCOPES half of the arming gate (P5's blast radius): an ordinary
     SCOPES=False server with a reconnecting broadcaster and statistics off must
@@ -456,8 +464,9 @@ def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_config")
 async def test_clean_exit_with_statistics_does_not_restart_the_worker(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The arity fix makes __aexit__ actually cancel the reader on the way out.
 
@@ -485,8 +494,9 @@ async def test_clean_exit_with_statistics_does_not_restart_the_worker(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_config")
 async def test_reader_death_with_statistics_still_restarts_the_worker(
-    scopes_config, statistics, monkeypatch
+    statistics, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The counterpart guard-rail: when the reader task completes WITHOUT
     being cancelled (backbone died / gave up), statistics are no longer
@@ -516,7 +526,8 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     assert shutdowns == [1], "a reader that died (not cancelled) must still restart the worker"
 
 
-def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, log_calls) -> None:
+@pytest.mark.usefixtures("scopes_config")
+def test_scopes_without_the_watcher_warns_that_nothing_will_sync(log_calls) -> None:
     _build(None, init_policy_watcher=False)
     hits = [
         m
@@ -528,7 +539,8 @@ def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, 
     assert "no orphan sweep" in hits[0]
 
 
-def test_scopes_with_the_watcher_is_quiet(scopes_config, log_calls) -> None:
+@pytest.mark.usefixtures("scopes_config")
+def test_scopes_with_the_watcher_is_quiet(log_calls) -> None:
     _build(None, init_policy_watcher=True)
     assert not [m for lvl, m in log_calls if "OPAL_REPO_WATCHER_ENABLED" in m]
 

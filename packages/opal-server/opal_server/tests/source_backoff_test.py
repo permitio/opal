@@ -16,6 +16,7 @@ import math
 import os
 import time
 from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.logger import logger
@@ -36,7 +37,6 @@ from opal_server.tests.git_clone import (
 )
 from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
-from typing import Never
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.
@@ -54,7 +54,7 @@ class _NoSweep:
 
 
 @pytest.fixture(autouse=True)
-def _reset_class_state(monkeypatch):
+def _reset_class_state(monkeypatch: pytest.MonkeyPatch):
     """source_backoff is process-global class state — leaking an entry between
     tests would make a later test pass for the wrong reason.
     """
@@ -81,7 +81,7 @@ def _reset_class_state(monkeypatch):
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch: pytest.MonkeyPatch):
     """The monotonic clock the fetcher reads.
 
     It stands still, so a delay is exactly what was armed, however long the test takes.
@@ -92,7 +92,7 @@ def clock(monkeypatch):
 
 
 @pytest.fixture
-def emitted(monkeypatch):
+def emitted(monkeypatch: pytest.MonkeyPatch):
     """Capture calls through the metrics facade (same pattern as metrics_emission_test)."""
     calls = {"gauge": [], "increment": []}
     monkeypatch.setattr(
@@ -128,7 +128,7 @@ def _source(url, branch="main"):
     )
 
 
-def _fetcher(tmp_path, scope_id="s1", url="https://git/backoff.git"):
+def _fetcher(tmp_path: Path, scope_id="s1", url="https://git/backoff.git"):
     return GitPolicyFetcher(base_dir=tmp_path, scope_id=scope_id, source=_source(url))
 
 
@@ -138,7 +138,7 @@ class _ReachedGitWork(Exception):
     """
 
 
-def _tripwire(fetcher, monkeypatch):
+def _tripwire(fetcher, monkeypatch: pytest.MonkeyPatch):
     """Make any attempt to do real work for this source raise, loudly."""
 
     def _boom(_path) -> Never:
@@ -148,7 +148,7 @@ def _tripwire(fetcher, monkeypatch):
     return fetcher
 
 
-def _fail_git_ops_with(monkeypatch, exc):
+def _fail_git_ops_with(monkeypatch: pytest.MonkeyPatch, exc):
     """Replace the one git op (a clone or a fetch) with a failing stand-in.
 
     Everything above it — fetch_and_notify_on_changes, the lock, the
@@ -156,7 +156,7 @@ def _fail_git_ops_with(monkeypatch, exc):
     """
     calls = []
 
-    async def _fake(op, *, timeout, busy_key=None, **kwargs) -> Never:
+    async def _fake(op, *, timeout, busy_key=None, **kwargs: Any) -> Never:
         calls.append(busy_key)
         raise exc
 
@@ -164,7 +164,7 @@ def _fail_git_ops_with(monkeypatch, exc):
     return calls
 
 
-def _hang_git(tmp_path, monkeypatch) -> Path:
+def _hang_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put a ``git`` that never ends on its own first on PATH; the file it
     creates first thing, to tell that it ran.
     """
@@ -189,10 +189,10 @@ async def _sync_past_the_timeout(sync, started: Path) -> None:
         await task
 
 
-def _succeed_git_ops(monkeypatch):
+def _succeed_git_ops(monkeypatch: pytest.MonkeyPatch):
     calls = []
 
-    async def _fake(op, *, timeout, busy_key=None, **kwargs) -> None:
+    async def _fake(op, *, timeout, busy_key=None, **kwargs: Any) -> None:
         calls.append(busy_key)
         land_git_op(op)
 
@@ -217,7 +217,9 @@ def _capture_logs(level):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_clone_records_one_base_interval(tmp_path, monkeypatch) -> None:
+async def test_a_failed_clone_records_one_base_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: delete the ``_record_source_failure`` call from ``_clone``'s
     ``except (pygit2.GitError, GitCliError, TimeoutError)`` — nothing is ever
     recorded, so nothing is ever skipped and the whole feature is inert while
@@ -237,7 +239,9 @@ async def test_a_failed_clone_records_one_base_interval(tmp_path, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch, clock) -> None:
+async def test_consecutive_failures_double_the_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock
+) -> None:
     """Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``).
 
     A flat or linear schedule keeps hammering a repo that has been dead for hours, which is the cost
@@ -258,7 +262,9 @@ async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch, cloc
 
 
 @pytest.mark.asyncio
-async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch, clock) -> None:
+async def test_a_configured_cap_bounds_the_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock
+) -> None:
     """Mutation: ignore SCOPES_GIT_BACKOFF_MAX_SECONDS when it is positive.
 
     Uncapped is the default and the intended production behaviour (a repo dead for a day is checked
@@ -277,7 +283,9 @@ async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch, clock) -
 
 
 @pytest.mark.asyncio
-async def test_without_a_cap_the_delay_keeps_doubling(tmp_path, monkeypatch) -> None:
+async def test_without_a_cap_the_delay_keeps_doubling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: apply some hidden ceiling when no cap is configured.
 
     The default is deliberately unbounded: after a day of failures the next check is in two days,
@@ -295,7 +303,9 @@ async def test_without_a_cap_the_delay_keeps_doubling(tmp_path, monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch) -> None:
+async def test_a_source_failing_for_days_does_not_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: compute the doubling as ``base * 2 ** (n - 1)`` with an unclamped integer exponent.
 
     A source failing once a minute reaches n>1000 in under a day, and ``60.0 * 2**1024`` raises
@@ -324,7 +334,9 @@ async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_the_base_is_the_configured_key(tmp_path, monkeypatch, clock) -> None:
+async def test_the_base_is_the_configured_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock
+) -> None:
     """Mutation: hardcode the base (or read POLICY_REFRESH_INTERVAL for it).
 
     The first delay is SCOPES_GIT_BACKOFF_BASE_SECONDS, nothing else — short on purpose, so the
@@ -348,7 +360,7 @@ async def test_the_base_is_the_configured_key(tmp_path, monkeypatch, clock) -> N
 
 @pytest.mark.asyncio
 async def test_a_pass_originated_sync_skips_a_backed_off_source(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """Mutation: ``if honor_backoff and self._backoff_entry() is not None`` ->
     ``if False`` (or dropping the early return). The state is still recorded
@@ -372,7 +384,9 @@ async def test_a_pass_originated_sync_skips_a_backed_off_source(
 
 
 @pytest.mark.asyncio
-async def test_the_skip_happens_before_the_source_lock_is_taken(tmp_path, monkeypatch) -> None:
+async def test_the_skip_happens_before_the_source_lock_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: move the backoff check inside ``async with lock_source(...)``.
 
     A skipped source would then queue behind the very clone that is hung on that source's lock — the
@@ -394,7 +408,7 @@ async def test_the_skip_happens_before_the_source_lock_is_taken(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_the_skip_expires(tmp_path, monkeypatch) -> None:
+async def test_the_skip_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: ``time.monotonic() < entry.next_attempt_at`` -> ``True``.
 
     A source that fails once is then never retried for the life of the process, which is strictly
@@ -412,7 +426,9 @@ async def test_the_skip_expires(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_sync_ignores_the_backoff(tmp_path, monkeypatch, emitted) -> None:
+async def test_an_explicit_sync_ignores_the_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """Mutation: default ``honor_backoff`` to True on ``fetch_and_notify_on_changes``.
 
     A customer who has just fixed revoked credentials and hits POST /scopes/{id}/refresh would be
@@ -437,7 +453,9 @@ async def test_an_explicit_sync_ignores_the_backoff(tmp_path, monkeypatch, emitt
 
 
 @pytest.mark.asyncio
-async def test_a_successful_clone_clears_the_backoff(tmp_path, monkeypatch, emitted) -> None:
+async def test_a_successful_clone_clears_the_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """Mutation: delete the ``_clear_source_backoff()`` call from ``_clone``'s success branch.
 
     A source that recovers keeps its escalating delay forever: the next failure resumes from n=9
@@ -462,7 +480,9 @@ async def test_a_successful_clone_clears_the_backoff(tmp_path, monkeypatch, emit
 
 
 @pytest.mark.asyncio
-async def test_a_successful_fetch_clears_the_backoff(tmp_path, monkeypatch) -> None:
+async def test_a_successful_fetch_clears_the_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: clear only on the clone path, not on the fetch path.
 
     An already-cloned repo whose creds were fixed keeps its backoff for the life of the process —
@@ -489,7 +509,9 @@ async def test_a_successful_fetch_clears_the_backoff(tmp_path, monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_failing_fetch_is_recorded_too(tmp_path, monkeypatch, emitted) -> None:
+async def test_a_failing_fetch_is_recorded_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """Mutation: record on the clone path only.
 
     Revoked credentials on a repo that is ALREADY cloned fail in ``remote.fetch`` with a GitError,
@@ -511,7 +533,9 @@ async def test_a_failing_fetch_is_recorded_too(tmp_path, monkeypatch, emitted) -
 
 
 @pytest.mark.asyncio
-async def test_a_timed_out_git_op_is_recorded_as_a_failure(tmp_path, monkeypatch) -> None:
+async def test_a_timed_out_git_op_is_recorded_as_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: drop TimeoutError from the recorded set (record only GitError).
 
     The firewalled hosts are exactly the TimeoutError population — 132s of SYN-drop per attempt — so
@@ -533,7 +557,9 @@ async def test_a_timed_out_git_op_is_recorded_as_a_failure(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch) -> None:
+async def test_a_timed_out_fetch_is_recorded_as_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: drop ``self._record_source_failure(exc)`` from the fetch
     TimeoutError handler (keep the clone one). A repo that WAS cloned once and
     whose host then went dark — the exact shape of the two prod SYN-drop hosts,
@@ -557,7 +583,9 @@ async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_backpressure_is_not_a_source_failure(tmp_path, monkeypatch) -> None:
+async def test_backpressure_is_not_a_source_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: record on a bare ``except Exception`` around the git call.
 
     GitConcurrencyLimitExceeded means the GLOBAL zombie cap refused this op — every scope is refused
@@ -582,7 +610,9 @@ async def test_backpressure_is_not_a_source_failure(tmp_path, monkeypatch) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disabled", [0.0, -1.0, float("nan"), float("inf")])
-async def test_the_key_disables_the_feature(tmp_path, monkeypatch, emitted, disabled) -> None:
+async def test_the_key_disables_the_feature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted, disabled
+) -> None:
     """Mutation: ``if base <= 0`` -> ``if base < 0`` (0 stops disabling), or
     drop the ``math.isfinite`` guard (inf means "wait forever", nan makes every
     comparison False). SCOPES_GIT_BACKOFF_BASE_SECONDS is the operator's only
@@ -612,7 +642,9 @@ async def test_the_key_disables_the_feature(tmp_path, monkeypatch, emitted, disa
 
 
 @pytest.mark.asyncio
-async def test_the_gauge_is_tagged_by_pid_and_nothing_else(tmp_path, monkeypatch, emitted) -> None:
+async def test_the_gauge_is_tagged_by_pid_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """Mutation: tag the gauge by source_id or scope_id.
 
     Every worker in the gunicorn pool emits this same series, so an untagged gauge reads as one
@@ -654,7 +686,7 @@ def test_reset_caches_keeps_the_backoff() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_delete_floor_forgets_the_backoff(tmp_path) -> None:
+async def test_the_delete_floor_forgets_the_backoff(tmp_path: Path) -> None:
     """Mutation: drop ``forget_source_backoff`` from ``_purge_local_clone_best_effort``.
 
     A deleted or repointed source's entry would sit in the dict for the life of the process, counted
@@ -691,7 +723,7 @@ def _scope(scope_id, url):
 
 @pytest.mark.asyncio
 async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation: drop ``honor_backoff=honor_backoff`` from ``_sync_one``'s
     ``sync_scope`` call (or default ``sync_scopes``' parameter to False). This
@@ -712,7 +744,7 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
 
     attempts = []
 
-    async def _fake(op, *, timeout=None, busy_key=None, **kwargs) -> None:
+    async def _fake(op, *, timeout=None, busy_key=None, **kwargs: Any) -> None:
         attempts.append(busy_key)
         if busy_key == dead_id:
             raise GitCliError(128, "fatal: remote unauthorized")
@@ -741,7 +773,7 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
 
 @pytest.mark.asyncio
 async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation: default ``ScopesService.sync_scope``'s ``honor_backoff`` to True.
 
@@ -763,7 +795,7 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
 
     attempts = []
 
-    async def _fake(op, *, timeout=None, busy_key=None, **kwargs) -> None:
+    async def _fake(op, *, timeout=None, busy_key=None, **kwargs: Any) -> None:
         attempts.append(busy_key)
         land_git_op(op)
 
@@ -787,7 +819,7 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
 
 @pytest.mark.asyncio
 async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation: drop the second ``_backoff_entry()`` check — the one taken
     AFTER ``lock_source`` is acquired. Phase 2 runs the duplicates of a source
@@ -802,7 +834,7 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
     """
     calls = []
 
-    async def _slow_fail(op, *, timeout, busy_key=None, **kwargs) -> Never:
+    async def _slow_fail(op, *, timeout, busy_key=None, **kwargs: Any) -> Never:
         calls.append(busy_key)
         lock = GitPolicyFetcher.repo_locks[fetchers[0]._source_id]
         while len(calls) == 1 and len(lock._waiters or ()) < len(fetchers) - 1:
@@ -821,7 +853,9 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
 
 
 @pytest.mark.asyncio
-async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch, clock) -> None:
+async def test_a_cap_below_the_base_still_skips_one_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock
+) -> None:
     """Mutation: drop the ``max(cap, base)`` floor on a configured cap.
 
     A cap shorter than the base would make every delay shorter than the base, i.e. the operator's
@@ -840,7 +874,7 @@ async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
-    tmp_path, emitted
+    tmp_path: Path, emitted
 ) -> None:
     """Mutations: (a) count ``len(source_backoff)`` instead of live entries —
     an expired entry (kept only so the consecutive-failure count survives) and
@@ -882,7 +916,9 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
 
 
 @pytest.mark.asyncio
-async def test_only_entering_backoff_and_reaching_the_cap_warn(tmp_path, monkeypatch) -> None:
+async def test_only_entering_backoff_and_reaching_the_cap_warn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: WARN on every recorded failure.
 
     The timer's own attempts get rarer as the delay grows, but an explicit refresh that keeps
@@ -908,7 +944,7 @@ async def test_only_entering_backoff_and_reaching_the_cap_warn(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but_still_dedups(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutations: (a) keep the inherited entries when POLICY_REFRESH_INTERVAL
     <= 0 — the boot sync is then the ONLY pass-originated sync this process
@@ -938,7 +974,7 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
         def gen_subscriber_id(self) -> str:
             return "sub"
 
-        async def subscribe(self, *a, **k) -> None:
+        async def subscribe(self, *a: Any, **k: Any) -> None:
             return None
 
     class _Endpoint:
@@ -979,7 +1015,9 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
 
 
 @pytest.mark.asyncio
-async def test_a_liveness_skip_is_not_a_source_failure(tmp_path, monkeypatch) -> None:
+async def test_a_liveness_skip_is_not_a_source_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: record a failure when the liveness probe says the scope is gone.
 
     That skip returns before ``_clone()`` and says nothing about the remote; recording it would back
@@ -1002,7 +1040,9 @@ async def test_a_liveness_skip_is_not_a_source_failure(tmp_path, monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(tmp_path, monkeypatch) -> None:
+async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: clear the entry whenever ``fetch_and_notify_on_changes``
     finds a repo, even when ``_should_fetch`` says no. No remote contact took
     place, so nothing has been learned about the remote; clearing would reset
@@ -1022,7 +1062,7 @@ async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(tmp_path, monke
     monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
     monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _Repo())
 
-    async def _no_fetch(*a, **k) -> bool:
+    async def _no_fetch(*a: Any, **k: Any) -> bool:
         return False
 
     monkeypatch.setattr(fetcher, "_should_fetch", _no_fetch)
@@ -1036,7 +1076,7 @@ async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(tmp_path, monke
     assert GitPolicyFetcher.source_backoff[fetcher._source_id].consecutive_failures == 2
 
 
-def test_forgetting_a_source_re_emits_the_gauge(tmp_path, emitted) -> None:
+def test_forgetting_a_source_re_emits_the_gauge(tmp_path: Path, emitted) -> None:
     """Mutation: ``forget_source_backoff`` pops without emitting.
 
     The gauge is then stale until the next transition or pass boundary — a deleted scope's source
@@ -1055,7 +1095,9 @@ def test_forgetting_a_source_re_emits_the_gauge(tmp_path, emitted) -> None:
     assert gauges[-1][1] == 0
 
 
-def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(tmp_path, monkeypatch) -> None:
+def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: gate ``purge_local_memory``'s forget on ``git_op_in_flight`` like ``forget_repo``.
 
     The backoff entry holds no handle a lingering pool thread could be reading, so the in-flight
@@ -1071,7 +1113,9 @@ def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(tmp_path, mo
     assert fetcher._source_id not in GitPolicyFetcher.source_backoff
 
 
-def test_the_gauge_reads_zero_while_the_kill_switch_is_on(tmp_path, monkeypatch, emitted) -> None:
+def test_the_gauge_reads_zero_while_the_kill_switch_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """Mutation: emit the live count regardless of the kill switch.
 
     With the key at 0 nothing is skipped, but entries recorded earlier still have a future
@@ -1092,7 +1136,9 @@ def test_the_gauge_reads_zero_while_the_kill_switch_is_on(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_crossing_a_day_of_backoff_warns_once(tmp_path, monkeypatch) -> None:
+async def test_crossing_a_day_of_backoff_warns_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: drop the abandoned-threshold WARNING.
 
     Uncapped, a source's delay passes a day after ~11 doublings from 60s and from then on it is, for

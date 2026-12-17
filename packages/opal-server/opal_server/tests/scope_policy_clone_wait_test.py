@@ -29,6 +29,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import Any, Never
 from unittest import mock
 
 import anyio.to_thread
@@ -55,12 +56,12 @@ from opal_server.git_fetcher import (
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
-from typing import Never
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
@@ -73,7 +74,7 @@ _ROUNDING = 1e-6
 # --- the clock the waits are tested on -----------------------------------
 
 
-async def _on_the_loops_executor(func, *args, **kwargs):
+async def _on_the_loops_executor(func, *args: Any, **kwargs: Any):
     """What FastAPI runs on anyio's threads (a dependency that is no coroutine),
     on the event loop's own executor, where IdleClock sees it.
     """
@@ -141,7 +142,7 @@ class IdleClock:
                 self._jobs_since_it_moved = 0
             return events
 
-        def counted(executor, func, *args):
+        def counted(executor, func, *args: Any):
             # A hold that polls without a sleep would never end: time stands
             # still for it.
             self._jobs_since_it_moved += 1
@@ -232,7 +233,7 @@ def _clone_dir_gone() -> Never:
     raise NoSuchPathError(msg)
 
 
-def _scripted_make_bundle(*outcomes):
+def _scripted_make_bundle(*outcomes: Any):
     """Install a make_bundle that plays `outcomes` in order.
 
     The LAST outcome repeats for every further attempt, so a one-element
@@ -292,7 +293,7 @@ async def _open_once_every_request_waits(gate, emitted, requests, timeout=20.0) 
 
 
 @pytest.fixture(autouse=True)
-def clean_module_state(monkeypatch):
+def clean_module_state(monkeypatch: pytest.MonkeyPatch):
     """Per-process wait state, reset per test.
 
     The in-flight count is a module global by design (mutated only on
@@ -312,7 +313,7 @@ def clean_module_state(monkeypatch):
 
 
 @pytest.fixture
-def bed(tmp_path, monkeypatch):
+def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A route under test, with a short wait and poll.
 
     Its requests are served on ``idle_clock``: the deadline arithmetic under
@@ -337,18 +338,18 @@ def bed(tmp_path, monkeypatch):
             self.poll = seconds
             monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds)
 
-        def install(self, *outcomes):
+        def install(self, *outcomes: Any):
             fake, calls = _scripted_make_bundle(*outcomes)
             monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
             return calls
 
-        def app(self, *scopes):
+        def app(self, *scopes: Any):
             return _app(FakeScopeRepository(list(scopes) or [_scope()]), tmp_path)
 
-        def client(self, *scopes):
+        def client(self, *scopes: Any):
             return idle_clock.client(self.app(*scopes))
 
-        def run(self, *outcomes, scope_id="live", url="", scopes=None):
+        def run(self, *outcomes: Any, scope_id="live", url="", scopes=None):
             """The response, the attempts, and how long the request was held."""
             calls = self.install(*outcomes)
             client = self.client(*(scopes or [_scope(scope_id)]))
@@ -360,7 +361,7 @@ def bed(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def emitted(monkeypatch):
+def emitted(monkeypatch: pytest.MonkeyPatch):
     """Capture the metrics facade, patched on the module object: every emitter
     does `from opal_common.monitoring import metrics`, so they share it.
     """
@@ -396,7 +397,7 @@ def _gauged(emitted, name):
 
 
 @pytest.fixture
-def sleeps(monkeypatch):
+def sleeps(monkeypatch: pytest.MonkeyPatch):
     """Record every awaited sleep duration, without shortening any of them.
 
     Recording rather than stubbing keeps the bound honest: the assertion
@@ -406,7 +407,7 @@ def sleeps(monkeypatch):
     recorded = []
     real_sleep = asyncio.sleep
 
-    async def recording_sleep(delay, *args, **kwargs):
+    async def recording_sleep(delay, *args: Any, **kwargs: Any):
         recorded.append(delay)
         return await real_sleep(delay, *args, **kwargs)
 
@@ -486,7 +487,7 @@ def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad) -> N
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """Defence in depth for the one value that turns a bounded loop unbounded.
 
@@ -529,7 +530,9 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     assert _wait_outcomes(emitted) == ["timeout"], _wait_outcomes(emitted)
 
 
-def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(logs, monkeypatch) -> None:
+def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(
+    logs, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A hold longer than the ALB idle timeout produces the 504 the hold exists
     to prevent, so the ceiling is enforced in code, not just in prose.
 
@@ -852,7 +855,7 @@ class _CliClone:
 
 
 @pytest.fixture
-def cli_clone(git_origin, tmp_path, monkeypatch):
+def cli_clone(git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The clone of a scope ``live`` that a git command-line clone is making,
     under the BASE_DIR the route reads.
     """
@@ -867,7 +870,7 @@ def cli_clone(git_origin, tmp_path, monkeypatch):
 @pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 @pytest.mark.parametrize("lands_at", [1, 2], ids=["first-attempt", "first-poll"])
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
-    cli_clone, monkeypatch, emitted, lands_at, after_scan
+    cli_clone, monkeypatch: pytest.MonkeyPatch, emitted, lands_at, after_scan
 ) -> None:
     """git_cli puts a clone in place with one rename, then releases the clone's lock.
 
@@ -949,7 +952,7 @@ async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitt
 
 
 def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
-    bed, cli_clone, emitted, monkeypatch
+    bed, cli_clone, emitted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Where flock fails (a network filesystem without local locks, say),
     nothing tells a running clone's directory from a dead one's, and the
@@ -1023,7 +1026,9 @@ def test_a_transient_fault_during_the_wait_keeps_its_own_retry_after(bed) -> Non
 # --- the cost of holding -------------------------------------------------
 
 
-def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed, monkeypatch) -> None:
+def test_the_wait_never_stalls_the_event_loop_for_a_poll(
+    bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The hold must be an awaited sleep, not a blocking one: a worker holds
     many of these at once, and gunicorn kills a worker whose heartbeat stops.
 
@@ -1051,7 +1056,7 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed, monkeypatch) -> No
 
 @pytest.mark.asyncio
 async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """Polling is cheap; RELEASING is not.
 
@@ -1138,7 +1143,9 @@ def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap, share) -> None:
 
 
 @pytest.mark.asyncio
-async def test_one_scope_holds_at_most_its_share_of_the_cap(tmp_path, monkeypatch, emitted) -> None:
+async def test_one_scope_holds_at_most_its_share_of_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """A client of one scope can send requests that each hold a slot for the whole wait.
 
     Were the cap one count for every scope, they would take every slot of the worker, and every
@@ -1182,7 +1189,7 @@ async def test_one_scope_holds_at_most_its_share_of_the_cap(tmp_path, monkeypatc
     assert readings[-1][0] == 0
 
 
-async def _held_and_shed(tmp_path, monkeypatch, emitted, requests):
+async def _held_and_shed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted, requests):
     """Send ``requests`` ((scope id, claims) pairs) at once to a server with
     authentication on, a cap of 8 and so a share of 2, while every clone is
     still being populated; the status codes they got, in order.
@@ -1223,7 +1230,7 @@ async def _held_and_shed(tmp_path, monkeypatch, emitted, requests):
 
 @pytest.mark.asyncio
 async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """With authentication on, the share is a token's (its sub), not a scope's:
     a token whose allowed_scopes lists four scopes, one request for each, holds
@@ -1246,7 +1253,7 @@ async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
 
 @pytest.mark.asyncio
 async def test_two_tokens_of_one_scope_each_hold_their_own_share(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     first = {"sub": "first", "allowed_scopes": ["a"]}
     second = {"sub": "second", "allowed_scopes": ["a"]}
@@ -1260,7 +1267,7 @@ async def test_two_tokens_of_one_scope_each_hold_their_own_share(
 
 @pytest.mark.asyncio
 async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """A token with no sub claim (not one POST /token makes) is counted by
     the scopes its allowed_scopes lists: two such tokens that list the same
@@ -1278,7 +1285,9 @@ async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
 
 
 @pytest.mark.asyncio
-async def test_a_cap_of_zero_means_no_cap(tmp_path, monkeypatch, emitted) -> None:
+async def test_a_cap_of_zero_means_no_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """The documented escape hatch, which is only worth documenting if it
     works: an operator who has measured their own executor and wants the old
     unbounded behaviour sets 0.
@@ -1317,7 +1326,9 @@ async def test_a_cap_of_zero_means_no_cap(tmp_path, monkeypatch, emitted) -> Non
     )
 
 
-def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(bed, monkeypatch) -> None:
+def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(
+    bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The in-flight count is the cap.
 
     A slot lost to a telemetry failure is never returned, so the worker's effective cap drops by one
@@ -1349,7 +1360,9 @@ def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(bed, monkeypatch) ->
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_disconnected_client_stops_being_waited_for(tmp_path, monkeypatch, emitted) -> None:
+async def test_a_disconnected_client_stops_being_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+) -> None:
     """A PDP that has already given up (or a load balancer that cut the
     connection) is still holding a capped slot and will still trigger a full
     bundle build on release — for a response nobody will read.
@@ -1409,7 +1422,7 @@ async def test_a_disconnected_client_stops_being_waited_for(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 async def test_a_cancelled_request_releases_its_slot_and_is_counted(
-    tmp_path, monkeypatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
 ) -> None:
     """Cancellation is the normal way a server-side wait ends when the ASGI
     server tears a connection down. It must not leak the capped slot, and it

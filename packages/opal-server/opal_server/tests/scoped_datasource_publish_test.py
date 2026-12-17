@@ -74,7 +74,7 @@ class _Recorder(TopicPublisher):
         self.published.append((sorted(topics), data))
 
 
-def _post(claims: dict[str, Any] | None, *entry_topics) -> tuple[Any, _Recorder]:
+def _post(claims: dict[str, Any] | None, *entry_topics: Any) -> tuple[Any, _Recorder]:
     """POST /data/config with one entry per item of ``entry_topics`` (a list of
     topics, or None to leave the entry's topics out).
     """

@@ -107,7 +107,7 @@ def test_a_ttl_of_the_limit_is_issued() -> None:
     assert response.status_code == 200
 
 
-def test_the_limit_comes_from_the_setting(monkeypatch) -> None:
+def test_the_limit_comes_from_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "AUTH_MAX_TOKEN_TTL_SECONDS", 3600)
 
     assert _request_token({"type": "client", "ttl": 3600}).status_code == 200
@@ -116,7 +116,7 @@ def test_the_limit_comes_from_the_setting(monkeypatch) -> None:
     assert _request_token({"type": "client"}).status_code == 400
 
 
-def test_zero_sets_no_limit(monkeypatch) -> None:
+def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "AUTH_MAX_TOKEN_TTL_SECONDS", 0)
 
     response = _request_token({"type": "client", "ttl": timedelta(days=36500).total_seconds()})
@@ -128,7 +128,8 @@ def _utc_now_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def test_the_reported_expiry_is_naive_utc_ttl_from_now(local_time_off_utc) -> None:
+@pytest.mark.usefixtures("local_time_off_utc")
+def test_the_reported_expiry_is_naive_utc_ttl_from_now() -> None:
     before = _utc_now_naive()
     response = _request_token({"id": str(uuid4()), "type": "client", "ttl": TTL.total_seconds()})
     after = _utc_now_naive()

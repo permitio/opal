@@ -94,6 +94,6 @@ async def test_zero_sets_no_limit() -> None:
         assert A_DATA in _subscribed(pubsub)
 
 
-def test_the_bound_is_64_mib_by_default(monkeypatch) -> None:
+def test_the_bound_is_64_mib_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES", raising=False)
     assert OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_PENDING_BYTES == 64 * 1024 * 1024

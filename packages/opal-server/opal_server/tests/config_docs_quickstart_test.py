@@ -12,6 +12,7 @@ nothing listens.
 import os
 import re
 import shlex
+from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import run
@@ -73,7 +74,7 @@ def _environment(settings: dict[str, str]) -> dict[str, str]:
     [("OPAL Server", "opal_server"), ("OPAL Client", "opal_client")],
     ids=["server", "client"],
 )
-def test_the_essential_configuration_starts(tmp_path, heading, package) -> None:
+def test_the_essential_configuration_starts(tmp_path: Path, heading, package) -> None:
     result = run(_cli(package), _environment(_block(heading)), tmp_path)
 
     assert result.returncode == 0, result.stderr

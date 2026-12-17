@@ -24,6 +24,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 from uuid import uuid4
 
 import jwt
@@ -129,7 +130,7 @@ def _assert_names(text: str, topics: list[str], shown: int, suffix: str) -> None
         assert "the first" not in text
 
 
-def _token(**claims) -> str:
+def _token(**claims: Any) -> str:
     """A token the server accepts, signed when the test runs."""
     now = int(time.time())
     payload = {
@@ -422,7 +423,7 @@ PUBSUB_SERVER_LOGGER = "fastapi_ws_rpc.pubsub.PubSubServer"
 
 
 @pytest.fixture
-def refusals_are_answered(monkeypatch) -> None:
+def refusals_are_answered(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the server answer a refused call False instead of dropping the
     peer, so a test can go on with the same connection.
 
@@ -437,7 +438,7 @@ def refusals_are_answered(monkeypatch) -> None:
 
 
 @pytest.fixture
-def scopes_on(monkeypatch) -> None:
+def scopes_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """A server with scopes (``OPAL_SCOPES``)."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
@@ -615,7 +616,7 @@ async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims) ->
     assert not {A_POLICY, B_DATA} & _subscribed(pubsub)
 
 
-def _log_as_a_running_server(monkeypatch) -> None:
+def _log_as_a_running_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """Log the pub/sub library's lines as a running server does; see
     test_a_running_server_drops_a_peer_whose_call_is_refused.
     """
@@ -627,7 +628,7 @@ def _log_as_a_running_server(monkeypatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("scopes_on")
 async def test_a_running_server_drops_an_unscoped_peer_subscribing_to_a_scope(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The same close-and-warn as any other refused subscribe; see
     test_a_running_server_drops_a_peer_whose_call_is_refused.
@@ -727,7 +728,9 @@ async def _refused_subscribe(peer: _Peer, topics: list[str]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("scopes", "claims"), _token_matrix_cases(SERVED))
-async def test_a_token_is_served_scope_shaped_topics(monkeypatch, scopes, claims) -> None:
+async def test_a_token_is_served_scope_shaped_topics(
+    monkeypatch: pytest.MonkeyPatch, scopes, claims
+) -> None:
     """A server without scopes publishes on no scope's topics, so a topic
     shaped like one is an ordinary topic there, as in 0.9. In both modes a
     ``datasource`` token without an ``allowed_scopes`` claim may subscribe to
@@ -746,7 +749,9 @@ async def test_a_token_is_served_scope_shaped_topics(monkeypatch, scopes, claims
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("scopes", "claims"), _token_matrix_cases(REFUSED))
-async def test_a_token_is_refused_scope_shaped_topics(monkeypatch, scopes, claims) -> None:
+async def test_a_token_is_refused_scope_shaped_topics(
+    monkeypatch: pytest.MonkeyPatch, scopes, claims
+) -> None:
     """The subscribe is refused whole and the server closes the connection;
     the peer connects again by itself.
     """
@@ -764,7 +769,9 @@ BOTH_MODES = pytest.mark.parametrize("scopes", [False, True], ids=["without scop
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("refusals_are_answered")
 @BOTH_MODES
-async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(monkeypatch, scopes) -> None:
+async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, scopes
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
@@ -789,7 +796,9 @@ async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(monkeypatch, s
     ],
     ids=["unscoped", "scoped", "scoped datasource", "peer_type Datasource"],
 )
-async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, claims) -> None:
+async def test_the_webhook_topic_is_refused_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch, scopes, claims
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
@@ -809,7 +818,9 @@ async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, c
     ],
     ids=["client", "no peer_type", "peer_type Datasource", "peer_type a list"],
 )
-async def test_without_scopes_an_unscoped_token_still_may_not_publish(monkeypatch, claims) -> None:
+async def test_without_scopes_an_unscoped_token_still_may_not_publish(
+    monkeypatch: pytest.MonkeyPatch, claims
+) -> None:
     """Publishing on a topic shaped like a scope's needs a datasource token
     there too; the server closes the publishing peer's connection.
     """
@@ -875,7 +886,9 @@ async def test_a_subscribe_to_the_purge_channel_stays_refused_to_a_datasource_to
 
 
 @pytest.mark.asyncio
-async def test_a_running_server_drops_a_peer_whose_call_is_refused(monkeypatch) -> None:
+async def test_a_running_server_drops_a_peer_whose_call_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A running server closes the connection of a peer whose call it refuses.
 
     Under the log intercept a running server installs, the library's log
@@ -943,7 +956,9 @@ async def _wait_for(predicate, timeout=TIMEOUT) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(monkeypatch) -> None:
+async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pubsub = _pubsub()
     app = _app(pubsub)
     bundles_served: list[str] = []

@@ -98,7 +98,7 @@ def test_with_a_master_token_its_holder_gets_a_working_token() -> None:
 
 
 @pytest.fixture
-def startup_logs(monkeypatch):
+def startup_logs(monkeypatch: pytest.MonkeyPatch):
     """Keeps the server's log setup from removing the capturing sinks."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     with capture_logs() as logs:

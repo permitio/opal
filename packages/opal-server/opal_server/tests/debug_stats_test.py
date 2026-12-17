@@ -1,13 +1,14 @@
 import os
 import sys
+from typing import Never
 
+import pytest
 from opal_server.config import opal_server_config
 from opal_server.debug_stats import git_fetcher_cache_stats
 from opal_server.git_fetcher import GitPolicyFetcher
-from typing import Never
 
 
-def test_stats_report_dict_sizes(monkeypatch) -> None:
+def test_stats_report_dict_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", {"a": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos", {"p1": object(), "p2": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", {})
@@ -30,7 +31,7 @@ def test_internal_stats_flag_defaults_off() -> None:
     assert opal_server_config.DEBUG_INTERNAL_STATS is False
 
 
-def test_stats_include_pid_and_cache_keys(monkeypatch) -> None:
+def test_stats_include_pid_and_cache_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", {"/clones/x": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", {"sid-1": "ts"})
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", {"sid-1": object()})
@@ -57,7 +58,7 @@ class _ChurningDict(dict):
         raise RuntimeError(msg)
 
 
-def test_stats_survive_concurrent_cache_mutation(monkeypatch) -> None:
+def test_stats_survive_concurrent_cache_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", _ChurningDict({"/c/x": object()}))
     monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", _ChurningDict({"sid-1": "ts"}))
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", _ChurningDict({"sid-1": 1}))

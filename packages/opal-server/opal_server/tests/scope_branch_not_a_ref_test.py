@@ -28,6 +28,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import git
 import pygit2
@@ -128,7 +129,7 @@ class _PubSub:
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state(monkeypatch):
+def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch):
     # One clone per URL whatever the environment says, and no repack at the
     # end of a pass.
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
@@ -176,7 +177,7 @@ def _remote_tracking_head(base_dir: Path, scope: Scope) -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
 async def test_a_branch_that_cannot_be_a_ref_does_not_stop_the_fetch_of_its_clone(
-    tmp_path, branch
+    tmp_path: Path, branch
 ) -> None:
     """The scope on such a branch is listed first, so phase 1 syncs the clone
     through it; its sibling on main must see the commit pushed since the last
@@ -204,7 +205,7 @@ async def test_a_branch_that_cannot_be_a_ref_does_not_stop_the_fetch_of_its_clon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
 async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
-    tmp_path, monkeypatch, branch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch
 ) -> None:
     """Two scopes on such a branch: the first listed, through which phase 1
     fetches the clone, and one synced in phase 2. The fetch marks the clone
@@ -249,7 +250,9 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
 
 
 @pytest.mark.parametrize("branch", _BRANCHES_PUT_REFUSES)
-def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, branch) -> None:
+def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch
+) -> None:
     """For a new scope and for an update of a stored one: 422, the stored
     record is unchanged and no sync is asked for.
     """
@@ -274,7 +277,9 @@ def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, 
 @pytest.mark.parametrize(
     "branch", [*_BRANCHES_PUT_TAKES, pytest.param("b" * 1003, id="1003 characters")]
 )
-def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch) -> None:
+def test_put_scope_takes_a_branch_git_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
     scope = _scope("s1", "https://git.example.com/org/policy.git", branch)
@@ -286,7 +291,7 @@ def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch) -> No
 
 
 @pytest.fixture
-def stretched_passwords(monkeypatch):
+def stretched_passwords(monkeypatch: pytest.MonkeyPatch):
     """The salts of the userpass passwords this process stretched for a clone
     id (a PBKDF2 of 7 to 50 ms, run on the event loop in a PUT), with one
     clone per set of credentials.
@@ -294,7 +299,7 @@ def stretched_passwords(monkeypatch):
     salts = []
     real = git_fetcher.hashlib.pbkdf2_hmac
 
-    def _noting(name, password, salt, *args, **kwargs):
+    def _noting(name, password, salt, *args: Any, **kwargs: Any):
         salts.append(salt.decode("utf-8"))
         return real(name, password, salt, *args, **kwargs)
 
@@ -317,7 +322,7 @@ def _userpass_scope(url: str, branch: str) -> Scope:
 
 
 def test_put_scope_refuses_a_branch_without_hashing_the_password(
-    tmp_path, monkeypatch, stretched_passwords
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stretched_passwords
 ) -> None:
     """The branch check reads the name alone: a PUT refused for its branch
     computes no clone id of its source.
@@ -337,7 +342,7 @@ def test_put_scope_refuses_a_branch_without_hashing_the_password(
 
 
 def test_put_scope_refuses_a_url_without_hashing_the_password(
-    tmp_path, monkeypatch, stretched_passwords
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stretched_passwords
 ) -> None:
     """A PUT whose URL this server refuses, on a branch git takes: 422 for the
     URL, and no clone id of its source is computed.
@@ -355,7 +360,9 @@ def test_put_scope_refuses_a_url_without_hashing_the_password(
     assert store.scopes == {}
 
 
-def test_put_scope_takes_a_userpass_source(tmp_path, monkeypatch, stretched_passwords) -> None:
+def test_put_scope_takes_a_userpass_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stretched_passwords
+) -> None:
     """A PUT that is stored computes its source's clone id: the two tests
     above would pass with a fixture that saw no PBKDF2 at all.
     """
@@ -393,7 +400,7 @@ def test_the_branch_check_passes_a_policy_that_is_not_on_git() -> None:
     [(b, True) for b in _BRANCHES_PUT_REFUSES if b != _BRANCH_TOO_LONG_FOR_LIBGIT2]
     + [(b, False) for b in _BRANCHES_PUT_TAKES + [_BRANCH_TOO_LONG_FOR_LIBGIT2]],
 )
-def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refused) -> None:
+def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path: Path, branch, refused) -> None:
     """The names above are the ones ``git check-ref-format --branch`` refuses
     and takes, outside any repository (where ``@{-1}`` names no branch); git
     takes the one too long for libgit2, which PUT /scopes refuses.
@@ -414,7 +421,9 @@ def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hinted_hash", ["a..b", "^{tree}"])
-async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(tmp_path, hinted_hash) -> None:
+async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(
+    tmp_path: Path, hinted_hash
+) -> None:
     """A refresh's hinted_hash comes from whoever calls the refresh.
 
     One that is no revision git can parse is taken for a hash the clone does not have: the clone is
@@ -451,7 +460,7 @@ def _origin_with_branch_x(path: Path) -> git.Repo:
 
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_revision_of_a_branch_is_not_served_that_commit(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A scope stored (before PUT refused such names) with the branch ``x~1``:
     a pass reports its branch missing once and notifies only its sibling on x,
@@ -488,7 +497,7 @@ async def test_a_stored_scope_on_a_revision_of_a_branch_is_not_served_that_commi
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
 async def test_a_bundle_request_for_a_branch_that_cannot_be_a_ref_gets_the_409_at_once(
-    tmp_path, monkeypatch, branch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, branch
 ) -> None:
     """A scope stored on such a branch (before PUT refused them), its clone on
     disk with origin/x and the commit before it: the bundle request gets the
@@ -529,7 +538,7 @@ async def test_a_bundle_request_for_a_branch_that_cannot_be_a_ref_gets_the_409_a
 @pytest.mark.parametrize("cloned", [True, False], ids=["cloned", "no-clone"])
 @pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
 async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_one(
-    tmp_path, branch, cloned
+    tmp_path: Path, branch, cloned
 ) -> None:
     """make_bundle itself answers such a branch with the error of a missing
     branch (the bundle route's 409), whatever the clone holds and whether it
@@ -566,7 +575,7 @@ def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tag ``origin/main`` at an old commit, beside refs/remotes/origin/main:
     the sync notifies the branch's new head, moves the scope's local branch

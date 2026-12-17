@@ -20,6 +20,7 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 
 import time
 from base64 import b64encode
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -37,6 +38,7 @@ from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data import api as data_api
+from opal_server.tests.conftest import TlsCert
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -94,7 +96,7 @@ def _opal(url: str, with_keys: bool = True) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal-server")
 
 
-def _fetch_setting(monkeypatch, written: str | None) -> None:
+def _fetch_setting(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None:
     """Sets ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` as the environment
     gives it, ``None`` for unset, and has the server read it.
     """
@@ -110,7 +112,7 @@ def _fetch_setting(monkeypatch, written: str | None) -> None:
 
 
 @pytest.fixture
-def fetch_default(monkeypatch) -> None:
+def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """The server reads the setting with nothing set."""
     _fetch_setting(monkeypatch, None)
 
@@ -123,7 +125,7 @@ async def _get(opal: httpx.AsyncClient, token=None) -> httpx.Response:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_config(
-    monkeypatch, written
+    monkeypatch: pytest.MonkeyPatch, written
 ) -> None:
     _fetch_setting(monkeypatch, written)
     source = _ExternalSource()
@@ -207,7 +209,7 @@ async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token() -> None:
 
 @pytest.mark.asyncio
 async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fetch_setting(monkeypatch, "false")
     token = _token()
@@ -240,7 +242,7 @@ class _Proxy:
 
 
 @pytest.fixture
-def no_env_proxy(monkeypatch) -> None:
+def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
     for name in ("NO_PROXY", "no_proxy"):
@@ -248,7 +250,7 @@ def no_env_proxy(monkeypatch) -> None:
 
 
 @pytest_asyncio.fixture
-async def env_proxy(monkeypatch, no_env_proxy):
+async def env_proxy(monkeypatch: pytest.MonkeyPatch, no_env_proxy: None):
     proxy = _Proxy()
     await proxy.server.start_server()
     monkeypatch.setenv("HTTP_PROXY", str(proxy.server.make_url("")))
@@ -283,7 +285,9 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy) -> None
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default", "no_env_proxy")
 @pytest.mark.parametrize("with_keys", [True, False], ids=["token", "auth off"])
-async def test_no_netrc_credentials_go_to_the_source(monkeypatch, tmp_path, with_keys) -> None:
+async def test_no_netrc_credentials_go_to_the_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_keys
+) -> None:
     """Mutation: aiohttp's trust_env, which also reads ~/.netrc, refuses the
     request beside the token (a 502) and sends the netrc password without one.
     """
@@ -302,7 +306,7 @@ async def test_no_netrc_credentials_go_to_the_source(monkeypatch, tmp_path, with
 
 
 @pytest_asyncio.fixture
-async def tls_source(tls_cert):
+async def tls_source(tls_cert: TlsCert):
     async def config(_request: web.Request) -> web.Response:
         return web.json_response(CONFIG)
 
@@ -318,7 +322,9 @@ async def tls_source(tls_cert):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_the_fetch_trusts_the_custom_ca(tls_source, tls_cert, monkeypatch) -> None:
+async def test_the_fetch_trusts_the_custom_ca(
+    tls_source, tls_cert: TlsCert, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The source's certificate is trusted only through the two settings
     (without them, data_config_external_fetch_errors_test sees it fail).
 

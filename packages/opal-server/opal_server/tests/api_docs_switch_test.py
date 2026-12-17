@@ -35,14 +35,16 @@ def test_by_default_the_docs_are_served(route) -> None:
 
 
 @pytest.mark.parametrize("route", DOCS_ROUTES)
-def test_with_the_setting_off_the_docs_are_not_served(monkeypatch, route) -> None:
+def test_with_the_setting_off_the_docs_are_not_served(
+    monkeypatch: pytest.MonkeyPatch, route
+) -> None:
     monkeypatch.setattr(opal_server_config, "API_DOCS_ENABLED", False)
     client = _client()
     assert client.get(route).status_code == 404
     assert client.get("/healthcheck").status_code == 200
 
 
-def test_the_docs_are_on_by_default(monkeypatch) -> None:
+def test_the_docs_are_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_API_DOCS_ENABLED", raising=False)
     assert OpalServerConfig(prefix="OPAL_").API_DOCS_ENABLED is True
 

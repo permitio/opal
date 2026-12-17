@@ -14,6 +14,7 @@ import shutil
 import socket
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pygit2
 import pytest
@@ -25,6 +26,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import cli_clone
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import git_source as _source
@@ -42,14 +44,14 @@ _real_getaddrinfo = socket.getaddrinfo
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(GitPolicyFetcher, "fetch_failures", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
 
 
 @pytest.fixture
-def emitted(monkeypatch):
+def emitted(monkeypatch: pytest.MonkeyPatch):
     calls = []
     monkeypatch.setattr(
         metrics,
@@ -61,14 +63,14 @@ def emitted(monkeypatch):
 
 
 @pytest.fixture
-def names(monkeypatch) -> None:
+def names(monkeypatch: pytest.MonkeyPatch) -> None:
     """_RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
     nothing, _UNANSWERED gets no answer from the resolver (EAI_AGAIN), any
     other name as the system resolves it. Local addresses are refused, so a
     source's host name is resolved and checked before git runs.
     """
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
         if host == _RESOLVED:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 443))]
         if host == _UNRESOLVED:
@@ -132,8 +134,9 @@ def _refused_lines(records):
     ids=["host does not resolve", "host has no address", "credential in the query"],
 )
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("names")
 async def test_a_refused_source_is_one_warning_counted_as_source_refused(
-    op, url, refusal, git_origin, tmp_path, emitted, names
+    op, url, refusal, git_origin: GitOrigin, tmp_path: Path, emitted
 ) -> None:
     fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
 
@@ -159,8 +162,9 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
     ids=["https", "ssh"],
 )
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("names")
 async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
-    op, url, git_origin, tmp_path, emitted, names
+    op, url, git_origin: GitOrigin, tmp_path: Path, emitted
 ) -> None:
     """The resolver did not answer (EAI_AGAIN), which says nothing of the name:
     the source is not refused. One ERROR naming the host and the resolver's
@@ -187,8 +191,9 @@ async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("emitted", "names")
 async def test_the_url_in_the_refused_source_line_is_redacted(
-    op, git_origin, tmp_path, emitted, names
+    op, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     password, token = f"pw{uuid.uuid4().hex}", f"tok{uuid.uuid4().hex}"
     url = f"https://deploy:{password}@{_RESOLVED}/repo.git?access_token={token}"
@@ -206,7 +211,7 @@ async def test_the_url_in_the_refused_source_line_is_redacted(
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
 async def test_a_disk_below_the_floor_is_still_an_error_counted_as_local(
-    op, git_origin, tmp_path, emitted, monkeypatch
+    op, git_origin: GitOrigin, tmp_path: Path, emitted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     url = git_origin.url
     fetcher = await _fetcher_for(op, tmp_path / "base", url, url)

@@ -32,6 +32,7 @@ from functools import partial
 from pathlib import Path
 from typing import (
     AbstractSet,
+    Any,
     NamedTuple,
     cast,
 )
@@ -963,7 +964,7 @@ def _remove_hung_marker(marker: Path) -> None:
         )
 
 
-def _start_marker_thread(target, *args, what: str, path: Path) -> None:
+def _start_marker_thread(target, *args: Any, what: str, path: Path) -> None:
     """Run marker housekeeping on a daemon thread of its own.
 
     Never raises: at the process's thread limit (most likely while many
@@ -1388,10 +1389,10 @@ def _get_live_ops_semaphore() -> HostReserveSemaphore:
 
 async def run_in_git_executor(
     func,
-    *args,
+    *args: Any,
     timeout: float,
     busy_key=None,
-    **kwargs,
+    **kwargs: Any,
 ):
     """Run a blocking git call on its own daemon thread with a hard timeout.
 

@@ -8,6 +8,7 @@ long as the diff is large.
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import git
 import pytest
@@ -25,7 +26,7 @@ class _Publisher:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         pass
 
     async def publish(self, topics, data=None) -> None:
@@ -41,12 +42,14 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 
 
 @pytest.mark.asyncio
-async def test_the_diff_never_stalls_the_event_loop(tmp_path, monkeypatch) -> None:
+async def test_the_diff_never_stalls_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: diffing on the loop (no run_sync) fails here."""
     init = DiffViewer.__init__
     threads = []
 
-    def _diff(self, *args, **kwargs) -> None:
+    def _diff(self, *args: Any, **kwargs: Any) -> None:
         threads.append(threading.get_ident())
         init(self, *args, **kwargs)
 
@@ -64,7 +67,9 @@ async def test_the_diff_never_stalls_the_event_loop(tmp_path, monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_the_diff_runs_on_a_repo_of_its_own(tmp_path, monkeypatch) -> None:
+async def test_the_diff_runs_on_a_repo_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The thread reads the clone through a Repo opened for it: the watcher's
     own Repo, which a webhook's pull may use on the loop meanwhile, is never
     touched off the loop.
@@ -74,7 +79,7 @@ async def test_the_diff_runs_on_a_repo_of_its_own(tmp_path, monkeypatch) -> None
     seen = []
     build = callbacks.create_policy_update
 
-    def _recording(old, new, *args, **kwargs):
+    def _recording(old, new, *args: Any, **kwargs: Any):
         seen.append((old.repo, new.repo, threading.get_ident()))
         return build(old, new, *args, **kwargs)
 

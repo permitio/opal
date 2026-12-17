@@ -12,6 +12,8 @@ request with authentication off, are served as before.
 The tests run the real OpalServer app.
 """
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -25,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 @pytest.fixture(autouse=True)
-def policy_repo(monkeypatch, tmp_path) -> None:
+def policy_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The server's policy repo clone, with ``root.rego`` and ``team/team.rego``."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))

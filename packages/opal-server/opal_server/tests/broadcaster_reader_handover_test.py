@@ -113,7 +113,9 @@ class _Channel(Broadcast):
             yield subscriber
 
 
-def _server(monkeypatch, backbone: _Backbone) -> tuple[PubSub, ReconnectingBroadcaster]:
+def _server(
+    monkeypatch: pytest.MonkeyPatch, backbone: _Backbone
+) -> tuple[PubSub, ReconnectingBroadcaster]:
     """A server and its broadcaster, on ``backbone``, with the default freeze
     and resync, no backoff between the reader's attempts and no settle
     wait.
@@ -135,7 +137,7 @@ def _server(monkeypatch, backbone: _Backbone) -> tuple[PubSub, ReconnectingBroad
 
 
 def _hold_the_first_reader_ending(
-    monkeypatch, broadcaster: ReconnectingBroadcaster
+    monkeypatch: pytest.MonkeyPatch, broadcaster: ReconnectingBroadcaster
 ) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold the first reader that ends where it waits for the tasks it
     started, as a reader with a delivery still running does.
@@ -160,7 +162,7 @@ def _hold_the_first_reader_ending(
 
 @asynccontextmanager
 async def _handover(
-    monkeypatch, backbone: _Backbone, broadcaster: ReconnectingBroadcaster
+    monkeypatch: pytest.MonkeyPatch, backbone: _Backbone, broadcaster: ReconnectingBroadcaster
 ) -> AsyncIterator[None]:
     """The worker's only listener leaves and a new one arrives while the old
     reader is still ending; the block runs once the old reader has ended and
@@ -193,7 +195,9 @@ async def _handover(
 
 
 @pytest.mark.asyncio
-async def test_the_old_reader_closes_its_own_connection_only(monkeypatch) -> None:
+async def test_the_old_reader_closes_its_own_connection_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Mutation: an old reader that closes no connection leaves its own open
     for good; one that closes the shared channel leaves none.
     """
@@ -205,7 +209,7 @@ async def test_the_old_reader_closes_its_own_connection_only(monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_a_reader_that_ends_with_no_new_listener_marks_the_subscription_lost(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The last listener leaves and none comes: once the old reader has
     ended, the worker holds no subscription and is in no gap.
@@ -230,7 +234,9 @@ async def test_a_reader_that_ends_with_no_new_listener_marks_the_subscription_lo
 
 
 @pytest.mark.asyncio
-async def test_the_new_listener_gets_the_other_workers_broadcasts(monkeypatch) -> None:
+async def test_the_new_listener_gets_the_other_workers_broadcasts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Mutation: letting the old reader disconnect the channel the new one
     subscribed on stops every broadcast from reaching this worker.
     """
@@ -255,7 +261,9 @@ async def test_the_new_listener_gets_the_other_workers_broadcasts(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_a_publish_of_the_worker_goes_out_and_is_not_held(monkeypatch) -> None:
+async def test_a_publish_of_the_worker_goes_out_and_is_not_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Mutation: a worker left in a gap holds every publish of its own."""
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone)

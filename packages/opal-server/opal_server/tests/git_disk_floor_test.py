@@ -19,6 +19,7 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_clone, cli_fetch
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import clone_at as _clone_at
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
@@ -30,7 +31,7 @@ _FLOOR = 1_000_000
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", _FLOOR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
@@ -57,7 +58,7 @@ class _Disk:
 
 
 @pytest.fixture
-def disk(monkeypatch):
+def disk(monkeypatch: pytest.MonkeyPatch):
     fake = _Disk(10 * _FLOOR)
     monkeypatch.setattr(git_cli, "free_bytes", fake)
     return fake
@@ -76,7 +77,7 @@ def _pack_leftovers(clone: Path) -> list:
     )
 
 
-def test_the_floor_is_unset_by_default(monkeypatch) -> None:
+def test_the_floor_is_unset_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_MIN_FREE_BYTES", raising=False)
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MIN_FREE_BYTES is None
 
@@ -85,7 +86,7 @@ _MIB, _GIB = 2**20, 2**30
 
 
 @pytest.fixture
-def size(monkeypatch):
+def size(monkeypatch: pytest.MonkeyPatch):
     """The size of the clones' filesystem, as statvfs gives it."""
     sizes = {"total": 20 * _GIB}
     monkeypatch.setattr(git_cli, "filesystem_bytes", lambda path: sizes["total"])
@@ -103,7 +104,7 @@ def size(monkeypatch):
 )
 @pytest.mark.asyncio
 async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk(
-    total, floor, disk, size, git_origin, tmp_path, monkeypatch
+    total, floor, disk, size, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
     size["total"] = total
@@ -120,7 +121,7 @@ async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk
 
 @pytest.mark.asyncio
 async def test_unset_a_small_clones_volume_with_room_keeps_cloning(
-    disk, size, git_origin, tmp_path, monkeypatch
+    disk, size, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 1 GiB volume holding 600 MiB of clones: 424 MiB free, over a tenth."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
@@ -135,7 +136,7 @@ async def test_unset_a_small_clones_volume_with_room_keeps_cloning(
 
 @pytest.mark.asyncio
 async def test_a_floor_set_wins_over_the_disk_s_share(
-    disk, size, git_origin, tmp_path, monkeypatch
+    disk, size, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 1000)
     size["total"] = 24 * _MIB
@@ -147,13 +148,13 @@ async def test_a_floor_set_wins_over_the_disk_s_share(
     assert fetcher._discover_repository(fetcher._repo_path)
 
 
-def test_the_filesystem_s_size_is_statvfs_s(tmp_path) -> None:
+def test_the_filesystem_s_size_is_statvfs_s(tmp_path: Path) -> None:
     usage = shutil.disk_usage(tmp_path)
 
     assert git_cli.filesystem_bytes(tmp_path / "not" / "made") == usage.total
 
 
-def test_the_free_space_is_the_filesystem_s(tmp_path) -> None:
+def test_the_free_space_is_the_filesystem_s(tmp_path: Path) -> None:
     usage = shutil.disk_usage(tmp_path)
 
     free = git_cli.free_bytes(tmp_path / "not" / "made" / "yet")
@@ -163,7 +164,7 @@ def test_the_free_space_is_the_filesystem_s(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
-    disk, git_origin, tmp_path
+    disk, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     disk.free = _FLOOR - 1
     fetcher = _fetcher(tmp_path / "base", git_origin.url)
@@ -183,7 +184,7 @@ async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
 
 @pytest.mark.asyncio
 async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
-    disk, git_origin, tmp_path, monkeypatch
+    disk, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted = []
     monkeypatch.setattr(
@@ -216,7 +217,7 @@ async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
 @pytest.mark.parametrize("floor", [0, -1])
 @pytest.mark.asyncio
 async def test_a_floor_of_zero_or_less_checks_nothing(
-    floor, disk, git_origin, tmp_path, monkeypatch
+    floor, disk, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", floor)
     disk.free = 0
@@ -230,7 +231,7 @@ async def test_a_floor_of_zero_or_less_checks_nothing(
 
 @pytest.mark.asyncio
 async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
-    disk, git_origin, tmp_path, blackhole
+    disk, git_origin: GitOrigin, tmp_path: Path, blackhole: int
 ) -> None:
     """Git, waiting on its remote, is stopped once the disk is below the floor,
     well before its timeout; the clone is as it was, its lock free and nothing
@@ -257,7 +258,7 @@ async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
 
 @pytest.mark.asyncio
 async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
-    disk, tmp_path, blackhole
+    disk, tmp_path: Path, blackhole: int
 ) -> None:
     clone = tmp_path / "clones" / "src"
     disk.after, disk.then = 1, _FLOOR - 1
@@ -272,7 +273,10 @@ async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
 
 
 @pytest.mark.asyncio
-async def test_a_git_op_above_the_floor_is_not_stopped(disk, git_origin, tmp_path) -> None:
+@pytest.mark.usefixtures("disk")
+async def test_a_git_op_above_the_floor_is_not_stopped(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     clone = tmp_path / "clones" / "src"
 
     await cli_clone(git_origin.url, clone, _source(git_origin.url), remote="origin", timeout=60)

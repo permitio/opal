@@ -70,7 +70,7 @@ async def test_close_all_staggered_on_empty_is_noop() -> None:
 
 @pytest.mark.asyncio
 async def test_a_resync_logs_how_many_connections_it_closed_once_it_is_done(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", True)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)

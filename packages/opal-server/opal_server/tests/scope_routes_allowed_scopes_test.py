@@ -14,6 +14,7 @@ a token whose claim lists the scope, as before.
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -88,7 +89,7 @@ class _PubSub:
 class _Server:
     """The scope routes over a store holding ``_STORED``."""
 
-    def __init__(self, tmp_path, claims: dict[str, Any] | None, pubsub=True) -> None:
+    def __init__(self, tmp_path: Path, claims: dict[str, Any] | None, pubsub=True) -> None:
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
@@ -106,7 +107,7 @@ class _Server:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
@@ -305,7 +306,7 @@ _MANAGE_ROUTES = [
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
 @pytest.mark.parametrize(("claims", "scope_id", "outcome", "_served"), _CASES)
 def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
-    tmp_path, route, claims, scope_id, outcome, _served
+    tmp_path: Path, route, claims, scope_id, outcome, _served
 ) -> None:
     server = _Server(tmp_path, claims)
 
@@ -319,7 +320,7 @@ def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
 
 
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
-def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path, route) -> None:
+def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path: Path, route) -> None:
     server = _Server(tmp_path, {"peer_type": "client", "allowed_scopes": ["acme", "other"]})
 
     response = _manage(server, route, "other")
@@ -343,7 +344,7 @@ def _serve(server: _Server, route: str, scope_id: str) -> Response:
 @pytest.mark.parametrize("route", ["policy", "data"])
 @pytest.mark.parametrize(("claims", "scope_id", "_managed", "outcome"), _CASES)
 def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
-    tmp_path, route, claims, scope_id, _managed, outcome
+    tmp_path: Path, route, claims, scope_id, _managed, outcome
 ) -> None:
     server = _Server(tmp_path, claims, pubsub=False)
 
@@ -362,9 +363,7 @@ def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
         _assert_refused(response, server, logs, scope_id, outcome, level="DEBUG")
 
 
-def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(
-    tmp_path,
-) -> None:
+def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(tmp_path: Path) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=["ghost"]), pubsub=False)
 
     # No "default" scope is stored, so the policy route has no bundle to serve.
@@ -402,7 +401,7 @@ def _listed(response: Response) -> list[str]:
         pytest.param(None, _STORED, id="auth-disabled"),
     ],
 )
-def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed) -> None:
+def test_a_listing_shows_only_the_token_s_scopes(tmp_path: Path, claims, listed) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.get("/scopes", headers=_HEADERS)
@@ -411,7 +410,7 @@ def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed) -> No
     assert server.untouched()
 
 
-def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_path) -> None:
+def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_path: Path) -> None:
     unconfined = _Server(tmp_path, _datasource()).client.get("/scopes").json()
     confined = (
         _Server(tmp_path, _datasource(allowed_scopes=["acme:prod"])).client.get("/scopes").json()
@@ -422,7 +421,7 @@ def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_pat
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path, claim) -> None:
+def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -443,7 +442,7 @@ def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path, claim) -> None:
         pytest.param(_datasource(allowed_scopes=["acme:prod"]), id="colon"),
     ],
 )
-def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path, claims) -> None:
+def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path: Path, claims) -> None:
     server = _Server(tmp_path, claims)
 
     with capture_logs() as logs:
@@ -457,7 +456,7 @@ def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path, claims) 
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path, claim) -> None:
+def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -473,7 +472,9 @@ def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path, clai
         pytest.param(None, id="auth-disabled"),
     ],
 )
-def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, claims) -> None:
+def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(
+    tmp_path: Path, claims
+) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.post("/scopes/refresh", headers=_HEADERS)
@@ -523,7 +524,7 @@ def _published_topics(server: _Server) -> list[list[str]]:
     ],
 )
 def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
-    tmp_path, claims, entry_topics, published
+    tmp_path: Path, claims, entry_topics, published
 ) -> None:
     server = _Server(tmp_path, claims)
 
@@ -559,7 +560,7 @@ def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
     ],
 )
 def test_a_scope_data_update_may_not_reach_another_scope_s_topic(
-    tmp_path, entry_topics, foreign
+    tmp_path: Path, entry_topics, foreign
 ) -> None:
     """The route prefixes each topic with "<scope_id>:data:", and a topic that
     holds ":data:" or ":policy:" itself would then also be a topic of another

@@ -52,7 +52,7 @@ EXEMPT_TOPIC = "__held_order_test"
 SETTLE_SECONDS = 3600.0
 
 
-def _clock(monkeypatch) -> LoopClock:
+def _clock(monkeypatch: pytest.MonkeyPatch) -> LoopClock:
     """The clock of the loop's sleeps and of the broadcaster's own readings."""
     clock = LoopClock()
     monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
@@ -155,7 +155,7 @@ def _close(backbone: _Backbone) -> None:
 
 @pytest.mark.asyncio
 async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_held_ones(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Publish 1 fails while the listener first connects.
 
@@ -187,7 +187,7 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
 
 @pytest.mark.asyncio
 async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held_ones(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A broadcast on a topic the freeze lets through fails in a gap.
 
@@ -221,7 +221,7 @@ async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held
 
 @pytest.mark.asyncio
 async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Publish 3 comes while the replay of 1 and 2 waits on the backbone to take 1.
 
@@ -253,7 +253,7 @@ async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
 
 @pytest.mark.asyncio
 async def test_a_worker_with_no_listener_sends_held_broadcasts_ahead_of_its_next_one(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No listener runs on the worker, so no subscription replays what it holds.
 
@@ -281,7 +281,7 @@ async def test_a_worker_with_no_listener_sends_held_broadcasts_ahead_of_its_next
 
 @pytest.mark.asyncio
 async def test_a_worker_with_no_listener_keeps_its_held_broadcasts_while_the_backbone_is_down(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A publish that finds the backbone still down keeps the held ones and
     itself, in order, for the next one, and logs a WARNING, as a publish that
@@ -318,7 +318,7 @@ async def test_a_worker_with_no_listener_keeps_its_held_broadcasts_while_the_bac
 
 @pytest.mark.asyncio
 async def test_a_subscribed_worker_sends_a_broadcast_that_failed_alone_ahead_of_its_next_one(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The listener stays subscribed while one publish fails on its own connection.
 
@@ -348,7 +348,7 @@ async def test_a_subscribed_worker_sends_a_broadcast_that_failed_alone_ahead_of_
 
 @pytest.mark.asyncio
 async def test_a_broadcast_too_big_to_go_behind_the_held_ones_is_followed_by_them(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A broadcast bigger than the replay buffer holds cannot wait behind
     the held ones: it goes on its own, and they go right after it.
@@ -368,7 +368,7 @@ async def test_a_broadcast_too_big_to_go_behind_the_held_ones_is_followed_by_the
 
 @pytest.mark.asyncio
 async def test_a_publish_while_the_clients_resync_sends_what_the_gaps_replay_could_not(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """After a gap, the replay fails, as the backbone is still down for
     publishes, and the clients' resync is slow. A publish once the backbone
@@ -407,7 +407,9 @@ async def test_a_publish_while_the_clients_resync_sends_what_the_gaps_replay_cou
 
 
 @pytest.mark.asyncio
-async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(monkeypatch) -> None:
+async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The first subscription's recovery ends during its settle wait, as at shutdown.
 
     A publish then sends the held broadcast and itself.
@@ -436,7 +438,7 @@ async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(monkeypatc
 
 @pytest.mark.asyncio
 async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no listener, publish 2 starts the replay of 1 and 2.
 
@@ -468,7 +470,7 @@ async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again
 
 @pytest.mark.asyncio
 async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_held_ones(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A second gap comes while the first gap's recovery resyncs the clients, with a broadcast held.
 
@@ -517,7 +519,7 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
 
 @pytest.mark.asyncio
 async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_resync_ends(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A second gap comes while the first gap's recovery waits the settle
     time, and that recovery's replay fails, as the backbone is still down
@@ -563,7 +565,7 @@ async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_r
 
 @pytest.mark.asyncio
 async def test_a_broadcast_queued_behind_a_full_buffer_logs_the_drop_as_a_warning(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The listener is still connecting, and the buffer keeps two broadcasts.
 

@@ -15,6 +15,9 @@ once more (skipped_sync_retry_test).
 import asyncio
 import socket
 import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pygit2
 import pytest
@@ -33,6 +36,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import source_url
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
     on_idle_clock,
@@ -45,7 +49,7 @@ _AN_HOUR = 3600.0
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch: pytest.MonkeyPatch):
     """Timeouts of an hour: neither a name lookup, however slow its thread, nor
     an op, nor a sync's wait for one runs out by itself.
     """
@@ -64,13 +68,13 @@ def _settings(monkeypatch):
 
 
 @pytest.fixture
-def names(monkeypatch):
+def names(monkeypatch: pytest.MonkeyPatch):
     """Every name under .example.test resolves to the address this maps it to,
     _SILENT unless the test says otherwise.
     """
     addresses = {}
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
         looked_up.append(host)
         if not host.endswith(".example.test"):
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
@@ -103,7 +107,7 @@ class _Clones:
         self.alive = []
         self._answering = answering
 
-    async def __call__(self, url, path, source, *, timeout, on_gone, on_started, **kwargs):
+    async def __call__(self, url, path, source, *, timeout, on_gone, on_started, **kwargs: Any):
         self.started.append(url)
         on_started()
         if self._answering and len(self.started) >= self._answering:
@@ -119,7 +123,7 @@ class _Clones:
 
 
 @pytest.fixture
-def silent_remote(monkeypatch):
+def silent_remote(monkeypatch: pytest.MonkeyPatch):
     """Clones that never get an answer, each alive until the test ends; the
     URLs they were started for.
     """
@@ -129,7 +133,7 @@ def silent_remote(monkeypatch):
     clones.let_go()
 
 
-def _fetcher(tmp_path, scope_id, name, names):
+def _fetcher(tmp_path: Path, scope_id, name, names):
     source = GitPolicyScopeSource(
         source_type="git",
         url=f"https://{name}/org/r.git",
@@ -145,7 +149,7 @@ async def _hang(fetcher) -> None:
 
 
 @pytest.mark.asyncio
-async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_path) -> None:
+async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_path: Path) -> None:
     """Four names of one silent address take the share (4 of 8); the fifth name
     is refused, though no name has an op of its own.
     """
@@ -160,7 +164,7 @@ async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_pa
 
 @pytest.mark.asyncio
 async def test_names_of_other_addresses_keep_their_own_shares(
-    names, silent_remote, tmp_path
+    names, silent_remote, tmp_path: Path
 ) -> None:
     addresses = names
     for n in range(4):
@@ -174,7 +178,7 @@ async def test_names_of_other_addresses_keep_their_own_shares(
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_path) -> None:
+async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_path: Path) -> None:
     fetcher = _fetcher(tmp_path, "scope-a", "a.example.test", names)
     await fetcher.fetch_and_notify_on_changes()
     assert git_op_in_flight(fetcher._source_id)
@@ -187,7 +191,7 @@ async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_
 
 @pytest.mark.asyncio
 async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
-    names, silent_remote, tmp_path
+    names, silent_remote, tmp_path: Path
 ) -> None:
     """Each new name a new address too: no share is reached, and the scope still has one op alive."""
     addresses = names
@@ -202,7 +206,9 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 
 
 @pytest.mark.asyncio
-async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeypatch) -> None:
+async def test_once_its_op_is_gone_the_scope_runs_again(
+    names, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clones = _Clones(answering=2)
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     first = _fetcher(tmp_path, "scope-a", "a.example.test", names)
@@ -220,7 +226,7 @@ async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
-    names, silent_remote, tmp_path, monkeypatch
+    names, silent_remote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The master's hung op is a git the forked worker did not start: the
     worker starts the scope's op. The fork handler runs here on
@@ -246,9 +252,8 @@ async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
 
 
 @pytest.mark.asyncio
-async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
-    names, silent_remote, tmp_path
-) -> None:
+@pytest.mark.usefixtures("silent_remote")
+async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(names, tmp_path: Path) -> None:
     await _hang(_fetcher(tmp_path, "scope-a", "a.example.test", names))
     looked_up.clear()
 
@@ -260,7 +265,7 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
 
 @pytest.mark.asyncio
 async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
-    names, tmp_path, monkeypatch
+    names, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The scope's op waits for the only git slot, which a repack holds for
     longer than that op may run (its bound, a little over its timeout of an
@@ -331,7 +336,10 @@ def _tracking_head(clone, branch: str) -> str:
 
 @pytest.mark.asyncio
 async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
-    git_origin, make_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A scope moved onto a shared clone while its op on its old source still
     runs is the clone's first scope in the pass, and is refused for that op.
@@ -348,7 +356,7 @@ async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
     held = asyncio.Event()
     real_clone = git_fetcher_module.cli_clone
 
-    async def _clone(url, path, source, *, on_gone, **kwargs):
+    async def _clone(url, path, source, *, on_gone, **kwargs: Any):
         if url != old_origin.url:
             return await real_clone(url, path, source, on_gone=on_gone, **kwargs)
         await held.wait()

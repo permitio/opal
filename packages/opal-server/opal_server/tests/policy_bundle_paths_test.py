@@ -13,6 +13,7 @@ one, the bundle is of the whole repo; a folder the repo does not have gets
 """
 
 from pathlib import Path
+from typing import Any
 
 import pygit2
 import pytest
@@ -25,7 +26,7 @@ CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_pat
 
 
 @pytest.fixture
-def configured(monkeypatch, tmp_path) -> Path:
+def configured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """The clone's location in the server's configuration, a fixed path; no repository is there yet."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
@@ -35,7 +36,7 @@ def configured(monkeypatch, tmp_path) -> Path:
 
 
 @pytest.fixture
-def head(configured) -> str:
+def head(configured: Path) -> str:
     """The head commit of the policy repo at the configured location, which
     has ``root.rego`` and ``team/team.rego``.
     """
@@ -43,7 +44,7 @@ def head(configured) -> str:
 
 
 @pytest.fixture
-def client(head) -> TestClient:
+def client(head: str) -> TestClient:
     """A client of the route, whose policy repo has ``root.rego`` and ``team/team.rego``."""
     return _route()
 
@@ -76,27 +77,27 @@ def _module_paths(response) -> list:
     return sorted(module["path"] for module in response.json()["policy_modules"])
 
 
-def test_without_a_path_the_bundle_is_of_the_whole_repo(client) -> None:
+def test_without_a_path_the_bundle_is_of_the_whole_repo(client: TestClient) -> None:
     paths = _module_paths(client.get("/policy"))
 
     assert paths == ["root.rego", "team/team.rego"]
 
 
 @pytest.mark.parametrize("path", ["team", "/team"])
-def test_a_path_limits_the_bundle_to_that_folder(client, path) -> None:
+def test_a_path_limits_the_bundle_to_that_folder(client: TestClient, path) -> None:
     paths = _module_paths(client.get("/policy", params={"path": path}))
 
     assert paths == ["team/team.rego"]
 
 
-def test_a_path_the_repo_does_not_have_gets_404(client) -> None:
+def test_a_path_the_repo_does_not_have_gets_404(client: TestClient) -> None:
     response = client.get("/policy", params=[("path", "team"), ("path", "nope")])
 
     assert response.status_code == 404, response.text
 
 
 @pytest.fixture(params=["fixed path", "random suffix"])
-def other_location(request, tmp_path) -> dict:
+def other_location(request: pytest.FixtureRequest, tmp_path: Path) -> dict:
     """Query parameters naming another repository, with its own ``.git``, of ``decoy.rego``."""
     folder = tmp_path / "elsewhere"
     if request.param == "fixed path":
@@ -121,7 +122,7 @@ def test_the_route_takes_no_parameters_for_the_clones_location() -> None:
 
 
 def test_parameters_naming_another_location_still_get_the_configured_repo(
-    client, head, other_location
+    client: TestClient, head: str, other_location: dict
 ) -> None:
     response = client.get("/policy", params=other_location)
 
@@ -131,8 +132,9 @@ def test_parameters_naming_another_location_still_get_the_configured_repo(
     assert "decoy.rego" not in response.text
 
 
+@pytest.mark.usefixtures("configured")
 def test_without_the_configured_clone_parameters_naming_another_location_get_503(
-    configured, other_location
+    other_location: dict,
 ) -> None:
     response = _route().get("/policy", params=other_location)
 
@@ -141,7 +143,7 @@ def test_without_the_configured_clone_parameters_naming_another_location_get_503
 
 
 @pytest.fixture
-def opened(monkeypatch):
+def opened(monkeypatch: pytest.MonkeyPatch):
     """Each git.Repo the route opens, and whether it was closed."""
     from git.repo import Repo
     from opal_server.policy.bundles import api as bundles_api
@@ -149,7 +151,7 @@ def opened(monkeypatch):
     repos = []
 
     class _Recorded(Repo):
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             self.closed = False
             repos.append(self)
@@ -167,7 +169,7 @@ def opened(monkeypatch):
     [({}, 200), ({"base_hash": "0" * 40}, 200), ({"path": "nope"}, 404)],
     ids=["bundle", "base-hash", "missing-path"],
 )
-def test_each_request_closes_the_repo_it_opened(client, opened, params, status) -> None:
+def test_each_request_closes_the_repo_it_opened(client: TestClient, opened, params, status) -> None:
     """An open git.Repo keeps `git cat-file` processes, and the packs they
     read, until it is closed: every request closes its own, the 404
     included.

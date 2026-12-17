@@ -150,7 +150,7 @@ class _PgLikeChannel(Broadcast):
 
 
 @pytest.fixture
-def bounds(monkeypatch):
+def bounds(monkeypatch: pytest.MonkeyPatch):
     """Set the replay buffer's bounds for the servers a test builds."""
 
     def set_bounds(broadcasts: int = 10_000, max_bytes: int = 64 * 1024 * 1024) -> None:
@@ -461,13 +461,15 @@ async def test_a_client_publish_the_backbone_refuses_is_not_kept() -> None:
 # --- configuration --------------------------------------------------------------
 
 
-def test_the_byte_bound_is_64_mib_by_default(monkeypatch) -> None:
+def test_the_byte_bound_is_64_mib_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.BROADCAST_REPLAY_BUFFER_MAX_BYTES == 64 * 1024 * 1024
 
 
-def test_the_byte_bound_is_read_from_its_environment_variable(monkeypatch) -> None:
+def test_the_byte_bound_is_read_from_its_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES", "1234")
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.BROADCAST_REPLAY_BUFFER_MAX_BYTES == 1234

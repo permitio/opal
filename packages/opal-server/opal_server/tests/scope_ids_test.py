@@ -6,6 +6,7 @@ returns.
 """
 
 import fnmatch
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -47,7 +48,7 @@ class _Redis:
         self.gets.append(key)
         return self.values.get(key)
 
-    async def set(self, key, value, **kwargs) -> None:
+    async def set(self, key, value, **kwargs: Any) -> None:
         self.values[key.encode()] = value.encode()
 
     def pipeline(self, transaction=True):
@@ -64,7 +65,7 @@ class _Pipeline:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     def get(self, key) -> None:

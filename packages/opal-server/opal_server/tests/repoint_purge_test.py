@@ -6,6 +6,9 @@ test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
 one for the deleted scope's source.
 """
 
+from pathlib import Path
+from typing import Never
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,7 +20,6 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import git_scope as _scope
-from typing import Never
 
 
 class FakeScopeRepository:
@@ -67,7 +69,9 @@ def clear_caches():
     yield from cleared_fetcher_caches()
 
 
-def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch) -> None:
+def test_repoint_publishes_purge_for_old_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/old.git")
     repo = FakeScopeRepository([old])
@@ -92,7 +96,9 @@ def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch) -> None:
     }
 
 
-def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch) -> None:
+def test_put_same_source_publishes_no_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/same.git")
     repo = FakeScopeRepository([old])
@@ -105,7 +111,7 @@ def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch) -> None:
     assert _purge_messages(pubsub) == []
 
 
-def test_put_new_scope_publishes_no_purge(tmp_path, monkeypatch) -> None:
+def test_put_new_scope_publishes_no_purge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     repo = FakeScopeRepository([])
     pubsub = FakePubSubEndpoint()
@@ -126,7 +132,9 @@ class _AmbiguousPutRepository(FakeScopeRepository):
         raise ConnectionError(msg)
 
 
-def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, monkeypatch) -> None:
+def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A retry after an ambiguous PUT sees old_source_id == new_source_id
     already (the store was updated) and would never re-trigger the repoint
     purge on its own — the purge must fire from this same call, mirroring
@@ -158,7 +166,9 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, mon
     }
 
 
-def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch) -> None:
+def test_put_with_unreadable_old_record_still_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A corrupted/unreadable prior record must not 500 the PUT that overwrites
     it; the purge is skipped, and the old clone dir then stays on disk until
     the orphan sweep reclaims it (nothing else will name that source).
@@ -183,7 +193,7 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch) ->
 # --- DELETE /scopes/{id} ----------------------------------------------------------
 
 
-def test_delete_route_missing_scope_stays_204(tmp_path) -> None:
+def test_delete_route_missing_scope_stays_204(tmp_path: Path) -> None:
     """Deleting a nonexistent scope was a silent no-op (204) before the purge
     wiring and must remain one.
     """
@@ -191,7 +201,7 @@ def test_delete_route_missing_scope_stays_204(tmp_path) -> None:
     assert resp.status_code == 204
 
 
-def test_delete_route_publishes_purge_request(tmp_path) -> None:
+def test_delete_route_publishes_purge_request(tmp_path: Path) -> None:
     scope = _scope("only", "https://git/repo-a.git")
     repo = FakeScopeRepository([scope])
     pubsub = FakePubSubEndpoint()

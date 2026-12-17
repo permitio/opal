@@ -18,6 +18,8 @@ import asyncio
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
 import pytest_asyncio
@@ -41,7 +43,6 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
-from typing import Never
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
@@ -50,7 +51,7 @@ _AN_HOUR = 3600.0
 
 
 @pytest.fixture(autouse=True)
-def _share(monkeypatch):
+def _share(monkeypatch: pytest.MonkeyPatch):
     """A share of 2 ops: SCOPES_GIT_MAX_ZOMBIES 4, the default share 0.5."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 4)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 10)
@@ -70,7 +71,7 @@ def releases():
 
 
 @pytest.fixture
-def refusals(monkeypatch):
+def refusals(monkeypatch: pytest.MonkeyPatch):
     counted = []
 
     def _increment(metric, value=1, tags=None) -> None:
@@ -201,7 +202,7 @@ async def test_below_its_share_a_host_is_not_limited(releases) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch) -> None:
+async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Twelve ops of the host at once, past its share and the git slots.
 
     Each counts toward SCOPES_GIT_MAX_ZOMBIES while in flight, so the ceiling is raised here, with
@@ -238,7 +239,7 @@ async def test_answers_between_timeouts_keep_the_host_unlimited(releases) -> Non
 
 @pytest.mark.asyncio
 async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot(
-    releases, monkeypatch
+    releases, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An op that waited for a git slot while its host reached its share is
     refused once it gets the slot, instead of adding to the host's hung ops.
@@ -277,7 +278,9 @@ async def test_the_refusal_is_logged_once_per_episode(releases) -> None:
 
 @pytest.mark.parametrize("share", [1.0, 2.0, 0.0, -0.5, float("nan"), float("inf")])
 @pytest.mark.asyncio
-async def test_a_share_outside_zero_to_one_sets_no_limit(share, releases, monkeypatch) -> None:
+async def test_a_share_outside_zero_to_one_sets_no_limit(
+    share, releases, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", share)
     for _ in range(3):
         await _hang(releases)
@@ -287,7 +290,9 @@ async def test_a_share_outside_zero_to_one_sets_no_limit(share, releases, monkey
 
 @pytest.mark.parametrize("ceiling", [0, -1])
 @pytest.mark.asyncio
-async def test_no_ceiling_means_no_limit_per_host(ceiling, releases, monkeypatch) -> None:
+async def test_no_ceiling_means_no_limit_per_host(
+    ceiling, releases, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", ceiling)
     for _ in range(3):
         await _hang(releases)
@@ -296,7 +301,7 @@ async def test_no_ceiling_means_no_limit_per_host(ceiling, releases, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_the_share_rounds_up(releases, monkeypatch) -> None:
+async def test_the_share_rounds_up(releases, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 5)
     await _hang(releases)
     await _hang(releases)
@@ -616,7 +621,7 @@ def test_local_and_unsupported_sources_have_no_host(url) -> None:
     assert source_host(url) is None
 
 
-def _fetcher(tmp_path, url):
+def _fetcher(tmp_path: Path, url):
     source = GitPolicyScopeSource(
         source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
     )
@@ -625,13 +630,13 @@ def _fetcher(tmp_path, url):
 
 @pytest.mark.asyncio
 async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved(
-    releases, tmp_path, monkeypatch
+    releases, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from opal_server.scopes import source_url
 
     looked_up = []
 
-    def _getaddrinfo(host, *args, **kwargs) -> Never:
+    def _getaddrinfo(host, *args: Any, **kwargs: Any) -> Never:
         looked_up.append(host)
         msg = "no lookups in this test"
         raise OSError(msg)
@@ -648,7 +653,9 @@ async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved
 
 
 @pytest.mark.asyncio
-async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkeypatch) -> None:
+async def test_the_policy_repo_url_counts_for_no_host(
+    releases, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """POLICY_REPO_URL, which the operator sets, is cloned whatever the state
     of its host, and its own timeouts do not count against that host.
     """
@@ -715,7 +722,7 @@ class _HeldOps:
 
 
 @pytest_asyncio.fixture
-async def held(monkeypatch):
+async def held(monkeypatch: pytest.MonkeyPatch):
     """Held ops, with no SCOPES_GIT_MAX_ZOMBIES ceiling, so that they wait for
     nothing but a slot; every one is ended when the test ends.
     """
@@ -778,7 +785,7 @@ async def test_once_two_hosts_are_seen_one_host_leaves_a_slot_for_the_others(hel
 )
 @pytest.mark.asyncio
 async def test_one_host_holds_all_but_a_tenth_of_the_workers(
-    workers, one_host_holds, held, monkeypatch
+    workers, one_host_holds, held, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once two hosts are seen, one host's live ops hold at most
     max(1, workers - max(1, workers // 10)) slots, and its next op waits for
@@ -861,7 +868,7 @@ async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held) -> None
 
 
 @pytest.mark.asyncio
-async def test_with_one_worker_nothing_is_capped(held, monkeypatch) -> None:
+async def test_with_one_worker_nothing_is_capped(held, monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: a cap of all but one slot leaves one worker's host no slot at all."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
@@ -977,7 +984,7 @@ def _scope_at(scope_id: str, url: str) -> Scope:
     )
 
 
-def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
+def _held_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scopes, *, ends_at_once=()):
     """A sync pass of ``scopes`` whose syncs, but those of ``ends_at_once``,
     hold their slot until the event returned is set; the scope ids in the
     order their syncs started.
@@ -986,7 +993,7 @@ def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
     started: list[str] = []
     end = asyncio.Event()
 
-    async def _sync_scope(*, scope_id, **_kwargs) -> None:
+    async def _sync_scope(*, scope_id, **_kwargs: Any) -> None:
         started.append(scope_id)
         if scope_id not in ends_at_once:
             await end.wait()
@@ -1008,7 +1015,7 @@ def _on(host: str, prefix: str, count: int) -> list[Scope]:
 
 @pytest.mark.asyncio
 async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass takes a SCOPES_GIT_MAX_WORKERS slot for each scope it syncs in
     its first phase before that scope's git op asks for a live one; with its
@@ -1032,7 +1039,9 @@ async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
 
 
 @pytest.mark.asyncio
-async def test_a_sync_pass_of_one_host_lets_it_take_every_slot(tmp_path, monkeypatch) -> None:
+async def test_a_sync_pass_of_one_host_lets_it_take_every_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The scopes on POLICY_REPO_URL count for no host, as their ops do."""
     policy_repo = f"https://{_OTHER}/org/policy.git"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo)

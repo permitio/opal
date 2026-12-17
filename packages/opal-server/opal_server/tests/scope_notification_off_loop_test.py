@@ -12,7 +12,9 @@ must not be the loop's.
 
 import asyncio
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Never
 
 import git
 import pytest
@@ -23,8 +25,8 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import RecordingPubSub
-from typing import Never
 
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
@@ -39,7 +41,7 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 
 
 @pytest.fixture
-def scope_clone(tmp_path):
+def scope_clone(tmp_path: Path):
     """The scope's clone, where NewCommitsCallbacks looks for it, with two
     commits that change one policy file.
     """
@@ -55,17 +57,17 @@ def scope_clone(tmp_path):
 
 
 @pytest.fixture
-def build_threads(monkeypatch):
+def build_threads(monkeypatch: pytest.MonkeyPatch):
     """The thread of each walk and each diff of a clone."""
     threads = []
     files = CommitViewer.files
     diff_viewer_init = DiffViewer.__init__
 
-    def _files(self, *args, **kwargs):
+    def _files(self, *args: Any, **kwargs: Any):
         threads.append(threading.get_ident())
         return files(self, *args, **kwargs)
 
-    def _diff(self, *args, **kwargs) -> None:
+    def _diff(self, *args: Any, **kwargs: Any) -> None:
         threads.append(threading.get_ident())
         diff_viewer_init(self, *args, **kwargs)
 
@@ -77,7 +79,7 @@ def build_threads(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["first sync", "moved branch", "repoint"], ids=lambda c: c)
 async def test_building_the_notification_never_stalls_the_event_loop(
-    tmp_path, scope_clone, build_threads, change
+    tmp_path: Path, scope_clone, build_threads, change
 ) -> None:
     """Mutation: building the notification on the loop (no run_in_executor in on_update) fails here."""
     source, old, new = scope_clone
@@ -97,7 +99,9 @@ async def test_building_the_notification_never_stalls_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch) -> None:
+async def test_an_unmoved_head_builds_nothing(
+    tmp_path: Path, scope_clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Every pass checks every scope: one whose head did not move opens no
     clone and publishes nothing.
     """
@@ -105,7 +109,7 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
 
-    def _no_repo(*args, **kwargs) -> Never:
+    def _no_repo(*args: Any, **kwargs: Any) -> Never:
         msg = "the clone was opened for a head that did not move"
         raise AssertionError(msg)
 
@@ -118,7 +122,7 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
-    tmp_path, scope_clone, monkeypatch
+    tmp_path: Path, scope_clone, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sync is cancelled while its build runs, and the build then fails:
 
@@ -130,7 +134,7 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     cancelled = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def _failing_files(self, *args, **kwargs) -> Never:
+    def _failing_files(self, *args: Any, **kwargs: Any) -> Never:
         loop.call_soon_threadsafe(building.set)
         cancelled.wait(timeout=30)
         msg = "cat-file"
@@ -171,7 +175,10 @@ class _Scopes:
 
 @pytest.mark.asyncio
 async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
-    git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A clone whose notifications take long to build (a huge tree or diff)
     holds at most one of the pool's threads: its scopes' syncs hold the clone's
@@ -211,7 +218,7 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     most = {"big": 0, "small": 0}
     saw_the_other = {"big": [], "small": []}
 
-    def _files(self, *args, **kwargs):
+    def _files(self, *args: Any, **kwargs: Any):
         clone = "big" if self._repo.working_dir == big_clone else "small"
         with lock:
             building[clone] += 1

@@ -216,7 +216,7 @@ async def test_with_no_limits_a_silent_peer_stays_connected() -> None:
         assert A_DATA in _subscribed(pubsub)
 
 
-def test_the_limits_come_from_the_config(monkeypatch) -> None:
+def test_the_limits_come_from_the_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_REPLY_TIMEOUT", 7.5)
     monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_PENDING", 12)
     pubsub = PubSub(signer=_signer())

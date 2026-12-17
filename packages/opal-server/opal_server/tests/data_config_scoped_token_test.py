@@ -13,6 +13,7 @@ off, are served as before.
 """
 
 import time
+from typing import Any
 from uuid import uuid4
 
 import jwt
@@ -46,7 +47,7 @@ CONFIG = ServerDataSourceConfig(
 EXTERNAL = ServerDataSourceConfig(external_source_url="https://config.example.com/data/config")
 
 
-def _token(**claims) -> str:
+def _token(**claims: Any) -> str:
     now = int(time.time())
     payload = {
         "sub": uuid4().hex,

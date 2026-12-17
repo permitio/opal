@@ -7,6 +7,7 @@ known_hosts names must have one of its keys there, and is not recorded
 again.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,13 +17,14 @@ from opal_common.git_utils import env
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
+from opal_server.tests.conftest import GitOrigin, Sshd
 from tenacity import stop_after_attempt
 
 _ONCE = {"stop": stop_after_attempt(1), "reraise": True}
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -53,7 +55,7 @@ async def _clone(sshd, origin, dest: Path) -> Repo:
 
 @pytest.mark.asyncio
 async def test_the_first_clone_records_the_host_key_and_a_changed_one_is_refused(
-    home, sshd, make_origin, tmp_path
+    home, sshd: Sshd, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     origin = make_origin(tmp_path / "served" / "repo.git")
 
@@ -83,7 +85,7 @@ async def test_the_first_clone_records_the_host_key_and_a_changed_one_is_refused
 @pytest.mark.parametrize("listed", ["its key", "another key"])
 @pytest.mark.asyncio
 async def test_a_host_the_user_s_known_hosts_names_must_match_it(
-    listed, home, sshd, make_origin, tmp_path
+    listed, home, sshd: Sshd, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """~/.ssh/known_hosts (the image ships GitHub's keys there) is read, never
     written: a host it names with its key is taken and not recorded; with
@@ -110,8 +112,13 @@ async def test_a_host_the_user_s_known_hosts_names_must_match_it(
 
 @pytest.mark.parametrize("listed", [True, False], ids=["listed", "not-listed"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("home")
 async def test_with_a_known_hosts_setting_only_its_hosts_are_taken(
-    listed, home, sshd, make_origin, tmp_path, monkeypatch
+    listed,
+    sshd: Sshd,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     origin = make_origin(tmp_path / "served" / "repo.git")
     path = tmp_path / "known_hosts"

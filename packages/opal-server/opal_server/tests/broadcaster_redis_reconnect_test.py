@@ -19,6 +19,7 @@ import struct
 import warnings
 from contextlib import suppress
 from pathlib import Path
+from typing import Any, Self
 
 import pytest
 from broadcaster._backends.postgres import PostgresBackend
@@ -38,10 +39,10 @@ from opal_server.broadcast_redis import (
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
+from opal_server.tests.conftest import TlsCert
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from typing import Self
 
 # Longer than any wait a test expects to end: a step still waiting by then is
 # stuck.
@@ -173,7 +174,7 @@ class FakeRedis:
         await self.start()
         return self
 
-    async def __aexit__(self, *exc) -> None:
+    async def __aexit__(self, *exc: Any) -> None:
         await broadcast_redis.close_shared_pools()
         await self.stop()
 
@@ -302,10 +303,10 @@ class _Notifier:
     async def notify(self, topics, data, notifier_id=None) -> None:
         self.notified.append((list(topics), data))
 
-    async def subscribe(self, *args, **kwargs) -> None:
+    async def subscribe(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    async def unsubscribe(self, *args, **kwargs) -> None:
+    async def unsubscribe(self, *args: Any, **kwargs: Any) -> None:
         pass
 
 
@@ -322,7 +323,7 @@ def _notification(data, topic="policy_data") -> str:
     ).model_dump_json()
 
 
-def _reconnecting(url: str, notifier=None, **kwargs) -> ReconnectingBroadcaster:
+def _reconnecting(url: str, notifier=None, **kwargs: Any) -> ReconnectingBroadcaster:
     kwargs.setdefault("reconnect_backoff_min", 0)
     kwargs.setdefault("reconnect_backoff_max", 0)
     kwargs.setdefault("resync_settle_seconds", 0)
@@ -374,7 +375,7 @@ async def test_next_published_returns_none_after_a_loss_and_keeps_returning_none
 
 
 @pytest.fixture
-def short_connect_timeout(monkeypatch) -> None:
+def short_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """For a Redis that resets a connection: on some hosts the client does not
     see a reset on loopback, and waits for its read timeout.
     """
@@ -395,9 +396,8 @@ async def _run_out_a_backoff(clock: LoopClock, fake: FakeRedis) -> None:
 
 @pytest.mark.parametrize("on_accept", ["close", "reset"])
 @pytest.mark.asyncio
-async def test_a_redis_that_accepts_then_drops_is_retried_with_backoff(
-    on_accept, short_connect_timeout
-) -> None:
+@pytest.mark.usefixtures("short_connect_timeout")
+async def test_a_redis_that_accepts_then_drops_is_retried_with_backoff(on_accept) -> None:
     """Each attempt opens at most two connections, and the next one waits at
     least half the backoff (equal jitter); the library's own reconnect loop
     made thousands of attempts a second.
@@ -422,9 +422,8 @@ async def test_a_redis_that_accepts_then_drops_is_retried_with_backoff(
 
 @pytest.mark.parametrize("on_accept", ["close", "reset"])
 @pytest.mark.asyncio
-async def test_a_redis_that_accepts_then_drops_counts_toward_max_retries(
-    on_accept, short_connect_timeout
-) -> None:
+@pytest.mark.usefixtures("short_connect_timeout")
+async def test_a_redis_that_accepts_then_drops_counts_toward_max_retries(on_accept) -> None:
     gave_up = []
     async with FakeRedis() as fake:
         fake.on_accept = on_accept
@@ -591,7 +590,9 @@ async def test_a_wrong_password_is_a_counted_attempt_and_is_not_logged() -> None
 @pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
 @pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
-async def test_the_stock_broadcaster_resubscribes_with_backoff(monkeypatch) -> None:
+async def test_the_stock_broadcaster_resubscribes_with_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """With OPAL_BROADCAST_RECONNECT_ENABLED off nothing above the backend
     reconnects, so the backend reopens its connection and subscribes again,
     backing off while Redis is away.
@@ -636,7 +637,9 @@ def test_the_resubscribe_backoff_stays_within_its_bounds(attempt) -> None:
 
 
 @pytest.mark.parametrize("jitter", ["top", "bottom"])
-def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(jitter, monkeypatch) -> None:
+def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(
+    jitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """At the top of its jitter, the wait is 0.5 s, then twice the one before,
     up to 30 s; at the bottom, half of that.
     """
@@ -655,7 +658,9 @@ def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(jitter, monke
 @pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
 @pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
-async def test_the_resubscribe_attempts_are_counted_one_by_one(monkeypatch) -> None:
+async def test_the_resubscribe_attempts_are_counted_one_by_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Each failed try to subscribe again is logged as the next attempt, and
     the one that works as the one after the last failure.
     """
@@ -685,7 +690,9 @@ async def test_the_resubscribe_attempts_are_counted_one_by_one(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_lost_connection_and_a_failed_resubscribe_log_their_reason(monkeypatch) -> None:
+async def test_a_lost_connection_and_a_failed_resubscribe_log_their_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The warnings name the error and give its message: redis-py 7.2 and
     later leave the message out of an error's repr.
     """
@@ -754,7 +761,7 @@ def test_a_known_url_parameter_is_accepted() -> None:
     ("reconnect", "expected"), [(True, EndOnLossBroadcast), (False, ResubscribingBroadcast)]
 )
 def test_the_server_picks_the_broadcast_type_for_its_reader(
-    monkeypatch, reconnect, expected
+    monkeypatch: pytest.MonkeyPatch, reconnect, expected
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", reconnect)
     pubsub = PubSub(signer=object(), broadcaster_uri="redis://localhost:6379")
@@ -766,14 +773,14 @@ def test_the_server_refuses_an_unknown_redis_url_parameter() -> None:
         PubSub(signer=object(), broadcaster_uri="redis://localhost?no_such_option=1")
 
 
-def test_the_legacy_redis_reader_says_it_has_no_gap_resync(monkeypatch) -> None:
+def test_the_legacy_redis_reader_says_it_has_no_gap_resync(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     with capture_logs() as logs:
         PubSub(signer=object(), broadcaster_uri="redis://localhost:6379")
     assert "no resync after a lost Redis connection" in _text(logs)
 
 
-def test_a_postgres_server_logs_no_redis_line(monkeypatch) -> None:
+def test_a_postgres_server_logs_no_redis_line(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     with capture_logs() as logs:
         PubSub(signer=object(), broadcaster_uri="postgres://opal@localhost/opal")
@@ -781,7 +788,7 @@ def test_a_postgres_server_logs_no_redis_line(monkeypatch) -> None:
 
 
 @pytest.fixture
-def time_limits(monkeypatch) -> None:
+def time_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Time limits for the backend that run out only when a test skips them."""
     monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", CONNECT_TIMEOUT)
     monkeypatch.setattr(broadcast_redis, "PUBLISH_TIMEOUT_SECONDS", PUBLISH_TIMEOUT)
@@ -794,7 +801,8 @@ def time_limits(monkeypatch) -> None:
     [("AUTH", "did not connect"), ("SUBSCRIBE", "did not confirm SUBSCRIBE")],
 )
 @pytest.mark.asyncio
-async def test_a_redis_silent_at_a_command_is_a_counted_attempt(command, says, time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_a_redis_silent_at_a_command_is_a_counted_attempt(command, says) -> None:
     clock = LoopClock()
     gave_up = []
     async with FakeRedis(users={"default": "secret"}) as fake:
@@ -824,7 +832,8 @@ async def _hears(fake: FakeRedis, notifier: _Notifier, data) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_quiet_healthy_subscription_is_kept_alive_by_ping(time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_a_quiet_healthy_subscription_is_kept_alive_by_ping() -> None:
     """Redis answers each PING before it sends the message after it, so the
     subscriber has read the answer once it has that message.
     """
@@ -846,7 +855,8 @@ async def test_a_quiet_healthy_subscription_is_kept_alive_by_ping(time_limits) -
 
 
 @pytest.mark.asyncio
-async def test_a_redis_that_goes_silent_mid_session_is_a_gap(time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_a_redis_that_goes_silent_mid_session_is_a_gap() -> None:
     """No answer to PING within the timeout is a lost connection: the
     reader reconnects and resyncs, as after a dropped session.
     """
@@ -869,8 +879,9 @@ async def test_a_redis_that_goes_silent_mid_session_is_a_gap(time_limits) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("time_limits")
 async def test_a_publish_that_never_completes_fails_into_the_replay_buffer(
-    time_limits, monkeypatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The publish's own limit fails it, well before the connection's socket timeouts would."""
     monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 10 * PUBLISH_TIMEOUT)
@@ -919,7 +930,7 @@ def _rediss_url(fake: FakeRedis, query: str = "", host: str = "127.0.0.1") -> st
 
 
 @pytest.mark.asyncio
-async def test_rediss_publishes_and_subscribes_over_tls(tls_cert) -> None:
+async def test_rediss_publishes_and_subscribes_over_tls(tls_cert: TlsCert) -> None:
     async with FakeRedis(tls=tls_cert.context) as fake:
         url = _rediss_url(fake, f"ssl_ca_certs={tls_cert.path}")
         async with EndOnLossBroadcast(url) as reader:
@@ -932,7 +943,7 @@ async def test_rediss_publishes_and_subscribes_over_tls(tls_cert) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rediss_authenticates_inside_tls(tls_cert) -> None:
+async def test_rediss_authenticates_inside_tls(tls_cert: TlsCert) -> None:
     async with FakeRedis(users={"default": "secret"}, tls=tls_cert.context) as fake:
         url = f"rediss://:secret@127.0.0.1:{fake.port}?ssl_ca_certs={tls_cert.path}"
         async with EndOnLossBroadcast(url) as broadcast:
@@ -942,7 +953,7 @@ async def test_rediss_authenticates_inside_tls(tls_cert) -> None:
 
 @pytest.mark.asyncio
 async def test_rediss_with_a_ca_that_did_not_sign_the_certificate_fails_closed(
-    tls_cert, tmp_path
+    tls_cert: TlsCert, tmp_path: Path
 ) -> None:
     other_ca = _self_signed(tmp_path / "other")
     gave_up = []
@@ -961,7 +972,7 @@ async def test_rediss_with_a_ca_that_did_not_sign_the_certificate_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_rediss_checks_the_host_name(tls_cert) -> None:
+async def test_rediss_checks_the_host_name(tls_cert: TlsCert) -> None:
     """The test certificate names 127.0.0.1 only, so connecting by the name
     localhost must fail even though the CA is trusted.
     """
@@ -974,7 +985,7 @@ async def test_rediss_checks_the_host_name(tls_cert) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rediss_without_a_ca_uses_the_system_trust_store(tls_cert) -> None:
+async def test_rediss_without_a_ca_uses_the_system_trust_store(tls_cert: TlsCert) -> None:
     async with FakeRedis(tls=tls_cert.context) as fake:
         with pytest.raises(RedisConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
             async with EndOnLossBroadcast(_rediss_url(fake)):
@@ -994,7 +1005,8 @@ async def test_rediss_to_a_redis_without_tls_sends_no_command() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_tls_handshake_that_never_completes_times_out(tls_cert, time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_a_tls_handshake_that_never_completes_times_out(tls_cert: TlsCert) -> None:
     clock = LoopClock()
     async with FakeRedis() as fake:
         fake.on_accept = "silent"
@@ -1077,7 +1089,8 @@ async def test_each_url_has_its_own_pool() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_connection_whose_auth_timed_out_is_not_reused(time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_a_connection_whose_auth_timed_out_is_not_reused() -> None:
     """A pooled connection cut off in the middle of AUTH must not go back to
     the pool as if it were authenticated.
     """
@@ -1148,8 +1161,9 @@ class _FreezingProxy:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("time_limits")
 async def test_rediss_subscribers_lost_to_silence_return_their_connections(
-    tls_cert, time_limits, monkeypatch
+    tls_cert: TlsCert, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing a TLS connection to a silent peer would wait for its answer; the
     subscriber's connection must go back to the shared pool anyway, or the pool
@@ -1184,7 +1198,9 @@ async def test_rediss_subscribers_lost_to_silence_return_their_connections(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_subscriber_closes_return_their_connections(monkeypatch) -> None:
+async def test_cancelled_subscriber_closes_return_their_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(broadcast_redis, "POOL_MAX_CONNECTIONS", 2)
     async with FakeRedis() as fake:
         for _ in range(3):
@@ -1250,7 +1266,8 @@ async def test_a_pooled_connection_is_replaced_once_it_reaches_its_age() -> None
 
 
 @pytest.mark.asyncio
-async def test_the_subscriber_connection_is_not_replaced_by_age(time_limits) -> None:
+@pytest.mark.usefixtures("time_limits")
+async def test_the_subscriber_connection_is_not_replaced_by_age() -> None:
     """Each round, as long as a pooled connection's age, it sends a PING and stays."""
     clock = LoopClock()
     resyncs = []

@@ -12,7 +12,9 @@ at the branch head, so a sync publishes only when it owes the notification.
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Never
 
 import git
 import pytest
@@ -31,7 +33,7 @@ from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-from typing import Never
+from opal_server.tests.conftest import GitOrigin
 
 SCOPE_ID = "s"
 
@@ -124,7 +126,7 @@ class Leader:
 
 
 @pytest.fixture
-def origins(make_origin, tmp_path):
+def origins(make_origin: Callable[[Path], GitOrigin], tmp_path: Path):
     """Two repositories whose heads differ: x and y."""
     x = make_origin(tmp_path / "x.git")
     x.commit("master", {"x.rego": "package x\n"})
@@ -228,7 +230,7 @@ _LOST_HOW = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", sorted(_LOST_HOW))
 async def test_a_move_back_whose_own_sync_did_not_run_is_told_by_the_next_pass(
-    tmp_path, origins, how
+    tmp_path: Path, origins, how
 ) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
@@ -249,7 +251,7 @@ async def test_a_move_back_whose_own_sync_did_not_run_is_told_by_the_next_pass(
 
 @pytest.mark.asyncio
 async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_pass(
-    tmp_path, origins
+    tmp_path: Path, origins
 ) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
@@ -265,7 +267,7 @@ async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_
 
 @pytest.mark.asyncio
 async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_record(
-    tmp_path, origins, monkeypatch
+    tmp_path: Path, origins, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A sync of x still runs while the scope is repointed to y and its clients are told of y.
 
@@ -295,7 +297,7 @@ async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_rec
 
 @pytest.mark.asyncio
 async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_record(
-    tmp_path, origins, monkeypatch
+    tmp_path: Path, origins, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The repoint to x starts while a sync of y still runs, and that sync ends first.
 
@@ -325,7 +327,7 @@ async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_rec
 
 
 @pytest.mark.asyncio
-async def test_a_move_back_is_told_once(tmp_path, origins) -> None:
+async def test_a_move_back_is_told_once(tmp_path: Path, origins) -> None:
     """The repoint's own sync tells the clients; the passes after it do not
     tell them again, nor does the pass after a refused repoint once it told
     them.
@@ -345,7 +347,7 @@ async def test_a_move_back_is_told_once(tmp_path, origins) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_move_back_is_told_once(tmp_path, origins) -> None:
+async def test_a_refused_move_back_is_told_once(tmp_path: Path, origins) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -364,7 +366,7 @@ async def test_a_refused_move_back_is_told_once(tmp_path, origins) -> None:
 
 @pytest.mark.asyncio
 async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(
-    tmp_path, origins
+    tmp_path: Path, origins
 ) -> None:
     """A new leader whose first pass synced the scope after its move back,
     before the repoint's refresh came and was refused: that pass found the
@@ -389,7 +391,7 @@ async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(
 
 @pytest.mark.asyncio
 async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_found_no_change(
-    tmp_path, origins
+    tmp_path: Path, origins
 ) -> None:
     """The leader that told the clients of y stopped; the new one's first
     pass found y's head unmoved and told nobody. The move back, published
@@ -411,7 +413,7 @@ async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_fou
 
 @pytest.mark.asyncio
 async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_next_pass(
-    tmp_path, origins
+    tmp_path: Path, origins
 ) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
@@ -419,7 +421,7 @@ async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_ne
     await _moved_to_y_and_told(leader, store, x, y, pubsub)
     store.put(_scope(x.url))
 
-    def unreadable(path, *args, **kwargs) -> Never:
+    def unreadable(path, *args: Any, **kwargs: Any) -> Never:
         raise git.InvalidGitRepositoryError(path)
 
     before = len(pubsub.published)
@@ -435,7 +437,7 @@ async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_ne
 
 @pytest.mark.asyncio
 async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(
-    tmp_path, origins
+    tmp_path: Path, origins
 ) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
@@ -460,7 +462,7 @@ async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path, origins) -> None:
+async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path: Path, origins) -> None:
     """What the leader keeps per scope is kept for stored scopes only.
 
     A scope deleted and then created again with its id is a repoint to
@@ -481,7 +483,7 @@ async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path, ori
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reason", "kept"), [("delete", False), ("repoint", True)])
 async def test_the_leader_forgets_a_scope_when_its_delete_reaches_it(
-    tmp_path, origins, monkeypatch, reason, kept
+    tmp_path: Path, origins, monkeypatch: pytest.MonkeyPatch, reason, kept
 ) -> None:
     """The leader's watcher drops what its service keeps for a scope when
     the scope's delete reaches it, not at the next sync pass, which by

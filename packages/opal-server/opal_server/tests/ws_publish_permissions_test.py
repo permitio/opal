@@ -164,7 +164,7 @@ def test_topics_that_are_not_strings_are_refused(topics) -> None:
         _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
-def test_the_statistics_channel_is_the_configured_one(monkeypatch) -> None:
+def test_the_statistics_channel_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_common_config, "STATISTICS_ADD_CLIENT_CHANNEL", "custom_stats")
     _check(["custom_stats"], {"peer_type": "client"})
     with pytest.raises(Unauthorized):
@@ -366,7 +366,9 @@ async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token) 
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch) -> None:
+async def test_a_scoped_client_publishes_a_data_update_on_its_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The way a PDP-shaped client forwards a local data update: its own opal-client
     connection, with its client token, publishes the update on its scope's data
     topic with a notifier id of its own and without waiting, so its own channel
@@ -424,7 +426,9 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_opal_clients_with_statistics_on_keep_their_connection(monkeypatch) -> None:
+async def test_opal_clients_with_statistics_on_keep_their_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An unscoped opal-client's policy and data updaters, with a client token
     and statistics on, publish their statistics without being refused.
     """

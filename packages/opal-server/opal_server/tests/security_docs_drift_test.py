@@ -249,7 +249,9 @@ def test_no_title_is_given_twice() -> None:
     )
 
 
-def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch) -> None:
+def test_every_default_in_the_release_notes_is_the_code_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
     column gives a setting is the value the setting has when it is unset.

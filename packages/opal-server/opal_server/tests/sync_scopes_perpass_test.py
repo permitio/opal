@@ -15,6 +15,7 @@ reason without a traceback; the traceback is logged at DEBUG only.
 """
 
 from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from loguru import logger
@@ -26,7 +27,6 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import git_scope as _scope
-from typing import Never
 
 BROKEN_URL = "http://broken.invalid/repo.git"
 
@@ -37,7 +37,9 @@ def clear_caches():
 
 
 @pytest.mark.asyncio
-async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch) -> None:
+async def test_both_passes_bounded_by_the_git_worker_knob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Phase 2 must honor SCOPES_GIT_MAX_WORKERS, not a hard floor: with the knob
     # at 2, phase 2 (6 duplicate scopes) must peak at <= 2, not 6. The old
     # max(MAX_WORKERS, 32) floor would let all 6 run at once (peak=6).
@@ -96,14 +98,14 @@ class _ExplodingFetcher:
 
     calls = 0
 
-    def __init__(self, *a, **k) -> None:
+    def __init__(self, *a: Any, **k: Any) -> None:
         pass
 
     @staticmethod
     def source_id(source) -> str:
         return "src-1"
 
-    async def fetch_and_notify_on_changes(self, **kwargs) -> Never:
+    async def fetch_and_notify_on_changes(self, **kwargs: Any) -> Never:
         _ExplodingFetcher.calls += 1
         msg = "invalid credential type"
         raise ValueError(msg)
@@ -131,7 +133,7 @@ def _debug_tracebacks(records):
 
 @pytest.mark.asyncio
 async def test_failed_sync_logs_one_error_line_without_a_traceback(
-    monkeypatch, tmp_path, captured_logs
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, captured_logs
 ) -> None:
     monkeypatch.setattr(service_module, "GitPolicyFetcher", _ExplodingFetcher)
     service = ScopesService(
@@ -164,13 +166,13 @@ async def test_failed_sync_logs_one_error_line_without_a_traceback(
 
 @pytest.mark.asyncio
 async def test_sync_scopes_pass_wrapper_also_stays_traceback_free(
-    monkeypatch, tmp_path, captured_logs
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, captured_logs
 ) -> None:
     """The per-pass wrapper (_sync_one) catches anything sync_scope lets
     escape; make it explode there and check the same rule holds.
     """
 
-    async def _boom(self, *a, **k) -> Never:
+    async def _boom(self, *a: Any, **k: Any) -> Never:
         msg = "store hiccup"
         raise RuntimeError(msg)
 

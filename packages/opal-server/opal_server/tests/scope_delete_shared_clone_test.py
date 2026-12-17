@@ -9,6 +9,7 @@ import asyncio
 import errno
 import shutil
 from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -20,7 +21,6 @@ from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
-from typing import Never
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -67,7 +67,7 @@ def _scope(scope_id: str, branch: str) -> Scope:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
 
@@ -91,9 +91,7 @@ def _setup(tmp_path: Path, branches: list[str]):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
-    tmp_path,
-) -> None:
+async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(tmp_path: Path) -> None:
     service, clones = _setup(tmp_path, ["main", "dev", "prod"])
     assert len(set(clones)) == 1
 
@@ -107,7 +105,7 @@ async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
 
 @pytest.mark.parametrize("cloned", [True, False], ids=["cloned", "never_cloned"])
 @pytest.mark.asyncio
-async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned) -> None:
+async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path: Path, cloned) -> None:
     """The delete removes the clone's lock file too, and the one taking the
     clone's lock made for a scope never cloned.
 
@@ -127,7 +125,7 @@ async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_path) -> None:
+async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_path: Path) -> None:
     """A lock file recording an op whose process died goes once what that op
     left beside the clone is gone (git_cli.remove_dead_op_leftovers).
 
@@ -148,7 +146,9 @@ async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monkeypatch) -> None:
+async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The record of an op whose process died stays while what it left cannot
     all be removed: the next op on the clone, or the pre-fork sweep, tries
     again.
@@ -168,7 +168,9 @@ async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch) -> None:
+async def test_a_delete_that_fails_keeps_the_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The clone stays where its removal fails (a directory this server cannot
     write), and so does the lock every git op on it takes.
 
@@ -178,7 +180,7 @@ async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch) ->
     service, clones = _setup(tmp_path, ["main"])
     lock = git_cli.clone_lock_path(clones[0])
 
-    def refused(path, *args, **kwargs) -> Never:
+    def refused(path, *args: Any, **kwargs: Any) -> Never:
         raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
     monkeypatch.setattr(shutil, "rmtree", refused)
@@ -190,7 +192,7 @@ async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path) -> None:
+async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path: Path) -> None:
     """take_clone_lock opens a new lock file once the delete removed the old
     one, and it locks as before.
     """

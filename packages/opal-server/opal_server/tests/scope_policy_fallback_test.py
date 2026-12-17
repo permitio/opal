@@ -7,6 +7,7 @@ PR2-era regression lock).
 """
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
@@ -27,6 +28,7 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
@@ -68,7 +70,9 @@ def _default_bundle():
     ],
     ids=["clone-dir-gone", "oserror-mid-tree-walk", "object-store-giterror"],
 )
-def test_a_live_scope_whose_clone_fails_returns_retryable_503(tmp_path, monkeypatch, fault) -> None:
+def test_a_live_scope_whose_clone_fails_returns_retryable_503(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault
+) -> None:
     """A stored scope whose clone dir is gone before the repository opens or
     during the tree walk, or whose object store fails, answers 503
     Retry-After 5: never the default scope's bundle, which is stored and
@@ -98,8 +102,9 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(tmp_path, monkeypa
 # RepoInterface.get_commit_hash collapsed both to None, so a self-healing scope
 # got a non-retryable 409. These exercise the REAL method (not a mock of
 # make_bundle) so the raise path is actually covered. ---
-from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
 from typing import Never
+
+from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
 
 
 class _FakeRepo:
@@ -169,7 +174,7 @@ def _raise(exc):
     return _f
 
 
-def _branch_head_fetcher(tmp_path, branch="main"):
+def _branch_head_fetcher(tmp_path: Path, branch="main"):
     """A fetcher whose clone this release made (its CLONE_ID_MARKER is there);
     the tests stand in for its repository.
     """
@@ -186,7 +191,9 @@ def _branch_head_fetcher(tmp_path, branch="main"):
     return fetcher
 
 
-def test_branch_head_transient_giterror_propagates(tmp_path, monkeypatch) -> None:
+def test_branch_head_transient_giterror_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The branch lookup raises pygit2.GitError: ref present, object store gutted.
     # Must propagate (route -> 503), NOT become BranchHeadNotFoundError (409).
     monkeypatch.setattr(
@@ -222,7 +229,9 @@ def _gut_object_store(git_dir) -> None:
     (git_dir / "objects" / "pack").mkdir(parents=True)
 
 
-def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(tmp_path, monkeypatch) -> None:
+def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     _local_origin(tmp_path / "origin", ["main"])
@@ -237,7 +246,9 @@ def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(tmp_path, mo
     assert resp.headers["retry-after"] == "5"
 
 
-def test_branch_head_with_no_remote_refs_is_transient_not_permanent(tmp_path, monkeypatch) -> None:
+def test_branch_head_with_no_remote_refs_is_transient_not_permanent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """_clone() rmtree's the destination and clones INTO the final path, so for
     the whole duration of a recovery re-clone the dir exists with NO
     refs/remotes/<remote>/* at all. That is indistinguishable from a wrong
@@ -256,7 +267,9 @@ def test_branch_head_with_no_remote_refs_is_transient_not_permanent(tmp_path, mo
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
 
 
-def test_packed_remote_refs_count_as_a_populated_clone(tmp_path, monkeypatch) -> None:
+def test_packed_remote_refs_count_as_a_populated_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The split reads the loose ref directory first and falls back to
     packed-refs: a clone whose refs were packed is populated, so its missing
     branch is the 409, not a clone in progress.
@@ -279,7 +292,7 @@ def test_packed_remote_refs_count_as_a_populated_clone(tmp_path, monkeypatch) ->
 
 
 def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Remote-tracking refs on disk do not make a clone populated: an earlier
     release cloned in place and wrote them one at a time, so until its first
@@ -318,7 +331,7 @@ def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
     ids=["earlier-release-clone-checked-out", "git-clone"],
 )
 def test_a_landed_clone_with_an_empty_fetch_head_is_populated(
-    tmp_path, monkeypatch, landed_by, fetch_head
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landed_by, fetch_head
 ) -> None:
     """An earlier release's clone left FETCH_HEAD empty and checked out its
     branch last; a git clone has its refs packed, and an empty FETCH_HEAD when
@@ -340,7 +353,7 @@ def test_a_landed_clone_with_an_empty_fetch_head_is_populated(
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
 
 
-def test_clone_landed_reads_what_it_cannot_read_as_not_landed(tmp_path) -> None:
+def test_clone_landed_reads_what_it_cannot_read_as_not_landed(tmp_path: Path) -> None:
     from opal_server.git_fetcher import clone_landed
 
     assert clone_landed(tmp_path / "missing") is False
@@ -374,7 +387,7 @@ def _origin_whose_head_names_no_branch(path):
 @pytest.mark.parametrize("remote", ["head-names-no-branch", "empty"])
 @pytest.mark.asyncio
 async def test_a_finished_clone_lacking_the_branch_is_the_409(
-    tmp_path, monkeypatch, remote
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote
 ) -> None:
     """A clone this server made says so in its config once the clone call
     returned, whatever it holds: no checkout and an empty FETCH_HEAD (a remote
@@ -408,7 +421,7 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
 
 
 def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """End to end on a real clone whose origin lacks the scope's branch: as
     an earlier release left it mid-clone, the route answers 503 Retry-After
@@ -435,7 +448,10 @@ def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
 
 @pytest.mark.asyncio
 async def test_a_cli_clone_in_progress_never_answers_409(
-    tmp_path, monkeypatch, git_http, make_origin
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
 ) -> None:
     """With the git command line the clone is made beside its path and renamed
     into place complete, so the route polled through a real clone answers only
@@ -482,7 +498,9 @@ async def test_a_cli_clone_in_progress_never_answers_409(
     assert statuses[-1] == 200, statuses
 
 
-def test_unknown_scope_without_a_default_is_404_not_500(tmp_path, monkeypatch) -> None:
+def test_unknown_scope_without_a_default_is_404_not_500(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A deployment with no "default" scope is ordinary — the git-leak bed is one.
 
     Asking for an unknown scope there re-raised ScopeNotFoundError out of the route, and nothing
@@ -500,7 +518,9 @@ def test_unknown_scope_without_a_default_is_404_not_500(tmp_path, monkeypatch) -
     assert "ghost" in resp.json()["detail"]
 
 
-def test_default_bundle_build_does_not_block_the_event_loop(tmp_path, monkeypatch) -> None:
+def test_default_bundle_build_does_not_block_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """_generate_default_scope_bundle builds a full bundle: open the repo, walk
     the tree, read and encode every file. On the loop that stalls every other
     request this worker is serving.
@@ -537,7 +557,9 @@ def test_default_bundle_build_does_not_block_the_event_loop(tmp_path, monkeypatc
     )
 
 
-def test_transient_fault_building_the_default_bundle_is_503_not_404(tmp_path, monkeypatch) -> None:
+def test_transient_fault_building_the_default_bundle_is_503_not_404(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A "default" scope that EXISTS but whose clone is momentarily unavailable
     is a transient fault, not "no such scope".
 
@@ -596,7 +618,7 @@ def _clone_where_a_sync_puts_it(base_dir, scope, origin_path, rego):
     return str(origin.references["refs/heads/main"].target)
 
 
-def _serve_clones_from(tmp_path, monkeypatch) -> None:
+def _serve_clones_from(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     # What these pin is which clone answers, not how long a missing one is
     # waited for.
@@ -605,7 +627,7 @@ def _serve_clones_from(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize("credentials", ["ssh-key", "token"])
 def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials(
-    tmp_path, monkeypatch, credentials
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, credentials
 ) -> None:
     """Mutation: building the fallback's fetcher from the default scope's
     source without its credentials looks where the URL alone names a clone,
@@ -632,7 +654,7 @@ def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials
 @pytest.mark.parametrize("neighbour", ["other-credentials", "no-credentials"])
 @pytest.mark.parametrize("credentials", ["ssh-key", "token"])
 def test_the_fallback_reads_the_default_scope_s_clone_not_a_neighbour_s(
-    tmp_path, monkeypatch, credentials, neighbour
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, credentials, neighbour
 ) -> None:
     """Another scope has the default scope's URL and other credentials, or none.
 

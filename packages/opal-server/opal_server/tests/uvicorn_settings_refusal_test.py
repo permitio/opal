@@ -9,6 +9,8 @@ gunicorn's master before it starts a worker; uvicorn run directly has
 neither.
 """
 
+from pathlib import Path
+
 import pytest
 from opal_common.tests.keyless_start import free_port, keyless_env, run
 
@@ -49,7 +51,7 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
     ],
 )
 def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
-    setting, value, error, tmp_path
+    setting, value, error, tmp_path: Path
 ) -> None:
     """Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the

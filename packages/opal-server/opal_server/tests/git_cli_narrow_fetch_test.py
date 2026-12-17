@@ -20,6 +20,7 @@ import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pygit2
 import pytest
@@ -44,6 +45,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
@@ -77,11 +79,11 @@ class _Fetches:
 
 
 @pytest.fixture
-def fetches(monkeypatch, git_http):
+def fetches(monkeypatch: pytest.MonkeyPatch, git_http: GitHttpServer):
     recorded = _Fetches()
     real = git_fetcher.cli_fetch
 
-    async def fetch(repo_path, remote, source, **kwargs):
+    async def fetch(repo_path, remote, source, **kwargs: Any):
         index = len(recorded.calls)
         recorded.calls.append(kwargs)
         recorded.started.append(time.monotonic())
@@ -109,7 +111,7 @@ def fetches(monkeypatch, git_http):
 
 
 @pytest.fixture(autouse=True)
-def _state(monkeypatch):
+def _state(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -128,13 +130,13 @@ def _state(monkeypatch):
 
 
 @pytest.fixture
-def origin(git_http, make_origin):
+def origin(git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]):
     """The served origin: master, dev and feature/x."""
     return make_origin(git_http.root / "repo.git")
 
 
 @pytest.fixture
-def url(git_http, origin) -> str:
+def url(git_http: GitHttpServer, origin) -> str:
     return git_http.url("repo.git")
 
 
@@ -257,7 +259,7 @@ def records():
     logger.remove(sink)
 
 
-async def _cloned(tmp_path, url, git_http, branches=("master",)):
+async def _cloned(tmp_path: Path, url, git_http, branches=("master",)):
     """A service for scopes on ``branches`` whose clone exists; the server's
     log of request bodies starts empty after it.
     """
@@ -268,7 +270,7 @@ async def _cloned(tmp_path, url, git_http, branches=("master",)):
     return service
 
 
-def _push(origin, *branches) -> dict[str, str]:
+def _push(origin, *branches: Any) -> dict[str, str]:
     """A new commit on each branch (made when missing); its new head."""
     heads = {}
     for branch in branches:
@@ -282,8 +284,9 @@ def _push(origin, *branches) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetches")
 async def test_a_refresh_asks_only_for_its_scopes_branch(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer
 ) -> None:
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     before = _remote_heads(_clone_path(tmp_path, url))
@@ -296,7 +299,10 @@ async def test_a_refresh_asks_only_for_its_scopes_branch(
 
 
 @pytest.mark.asyncio
-async def test_a_missing_branch_is_fetched_alone(tmp_path, url, origin, git_http, fetches) -> None:
+@pytest.mark.usefixtures("fetches")
+async def test_a_missing_branch_is_fetched_alone(
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer
+) -> None:
     service = await _cloned(tmp_path, url, git_http, ("master", "nb"))
     pushed = _push(origin, "nb", "dev")
 
@@ -309,8 +315,9 @@ async def test_a_missing_branch_is_fetched_alone(tmp_path, url, origin, git_http
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "fetches")
 async def test_a_burst_of_syncs_for_a_branch_the_remote_lacks_costs_one_fetch(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, git_http: GitHttpServer
 ) -> None:
     """A fetch that asked for the branch and started after a request stands in
     for that request's own fetch.
@@ -325,8 +332,9 @@ async def test_a_burst_of_syncs_for_a_branch_the_remote_lacks_costs_one_fetch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetches")
 async def test_a_recent_fetch_of_another_branch_does_not_stand_in(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer
 ) -> None:
     """b1's fetch started after b2's refresh was asked for, but did not ask for
     b2: b2's refresh still fetches.
@@ -344,7 +352,7 @@ async def test_a_recent_fetch_of_another_branch_does_not_stand_in(
 
 @pytest.mark.asyncio
 async def test_a_branch_gone_from_the_remote_does_not_fail_the_fetch(
-    tmp_path, url, origin, git_http, fetches, records
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, fetches, records
 ) -> None:
     """An exact refspec for a branch the remote lacks would fail the whole
     fetch, and with it every scope that shares the fetch; a pattern matches
@@ -370,8 +378,9 @@ async def test_a_branch_gone_from_the_remote_does_not_fail_the_fetch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "git_http")
 async def test_a_branch_that_cannot_be_a_ref_is_not_asked_for(
-    tmp_path, url, origin, git_http, fetches, records
+    tmp_path: Path, url: str, fetches, records
 ) -> None:
     """No narrow fetch for it: the sync goes on to the change check on what the clone holds."""
     service = _service(tmp_path, [_scope("s-master", url, "master"), _scope("s-tilde", url, "x~1")])
@@ -383,7 +392,7 @@ async def test_a_branch_that_cannot_be_a_ref_is_not_asked_for(
     assert [r for r in records if r["message"].startswith(_MISSING + "x~1 ")]
 
 
-def test_names_that_cannot_be_branches_are_left_out_of_a_pass_s_fetch(tmp_path) -> None:
+def test_names_that_cannot_be_branches_are_left_out_of_a_pass_s_fetch(tmp_path: Path) -> None:
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "own"))
     tracked = {_source_id(url): {"ok", "x~1", "has space", "a..b", ""}}
@@ -392,7 +401,7 @@ def test_names_that_cannot_be_branches_are_left_out_of_a_pass_s_fetch(tmp_path) 
         assert fetcher._requested_branches() == frozenset({"ok", "own"})
 
 
-def test_a_pass_with_no_name_that_can_be_a_branch_takes_the_whole_refspec(tmp_path) -> None:
+def test_a_pass_with_no_name_that_can_be_a_branch_takes_the_whole_refspec(tmp_path: Path) -> None:
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "x~1"))
 
@@ -401,7 +410,9 @@ def test_a_pass_with_no_name_that_can_be_a_branch_takes_the_whole_refspec(tmp_pa
     assert fetcher._requested_branches() == frozenset()
 
 
-def test_the_cap_is_the_most_branches_a_fetch_names(tmp_path, monkeypatch) -> None:
+def test_the_cap_is_the_most_branches_a_fetch_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "own"))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 2)
@@ -412,7 +423,7 @@ def test_the_cap_is_the_most_branches_a_fetch_names(tmp_path, monkeypatch) -> No
         assert fetcher._requested_branches() is None
 
 
-def test_a_cap_of_1_names_a_lone_branch(tmp_path, monkeypatch) -> None:
+def test_a_cap_of_1_names_a_lone_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "own"))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 1)
@@ -424,7 +435,7 @@ def test_a_cap_of_1_names_a_lone_branch(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize(("length", "can"), [(1003, True), (1004, False)])
 def test_a_branch_whose_tracking_ref_is_1024_bytes_cannot_be_asked_for(
-    length, can, tmp_path
+    length, can, tmp_path: Path
 ) -> None:
     """Refs/remotes/origin/ is 20 bytes: libgit2 looks up a ref of 1,023 bytes,
     and refuses one of 1,024 (ValueError).
@@ -437,8 +448,9 @@ def test_a_branch_whose_tracking_ref_is_1024_bytes_cannot_be_asked_for(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("git_http")
 async def test_a_stored_branch_too_long_to_look_up_does_not_stop_its_clone(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, fetches
 ) -> None:
     """A scope stored with such a branch before PUT refused it: its refresh
     fetches nothing and reports the branch missing, and the next refresh of
@@ -461,7 +473,7 @@ async def test_a_stored_branch_too_long_to_look_up_does_not_stop_its_clone(
 
 
 def test_a_branch_whose_ref_cannot_be_looked_up_is_left_out_with_one_warning(
-    tmp_path, records
+    tmp_path: Path, records
 ) -> None:
     url = "https://user:secret@git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "ok"))
@@ -489,8 +501,14 @@ def test_a_branch_whose_ref_cannot_be_looked_up_is_left_out_with_one_warning(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin")
 async def test_a_fetch_with_no_branch_left_to_ask_for_is_a_local_failure(
-    tmp_path, url, origin, git_http, fetches, monkeypatch, records
+    tmp_path: Path,
+    url: str,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
+    records,
 ) -> None:
     """Every requested branch's ref failed to look up: the fetch is not run (it
     would fetch no ref), and the sync counts a failure on this server, with
@@ -519,7 +537,7 @@ async def test_a_fetch_with_no_branch_left_to_ask_for_is_a_local_failure(
 
 @pytest.mark.asyncio
 async def test_refreshes_during_a_fetch_share_the_next_fetch(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, fetches
 ) -> None:
     branches = ("b1", "b2", "b3", "b4")
     service = await _cloned(tmp_path, url, git_http, ("master",) + branches)
@@ -583,7 +601,14 @@ async def _behind_a_held_fetch(service, url, fetches, waiting) -> list:
 @pytest.mark.parametrize("failure", [*_REACHED, *_NOT_REACHED])
 @pytest.mark.asyncio
 async def test_no_refresh_is_lost_when_the_fetch_it_rides_fails(
-    failure, cap, tmp_path, url, origin, git_http, fetches, monkeypatch
+    failure,
+    cap,
+    tmp_path: Path,
+    url: str,
+    origin,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The second fetch carries four refreshes' branches and fails: it counts
     only for its own sync (s-b1). One that reached the remote makes each of the
@@ -616,8 +641,9 @@ async def test_no_refresh_is_lost_when_the_fetch_it_rides_fails(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin")
 async def test_a_sync_whose_stand_in_failed_fetches_again_when_the_backoff_allows(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path, url: str, git_http: GitHttpServer, fetches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not at once: the backoff the failure set governs when."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.6)
@@ -632,7 +658,12 @@ async def test_a_sync_whose_stand_in_failed_fetches_again_when_the_backoff_allow
 
 @pytest.mark.asyncio
 async def test_refreshes_a_fetch_stopped_at_the_size_limit_carried_fetch_once_more(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path,
+    url: str,
+    origin,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A fetch git_cli stops at SCOPES_GIT_MAX_CLONE_BYTES (CloneTooLargeError)
     reached the remote and failed there: the refreshes whose branches it
@@ -658,7 +689,12 @@ async def test_refreshes_a_fetch_stopped_at_the_size_limit_carried_fetch_once_mo
 
 @pytest.mark.asyncio
 async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path,
+    url: str,
+    origin,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two refreshes come in while a git op runs on the clone: both skip and wait for it.
 
@@ -694,8 +730,9 @@ async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
 
 @pytest.mark.parametrize("cap", [1000, 0], ids=["narrow", "cap-0"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "git_http")
 async def test_a_down_remote_costs_three_fetches_for_fifty_waiting_refreshes(
-    cap, tmp_path, url, origin, git_http, fetches, monkeypatch
+    cap, tmp_path: Path, url: str, fetches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The fetch that runs as they arrive, the one that carries them all, and
     one more for all of them once the backoff allows; then the backoff governs.
@@ -716,8 +753,14 @@ async def test_a_down_remote_costs_three_fetches_for_fifty_waiting_refreshes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin")
 async def test_a_failed_stand_in_past_the_longest_wait_is_left_to_the_backoff(
-    tmp_path, url, origin, git_http, fetches, monkeypatch, records
+    tmp_path: Path,
+    url: str,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
+    records,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
     monkeypatch.setattr(git_fetcher, "_FAILED_STAND_IN_MAX_WAIT_SECONDS", 30.0)
@@ -736,7 +779,7 @@ async def test_a_failed_stand_in_past_the_longest_wait_is_left_to_the_backoff(
 
 @pytest.mark.asyncio
 async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand_in(
-    tmp_path, url, origin, git_http, fetches, records
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, fetches, records
 ) -> None:
     """A forced sync whose commit hint the clone lacks fetches for itself, even
     though a fetch that started after its request failed at the remote: once,
@@ -759,8 +802,9 @@ async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin")
 async def test_a_fetch_that_never_reached_the_remote_records_nothing(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, git_http: GitHttpServer, fetches
 ) -> None:
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     marks = _clone_path(tmp_path, url) / ".git" / "opal-fetched"
@@ -778,7 +822,7 @@ async def test_a_fetch_that_never_reached_the_remote_records_nothing(
 
 @pytest.mark.asyncio
 async def test_a_sync_that_does_not_fetch_leaves_no_branch_in_the_batch(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, fetches
 ) -> None:
     """An unforced sync of a branch the clone has (a PUT that moves nothing), a
     hinted refresh whose commit is there: the next refresh asks only for its
@@ -799,7 +843,7 @@ async def test_a_sync_that_does_not_fetch_leaves_no_branch_in_the_batch(
 
 
 @pytest.mark.asyncio
-async def test_a_sync_after_its_scope_was_purged_leaves_no_batch_entry(tmp_path) -> None:
+async def test_a_sync_after_its_scope_was_purged_leaves_no_batch_entry(tmp_path: Path) -> None:
     url = "https://git.example/never.git"
 
     async def deleted() -> bool:
@@ -813,7 +857,7 @@ async def test_a_sync_after_its_scope_was_purged_leaves_no_batch_entry(tmp_path)
     assert not GitPolicyFetcher.pending_branches
 
 
-def test_syncs_of_one_branch_leave_the_batch_one_by_one(tmp_path) -> None:
+def test_syncs_of_one_branch_leave_the_batch_one_by_one(tmp_path: Path) -> None:
     url = "https://git.example/repo.git"
     first = GitPolicyFetcher(tmp_path, "s1", _source(url, "b"))
     second = GitPolicyFetcher(tmp_path, "s2", _source(url, "b"))
@@ -835,8 +879,9 @@ def test_syncs_of_one_branch_leave_the_batch_one_by_one(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetches")
 async def test_a_pass_asks_for_every_tracked_branch_in_one_fetch(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer
 ) -> None:
     branches = ("master", "dev", "feature/x", "b1")
     service = await _cloned(tmp_path, url, git_http, branches)
@@ -852,8 +897,9 @@ async def test_a_pass_asks_for_every_tracked_branch_in_one_fetch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "fetches")
 async def test_a_poll_only_pass_asks_for_the_branches_of_scopes_it_does_not_poll(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, git_http: GitHttpServer
 ) -> None:
     """The pass's branches come from every scope, before the poll-only filter."""
     polled = _scope("s-polled", url, "master")
@@ -872,8 +918,9 @@ async def test_a_poll_only_pass_asks_for_the_branches_of_scopes_it_does_not_poll
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetches")
 async def test_a_pass_over_the_cap_fetches_the_whole_refspec(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 2)
     service = await _cloned(tmp_path, url, git_http, ("master", "dev", "b1"))
@@ -894,7 +941,12 @@ async def test_a_pass_over_the_cap_fetches_the_whole_refspec(
 
 @pytest.mark.asyncio
 async def test_a_cap_of_0_makes_a_refresh_fetch_the_whole_refspec(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path,
+    url: str,
+    origin,
+    git_http: GitHttpServer,
+    fetches,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
@@ -909,8 +961,9 @@ async def test_a_cap_of_0_makes_a_refresh_fetch_the_whole_refspec(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "fetches")
 async def test_with_a_cap_of_0_a_branch_that_cannot_be_a_ref_still_fetches(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
+    tmp_path: Path, url: str, git_http: GitHttpServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every fetch takes the whole refspec, as before 0.10, a refresh of a
     scope whose branch no fetch can bring included.
@@ -926,8 +979,9 @@ async def test_with_a_cap_of_0_a_branch_that_cannot_be_a_ref_still_fetches(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin", "fetches")
 async def test_a_pass_s_fetch_takes_the_waiting_refreshes_branches(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, git_http: GitHttpServer
 ) -> None:
     """A refresh waiting for the clone while the pass's fetch is about to start rides it."""
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
@@ -943,7 +997,10 @@ async def test_a_pass_s_fetch_takes_the_waiting_refreshes_branches(
 
 
 @pytest.mark.asyncio
-async def test_fetch_marks_hold_the_fetch_start(tmp_path, url, origin, git_http, fetches) -> None:
+@pytest.mark.usefixtures("fetches")
+async def test_fetch_marks_hold_the_fetch_start(
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer
+) -> None:
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     clone = _clone_path(tmp_path, url)
     cloned = GitPolicyFetcher.repos_last_fetched[_source_id(url)].timestamp()
@@ -962,8 +1019,9 @@ async def test_fetch_marks_hold_the_fetch_start(tmp_path, url, origin, git_http,
 
 @pytest.mark.parametrize("cap", [1000, 0], ids=["narrow", "cap-0"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("origin")
 async def test_a_fetch_that_fails_at_the_remote_marks_what_it_asked_for(
-    cap, tmp_path, url, origin, git_http, fetches, monkeypatch
+    cap, tmp_path: Path, url: str, git_http: GitHttpServer, fetches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failed narrow fetch marks each branch it asked for, not the whole
     clone; a failed fetch of every branch writes FAILED.
@@ -986,7 +1044,7 @@ async def test_a_fetch_that_fails_at_the_remote_marks_what_it_asked_for(
 
 
 def test_a_mark_of_every_branch_takes_the_older_marks_and_dead_temp_files(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     marks = tmp_path / "opal-fetched"
     git_fetcher._write_fetch_marks(marks, ["old", "older.failed", "FAILED"], 100.0)
@@ -1003,8 +1061,9 @@ def test_a_mark_of_every_branch_takes_the_older_marks_and_dead_temp_files(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetches")
 async def test_a_marks_write_that_fails_is_one_warning_and_the_fetch_still_counts(
-    tmp_path, url, origin, git_http, fetches, records
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, records
 ) -> None:
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     marks = _clone_path(tmp_path, url) / ".git" / "opal-fetched"
@@ -1030,7 +1089,7 @@ async def test_a_marks_write_that_fails_is_one_warning_and_the_fetch_still_count
 
 @pytest.mark.asyncio
 async def test_negotiation_tips_are_the_requested_branches_existing_refs(
-    tmp_path, url, origin, git_http, fetches
+    tmp_path: Path, url: str, origin, git_http: GitHttpServer, fetches
 ) -> None:
     """Git (before 2.4x) refuses a --negotiation-tip that does not resolve."""
     service = await _cloned(tmp_path, url, git_http, ("master", "dev", "nb"))
@@ -1051,7 +1110,7 @@ async def test_negotiation_tips_are_the_requested_branches_existing_refs(
 
 @pytest.mark.asyncio
 async def test_cli_fetch_gives_git_the_refspecs_and_tips_it_is_given(
-    tmp_path, git_origin, monkeypatch
+    tmp_path: Path, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clone = tmp_path / "clone"
     source = _source(git_origin.url, "master")
@@ -1061,7 +1120,7 @@ async def test_cli_fetch_gives_git_the_refspecs_and_tips_it_is_given(
     seen: list[list[str]] = []
     real = git_cli._run_git
 
-    async def spy(args, **kwargs):
+    async def spy(args, **kwargs: Any):
         seen.append(list(args))
         return await real(args, **kwargs)
 
@@ -1087,7 +1146,9 @@ async def test_cli_fetch_gives_git_the_refspecs_and_tips_it_is_given(
 
 
 @pytest.mark.asyncio
-async def test_cli_fetch_refuses_an_empty_refspec_list(tmp_path, git_origin) -> None:
+async def test_cli_fetch_refuses_an_empty_refspec_list(
+    tmp_path: Path, git_origin: GitOrigin
+) -> None:
     with pytest.raises(ValueError, match="no refspec"):
         await cli_fetch(
             tmp_path,
@@ -1102,14 +1163,14 @@ async def test_cli_fetch_refuses_an_empty_refspec_list(tmp_path, git_origin) -> 
 # --- the setting, and forgetting a source ---------------------------------------------
 
 
-def test_a_negative_cap_stops_the_server(monkeypatch) -> None:
+def test_a_negative_cap_stops_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", -1)
     with pytest.raises(ValueError, match="SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=-1"):
         validate_git_cli_settings()
 
 
-def test_the_cap_defaults_to_1000(monkeypatch) -> None:
+def test_the_cap_defaults_to_1000(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", raising=False)
 
     config = OpalServerConfig(prefix="OPAL_")
@@ -1117,7 +1178,7 @@ def test_the_cap_defaults_to_1000(monkeypatch) -> None:
     assert config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES == 1000
 
 
-def test_a_purge_and_reset_caches_forget_the_batch_and_the_attempts(tmp_path) -> None:
+def test_a_purge_and_reset_caches_forget_the_batch_and_the_attempts(tmp_path: Path) -> None:
     now = datetime.datetime.now()
     for forget in (
         lambda: purge_local_memory("src-0", str(tmp_path / "src-0")),
@@ -1132,7 +1193,7 @@ def test_a_purge_and_reset_caches_forget_the_batch_and_the_attempts(tmp_path) ->
         assert "src-0" not in GitPolicyFetcher.branch_attempts
 
 
-def test_fetched_after_reads_the_branch_s_last_attempt(tmp_path) -> None:
+def test_fetched_after_reads_the_branch_s_last_attempt(tmp_path: Path) -> None:
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "b"))
     t = datetime.datetime.now()
@@ -1157,7 +1218,9 @@ def test_fetched_after_reads_the_branch_s_last_attempt(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_force_fetch_not_downgraded_by_sibling_source(monkeypatch, tmp_path) -> None:
+async def test_force_fetch_not_downgraded_by_sibling_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A fetch of one source does not stand in for a forced refresh of another."""
     fetcher_x = GitPolicyFetcher(
         tmp_path, "scope_x", _source("https://example.com/repo-x.git", "main")

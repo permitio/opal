@@ -5,14 +5,17 @@ where TESTS_REQUIRE_SSHD=1 says one must.
 import os
 import shutil
 import stat
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
+from opal_server.tests.conftest import Sshd
 
 pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 
 
 @pytest.fixture
-def no_sshd(monkeypatch) -> None:
+def no_sshd(monkeypatch: pytest.MonkeyPatch) -> None:
     """No sshd on PATH nor at /usr/sbin/sshd."""
     which, exists = shutil.which, os.path.exists
     monkeypatch.setattr(
@@ -24,7 +27,7 @@ def no_sshd(monkeypatch) -> None:
 
 
 @pytest.fixture
-def broken_sshd(monkeypatch, tmp_path) -> None:
+def broken_sshd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """An sshd on PATH that exits at once with an error."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -43,13 +46,17 @@ def outcome(make_sshd) -> tuple[type, str]:
     pytest.fail("make_sshd() started an sshd")
 
 
-def test_no_sshd_skips(make_sshd, no_sshd, monkeypatch) -> None:
+@pytest.mark.usefixtures("no_sshd")
+def test_no_sshd_skips(make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TESTS_REQUIRE_SSHD", raising=False)
 
     assert outcome(make_sshd) == (pytest.skip.Exception, "no sshd on this machine")
 
 
-def test_no_sshd_fails_where_one_is_required(make_sshd, no_sshd, monkeypatch) -> None:
+@pytest.mark.usefixtures("no_sshd")
+def test_no_sshd_fails_where_one_is_required(
+    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("TESTS_REQUIRE_SSHD", "1")
 
     assert outcome(make_sshd) == (
@@ -58,7 +65,10 @@ def test_no_sshd_fails_where_one_is_required(make_sshd, no_sshd, monkeypatch) ->
     )
 
 
-def test_an_sshd_that_does_not_start_skips(make_sshd, broken_sshd, monkeypatch) -> None:
+@pytest.mark.usefixtures("broken_sshd")
+def test_an_sshd_that_does_not_start_skips(
+    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("TESTS_REQUIRE_SSHD", raising=False)
 
     assert outcome(make_sshd) == (
@@ -67,8 +77,9 @@ def test_an_sshd_that_does_not_start_skips(make_sshd, broken_sshd, monkeypatch) 
     )
 
 
+@pytest.mark.usefixtures("broken_sshd")
 def test_an_sshd_that_does_not_start_fails_where_one_is_required(
-    make_sshd, broken_sshd, monkeypatch
+    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TESTS_REQUIRE_SSHD", "1")
 
@@ -79,7 +90,10 @@ def test_an_sshd_that_does_not_start_fails_where_one_is_required(
 
 
 @pytest.mark.parametrize("value", ["", "0", "true"])
-def test_only_1_requires_sshd(make_sshd, no_sshd, monkeypatch, value) -> None:
+@pytest.mark.usefixtures("no_sshd")
+def test_only_1_requires_sshd(
+    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch, value
+) -> None:
     monkeypatch.setenv("TESTS_REQUIRE_SSHD", value)
 
     assert outcome(make_sshd)[0] is pytest.skip.Exception

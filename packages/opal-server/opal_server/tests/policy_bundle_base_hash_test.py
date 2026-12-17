@@ -44,6 +44,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.token_route_master_token_test import _signer
 from tenacity import stop_after_attempt
 
@@ -73,7 +74,7 @@ class Clone:
 
 
 @pytest.fixture(autouse=True)
-def _clone_path(monkeypatch, tmp_path) -> None:
+def _clone_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone"))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone")
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
@@ -102,7 +103,7 @@ async def _clone_as_the_watcher_does(origin, base_clone_path: Path) -> str:
     return path
 
 
-async def _clone(make_origin, tmp_path) -> Clone:
+async def _clone(make_origin, tmp_path: Path) -> Clone:
     """The policy repo, cloned and checked out as the repo watcher does it, and
     a client of the bundle route.
 
@@ -210,7 +211,7 @@ _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
     ids=[label for label, _ in _FULL_BUNDLE_FORMS],
 )
 async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_the_full_bundle(
-    make_origin, tmp_path, base_hash
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
 
@@ -224,7 +225,7 @@ async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_th
     ids=["own first commit", "root commit every branch shares"],
 )
 async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
-    make_origin, tmp_path, base_hash
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
     base = base_hash(clone)
@@ -239,7 +240,9 @@ async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
 
 
 @pytest.mark.asyncio
-async def test_the_tracked_branchs_head_gets_an_empty_diff(make_origin, tmp_path) -> None:
+async def test_the_tracked_branchs_head_gets_an_empty_diff(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> None:
     clone = await _clone(make_origin, tmp_path)
 
     response = _policy(clone, clone.head)
@@ -252,7 +255,9 @@ async def test_the_tracked_branchs_head_gets_an_empty_diff(make_origin, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_no_base_hash_gets_the_full_bundle(make_origin, tmp_path) -> None:
+async def test_no_base_hash_gets_the_full_bundle(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> None:
     clone = await _clone(make_origin, tmp_path)
 
     _assert_full(clone.client.get("/policy"), clone)
@@ -304,7 +309,7 @@ class _Replica:
     h2: str
 
 
-async def _behind(make_origin, tmp_path) -> _Replica:
+async def _behind(make_origin, tmp_path: Path) -> _Replica:
     origin = make_origin(tmp_path / "origin.git")
     h1 = str(origin.repo.references["refs/heads/master"].target)
     path = tmp_path / "replica-1"
@@ -328,7 +333,9 @@ def _fetched_an_hour_ago(replica: Path) -> None:
         os.utime(path, (dated, dated), follow_symlinks=False)
 
 
-def _ask(replica: Path, monkeypatch, watchers: _Watchers | None = None, **params) -> Response:
+def _ask(
+    replica: Path, monkeypatch: pytest.MonkeyPatch, watchers: _Watchers | None = None, **params: Any
+) -> Response:
     """GET /policy of the replica whose clone is under ``replica``, which asks
     ``watchers`` for a pull (none: the app has no way to ask).
     """
@@ -359,7 +366,10 @@ def _full_bundle_of(response: Response, head: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fetched", ["cloned", "pulled"])
 async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_commit_gone(
-    make_origin, tmp_path, monkeypatch, fetched
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fetched,
 ) -> None:
     """The replica cloned, or pulled, moments ago, at H1; the origin has
     moved to H2 since, and a replica fetched later served H2 to a client,
@@ -390,7 +400,7 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
 
 @pytest.mark.asyncio
 async def test_after_the_pull_the_same_request_gets_the_empty_diff(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The replica last fetched an hour ago, at H1.
 
@@ -418,7 +428,7 @@ async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     assert watchers.asked == 1
 
 
-def _unknown(make_origin, tmp_path, name: str) -> str:
+def _unknown(make_origin, tmp_path: Path, name: str) -> str:
     """A commit of another repository: one no fetch of the replica brings."""
     elsewhere = make_origin(tmp_path / f"{name}.git")
     return elsewhere.commit("master", {f"{name}.rego": f"package {name}\n"})
@@ -426,7 +436,7 @@ def _unknown(make_origin, tmp_path, name: str) -> str:
 
 @pytest.mark.asyncio
 async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_minute(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A commit a force push took off the branch can be pushed again: a
     request that sent it more than 60 seconds before no longer dates when a
@@ -449,7 +459,7 @@ async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_mi
 
 @pytest.mark.asyncio
 async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The oldest goes first: a request with it afterwards counts as the
     first one, and a pull before it shows nothing.
@@ -474,7 +484,7 @@ async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
 
 @pytest.mark.asyncio
 async def test_a_commit_the_clone_has_past_its_head_is_not_answered_with_the_head(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The clone holds every branch: a commit of another branch that the
     tracked branch has since moved to is in the clone, and its history holds
@@ -508,7 +518,7 @@ def _on_an_event_loop() -> bool:
 
 @pytest.mark.asyncio
 async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loop(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The check starts git processes (cat-file, merge-base) and reads the
     fetch record: on the event loop, every other request of the worker
@@ -520,7 +530,7 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
     on_the_loop: list[bool] = []
     for name in ("base_hash_not_reached", "last_fetch_time"):
 
-        def spy(*args, _real=getattr(bundles_api, name), **kwargs):
+        def spy(*args: Any, _real=getattr(bundles_api, name), **kwargs: Any):
             on_the_loop.append(_on_an_event_loop())
             return _real(*args, **kwargs)
 
@@ -534,7 +544,7 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
 
 @pytest.mark.asyncio
 async def test_an_api_bundle_source_is_answered_as_before(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each replica makes the commits of an API bundle source itself, so they
     differ on every replica by design: a base_hash from another replica gets
@@ -552,7 +562,9 @@ async def test_an_api_bundle_source_is_answered_as_before(
 
 
 @pytest.mark.asyncio
-async def test_no_base_hash_is_answered_as_before(make_origin, tmp_path, monkeypatch) -> None:
+async def test_no_base_hash_is_answered_as_before(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
 
@@ -562,7 +574,7 @@ async def test_no_base_hash_is_answered_as_before(make_origin, tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_a_clone_with_no_fetch_record_is_answered_as_before(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A clone with no fetch record (one an earlier release made, or one no
     repo watcher of this server keeps) cannot tell how old it is: a
@@ -581,7 +593,7 @@ async def test_a_clone_with_no_fetch_record_is_answered_as_before(
 
 @pytest.mark.asyncio
 async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A record dated ahead of the clock (the clock was set back since it was
     written) shows no fetch the replica can date: it asks for a pull, which
@@ -600,7 +612,7 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 
 @pytest.mark.asyncio
 async def test_a_worker_asks_for_one_pull_per_retry_after(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The requests that come while the pull asked for is on its way ask for
     no other, and get the 503 all the same; once a client told to retry has
@@ -621,7 +633,7 @@ async def test_a_worker_asks_for_one_pull_per_retry_after(
 
 @pytest.mark.asyncio
 async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
@@ -641,7 +653,7 @@ async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
 
 @pytest.mark.asyncio
 async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_after(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A broadcaster that holds the ask does not hold the request: it gets the
     503 once its Retry-After has passed.
@@ -662,7 +674,7 @@ async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_a
 
 @pytest.mark.asyncio
 async def test_an_app_that_cannot_ask_for_a_pull_still_keeps_the_clients_policy(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     replica = await _behind(make_origin, tmp_path)
 
@@ -673,7 +685,7 @@ async def test_an_app_that_cannot_ask_for_a_pull_still_keeps_the_clients_policy(
 
 @pytest.mark.asyncio
 async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
-    make_origin, tmp_path, monkeypatch
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The server's GET /policy asks for the pull on POLICY_REPO_WEBHOOK_TOPIC,
     where the leader's repo watcher listens for push webhooks (and, through

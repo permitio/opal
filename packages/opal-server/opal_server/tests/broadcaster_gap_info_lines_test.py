@@ -7,6 +7,7 @@ and dropped counts, the gap's length).
 import asyncio
 import json
 import re
+from typing import Any
 
 import pytest
 from opal_common.tests.log_capture import capture_records
@@ -29,7 +30,7 @@ def _info(logs, starting_with: str) -> list:
     ]
 
 
-def _broadcaster(bus: FakeBus, **kwargs) -> ReconnectingBroadcaster:
+def _broadcaster(bus: FakeBus, **kwargs: Any) -> ReconnectingBroadcaster:
     return ReconnectingBroadcaster(
         "memory://",
         notifier=FakeNotifier(),
@@ -44,7 +45,7 @@ def _broadcaster(bus: FakeBus, **kwargs) -> ReconnectingBroadcaster:
 
 @pytest.mark.asyncio
 async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_replay(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A sustained session drops, two connects fail, the third holds: one line
     for the reconnect, and the recovery's replay of what was buffered meanwhile
@@ -146,7 +147,7 @@ class _RefusesSomeThenFails:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     async def publish(self, channel, payload) -> None:

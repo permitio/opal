@@ -20,6 +20,7 @@ import time
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any, Never
 
 import pygit2
 import pytest
@@ -62,7 +63,6 @@ from opal_server.scopes.orphans import (
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
-from typing import Never
 
 INTERVAL = 60.0
 _TOKEN_URL = "https://git.example/org/policy.git"
@@ -169,7 +169,7 @@ class _ReadTimeout:
 
     _SECONDS = 60.0
 
-    def __init__(self, monkeypatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", self._SECONDS)
         self._clock = LoopClock()
 
@@ -183,7 +183,7 @@ class _ReadTimeout:
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch, tmp_path) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", 0.5)
@@ -210,7 +210,7 @@ def _clean_caches():
 
 
 @pytest.fixture(autouse=True)
-def sent(monkeypatch):
+def sent(monkeypatch: pytest.MonkeyPatch):
     seen: list[tuple] = []
     monkeypatch.setattr(
         metrics,
@@ -237,7 +237,7 @@ def logs():
 
 
 @pytest.fixture
-def clones(tmp_path) -> Path:
+def clones(tmp_path: Path) -> Path:
     path = GitPolicyFetcher.base_dir(tmp_path)
     path.mkdir()
     return path
@@ -256,7 +256,7 @@ def _make_clone(clones: Path, source_id: str) -> Path:
     return path
 
 
-def _sweeper(tmp_path: Path, store: FakeStore, clock: Clock, **kwargs):
+def _sweeper(tmp_path: Path, store: FakeStore, clock: Clock, **kwargs: Any):
     return OrphanCloneSweeper(tmp_path, store, clock=clock, **kwargs)
 
 
@@ -289,7 +289,7 @@ def _live_and_orphans(clones: Path, live: int, unused: int, prefix: str = "s"):
 
 @pytest.mark.asyncio
 async def test_an_unused_clone_goes_after_two_sightings_an_interval_apart(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -308,7 +308,7 @@ async def test_an_unused_clone_goes_after_two_sightings_an_interval_apart(
 
 @pytest.mark.asyncio
 async def test_the_clone_a_rotated_token_left_goes_at_the_second_look(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """Tenant-a's token was rotated: its new clone is used, the old one by no scope.
 
@@ -342,7 +342,7 @@ async def test_the_clone_a_rotated_token_left_goes_at_the_second_look(
 
 @pytest.mark.asyncio
 async def test_a_second_sighting_inside_the_interval_removes_nothing(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -359,7 +359,9 @@ async def test_a_second_sighting_inside_the_interval_removes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_seen_live_between_sightings_is_kept(tmp_path, clones, clock) -> None:
+async def test_a_clone_seen_live_between_sightings_is_kept(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     comeback = _scope("comeback")
     path = _make_clone(clones, _source_id(comeback))
@@ -381,7 +383,7 @@ async def test_a_clone_seen_live_between_sightings_is_kept(tmp_path, clones, clo
 
 
 @pytest.mark.asyncio
-async def test_a_new_sweeper_starts_over(tmp_path, clones, clock) -> None:
+async def test_a_new_sweeper_starts_over(tmp_path: Path, clones: Path, clock: Clock) -> None:
     """A restart or a new leader: what the old one saw is gone with it, which
     delays a removal and never hastens one.
     """
@@ -397,7 +399,7 @@ async def test_a_new_sweeper_starts_over(tmp_path, clones, clock) -> None:
 
 @pytest.mark.asyncio
 async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """A look counts as waiting each unused clone it first saw less than an
     interval before, whatever the clock reads: here a monotonic clock near 0,
@@ -430,7 +432,9 @@ async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_scope_not_on_git_uses_no_clone(tmp_path, clones, clock) -> None:
+async def test_a_stored_scope_not_on_git_uses_no_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """A scope whose policy is not on git has no clone: the look skips it, and
     the orphan beside the live clone still goes. Scope.policy admits only
     GitPolicyScopeSource today; model_construct builds a scope on the base
@@ -458,7 +462,7 @@ async def test_a_stored_scope_not_on_git_uses_no_clone(tmp_path, clones, clock) 
 
 @pytest.mark.asyncio
 async def test_more_unused_than_the_max_share_is_refused(
-    tmp_path, clones, clock, sent, logs
+    tmp_path: Path, clones: Path, clock: Clock, sent, logs
 ) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=3)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -479,7 +483,9 @@ async def test_more_unused_than_the_max_share_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_a_share_equal_to_the_max_is_allowed(tmp_path, clones, clock) -> None:
+async def test_a_share_equal_to_the_max_is_allowed(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     sweeper = _sweeper(tmp_path, store, clock)
 
@@ -491,7 +497,9 @@ async def test_a_share_equal_to_the_max_is_allowed(tmp_path, clones, clock) -> N
 
 
 @pytest.mark.asyncio
-async def test_an_empty_store_is_refused(tmp_path, clones, clock, monkeypatch) -> None:
+async def test_an_empty_store_is_refused(
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A wiped store, or a server pointed at another one, looks the same as a
     store whose scopes were all deleted: nothing goes until a person raises
     the share.
@@ -513,7 +521,9 @@ async def test_an_empty_store_is_refused(tmp_path, clones, clock, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_a_refused_sweep_forgets_its_sightings(tmp_path, clones, clock) -> None:
+async def test_a_refused_sweep_forgets_its_sightings(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)  # first sighting of the orphan
@@ -535,7 +545,7 @@ async def test_a_refused_sweep_forgets_its_sightings(tmp_path, clones, clock) ->
 
 
 @pytest.mark.asyncio
-async def test_junk_names_are_not_counted(tmp_path, clones, clock) -> None:
+async def test_junk_names_are_not_counted(tmp_path: Path, clones: Path, clock: Clock) -> None:
     """Only real directories named like a clone are counted, so junk cannot buy
     headroom under the share.
     """
@@ -567,7 +577,7 @@ async def test_junk_names_are_not_counted(tmp_path, clones, clock) -> None:
 
 @pytest.mark.asyncio
 async def test_a_symlink_named_like_a_clone_is_never_removed_or_counted(
-    tmp_path, clones, clock, logs
+    tmp_path: Path, clones: Path, clock: Clock, logs
 ) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     target = tmp_path / "elsewhere"
@@ -586,7 +596,7 @@ async def test_a_symlink_named_like_a_clone_is_never_removed_or_counted(
     assert any("symlink" in m for _, m in logs)
 
 
-def test_the_reclaim_never_follows_a_symlink(tmp_path, clones) -> None:
+def test_the_reclaim_never_follows_a_symlink(tmp_path: Path, clones: Path) -> None:
     """A directory swapped for a symlink after the listing is not removed, nor what it points at."""
     target = tmp_path / "elsewhere"
     target.mkdir()
@@ -602,7 +612,9 @@ def test_the_reclaim_never_follows_a_symlink(tmp_path, clones) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_clones_of_required_repos_are_kept(tmp_path, clones, clock, monkeypatch) -> None:
+async def test_the_clones_of_required_repos_are_kept(
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     url = "https://git.example/required.git"
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
@@ -618,7 +630,7 @@ async def test_the_clones_of_required_repos_are_kept(tmp_path, clones, clock, mo
 
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_other_shard_dirs_of_a_repository_go(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """N1: a repository has one clone (shard 0), so the other shard dirs an
     earlier release made (OPAL_SCOPES_REPO_CLONES_SHARDS above 1) are used by
@@ -643,7 +655,7 @@ async def test_an_earlier_release_s_other_shard_dirs_of_a_repository_go(
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_and_other_base_dir_files_are_never_touched(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=1)
     heartbeat = tmp_path / HEARTBEAT_FILE_NAME
@@ -663,7 +675,9 @@ async def test_the_heartbeat_and_other_base_dir_files_are_never_touched(
 
 
 @pytest.mark.asyncio
-async def test_a_store_error_decides_nothing(tmp_path, clones, clock, sent) -> None:
+async def test_a_store_error_decides_nothing(
+    tmp_path: Path, clones: Path, clock: Clock, sent
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -688,7 +702,9 @@ async def test_a_store_error_decides_nothing(tmp_path, clones, clock, sent) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_look_counts_nothing_it_did_not_do(tmp_path, clones, clock) -> None:
+async def test_a_look_counts_nothing_it_did_not_do(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """A look at no clone, and one that a store error stops, report 0 for each
     thing they did not do.
     """
@@ -713,7 +729,9 @@ async def test_a_look_counts_nothing_it_did_not_do(tmp_path, clones, clock) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_record_that_does_not_parse_decides_nothing(tmp_path, clones, clock) -> None:
+async def test_a_record_that_does_not_parse_decides_nothing(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -726,7 +744,7 @@ async def test_a_record_that_does_not_parse_decides_nothing(tmp_path, clones, cl
 
 @pytest.mark.asyncio
 async def test_a_scope_listed_by_key_but_not_returned_stops_the_sweep(
-    tmp_path, clones, clock, sent
+    tmp_path: Path, clones: Path, clock: Clock, sent
 ) -> None:
     """ids() lists its key, all() does not return its record, and a read of
     it finds it: the listing was incomplete, so nothing is decided.
@@ -756,7 +774,7 @@ async def test_a_scope_listed_by_key_but_not_returned_stops_the_sweep(
 @pytest.mark.parametrize("failed", ["the listing", "a listed scope"])
 @pytest.mark.asyncio
 async def test_a_store_error_is_logged_with_its_message(
-    tmp_path, clones, clock, logs, failed
+    tmp_path: Path, clones: Path, clock: Clock, logs, failed
 ) -> None:
     """A listing that fails, or a read of a scope listed by key but missing
     from the records, is a store_error at every look, and the orphan stays.
@@ -789,7 +807,7 @@ async def test_a_store_error_is_logged_with_its_message(
 @pytest.mark.parametrize("hung", ["ids", "all", "get"])
 @pytest.mark.asyncio
 async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
-    tmp_path, clones, clock, monkeypatch, logs, hung
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, logs, hung
 ) -> None:
     """A read that never answers (a connection left half-open after a
     failover: the Redis client has no socket timeout) ends the look as a
@@ -804,7 +822,7 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
     sweeper = _sweeper(tmp_path, store, clock)
     real = getattr(store, hung)
 
-    async def never_answers(*args) -> None:
+    async def never_answers(*args: Any) -> None:
         await read_timeout.run_out()
 
     monkeypatch.setattr(store, hung, never_answers)
@@ -823,7 +841,7 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
 
 @pytest.mark.asyncio
 async def test_as_many_listed_scopes_as_the_reads_allow_are_each_read(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """Up to _MAX_LISTING_GAP_READS scopes listed by key and missing from the
     records are read one by one; deleted meanwhile, they count as deleted.
@@ -847,7 +865,7 @@ async def test_as_many_listed_scopes_as_the_reads_allow_are_each_read(
 
 @pytest.mark.asyncio
 async def test_many_listed_scopes_not_returned_stop_the_sweep_without_reads(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     for i in range(orphans._MAX_LISTING_GAP_READS + 1):
@@ -864,7 +882,7 @@ async def test_many_listed_scopes_not_returned_stop_the_sweep_without_reads(
 
 @pytest.mark.asyncio
 async def test_an_evicted_record_counts_as_deleted_after_two_sightings(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """A record gone from the store (evicted, lost in a restore) is listed by
     neither ids() nor all(): its clone goes like a deleted scope's.
@@ -886,7 +904,7 @@ async def test_an_evicted_record_counts_as_deleted_after_two_sightings(
 
 @pytest.mark.asyncio
 async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_nothing(
-    tmp_path, clock, sent, monkeypatch
+    tmp_path: Path, clock: Clock, sent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = FakeStore([_scope("live")])
     sweeper = _sweeper(tmp_path, store, clock)
@@ -900,7 +918,7 @@ async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_not
     await sweeper.sweep_once(INTERVAL)
     real_scandir = os.scandir
 
-    def unreadable(path=".", *args):
+    def unreadable(path=".", *args: Any):
         if isinstance(path, (str, os.PathLike)) and Path(path) == clones:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return real_scandir(path, *args)
@@ -923,7 +941,9 @@ async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_not
 
 
 @pytest.mark.asyncio
-async def test_a_busy_lock_source_skips_the_clone(tmp_path, clones, clock) -> None:
+async def test_a_busy_lock_source_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -978,7 +998,9 @@ async def test_a_lock_source_with_a_task_queued_for_it_is_busy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_in_flight_git_op_skips_the_clone(tmp_path, clones, clock) -> None:
+async def test_an_in_flight_git_op_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -995,7 +1017,9 @@ async def test_an_in_flight_git_op_skips_the_clone(tmp_path, clones, clock) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_held_repack_lock_skips_the_clone(tmp_path, clones, clock) -> None:
+async def test_a_held_repack_lock_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -1016,7 +1040,7 @@ async def test_a_held_repack_lock_skips_the_clone(tmp_path, clones, clock) -> No
 
 @pytest.mark.asyncio
 async def test_while_a_repack_runs_a_look_reads_the_store_for_16_clones_at_most(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """Each clone a look tries to remove costs a read of the whole store under
     its lock_source, and while a repack holds the repack lock, one for every
@@ -1048,7 +1072,9 @@ async def test_while_a_repack_runs_a_look_reads_the_store_for_16_clones_at_most(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_this_process_holds_does_not_use_the_budget(tmp_path, clones, clock) -> None:
+async def test_a_clone_this_process_holds_does_not_use_the_budget(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """Kept before any read of the store: a git op of it still runs here.
 
     Mutation: counting it toward the 16 removes 15.
@@ -1069,7 +1095,9 @@ async def test_a_clone_this_process_holds_does_not_use_the_budget(tmp_path, clon
 
 
 @pytest.mark.asyncio
-async def test_a_held_clone_lock_skips_the_clone(tmp_path, clones, clock) -> None:
+async def test_a_held_clone_lock_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -1090,7 +1118,7 @@ async def test_a_held_clone_lock_skips_the_clone(tmp_path, clones, clock) -> Non
 @pytest.mark.parametrize("which", ["repack", "clone"])
 @pytest.mark.asyncio
 async def test_a_lock_that_cannot_be_taken_keeps_the_clone_and_backs_off(
-    tmp_path, clones, clock, monkeypatch, which, logs
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, which, logs
 ) -> None:
     """Flock failing (ENOLCK, an NFS mount without local_lock=flock): never
     removed without its locks, with the git command-line fetch on or off.
@@ -1128,7 +1156,7 @@ async def test_a_lock_that_cannot_be_taken_keeps_the_clone_and_backs_off(
 
 @pytest.mark.asyncio
 async def test_a_failed_removal_backs_off_doubling_from_the_interval(
-    tmp_path, clones, clock, sent, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, sent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1136,7 +1164,7 @@ async def test_a_failed_removal_backs_off_doubling_from_the_interval(
     real_rmtree = shutil.rmtree
     attempts: list[float] = []
 
-    def failing(path, *args, **kwargs):
+    def failing(path, *args: Any, **kwargs: Any):
         if Path(path).name == orphan:
             attempts.append(clock.now)
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
@@ -1155,14 +1183,14 @@ async def test_a_failed_removal_backs_off_doubling_from_the_interval(
 
 @pytest.mark.asyncio
 async def test_a_clone_in_backoff_does_not_use_the_budget(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, _, (stuck,) = _live_and_orphans(clones, live=20, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     real_rmtree = shutil.rmtree
 
-    def failing(path, *args, **kwargs):
+    def failing(path, *args: Any, **kwargs: Any):
         if Path(path).name == stuck:
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
         return real_rmtree(path, *args, **kwargs)
@@ -1188,7 +1216,7 @@ async def test_a_clone_in_backoff_does_not_use_the_budget(
 
 @pytest.mark.asyncio
 async def test_at_most_16_removals_per_sweep_the_longest_unused_first(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, _, older = _live_and_orphans(clones, live=20, unused=8, prefix="a")
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1211,7 +1239,7 @@ async def test_at_most_16_removals_per_sweep_the_longest_unused_first(
 
 @pytest.mark.asyncio
 async def test_a_clone_removed_by_someone_else_meanwhile_is_not_counted(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, _, (_orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1237,7 +1265,7 @@ async def test_a_clone_removed_by_someone_else_meanwhile_is_not_counted(
 
 @pytest.mark.asyncio
 async def test_hung_markers_clone_dirs_and_lock_file_go_with_the_clone(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """What is the clone's own goes with it.
 
@@ -1273,7 +1301,7 @@ async def test_hung_markers_clone_dirs_and_lock_file_go_with_the_clone(
 
 @pytest.mark.asyncio
 async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     freed: list[str] = []
@@ -1312,7 +1340,7 @@ async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
 
 @pytest.mark.asyncio
 async def test_the_repo_locks_entry_is_popped_on_every_exit(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Invariant I4: no repo_locks entry is left for a source no scope uses,
     whether the clone went, was busy in another process, or failed.
@@ -1323,7 +1351,7 @@ async def test_the_repo_locks_entry_is_popped_on_every_exit(
     await sweeper.sweep_once(INTERVAL)
     real_rmtree = shutil.rmtree
 
-    def rmtree(path, *args, **kwargs):
+    def rmtree(path, *args: Any, **kwargs: Any):
         if Path(path).name == failing:
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
         return real_rmtree(path, *args, **kwargs)
@@ -1341,7 +1369,9 @@ async def test_the_repo_locks_entry_is_popped_on_every_exit(
 
 
 @pytest.mark.asyncio
-async def test_a_live_sibling_s_lock_entry_survives(tmp_path, clones, clock) -> None:
+async def test_a_live_sibling_s_lock_entry_survives(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, live, _ = _live_and_orphans(clones, live=1, unused=1)
     lock = GitPolicyFetcher.repo_locks.setdefault(live[0], asyncio.Lock())
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1351,7 +1381,7 @@ async def test_a_live_sibling_s_lock_entry_survives(tmp_path, clones, clock) -> 
     assert GitPolicyFetcher.repo_locks.get(live[0]) is lock
 
 
-def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones) -> None:
+def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones: Path) -> None:
     path = _make_clone(clones, "d" * 64 + "-0")
     fd = git_cli.take_clone_lock(path)
     try:
@@ -1369,7 +1399,7 @@ def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones) -> No
 
 
 def test_a_lock_file_that_cannot_be_unlinked_is_logged_and_the_clone_still_goes(
-    clones, monkeypatch, logs
+    clones: Path, monkeypatch: pytest.MonkeyPatch, logs
 ) -> None:
     path = _make_clone(clones, "e" * 64 + "-0")
     lock = git_cli.clone_lock_path(path)
@@ -1400,7 +1430,7 @@ def _lock_of(clones: Path, source_id: str, record: str = "") -> Path:
 
 @pytest.mark.asyncio
 async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """At the first look, with no second sighting: a clone that is gone needs no lock file.
 
@@ -1431,7 +1461,7 @@ async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
     assert (clones / live[0]).is_dir()
 
 
-def test_a_lock_file_goes_only_while_its_clone_is_gone(clones) -> None:
+def test_a_lock_file_goes_only_while_its_clone_is_gone(clones: Path) -> None:
     """Read again under the lock: a clone made since the look listed it keeps
     its lock file, and one gone already is not made again.
 
@@ -1453,7 +1483,7 @@ def test_a_lock_file_goes_only_while_its_clone_is_gone(clones) -> None:
 @pytest.mark.parametrize("store_state", ["no_clone_left", "store_down"])
 @pytest.mark.asyncio
 async def test_lock_files_of_clones_that_are_gone_go_whatever_the_store_says(
-    tmp_path, clones, clock, store_state
+    tmp_path: Path, clones: Path, clock: Clock, store_state
 ) -> None:
     """A lock file says nothing about whether a scope uses its clone, and the
     next op on the clone makes a new one: neither a look with no clone left
@@ -1473,7 +1503,9 @@ async def test_lock_files_of_clones_that_are_gone_go_whatever_the_store_says(
 
 
 @pytest.mark.asyncio
-async def test_the_lock_file_of_a_source_this_process_holds_stays(tmp_path, clones, clock) -> None:
+async def test_the_lock_file_of_a_source_this_process_holds_stays(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """A sync of this process about to clone it would find the lock taken."""
     source_id = "c" * 64 + "-0"
     lock = _lock_of(clones, source_id)
@@ -1493,7 +1525,7 @@ async def test_the_lock_file_of_a_source_this_process_holds_stays(tmp_path, clon
 
 @pytest.mark.asyncio
 async def test_a_dead_op_s_record_goes_once_what_it_left_is_gone(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A lock file recording an op whose process died stays while what it left
     beside the clone stays, and goes with it.
@@ -1537,7 +1569,7 @@ _OP_OF_ANOTHER_PROCESS = textwrap.dedent(
 
 @pytest.mark.asyncio
 async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """A clone that a git op of another process is making has no directory at
     its path yet: git clones into one beside it, under the clone's lock. No
@@ -1584,7 +1616,7 @@ async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
 
 @pytest.mark.asyncio
 async def test_a_lock_file_that_cannot_be_locked_or_removed_is_logged_and_stays(
-    tmp_path, clones, clock, monkeypatch, logs
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, logs
 ) -> None:
     """Flock failing (ENOLCK), or the removal refused: the lock file stays,
     and the look goes on to the clones.
@@ -1637,7 +1669,9 @@ def _mark(marks: Path, name: str, mtime: float) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_stale_fetch_marks_go_and_the_others_stay(tmp_path, clones, clock) -> None:
+async def test_stale_fetch_marks_go_and_the_others_stay(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """G3a's marks: one file per branch ever fetched.
 
     The sweep removes the marks of branches no stored scope of the clone
@@ -1670,7 +1704,9 @@ async def test_stale_fetch_marks_go_and_the_others_stay(tmp_path, clones, clock)
 
 
 @pytest.mark.asyncio
-async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock) -> None:
+async def test_fetch_marks_of_a_busy_clone_are_left(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scope = _scope("a")
     clone = _make_clone(clones, _source_id(scope))
     stale = _mark(_marks(clone), _fetch_mark_name("gone"), 1.0)
@@ -1706,7 +1742,9 @@ async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock) -> 
 
 
 @pytest.mark.asyncio
-async def test_no_fetch_mark_goes_when_the_sweep_decides_nothing(tmp_path, clones, clock) -> None:
+async def test_no_fetch_mark_goes_when_the_sweep_decides_nothing(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scope = _scope("a")
     clone = _make_clone(clones, _source_id(scope))
     stale = _mark(_marks(clone), _fetch_mark_name("gone"), 1.0)
@@ -1718,7 +1756,7 @@ async def test_no_fetch_mark_goes_when_the_sweep_decides_nothing(tmp_path, clone
     assert stale.exists()
 
 
-def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones) -> None:
+def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones: Path) -> None:
     """A narrow fetch that failed at the remote writes <hash>.failed for each
     branch it asked for, and a mark writer that died leaves its temp file:
     the sweep removes those of untracked branches, and every temp file older
@@ -1754,7 +1792,7 @@ def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones) -> No
     assert [p.name for p in kept if not p.exists()] == []
 
 
-def test_a_live_mark_writer_s_temp_file_is_left(clones) -> None:
+def test_a_live_mark_writer_s_temp_file_is_left(clones: Path) -> None:
     """A temp file made less than a minute before the sweep read the store may
     be a live writer's, about to be renamed into place.
     """
@@ -1766,7 +1804,7 @@ def test_a_live_mark_writer_s_temp_file_is_left(clones) -> None:
     assert temp.exists()
 
 
-def test_fetch_marks_through_a_symlink_are_left(tmp_path, clones) -> None:
+def test_fetch_marks_through_a_symlink_are_left(tmp_path: Path, clones: Path) -> None:
     clone = _make_clone(clones, "f" * 64 + "-0")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1777,7 +1815,7 @@ def test_fetch_marks_through_a_symlink_are_left(tmp_path, clones) -> None:
     assert stale.exists()
 
 
-def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones) -> None:
+def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path: Path, clones: Path) -> None:
     """A directory, or a symlink to a file elsewhere, named like a stale mark is not a mark."""
     clone = _make_clone(clones, "f" * 64 + "-4")
     marks = _marks(clone)
@@ -1794,7 +1832,7 @@ def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones) -> None:
     assert outside.exists()
 
 
-def test_no_marks_directory_removes_nothing(clones) -> None:
+def test_no_marks_directory_removes_nothing(clones: Path) -> None:
     clone = _make_clone(clones, "f" * 64 + "-1")
     assert remove_stale_fetch_marks(clone, {"main"}, 1e12) == 0
 
@@ -1804,7 +1842,7 @@ def test_no_marks_directory_removes_nothing(clones) -> None:
 
 @pytest.mark.asyncio
 async def test_metrics_and_the_heartbeat_line_name_the_outcome(
-    tmp_path, clones, clock, sent, logs
+    tmp_path: Path, clones: Path, clock: Clock, sent, logs
 ) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1838,7 +1876,9 @@ async def test_metrics_and_the_heartbeat_line_name_the_outcome(
         (None, 0.0),
     ],
 )
-def test_the_interval_reads_off_unless_positive_and_finite(monkeypatch, value, expected) -> None:
+def test_the_interval_reads_off_unless_positive_and_finite(
+    monkeypatch: pytest.MonkeyPatch, value, expected
+) -> None:
     """A value that is no number, which only an assignment at runtime can
     give (the environment's is parsed at import), reads off too.
     """
@@ -1858,7 +1898,9 @@ def test_the_interval_reads_off_unless_positive_and_finite(monkeypatch, value, e
         (None, 0.0),
     ],
 )
-def test_the_max_share_is_clamped_and_nan_refuses(monkeypatch, value, expected) -> None:
+def test_the_max_share_is_clamped_and_nan_refuses(
+    monkeypatch: pytest.MonkeyPatch, value, expected
+) -> None:
     """A value that is no number, which only an assignment at runtime can give, refuses as nan does."""
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", value)
     assert orphan_sweep_max_share() == expected
@@ -1872,7 +1914,9 @@ def test_the_sweep_is_on_by_default_with_half_the_clones_allowed_unused() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_looks_once_an_interval(tmp_path, monkeypatch) -> None:
+async def test_the_sweep_looks_once_an_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The first look an interval after the start, then one each interval; a
     look that fails is logged and the sweep goes on.
     """
@@ -1906,7 +1950,9 @@ async def test_the_sweep_looks_once_an_interval(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_survives_a_sweep_that_raises(tmp_path, logs, monkeypatch) -> None:
+async def test_run_survives_a_sweep_that_raises(
+    tmp_path: Path, logs, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0.01)
     loop = asyncio.get_running_loop()
     calls: list[int] = []
@@ -1950,7 +1996,7 @@ class _Repointing(FakeStore):
 
 @pytest.mark.asyncio
 async def test_a_scope_repointed_onto_an_orphan_during_the_look_keeps_it(
-    tmp_path, clones, clock, logs
+    tmp_path: Path, clones: Path, clock: Clock, logs
 ) -> None:
     live = _scope("live")
     _make_clone(clones, _source_id(live))
@@ -1975,7 +2021,7 @@ async def test_a_scope_repointed_onto_an_orphan_during_the_look_keeps_it(
 
 @pytest.mark.asyncio
 async def test_a_scope_stored_on_an_orphan_while_an_earlier_one_goes_keeps_it(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     first, second_orphan = sorted(orphaned)
@@ -2020,8 +2066,9 @@ def _write_scope_ref(clone: Path, scope_id: str, *, packed: bool) -> None:
 @pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
 @pytest.mark.parametrize("scope_id", ["hidden", "hidden one"], ids=["plain", "hex"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("sent")
 async def test_a_scope_the_listings_miss_but_the_clone_s_branch_names_stops_the_look(
-    tmp_path, clones, clock, sent, packed, scope_id
+    tmp_path: Path, clones: Path, clock: Clock, packed, scope_id
 ) -> None:
     """Listed by neither ids() nor all(), yet stored: a get() of the scope id
     the clone's own branch names finds it, so the listing is incomplete.
@@ -2047,7 +2094,7 @@ async def test_a_scope_the_listings_miss_but_the_clone_s_branch_names_stops_the_
 
 @pytest.mark.asyncio
 async def test_branches_of_scopes_deleted_or_moved_elsewhere_do_not_keep_a_clone(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     live = _scope("live")
     _make_clone(clones, _source_id(live))
@@ -2068,7 +2115,7 @@ async def test_branches_of_scopes_deleted_or_moved_elsewhere_do_not_keep_a_clone
 
 @pytest.mark.asyncio
 async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read before a removal reads the scopes the clone's branches name in
     a few round trips, so a clone with hundreds of branches of deleted
@@ -2101,7 +2148,7 @@ async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
 
 @pytest.mark.asyncio
 async def test_a_store_error_before_a_removal_keeps_the_clone(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read before the second removal fails: that clone stays, the look
     stops as store_error, and it still reports the removal it made.
@@ -2135,7 +2182,7 @@ async def test_a_store_error_before_a_removal_keeps_the_clone(
 
 @pytest.mark.asyncio
 async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
@@ -2165,7 +2212,7 @@ async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
 @pytest.mark.parametrize("read", ["hangs", "fails"])
 @pytest.mark.asyncio
 async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
-    tmp_path, clones, clock, monkeypatch, logs, read
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, logs, read
 ) -> None:
     """The read back of a scope a branch of the first clone tried names
     hangs or fails: that look ends as store_error, naming the clone. The
@@ -2216,7 +2263,7 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
 @pytest.mark.parametrize(("required", "others"), [(1, 1), (2, 2), (3, 1)])
 @pytest.mark.asyncio
 async def test_a_wiped_store_is_refused_whatever_the_required_clones(
-    tmp_path, clones, clock, monkeypatch, required, others
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch, required, others
 ) -> None:
     urls = [f"https://git.example/required-{i}.git" for i in range(required)]
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", urls)
@@ -2236,7 +2283,7 @@ async def test_a_wiped_store_is_refused_whatever_the_required_clones(
 
 @pytest.mark.asyncio
 async def test_a_wiped_store_with_only_required_clones_is_refused(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     url = "https://git.example/required.git"
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
@@ -2251,7 +2298,7 @@ async def test_a_wiped_store_with_only_required_clones_is_refused(
 
 @pytest.mark.asyncio
 async def test_required_clones_count_on_neither_side_of_the_share(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     urls = [f"https://git.example/required-{i}.git" for i in range(3)]
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", urls)
@@ -2271,7 +2318,7 @@ async def test_required_clones_count_on_neither_side_of_the_share(
 
 @pytest.mark.asyncio
 async def test_a_required_repository_keeps_the_clones_readiness_waits_for(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Readiness waits for the clones the stored scopes on a required URL use,
     one per set of credentials (scopes.readiness): those stay.
@@ -2300,7 +2347,7 @@ async def test_a_required_repository_keeps_the_clones_readiness_waits_for(
 
 @pytest.mark.asyncio
 async def test_a_required_repository_not_cloned_yet_counts_on_neither_side(
-    tmp_path, clones, clock, monkeypatch
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A required URL no stored scope uses, whose clone is not on disk (no
     sync has made it yet): what is judged is the clones counted on disk, so
@@ -2336,7 +2383,7 @@ def _refilling(clones: Path, total: int):
 
 @pytest.mark.asyncio
 async def test_after_a_refusal_a_store_being_refilled_loses_no_clone(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     scopes, store = _refilling(clones, 10)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -2354,7 +2401,7 @@ async def test_after_a_refusal_a_store_being_refilled_loses_no_clone(
 
 @pytest.mark.asyncio
 async def test_after_a_refusal_two_looks_with_the_store_not_growing_remove(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     scopes, store = _refilling(clones, 10)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -2369,7 +2416,9 @@ async def test_after_a_refusal_two_looks_with_the_store_not_growing_remove(
 
 
 @pytest.mark.asyncio
-async def test_with_no_refusal_a_growing_store_still_reclaims(tmp_path, clones, clock) -> None:
+async def test_with_no_refusal_a_growing_store_still_reclaims(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=2, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -2384,7 +2433,7 @@ async def test_with_no_refusal_a_growing_store_still_reclaims(tmp_path, clones, 
 
 @pytest.mark.asyncio
 async def test_once_the_store_stopped_growing_a_growing_store_reclaims_again(
-    tmp_path, clones, clock
+    tmp_path: Path, clones: Path, clock: Clock
 ) -> None:
     """The refill rule ends with the first pair of looks that found the store
     no bigger: later growth no longer holds removals back.

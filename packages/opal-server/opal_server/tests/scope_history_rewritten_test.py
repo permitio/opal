@@ -28,7 +28,7 @@ _METRIC = "opal_server.policy_repo.history_rewritten"
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state(monkeypatch):
+def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch):
     """No repack due from another test's clones, and no cached handle kept."""
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     GitPolicyFetcher.reset_caches()
@@ -37,7 +37,7 @@ def _clean_fetcher_state(monkeypatch):
 
 
 @pytest.fixture
-def counted(monkeypatch) -> list[tuple[str, dict | None]]:
+def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict | None]]:
     """The history_rewritten counts sent through the metrics facade."""
     calls: list[tuple[str, dict | None]] = []
     real = metrics.increment
@@ -78,7 +78,9 @@ def _local_head(scope: _ScopeRepo) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_commit", [True, False], ids=["replaced", "dropped"])
-async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_commit) -> None:
+async def test_a_force_push_is_logged_and_counted_once(
+    tmp_path: Path, counted: list[tuple[str, dict | None]], new_commit
+) -> None:
     """A force push that replaces the scope's head with a new commit on an
     earlier one, or drops it: the scope follows the new head, one WARNING
     names the scope and both heads, and the rewrite is counted once.
@@ -112,7 +114,9 @@ async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_co
 
 
 @pytest.mark.asyncio
-async def test_pushes_that_follow_the_head_are_no_rewrite(tmp_path, counted) -> None:
+async def test_pushes_that_follow_the_head_are_no_rewrite(
+    tmp_path: Path, counted: list[tuple[str, dict | None]]
+) -> None:
     scope = _ScopeRepo(tmp_path, "s1")
 
     with capture_records() as captured:
@@ -149,7 +153,9 @@ def _fetcher_on(scope: _ScopeRepo, branch: str) -> tuple[GitPolicyFetcher, list]
 
 
 @pytest.mark.asyncio
-async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted) -> None:
+async def test_a_move_to_another_branch_is_no_rewrite(
+    tmp_path: Path, counted: list[tuple[str, dict | None]]
+) -> None:
     """The scope's local branch holds the head of the branch it was on; the
     first sync on its new branch moves it to a head that does not follow
     that one, and is no rewrite. A force push of the new branch later is.
@@ -181,7 +187,9 @@ async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted) -> None
 
 
 @pytest.mark.asyncio
-async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(tmp_path, counted) -> None:
+async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(
+    tmp_path: Path, counted: list[tuple[str, dict | None]]
+) -> None:
     """A local branch naming a commit the clone does not have (a damaged
     clone): whether the branch was rewritten cannot be told. The sync logs
     that at WARNING, counts nothing, and still moves the scope on.

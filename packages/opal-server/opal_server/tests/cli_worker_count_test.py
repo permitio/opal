@@ -15,14 +15,14 @@ from typer.testing import CliRunner
 
 
 @pytest.fixture
-def uvicorn_options(monkeypatch):
+def uvicorn_options(monkeypatch: pytest.MonkeyPatch):
     started = []
     monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
     return started
 
 
 @pytest.fixture(autouse=True)
-def gunicorn_starts(monkeypatch):
+def gunicorn_starts(monkeypatch: pytest.MonkeyPatch):
     """Replaced in every test, so that a run that picks gunicorn fails the
     test instead of starting a server.
     """
@@ -46,7 +46,9 @@ def test_no_engine_type_starts_uvicorn(uvicorn_options, gunicorn_starts) -> None
 
 
 @pytest.mark.parametrize("count", [1, 3])
-def test_set_worker_count_starts_that_many_workers(monkeypatch, uvicorn_options, count) -> None:
+def test_set_worker_count_starts_that_many_workers(
+    monkeypatch: pytest.MonkeyPatch, uvicorn_options, count
+) -> None:
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", count)
 
     _run_server()
@@ -55,7 +57,9 @@ def test_set_worker_count_starts_that_many_workers(monkeypatch, uvicorn_options,
     assert options["workers"] == count
 
 
-def test_unset_worker_count_leaves_uvicorns_default(monkeypatch, uvicorn_options) -> None:
+def test_unset_worker_count_leaves_uvicorns_default(
+    monkeypatch: pytest.MonkeyPatch, uvicorn_options
+) -> None:
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", None)
 
     _run_server()

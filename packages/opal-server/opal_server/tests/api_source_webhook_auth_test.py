@@ -49,7 +49,7 @@ def _signer(with_keys: bool) -> JWTSigner:
     )
 
 
-def _app(monkeypatch, source_type, with_keys=True):
+def _app(monkeypatch: pytest.MonkeyPatch, source_type, with_keys=True):
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", source_type)
     endpoint = _RecordingEndpoint()
     router = init_git_webhook_router(endpoint, JWTAuthenticator(_signer(with_keys)))
@@ -62,7 +62,7 @@ def _bearer(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_api_source_webhook_takes_a_datasource_token(monkeypatch) -> None:
+def test_api_source_webhook_takes_a_datasource_token(monkeypatch: pytest.MonkeyPatch) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api)
 
     response = client.post("/webhook", headers=_bearer(_token(peer_type="datasource")))
@@ -101,7 +101,7 @@ def test_api_source_webhook_takes_a_datasource_token(monkeypatch) -> None:
         "datasource-scopes-null",
     ],
 )
-def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers) -> None:
+def test_api_source_webhook_refuses_other_tokens(monkeypatch: pytest.MonkeyPatch, headers) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api)
 
     response = client.post("/webhook", headers=headers)
@@ -110,7 +110,7 @@ def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers) -> None:
     assert endpoint.published == []
 
 
-def test_api_source_webhook_without_keys_stays_open(monkeypatch) -> None:
+def test_api_source_webhook_without_keys_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api, with_keys=False)
 
     response = client.post("/webhook")
@@ -124,7 +124,9 @@ def test_api_source_webhook_without_keys_stays_open(monkeypatch) -> None:
     [{}, _bearer(_token(peer_type="client"))],
     ids=["no-token", "client-token"],
 )
-def test_git_source_webhook_without_a_secret_is_unchanged(monkeypatch, headers) -> None:
+def test_git_source_webhook_without_a_secret_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch, headers
+) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", None)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_ENFORCE_BRANCH", False)
     monkeypatch.setattr(

@@ -11,6 +11,7 @@ stored with one before is still read, listed and served.
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -94,7 +95,7 @@ def _record(scope_id: str) -> dict:
     return record
 
 
-def _app(tmp_path, monkeypatch, store, pubsub) -> TestClient:
+def _app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store, pubsub) -> TestClient:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
     app = FastAPI()
@@ -104,7 +105,7 @@ def _app(tmp_path, monkeypatch, store, pubsub) -> TestClient:
     return TestClient(app)
 
 
-def _put(tmp_path, monkeypatch, scope_id: str):
+def _put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str):
     store, pubsub = _Scopes(), _PubSub()
     http = _app(tmp_path, monkeypatch, store, pubsub)
     response = http.put("/scopes", json=_record(scope_id))
@@ -113,7 +114,7 @@ def _put(tmp_path, monkeypatch, scope_id: str):
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
 def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
-    tmp_path, monkeypatch, scope_id
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id
 ) -> None:
     response, store, pubsub = _put(tmp_path, monkeypatch, scope_id)
 
@@ -168,7 +169,9 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, monkeypatch) -> None:
+async def test_a_scope_stored_with_such_an_id_before_is_still_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repository = ScopeRepository(_RedisDB({"x:data": _record("x:data")}))
     store = _Scopes()
     store.records["x:data"] = await repository.get("x:data")
@@ -184,7 +187,9 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, m
 
 
 @pytest.mark.parametrize("scope_id", _TAKEN)
-def test_put_takes_any_other_scope_id(tmp_path, monkeypatch, scope_id) -> None:
+def test_put_takes_any_other_scope_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id
+) -> None:
     response, store, _ = _put(tmp_path, monkeypatch, scope_id)
 
     assert response.status_code == 201, response.text

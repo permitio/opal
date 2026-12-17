@@ -20,7 +20,9 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Never
 from urllib.parse import unquote, urlsplit
 
 import pygit2
@@ -47,11 +49,18 @@ from opal_server.git_cli import (
     known_hosts_file,
     validate_git_cli_settings,
 )
+from opal_server.tests.conftest import (
+    Dripper,
+    DumbHttpServer,
+    GitHttpServer,
+    GitOrigin,
+    Sshd,
+    TlsCert,
+)
 from opal_server.tests.git_clone import git_clone, ignore_sigterm, out_of_reach
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with
-from typing import Never
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -78,7 +87,7 @@ class _Gone:
 
 
 @pytest.fixture(autouse=True)
-def _short_grace(monkeypatch) -> None:
+def _short_grace(monkeypatch: pytest.MonkeyPatch) -> None:
     """Scopes mode, where the server checks the git command line's settings at
     start, with a short kill grace.
     """
@@ -165,7 +174,7 @@ def _basic(user: str, password: str) -> str:
     return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
-def _shim(tmp_path: Path, monkeypatch, name: str, body: str) -> Path:
+def _shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, body: str) -> Path:
     """Put an executable ``name`` that runs ``body`` (sh) first on PATH; the
     file it creates first thing, to tell that it ran.
     """
@@ -235,7 +244,9 @@ def _ran(member: str, seen) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_a_clone_is_laid_out_as_the_fetcher_reads_it(git_origin, tmp_path) -> None:
+async def test_a_clone_is_laid_out_as_the_fetcher_reads_it(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """The remote and its URL, a refs/remotes/origin/* for each branch, and
     an EMPTY FETCH_HEAD, whose age the probes read (``git clone`` writes none
     at all). No reflog is written for the clone's refs.
@@ -269,7 +280,9 @@ async def test_a_clone_is_laid_out_as_the_fetcher_reads_it(git_origin, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_a_clone_s_config_says_once_that_no_reflog_is_written(git_origin, tmp_path) -> None:
+async def test_a_clone_s_config_says_once_that_no_reflog_is_written(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """The init a clone runs writes core.logAllRefUpdates=true where the
     setting is unset; the clone's config holds false alone, which a plain `git
     config` can then set again (it fails on a key set twice).
@@ -289,7 +302,7 @@ async def test_a_clone_s_config_says_once_that_no_reflog_is_written(git_origin, 
 
 @pytest.mark.asyncio
 async def test_a_clone_keeps_the_source_url_without_its_credentials(
-    git_http, make_origin, tmp_path
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """Git is given the URL without its user and password, and the clone's
     remote keeps it so (stored_remote_url): no credential at rest in its
@@ -313,7 +326,7 @@ async def test_a_clone_keeps_the_source_url_without_its_credentials(
 
 @pytest.mark.asyncio
 async def test_a_fetch_updates_fetch_head_and_the_remote_tracking_refs(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """FETCH_HEAD is rewritten, empty: nothing in OPAL reads what it holds, only its age."""
     cli = tmp_path / "cli"
@@ -336,7 +349,9 @@ async def test_a_fetch_updates_fetch_head_and_the_remote_tracking_refs(
 
 @pytest.mark.parametrize("offset", [-7200, 3600], ids=["past", "future"])
 @pytest.mark.asyncio
-async def test_a_fetch_with_nothing_new_dates_fetch_head_now(offset, git_origin, tmp_path) -> None:
+async def test_a_fetch_with_nothing_new_dates_fetch_head_now(
+    offset, git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """The probes read FETCH_HEAD's age: a fetch that brought nothing is still
     a fetch that succeeded, whenever FETCH_HEAD was dated (a clock that jumped
     either way).
@@ -359,7 +374,7 @@ async def test_a_fetch_with_nothing_new_dates_fetch_head_now(offset, git_origin,
 
 @pytest.mark.asyncio
 async def test_a_fetch_git_fails_on_leaves_none_of_the_pack_it_was_writing(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git ends with an error of its own (here a full disk) with the pack it
     was writing still in temp files, which would keep the disk full and every
@@ -413,7 +428,7 @@ def _download_temp_files(objects_dir: Path) -> list:
 
 @pytest.mark.asyncio
 async def test_a_fetch_git_fails_on_leaves_none_of_its_dumb_http_downloads(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git's dumb HTTP transport keeps what it had not finished downloading
     when it ends with an error of its own, for a later download to resume: a
@@ -454,7 +469,7 @@ async def test_a_fetch_git_fails_on_leaves_none_of_its_dumb_http_downloads(
 
 
 @pytest.fixture
-def cut_http(dumb_http):
+def cut_http(dumb_http: DumbHttpServer):
     """A static HTTP server (git's dumb transport) for ``tmp_path / "served"``
     that closes the connection after 1 MiB of a larger file.
     """
@@ -466,7 +481,7 @@ def cut_http(dumb_http):
 @pytest.mark.parametrize("packed", [True, False], ids=["pack", "loose object"])
 @pytest.mark.asyncio
 async def test_a_dumb_http_fetch_cut_off_leaves_no_partial_download(
-    packed, cut_http, make_origin, tmp_path
+    packed, cut_http, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """The server closes the connection in the middle of a 4 MiB pack, or of
     a 4 MiB loose object: git exits with an error of its own, and keeps what
@@ -496,7 +511,7 @@ async def test_a_dumb_http_fetch_cut_off_leaves_no_partial_download(
 
 
 @pytest.fixture
-def http_clone(git_http, make_origin, tmp_path):
+def http_clone(git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path):
     """A clone of an origin served over HTTP, fetched once (so its
     FETCH_HEAD has content) and dated long ago.
     """
@@ -512,7 +527,9 @@ def http_clone(git_http, make_origin, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_stopped_mid_pack_leaves_fetch_head_as_it_was(http_clone, git_http) -> None:
+async def test_a_fetch_stopped_mid_pack_leaves_fetch_head_as_it_was(
+    http_clone, git_http: GitHttpServer
+) -> None:
     """Git empties FETCH_HEAD as it starts; a fetch that is stopped must not
     look like one that succeeded to whatever reads FETCH_HEAD's age.
     """
@@ -530,7 +547,7 @@ async def test_a_fetch_stopped_mid_pack_leaves_fetch_head_as_it_was(http_clone, 
 
 
 @pytest.mark.asyncio
-async def test_a_failed_fetch_leaves_fetch_head_as_it_was(http_clone, tmp_path) -> None:
+async def test_a_failed_fetch_leaves_fetch_head_as_it_was(http_clone, tmp_path: Path) -> None:
     origin, url, clone, fetch_head = http_clone
     before = fetch_head.read_text()
     shutil.move(str(origin.path), str(tmp_path / "moved.git"))
@@ -544,7 +561,7 @@ async def test_a_failed_fetch_leaves_fetch_head_as_it_was(http_clone, tmp_path) 
 
 @pytest.mark.asyncio
 async def test_a_hung_fetch_that_is_cancelled_leaves_fetch_head_as_it_was(
-    http_clone, git_http
+    http_clone, git_http: GitHttpServer
 ) -> None:
     origin, url, clone, fetch_head = http_clone
     before = fetch_head.read_text()
@@ -564,7 +581,7 @@ async def test_a_hung_fetch_that_is_cancelled_leaves_fetch_head_as_it_was(
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
 @pytest.mark.asyncio
 async def test_a_timeout_of_zero_or_less_or_not_finite_means_no_limit(
-    timeout, git_origin, tmp_path
+    timeout, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     clone = tmp_path / "cli"
     await _clone(git_origin.url, clone, timeout=timeout)
@@ -577,7 +594,7 @@ async def test_a_timeout_of_zero_or_less_or_not_finite_means_no_limit(
 
 @pytest.mark.asyncio
 async def test_a_small_fetch_lands_in_one_new_pack_and_no_loose_objects(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """What the repack trigger (a pack count) is built for."""
     clone = tmp_path / "cli"
@@ -594,7 +611,9 @@ async def test_a_small_fetch_lands_in_one_new_pack_and_no_loose_objects(
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_into_a_clone_with_many_packs_starts_no_gc(git_origin, tmp_path) -> None:
+async def test_a_fetch_into_a_clone_with_many_packs_starts_no_gc(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """Past gc.autoPackLimit (50 packs, the default of
     SCOPES_GIT_REPACK_PACK_LIMIT too), a plain git fetch starts ``git
     maintenance run --auto``, whose gc repacks the clone outside OPAL's repack
@@ -634,7 +653,9 @@ async def test_a_fetch_into_a_clone_with_many_packs_starts_no_gc(git_origin, tmp
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_uses_the_refspecs_in_the_clone_s_config(git_origin, tmp_path) -> None:
+async def test_a_fetch_uses_the_refspecs_in_the_clone_s_config(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """Git is given the remote's URL instead of its name, so the refspecs it
     fetches come from the clone's config.
     """
@@ -657,7 +678,7 @@ async def test_a_fetch_uses_the_refspecs_in_the_clone_s_config(git_origin, tmp_p
 
 @pytest.mark.asyncio
 async def test_prune_off_keeps_a_deleted_branch_even_with_fetch_prune_in_the_clone_s_config(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """The clone's own config is read, but prune is the setting's alone."""
     cli = tmp_path / "cli"
@@ -677,7 +698,9 @@ async def test_prune_off_keeps_a_deleted_branch_even_with_fetch_prune_in_the_clo
 
 @pytest.mark.parametrize("remote", ["", "-x", "a b", "--upload-pack=x"])
 @pytest.mark.asyncio
-async def test_remote_names_git_cannot_take_are_refused(remote, git_origin, tmp_path) -> None:
+async def test_remote_names_git_cannot_take_are_refused(
+    remote, git_origin: GitOrigin, tmp_path: Path
+) -> None:
     with pytest.raises(ValueError):
         await cli_fetch(tmp_path, remote, _source(git_origin.url), prune=False, timeout=1)
     with pytest.raises(ValueError):
@@ -693,7 +716,7 @@ async def test_remote_names_git_cannot_take_are_refused(remote, git_origin, tmp_
 @pytest.mark.parametrize("what", ["no such remote", "not a repository", "no such directory"])
 @pytest.mark.asyncio
 async def test_a_fetch_of_a_clone_git_cannot_be_pointed_at_is_a_local_error(
-    what, git_origin, tmp_path
+    what, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
@@ -715,7 +738,7 @@ async def test_a_fetch_of_a_clone_git_cannot_be_pointed_at_is_a_local_error(
 
 
 @pytest.mark.asyncio
-async def test_a_git_failure_is_a_git_cli_error_with_git_s_message(tmp_path) -> None:
+async def test_a_git_failure_is_a_git_cli_error_with_git_s_message(tmp_path: Path) -> None:
     """Git's message, and nothing of the sh it ran under, which writes "Killed"
     for a job it killed and then waits for.
     """
@@ -733,7 +756,9 @@ async def test_a_git_failure_is_a_git_cli_error_with_git_s_message(tmp_path) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_clone_into_a_directory_that_is_not_empty_is_refused(git_origin, tmp_path) -> None:
+async def test_a_clone_into_a_directory_that_is_not_empty_is_refused(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     dest = tmp_path / "cli"
     dest.mkdir()
     (dest / "file").write_text("x")
@@ -746,9 +771,9 @@ async def test_a_clone_into_a_directory_that_is_not_empty_is_refused(git_origin,
 @pytest.mark.parametrize("step", ["set_url", "rename"])
 @pytest.mark.asyncio
 async def test_a_clone_that_cannot_be_put_in_place_is_a_local_error_and_leaves_nothing(
-    step, git_origin, tmp_path, monkeypatch
+    step, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fail(*args, **kwargs) -> Never:
+    def _fail(*args: Any, **kwargs: Any) -> Never:
         raise OSError(28, "No space left on device")
 
     if step == "rename":
@@ -772,7 +797,7 @@ async def test_a_clone_that_cannot_be_put_in_place_is_a_local_error_and_leaves_n
 )
 @pytest.mark.asyncio
 async def test_a_clone_that_never_runs_git_leaves_no_directory_behind(
-    what, git_origin, tmp_path, monkeypatch
+    what, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whatever keeps git from running once the directory the clone goes in
     is made: SSH settings or a key file that cannot be used, a credential git
@@ -824,7 +849,9 @@ async def test_a_clone_that_never_runs_git_leaves_no_directory_behind(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(git_origin, tmp_path) -> None:
+async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     (tmp_path / "file").write_text("x")
     with pytest.raises(GitCliLocalError):
         await _clone(git_origin.url, tmp_path / "file" / "cli")
@@ -889,7 +916,11 @@ async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(git_origin, 
 )
 @pytest.mark.asyncio
 async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_line_is_refused(
-    url_format, message, git_origin, tmp_path, processes_with
+    url_format,
+    message,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """Before anything runs: git would put the URL on its remote helper's
     command line, and print it in its errors.
@@ -968,7 +999,10 @@ def test_the_remote_s_repr_names_only_the_url() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_user_and_password_for_a_url_that_is_not_http_are_refused(
-    url_format, git_origin, tmp_path, processes_with
+    url_format,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """Only HTTP takes a user and password: a clone or fetch of such a source
     fails before anything runs, saying why.
@@ -993,7 +1027,9 @@ async def test_a_user_and_password_for_a_url_that_is_not_http_are_refused(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_into_an_empty_directory_takes_its_place(git_origin, tmp_path) -> None:
+async def test_a_clone_into_an_empty_directory_takes_its_place(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     dest = tmp_path / "cli"
     dest.mkdir()
     await _clone(git_origin.url, dest)
@@ -1001,7 +1037,9 @@ async def test_a_clone_into_an_empty_directory_takes_its_place(git_origin, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_no_git_on_path_is_a_local_error(git_origin, tmp_path, monkeypatch) -> None:
+async def test_no_git_on_path_is_a_local_error(
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -1017,7 +1055,7 @@ async def test_no_git_on_path_is_a_local_error(git_origin, tmp_path, monkeypatch
 @pytest.mark.parametrize("what", ["sh", "the SSH key directory"])
 @pytest.mark.asyncio
 async def test_what_cannot_be_started_or_set_up_is_a_local_error(
-    what, git_origin, tmp_path, monkeypatch
+    what, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
@@ -1042,7 +1080,7 @@ async def test_what_cannot_be_started_or_set_up_is_a_local_error(
 
 @pytest.mark.asyncio
 async def test_a_git_whose_sh_was_killed_is_never_a_success(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git exits 0, but the sh it runs under is killed before it can report
     that: with no status there is no telling what git did, so it is a
@@ -1079,7 +1117,7 @@ async def test_a_git_whose_sh_was_killed_is_never_a_success(
 )
 @pytest.mark.asyncio
 async def test_what_a_git_killed_by_a_signal_opal_did_not_send_left_is_removed(
-    dies, status, git_origin, tmp_path, monkeypatch
+    dies, status, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An OOM kill (status 137) or a crash leaves the locks git held, and the
     packed-refs.new it was writing under packed-refs.lock, which would fail
@@ -1120,7 +1158,7 @@ def test_a_death_by_signal_is_sh_s_128_plus_a_signal_number_or_no_status() -> No
 
 @pytest.mark.asyncio
 async def test_a_pruning_fetch_after_a_git_killed_mid_packed_refs_deletes_the_branch(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """A git SIGKILLed while it rewrote packed-refs (as a clone git made has
     it) leaves packed-refs.new beside packed-refs.lock; git creates that file
@@ -1150,7 +1188,9 @@ async def test_a_pruning_fetch_after_a_git_killed_mid_packed_refs_deletes_the_br
 
 
 @pytest.mark.asyncio
-async def test_a_dead_op_s_record_stays_until_all_it_left_is_removed(git_origin, tmp_path) -> None:
+async def test_a_dead_op_s_record_stays_until_all_it_left_is_removed(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """What an op whose process died left that cannot be removed (here a
     directory where packed-refs.new would be, which unlink cannot remove) keeps
     that op recorded in the clone's lock file, so the next op tries again; once
@@ -1173,7 +1213,7 @@ async def test_a_dead_op_s_record_stays_until_all_it_left_is_removed(git_origin,
 
 @pytest.mark.asyncio
 async def test_an_op_that_cannot_record_itself_keeps_a_dead_op_s_record(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The lock file holds a dead op's record, and the next op cannot write its
     own (a full disk: ENOSPC).
@@ -1205,7 +1245,7 @@ async def test_an_op_that_cannot_record_itself_keeps_a_dead_op_s_record(
 
 @pytest.mark.asyncio
 async def test_a_dead_op_s_clone_that_cannot_be_looked_at_keeps_its_record(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """The next op on a clone whose git dir cannot be looked at (EACCES here,
     EIO on a failing disk) cannot remove what a dead op left there: it fails as
@@ -1231,7 +1271,7 @@ async def test_a_dead_op_s_clone_that_cannot_be_looked_at_keeps_its_record(
 
 @pytest.mark.asyncio
 async def test_a_dead_op_s_git_dir_that_fails_to_stat_keeps_what_the_op_left(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same with EIO, injected rather than made with permissions, so that
     it runs as root too: the clean-up removes nothing in a git dir it cannot
@@ -1245,7 +1285,7 @@ async def test_a_dead_op_s_git_dir_that_fails_to_stat_keeps_what_the_op_left(
     git_dir = os.fspath(clone / ".git")
     real_stat = os.stat
 
-    def _stat(path, *args, **kwargs):
+    def _stat(path, *args: Any, **kwargs: Any):
         if os.fspath(path) == git_dir:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real_stat(path, *args, **kwargs)
@@ -1259,7 +1299,7 @@ async def test_a_dead_op_s_git_dir_that_fails_to_stat_keeps_what_the_op_left(
     assert not leftover.exists()
 
 
-def test_a_clone_path_that_is_a_file_has_nothing_of_a_dead_op_to_remove(tmp_path) -> None:
+def test_a_clone_path_that_is_a_file_has_nothing_of_a_dead_op_to_remove(tmp_path: Path) -> None:
     """A file where a clone would be (a name in the clones directory that could
     be a source id's) has no git dir: as for a clone that is not there, nothing
     a dead op left is in it, and all of it counts as gone.
@@ -1273,7 +1313,7 @@ def test_a_clone_path_that_is_a_file_has_nothing_of_a_dead_op_to_remove(tmp_path
 
 @pytest.mark.asyncio
 async def test_an_op_that_cannot_clear_its_record_still_succeeds(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An op that cannot clear its own record from the lock file as it ends
     (the ftruncate fails) still succeeds, and says so.
@@ -1311,7 +1351,7 @@ async def test_an_op_that_cannot_clear_its_record_still_succeeds(
 
 @pytest.mark.asyncio
 async def test_a_killed_git_s_leftover_that_cannot_be_removed_keeps_its_op_recorded(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same for what a git killed by a signal left: the op stays recorded,
     and the next op on the clone tries again.
@@ -1331,7 +1371,7 @@ async def test_a_killed_git_s_leftover_that_cannot_be_removed_keeps_its_op_recor
 @pytest.mark.parametrize("unfinished", [True, False], ids=["dead-op", "none"])
 @pytest.mark.asyncio
 async def test_a_fetch_after_a_dead_op_removes_the_directories_its_clones_left(
-    unfinished, git_origin, tmp_path
+    unfinished, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """A clone whose process died leaves the directory it was cloning into; the
     next op on the path removes it whatever that op is, a fetch included (a
@@ -1355,7 +1395,7 @@ async def test_a_fetch_after_a_dead_op_removes_the_directories_its_clones_left(
 
 @pytest.mark.asyncio
 async def test_a_clone_after_one_whose_process_died_removes_the_directories_it_left(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """A clone whose process died leaves the directory it was cloning into, and
     its pid in the clone's lock file.
@@ -1380,7 +1420,7 @@ async def test_a_clone_after_one_whose_process_died_removes_the_directories_it_l
 
 @pytest.mark.asyncio
 async def test_a_clone_after_ops_that_all_finished_leaves_other_directories_alone(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """No op of that path is unfinished, so a directory named like one of its
     clones is not one: left for the pre-fork sweep, which runs before any
@@ -1396,7 +1436,7 @@ async def test_a_clone_after_ops_that_all_finished_leaves_other_directories_alon
     assert odd.exists()
 
 
-def test_kill_grace_is_validated(monkeypatch) -> None:
+def test_kill_grace_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
     for value, expected in ((2.5, 2.5), (0, 0.0)):
         monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", value)
         assert kill_grace_seconds() == expected
@@ -1410,7 +1450,7 @@ def test_kill_grace_is_validated(monkeypatch) -> None:
 
 @pytest.mark.parametrize("unreadable", [".git", ".git/objects"])
 def test_a_clone_size_that_cannot_be_read_counts_as_nothing_with_one_warning(
-    unreadable, tmp_path, monkeypatch
+    unreadable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The size limits fail open on a clone they cannot read (EACCES, EMFILE):
     it counts as 0 bytes, which a WARNING says, once per path and process.
@@ -1479,7 +1519,9 @@ def test_a_clone_size_that_cannot_be_read_counts_as_nothing_with_one_warning(
     ],
     ids=["below", "fetches-unlimited"],
 )
-def test_a_refused_clone_timeout_says_what_to_change(fetch, clone, expected, monkeypatch) -> None:
+def test_a_refused_clone_timeout_says_what_to_change(
+    fetch, clone, expected, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A clone timeout while fetches have no limit is refused with advice that
     can be followed: raising it never helps, as no number is above no limit.
 
@@ -1498,7 +1540,7 @@ def test_a_refused_clone_timeout_says_what_to_change(fetch, clone, expected, mon
 
 
 @pytest.fixture
-def hung_clone(git_origin, tmp_path):
+def hung_clone(git_origin: GitOrigin, tmp_path: Path):
     """A clone and a function that points its origin at a URL with a unique
     marker in its path, to find the op's processes by.
     """
@@ -1524,7 +1566,11 @@ def hung_clone(git_origin, tmp_path):
 )
 @pytest.mark.asyncio
 async def test_a_fetch_from_a_blackholed_remote_ends_at_its_timeout_with_no_process_left(
-    url_format, member, hung_clone, blackhole, processes_with
+    url_format,
+    member,
+    hung_clone,
+    blackhole: int,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """The remote takes the connection and never answers.
 
@@ -1555,7 +1601,7 @@ async def test_a_fetch_from_a_blackholed_remote_ends_at_its_timeout_with_no_proc
 
 @pytest.mark.asyncio
 async def test_a_fetch_whose_answer_drips_in_forever_is_stopped_at_its_timeout(
-    hung_clone, dripper, processes_with
+    hung_clone, dripper: Dripper, processes_with: Callable[[str], list[tuple[int, int, str]]]
 ) -> None:
     """A remote that keeps sending, slowly: the transfer never stalls, so no
     read timeout would ever end it.
@@ -1576,7 +1622,10 @@ async def test_a_fetch_whose_answer_drips_in_forever_is_stopped_at_its_timeout(
 
 @pytest.mark.asyncio
 async def test_a_git_that_ends_on_sigterm_is_not_kept_for_the_kill_grace(
-    hung_clone, blackhole, monkeypatch, processes_with
+    hung_clone,
+    blackhole: int,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """The stop's SIGTERM reaches every member of the group, git's remote
     helper included, not sh alone (which outlives it, to report git's status).
@@ -1604,7 +1653,11 @@ async def test_a_git_that_ends_on_sigterm_is_not_kept_for_the_kill_grace(
 )
 @pytest.mark.asyncio
 async def test_a_member_that_ignores_sigterm_is_killed_whatever_it_does_with_stderr(
-    stderr, hung_clone, tmp_path, monkeypatch, processes_with
+    stderr,
+    hung_clone,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """An ssh that ignores SIGTERM outlives the SIGTERM git gets.
 
@@ -1639,7 +1692,11 @@ async def test_a_member_that_ignores_sigterm_is_killed_whatever_it_does_with_std
 @pytest.mark.parametrize("grace", [0.0, 1.0], ids=["sigkill", "sigterm"])
 @pytest.mark.asyncio
 async def test_a_fetch_stopped_mid_pack_leaves_a_clone_the_next_fetch_and_fsck_accept(
-    grace, git_http, make_origin, tmp_path, monkeypatch
+    grace,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Stopped while the pack comes in, git leaves its partial pack
     (objects/pack/tmp_pack_*) and, under SIGKILL, any lock it held.
@@ -1673,7 +1730,7 @@ async def test_a_fetch_stopped_mid_pack_leaves_a_clone_the_next_fetch_and_fsck_a
 
 @pytest.mark.asyncio
 async def test_what_a_killed_fetch_left_is_removed_once_its_group_is_gone(
-    hung_clone, blackhole
+    hung_clone, blackhole: int
 ) -> None:
     """The lock files git takes while it updates refs, its partial pack, and
     the .keep index-pack writes for a fetch, whatever pid and host it names:
@@ -1726,7 +1783,10 @@ def _dead_pid() -> int:
 
 @pytest.mark.asyncio
 async def test_a_cancelled_fetch_still_stops_git_and_waits_for_it(
-    hung_clone, blackhole, processes_with, git_groups
+    hung_clone,
+    blackhole: int,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    git_groups: list[git_cli._Group],
 ) -> None:
     clone, point = hung_clone
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
@@ -1745,7 +1805,9 @@ async def test_a_cancelled_fetch_still_stops_git_and_waits_for_it(
 
 
 @pytest.mark.asyncio
-async def test_a_timed_out_clone_leaves_nothing_behind(tmp_path, blackhole, processes_with) -> None:
+async def test_a_timed_out_clone_leaves_nothing_behind(
+    tmp_path: Path, blackhole: int, processes_with: Callable[[str], list[tuple[int, int, str]]]
+) -> None:
     marker = f"hung-{uuid.uuid4().hex}"
     url = f"http://127.0.0.1:{blackhole}/{marker}.git"
     dest = tmp_path / "clones" / "source"
@@ -1760,7 +1822,10 @@ async def test_a_timed_out_clone_leaves_nothing_behind(tmp_path, blackhole, proc
 
 @pytest.mark.asyncio
 async def test_a_cancelled_clone_leaves_nothing_behind(
-    tmp_path, blackhole, processes_with, git_groups
+    tmp_path: Path,
+    blackhole: int,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    git_groups: list[git_cli._Group],
 ) -> None:
     marker = f"hung-{uuid.uuid4().hex}"
     url = f"http://127.0.0.1:{blackhole}/{marker}.git"
@@ -1779,7 +1844,7 @@ async def test_a_cancelled_clone_leaves_nothing_behind(
 
 @pytest.mark.asyncio
 async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
-    hung_clone, git_origin, tmp_path, monkeypatch
+    hung_clone, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A process of the group that SIGKILL cannot stop (in the wild, one in
     uninterruptible I/O; here, one that moved to a session of its own, out of
@@ -1822,7 +1887,11 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
 @pytest.mark.parametrize("where", ["live_members", "kill_grace_seconds"])
 @pytest.mark.asyncio
 async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
-    where, hung_clone, blackhole, monkeypatch, processes_with
+    where,
+    hung_clone,
+    blackhole: int,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """Something other than a cancellation goes wrong in a stop: an OSError
     out of the check for the group's members once git has ended on SIGTERM,
@@ -1833,7 +1902,7 @@ async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
     the fetch raises its timeout.
     """
 
-    def _broken(*args) -> bool:
+    def _broken(*args: Any) -> bool:
         raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 
     monkeypatch.setattr(git_cli, where, _broken)
@@ -1854,7 +1923,7 @@ async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the filter reads /proc")
 def test_a_group_whose_processes_cannot_be_listed_counts_as_having_members(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An error listing /proc (EMFILE, say) says nothing of the group: its
     members are taken to be there, as without /proc, and the stop goes on to
@@ -1883,7 +1952,7 @@ def test_a_group_whose_processes_cannot_be_listed_counts_as_having_members(
     ids=["EMFILE", "gone", "another-user-s"],
 )
 def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
-    code, members, monkeypatch
+    code, members, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A process whose /proc/<pid>/stat cannot be read for want of an fd
     (EMFILE) may be the group's: as when /proc cannot be listed, the group is
@@ -1896,7 +1965,7 @@ def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
     """
     live = subprocess.Popen(["sleep", "30"], start_new_session=True)
 
-    def _open(path, *args, **kwargs):
+    def _open(path, *args: Any, **kwargs: Any):
         if str(path).startswith("/proc/") and str(path).endswith("/stat"):
             raise OSError(code, os.strerror(code))
         return open(path, *args, **kwargs)
@@ -1912,7 +1981,9 @@ def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
     assert found is members
 
 
-def test_a_member_listed_after_another_user_s_process_still_counts(monkeypatch) -> None:
+def test_a_member_listed_after_another_user_s_process_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A process this user may not read (another user's, under /proc's
     hidepid=1) says nothing of the group, and the look through /proc goes on
     past it: a live member listed after it is found.
@@ -1921,7 +1992,7 @@ def test_a_member_listed_after_another_user_s_process_still_counts(monkeypatch) 
     stats = {"/proc/100/stat": None, "/proc/200/stat": f"200 (git) S 1 {pgid} 0"}
     real_isdir, real_listdir = os.path.isdir, os.listdir
 
-    def _open(path, *args, **kwargs):
+    def _open(path, *args: Any, **kwargs: Any):
         if stats[str(path)] is None:
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         return io.StringIO(stats[str(path)])
@@ -1941,7 +2012,7 @@ def test_a_member_listed_after_another_user_s_process_still_counts(monkeypatch) 
 
 
 @pytest.fixture
-def reaped_elsewhere(monkeypatch):
+def reaped_elsewhere(monkeypatch: pytest.MonkeyPatch):
     """Every child is reaped by someone else as it exits, before the wait for
     it, as when the gunicorn master's SIGCHLD handler gets to it first: the
     wait (a blocking one, or a poll once its pidfd is readable) fails with
@@ -1979,7 +2050,7 @@ def reaped_elsewhere(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_git_s_status_survives_another_reaper_taking_its_process(
-    git_origin, tmp_path, reaped_elsewhere
+    git_origin: GitOrigin, tmp_path: Path, reaped_elsewhere
 ) -> None:
     """Git's status comes from sh's stdout, not from waitpid: a fetch that
     succeeded still succeeds, and one that failed reports git's own status.
@@ -2000,7 +2071,11 @@ async def test_git_s_status_survives_another_reaper_taking_its_process(
 
 @pytest.mark.asyncio
 async def test_a_timeout_ends_the_same_when_another_reaper_takes_git_s_process(
-    hung_clone, blackhole, monkeypatch, reaped_elsewhere, processes_with
+    hung_clone,
+    blackhole: int,
+    monkeypatch: pytest.MonkeyPatch,
+    reaped_elsewhere,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """Git ends on the stop's SIGTERM, and the op with it: not after the kill grace, an hour here."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
@@ -2086,7 +2161,7 @@ _PR_SET_CHILD_SUBREAPER = 36
 
 
 @pytest.fixture
-def subreaper(process_table):
+def subreaper(process_table: Callable[[], list[tuple[int, int, int, str]]]):
     """This process as the subreaper of what it starts (prctl's
     PR_SET_CHILD_SUBREAPER): an orphan, which would go to pid 1, comes to it,
     and it reaps none meanwhile, so a zombie left for pid 1 stays where a test
@@ -2115,8 +2190,9 @@ def subreaper(process_table):
     not sys.platform.startswith("linux"), reason="PR_SET_CHILD_SUBREAPER is Linux's"
 )
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("subreaper")
 async def test_an_op_s_end_leaves_no_process_of_its_group_zombies_included(
-    git_origin, tmp_path, git_groups, subreaper
+    git_origin: GitOrigin, tmp_path: Path, git_groups: list[git_cli._Group]
 ) -> None:
     """Sh reaps its watchdog before it exits: once the op is over, nothing of
     its group is left, not even a zombie for pid 1 to reap (this process
@@ -2143,7 +2219,11 @@ async def test_an_op_s_end_leaves_no_process_of_its_group_zombies_included(
 )
 @pytest.mark.asyncio
 async def test_a_hundred_timeouts_leave_the_process_and_descriptor_counts_flat(
-    hung_clone, blackhole, monkeypatch, processes_with, process_table
+    hung_clone,
+    blackhole: int,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    process_table: Callable[[], list[tuple[int, int, int, str]]],
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.2)
     clone, point = hung_clone
@@ -2176,7 +2256,12 @@ async def test_a_hundred_timeouts_leave_the_process_and_descriptor_counts_flat(
 @pytest.mark.parametrize("where", ["token", "userpass", "url"])
 @pytest.mark.asyncio
 async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
-    op, where, git_http, make_origin, tmp_path, processes_with
+    op,
+    where,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """A source token (sent as user ``git``), the source's
     user and password, or a user and password in the URL: the server gets them,
@@ -2270,7 +2355,12 @@ async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
 )
 @pytest.mark.asyncio
 async def test_the_server_gets_the_source_s_credentials_when_it_asks(
-    userinfo, auth, expected, git_http, make_origin, tmp_path
+    userinfo,
+    auth,
+    expected,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     """The server asks (401) and gets the URL's user and password (a user
     alone with an empty password), else the source's token as user ``git``
@@ -2309,7 +2399,12 @@ _REDIRECT_TARGET_HOST = {"other-port": "127.0.0.1", "other-host": "localhost"}
 @pytest.mark.parametrize("target", ["other-port", "other-host"])
 @pytest.mark.asyncio
 async def test_a_redirect_to_another_host_or_port_gets_no_credentials(
-    target, target_asks, git_http, make_git_http, make_origin, tmp_path
+    target,
+    target_asks,
+    git_http: GitHttpServer,
+    make_git_http: Callable[[Path], GitHttpServer],
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     """The remote redirects to another port, or another host name.
 
@@ -2341,7 +2436,12 @@ async def test_a_redirect_to_another_host_or_port_gets_no_credentials(
 @pytest.mark.parametrize("where", ["token", "url"])
 @pytest.mark.asyncio
 async def test_an_http_remote_that_redirects_to_https_on_its_host_gets_its_credentials(
-    where, git_http, tls_cert, make_origin, tmp_path, monkeypatch
+    where,
+    git_http: GitHttpServer,
+    tls_cert: TlsCert,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An http:// source whose server redirects every request to https:// on
     the same host and port, and asks for credentials there.
@@ -2376,7 +2476,10 @@ async def test_an_http_remote_that_redirects_to_https_on_its_host_gets_its_crede
 
 @pytest.mark.asyncio
 async def test_the_token_is_in_no_git_config_or_command_line_given_to_git(
-    git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The credential helper in git's environment config reads the token from a
     variable of git's environment: neither the helper's text, nor any other
@@ -2455,7 +2558,7 @@ _SOURCE_CREDENTIALS = {
 @pytest.mark.parametrize("kind", sorted(_SOURCE_CREDENTIALS))
 @pytest.mark.parametrize(("url", "asked", "answers"), _HELPER_CASES, ids=_HELPER_CASE_IDS)
 def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
-    url, asked, answers, kind, tmp_path
+    url, asked, answers, kind, tmp_path: Path
 ) -> None:
     """What git asks its credential helpers, asked of git itself (git
     credential fill) with the environment an op gives git: the user and
@@ -2490,7 +2593,7 @@ def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
 @pytest.mark.parametrize("where", ["token", "userpass", "url"])
 @pytest.mark.asyncio
 async def test_what_the_server_says_back_is_redacted_from_git_s_errors(
-    where, git_http, make_origin, tmp_path
+    where, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """A server that echoes the credential it was given in its error, which git
     prints as is (``fatal: remote error: ...``): the error, its stderr tail and
@@ -2524,7 +2627,7 @@ async def test_what_the_server_says_back_is_redacted_from_git_s_errors(
         assert header.split()[1] not in text
 
 
-def _failing_git(tmp_path: Path, monkeypatch, stderr: str) -> None:
+def _failing_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str) -> None:
     """Put a git first on PATH that writes ``stderr`` and exits 128."""
     text = tmp_path / "stderr.txt"
     text.write_text(stderr)
@@ -2626,7 +2729,7 @@ def _shows_part_of(secret: str, text: str) -> bool:
 )
 @pytest.mark.asyncio
 async def test_what_can_be_a_credential_is_redacted_from_git_s_errors_and_no_more(
-    url, token, stderr, shown, tmp_path, monkeypatch
+    url, token, stderr, shown, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A URL's password and a source's token, wherever they are, so that no
     part of one is left; the user of a URL whose password is x-oauth-basic
@@ -2707,7 +2810,7 @@ def test_the_user_is_a_secret_only_with_the_password_x_oauth_basic(password, red
 @pytest.mark.parametrize("cut", ["tail", "kept"])
 @pytest.mark.asyncio
 async def test_no_part_of_a_secret_cut_by_the_error_s_length_limits_shows(
-    cut, tmp_path, monkeypatch
+    cut, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An error quotes the last _STDERR_TAIL_CHARS characters of git's stderr,
     of which only the last four times that many bytes are kept.
@@ -2745,7 +2848,11 @@ async def test_no_part_of_a_secret_cut_by_the_error_s_length_limits_shows(
 )
 @pytest.mark.asyncio
 async def test_a_password_whose_text_is_elsewhere_in_the_url_is_still_used(
-    password, repo, git_http, make_origin, tmp_path
+    password,
+    repo,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     """The URL given to git keeps no password, whatever its path or host
     holds: a password whose text appears there is not refused, and the
@@ -2767,7 +2874,7 @@ async def test_a_password_whose_text_is_elsewhere_in_the_url_is_still_used(
 )
 @pytest.mark.asyncio
 async def test_a_credential_with_a_newline_or_a_nul_is_refused(
-    userinfo, token, git_http, tmp_path
+    userinfo, token, git_http: GitHttpServer, tmp_path: Path
 ) -> None:
     """Git's credential protocol cannot carry a newline, and no environment
     variable can hold a NUL: such a user, password or token is refused as the
@@ -2795,7 +2902,12 @@ _FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
 async def test_the_ssh_key_is_in_a_private_file_removed_after_a_kill_or_failure(
-    op, hung_clone, blackhole, tmp_path, monkeypatch, processes_with
+    op,
+    hung_clone,
+    blackhole: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """0600, in a 0700 directory of its own named after this process, in memory
     (/dev/shm) where there is one, while git runs, and on no command line (ssh
@@ -2858,7 +2970,7 @@ async def test_the_ssh_key_is_in_a_private_file_removed_after_a_kill_or_failure(
 
 
 def test_ssh_key_files_go_to_dev_shm_only_where_it_is_a_writable_directory(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     shm = tmp_path / "shm"
@@ -2895,7 +3007,7 @@ def _open_directories() -> set:
 
 
 def test_an_ssh_key_dir_whose_lock_fails_is_removed_and_fails_the_op_locally(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Where the filesystem the key files go to refuses an flock (ENOLCK), the
     op's key directory cannot be held against the sweep: it is removed, its fd
@@ -2917,7 +3029,7 @@ def test_an_ssh_key_dir_whose_lock_fails_is_removed_and_fails_the_op_locally(
     assert _open_directories() <= directories
 
 
-def test_the_ssh_command_never_falls_back_to_the_server_user_s_own_keys(tmp_path) -> None:
+def test_the_ssh_command_never_falls_back_to_the_server_user_s_own_keys(tmp_path: Path) -> None:
     """IdentityFile=none comes before any -i: no key of ~/.ssh is tried, with
     the op's own key or without one.
     """
@@ -2936,7 +3048,7 @@ def test_the_ssh_command_never_falls_back_to_the_server_user_s_own_keys(tmp_path
 
 @pytest.mark.asyncio
 async def test_the_ssh_git_runs_ends_a_silent_link_on_its_own(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ssh git runs gives up on a connect after 30 s, and on a link the
     server stays silent on after 4 keepalives 15 s apart (about a minute), with
@@ -2964,7 +3076,7 @@ async def test_the_ssh_git_runs_ends_a_silent_link_on_its_own(
 @pytest.mark.parametrize("known_hosts", [False, True], ids=["on-first-use", "file"])
 @pytest.mark.asyncio
 async def test_the_ssh_git_runs_reads_no_ssh_config_and_no_system_known_hosts(
-    known_hosts, git_origin, tmp_path, monkeypatch
+    known_hosts, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ssh git runs is given -F /dev/null and
     GlobalKnownHostsFile=/dev/null, with SCOPES_GIT_SSH_KNOWN_HOSTS too.
@@ -3056,7 +3168,7 @@ def test_a_username_ssh_would_read_otherwise_is_refused(url, username) -> None:
 
 @pytest.mark.asyncio
 async def test_ssh_is_given_the_source_s_username_as_the_user_of_the_host(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     argv = tmp_path / "ssh.argv"
     _shim(tmp_path, monkeypatch, "ssh", f'printf "%s\\n" "$@" > "{argv}"\nexit 255')
@@ -3082,7 +3194,12 @@ def _without_user(sshd, repo: Path) -> str:
 )
 @pytest.mark.asyncio
 async def test_an_ssh_source_connects_as_the_url_s_user_else_as_its_username(
-    url_names_me, username_is_me, connects, sshd, make_origin, tmp_path
+    url_names_me,
+    username_is_me,
+    connects,
+    sshd: Sshd,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     """The local sshd lets in only the user it runs as, ``me``: a URL with no
     user connects as the source's username, a URL with a user as that user.
@@ -3107,7 +3224,7 @@ async def test_an_ssh_source_connects_as_the_url_s_user_else_as_its_username(
 
 @pytest.mark.asyncio
 async def test_git_speaks_protocol_v2_whatever_the_clone_s_config_says(
-    http_clone, git_http
+    http_clone, git_http: GitHttpServer
 ) -> None:
     """Protocol v2 is git's default; a clone's own config, which git reads, could set another."""
     _, url, clone, _ = http_clone
@@ -3123,7 +3240,10 @@ async def test_git_speaks_protocol_v2_whatever_the_clone_s_config_says(
 
 @pytest.mark.asyncio
 async def test_a_clone_over_ssh_with_a_key_works_and_removes_the_key(
-    sshd, make_origin, tmp_path, monkeypatch
+    sshd: Sshd,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     keys = tmp_path / "shm"
     keys.mkdir()
@@ -3143,7 +3263,7 @@ async def test_a_clone_over_ssh_with_a_key_works_and_removes_the_key(
 
 @pytest.mark.asyncio
 async def test_an_ssh_rsa_only_server_fails_with_ssh_s_reason_in_the_error(
-    make_sshd, make_origin, tmp_path
+    make_sshd: Callable[..., Sshd], make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """A server that offers only an ssh-rsa (SHA-1) host key, which ssh from
     OpenSSH 8.8 on refuses: ssh says why at its INFO level, and the error has
@@ -3163,7 +3283,10 @@ async def test_an_ssh_rsa_only_server_fails_with_ssh_s_reason_in_the_error(
 @pytest.mark.parametrize("server_takes", ["ssh-rsa only", "any"])
 @pytest.mark.asyncio
 async def test_an_rsa_user_key_where_a_server_takes_only_ssh_rsa_signatures(
-    server_takes, make_sshd, make_origin, tmp_path
+    server_takes,
+    make_sshd: Callable[..., Sshd],
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     """A server that takes only ssh-rsa (SHA-1) signatures of a user's key
     (PubkeyAcceptedAlgorithms ssh-rsa), and a user's RSA key: ssh refuses to
@@ -3195,7 +3318,7 @@ async def test_an_rsa_user_key_where_a_server_takes_only_ssh_rsa_signatures(
 
 @pytest.mark.asyncio
 async def test_an_ssh_error_does_not_say_the_host_key_was_added(
-    sshd, make_origin, tmp_path
+    sshd: Sshd, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """Without SCOPES_GIT_SSH_KNOWN_HOSTS ssh takes the server's host key and,
     on every op, says it added it to known_hosts, which is /dev/null: the error
@@ -3215,7 +3338,7 @@ async def test_an_ssh_error_does_not_say_the_host_key_was_added(
 
 @pytest.mark.asyncio
 async def test_the_error_keeps_ssh_s_reason_and_drops_its_host_key_note(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What ssh writes, each line ending in CRLF as ssh ends it: the error
     keeps why the op failed (a link the server went silent on, here) and drops
@@ -3260,7 +3383,12 @@ def _known_hosts(sshd, case: str):
 )
 @pytest.mark.asyncio
 async def test_with_a_known_hosts_file_only_a_host_with_its_key_in_it_is_accepted(
-    known_hosts, accepted, sshd, make_origin, tmp_path, monkeypatch
+    known_hosts,
+    accepted,
+    sshd: Sshd,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """SCOPES_GIT_SSH_KNOWN_HOSTS: the git host's SSH key is verified against
     that file, which is never written to.
@@ -3294,7 +3422,12 @@ async def test_with_a_known_hosts_file_only_a_host_with_its_key_in_it_is_accepte
 @pytest.mark.parametrize("problem", ["missing", "unreadable", "a directory"])
 @pytest.mark.asyncio
 async def test_a_known_hosts_file_that_cannot_be_read_fails_fast(
-    problem, url_format, git_origin, tmp_path, monkeypatch, processes_with
+    problem,
+    url_format,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """At startup, and at every SSH op after that (the file can go away
     meanwhile), before any git runs, whether the source's URL is ssh:// or
@@ -3323,7 +3456,9 @@ async def test_a_known_hosts_file_that_cannot_be_read_fails_fast(
     await _clone(git_origin.url, tmp_path / "local")
 
 
-def test_outside_scopes_mode_the_ssh_settings_stop_no_server(tmp_path, monkeypatch) -> None:
+def test_outside_scopes_mode_the_ssh_settings_stop_no_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A server that is not in scopes mode runs no scope git op: neither the
     known_hosts setting nor BASE_DIR is checked.
     """
@@ -3334,7 +3469,9 @@ def test_outside_scopes_mode_the_ssh_settings_stop_no_server(tmp_path, monkeypat
     validate_git_cli_settings()
 
 
-def test_the_known_hosts_setting_is_checked_at_start(tmp_path, monkeypatch) -> None:
+def test_the_known_hosts_setting_is_checked_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A readable file starts the server with nothing logged; one ssh would
     misread stops it; unset, there is no file.
     """
@@ -3379,7 +3516,7 @@ _KNOWN_HOSTS_SSH_MISREADS = [
     ids=[name for name, _ in _KNOWN_HOSTS_SSH_MISREADS],
 )
 def test_a_known_hosts_path_that_ssh_would_misread_is_refused(
-    name, message, tmp_path, monkeypatch
+    name, message, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     r"""Ssh expands % tokens and ${VAR} in UserKnownHostsFile: with OpenSSH
     9.2, ``%_`` fails every op, and ``%h`` or ``${HOME}`` read another file.
@@ -3402,7 +3539,7 @@ def test_a_known_hosts_path_that_ssh_would_misread_is_refused(
 
 @pytest.mark.parametrize("name", ["100%", "in-${HOME}"])
 def test_the_server_does_not_start_when_ssh_key_files_would_go_to_a_path_ssh_expands(
-    name, tmp_path, monkeypatch
+    name, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no writable /dev/shm, an SSH key file goes to the temp dir, and ssh
     expands % tokens and ${VAR} in its -i path too.
@@ -3422,7 +3559,7 @@ def test_the_server_does_not_start_when_ssh_key_files_would_go_to_a_path_ssh_exp
 
 
 def test_a_relative_known_hosts_path_is_the_server_s_working_directory_s(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Taken at startup, so that ssh, which runs in the clone, reads the file the server checked."""
     (tmp_path / "known_hosts").write_text("")
@@ -3450,7 +3587,7 @@ def test_a_relative_known_hosts_path_is_the_server_s_working_directory_s(
     ],
 )
 def test_scopes_mode_does_not_start_with_a_git_older_than_2_32(
-    version, starts, tmp_path, monkeypatch
+    version, starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _shim(tmp_path, monkeypatch, "git", f"echo '{version}'")
     if starts:
@@ -3461,7 +3598,9 @@ def test_scopes_mode_does_not_start_with_a_git_older_than_2_32(
     assert version in str(info.value)
 
 
-def test_scopes_mode_does_not_start_with_no_git_or_no_sh(tmp_path, monkeypatch) -> None:
+def test_scopes_mode_does_not_start_with_no_git_or_no_sh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     not_executable = tmp_path / "sh"
     not_executable.write_text("")
     monkeypatch.setattr(git_cli, "_SH", str(not_executable))
@@ -3477,7 +3616,7 @@ def test_scopes_mode_does_not_start_with_no_git_or_no_sh(tmp_path, monkeypatch) 
 
 
 def test_a_uid_with_no_user_entry_is_logged_as_an_error_that_names_ssh_sources(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ssh exits at once under a uid with no passwd entry (an arbitrary uid given at runtime, say).
 
@@ -3511,7 +3650,7 @@ def test_a_uid_with_no_user_entry_is_logged_as_an_error_that_names_ssh_sources(
 
 
 def test_nss_wrapper_s_variables_reach_git_and_no_other_server_variable_does(
-    monkeypatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """nss_wrapper gives a uid with no passwd entry one, for ssh too, through
     LD_PRELOAD and NSS_WRAPPER_*; nothing else the server has gets through.
@@ -3541,7 +3680,7 @@ def test_nss_wrapper_s_variables_reach_git_and_no_other_server_variable_does(
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan")])
-def test_no_fetch_timeout_is_warned_about(timeout, monkeypatch) -> None:
+def test_no_fetch_timeout_is_warned_about(timeout, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
     records = []
     sink = logger.add(lambda m: records.append(m.record), level="DEBUG")
@@ -3556,7 +3695,7 @@ def test_no_fetch_timeout_is_warned_about(timeout, monkeypatch) -> None:
 # --- a lock file unlinked while held (the orphan sweep's) ----------------------
 
 
-def _unlink_on_flock(monkeypatch, path: Path, times: int) -> list:
+def _unlink_on_flock(monkeypatch: pytest.MonkeyPatch, path: Path, times: int) -> list:
     """Unlink ``path`` right before each of the next ``times`` flocks of the
     clone lock: what the orphan sweep does to a reclaimed clone's lock file,
     between another op's open and its flock. The sweep only unlinks a lock
@@ -3577,7 +3716,9 @@ def _unlink_on_flock(monkeypatch, path: Path, times: int) -> list:
     return unlinked
 
 
-def test_take_clone_lock_retries_on_an_unlinked_lock_file(tmp_path, monkeypatch) -> None:
+def test_take_clone_lock_retries_on_an_unlinked_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clone = tmp_path / ("a" * 64 + "-0")
     lock = clone_lock_path(clone)
     lock.write_text("")
@@ -3597,7 +3738,9 @@ def test_take_clone_lock_retries_on_an_unlinked_lock_file(tmp_path, monkeypatch)
     assert git_cli._lock_fds == {}
 
 
-def test_take_clone_lock_gives_up_when_its_file_is_unlinked_again(tmp_path, monkeypatch) -> None:
+def test_take_clone_lock_gives_up_when_its_file_is_unlinked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Unlinked once more after the retry's open: the lock is in someone's
     hands, so this is the busy answer, holding nothing.
     """

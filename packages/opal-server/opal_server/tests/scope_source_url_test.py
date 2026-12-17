@@ -18,6 +18,9 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 
 import errno
 import socket
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Never
 from urllib.parse import quote
 
 import pygit2
@@ -55,10 +58,10 @@ from opal_server.scopes.source_url import (
     validate_source_url_settings,
 )
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
-from typing import Never
 
 REMOTE, LOCAL, UNSUPPORTED = SourceKind.REMOTE, SourceKind.LOCAL, SourceKind.UNSUPPORTED
 _LOCAL_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
@@ -68,12 +71,12 @@ _READ_DIFFERENTLY = "writes its host in a way git reads differently from the ser
 
 
 @pytest.fixture
-def refuse_local(monkeypatch) -> None:
+def refuse_local(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default: local sources refused."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
 
 
-def _allow_hosts(monkeypatch, *hosts: str) -> None:
+def _allow_hosts(monkeypatch: pytest.MonkeyPatch, *hosts: str) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", list(hosts))
 
 
@@ -211,7 +214,8 @@ def test_a_host_the_parsers_could_read_differently_is_not_given(url, kind) -> No
 
 
 @pytest.mark.parametrize("url", ["file:///srv/repo.git", "/srv/repo", "./repo"])
-def test_a_local_source_is_refused_by_default_naming_the_setting(url, refuse_local) -> None:
+@pytest.mark.usefixtures("refuse_local")
+def test_a_local_source_is_refused_by_default_naming_the_setting(url) -> None:
     reason = source_url_refusal(url)
 
     assert reason is not None
@@ -241,7 +245,8 @@ def test_the_setting_is_off_by_default() -> None:
         ("ssh://github.com/x@[other.example]/y", _READ_DIFFERENTLY),
     ],
 )
-def test_any_remote_host_is_taken_without_an_allowlist(url, refused, refuse_local) -> None:
+@pytest.mark.usefixtures("refuse_local")
+def test_any_remote_host_is_taken_without_an_allowlist(url, refused) -> None:
     """Also one the URL parsers read differently, unless git connects to
     another host than the server's, which no setting allows.
     """
@@ -266,8 +271,9 @@ def test_any_remote_host_is_taken_without_an_allowlist(url, refused, refuse_loca
         "git://github.com/org/repo",
     ],
 )
+@pytest.mark.usefixtures("refuse_local")
 def test_a_host_on_the_allowlist_is_taken_whatever_its_case_port_and_user(
-    url, refuse_local, monkeypatch
+    url, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _allow_hosts(monkeypatch, "GitHub.com")
 
@@ -285,8 +291,9 @@ def test_a_host_on_the_allowlist_is_taken_whatever_its_case_port_and_user(
         "github.com.other.example:org/repo",
     ],
 )
+@pytest.mark.usefixtures("refuse_local")
 def test_a_host_off_the_allowlist_is_refused_naming_the_setting(
-    url, refuse_local, monkeypatch
+    url, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exact names: no suffix, subdomain or trailing-dot match."""
     _allow_hosts(monkeypatch, "github.com")
@@ -311,8 +318,9 @@ def test_a_host_off_the_allowlist_is_refused_naming_the_setting(
         ("host:p@[github.com]:y", _HOSTS_SETTING),
     ],
 )
+@pytest.mark.usefixtures("refuse_local")
 def test_a_host_that_could_be_read_two_ways_is_refused_with_an_allowlist(
-    url, says, refuse_local, monkeypatch
+    url, says, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _allow_hosts(monkeypatch, "github.com", "other.example", "host")
 
@@ -333,13 +341,18 @@ def test_a_host_that_could_be_read_two_ways_is_refused_with_an_allowlist(
         ("10.0.0.5", "https://10.0.0.5:8443/repo"),
     ],
 )
-def test_ip_addresses_match_in_their_usual_form(entry, url, refuse_local, monkeypatch) -> None:
+@pytest.mark.usefixtures("refuse_local")
+def test_ip_addresses_match_in_their_usual_form(
+    entry, url, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _allow_hosts(monkeypatch, entry)
 
     assert source_url_refusal(url) is None
 
 
-def test_a_local_source_is_decided_by_its_own_setting_alone(monkeypatch) -> None:
+def test_a_local_source_is_decided_by_its_own_setting_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A local source has no host: with the allowlist set it is taken when
     local sources are, and refused, naming the local setting, when not.
     """
@@ -352,8 +365,9 @@ def test_a_local_source_is_decided_by_its_own_setting_alone(monkeypatch) -> None
     assert _LOCAL_SETTING in reason
 
 
+@pytest.mark.usefixtures("refuse_local")
 def test_an_allowlist_of_entries_that_are_not_hosts_refuses_every_host(
-    refuse_local, monkeypatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails closed: a set list matches only what its valid entries name."""
     _allow_hosts(monkeypatch, "https://github.com", "github.com:22")
@@ -366,7 +380,7 @@ def test_an_allowlist_of_entries_that_are_not_hosts_refuses_every_host(
     "entry", ["https://github.com", "github.com:22", "git@github.com", "", "a/b", "[x]"]
 )
 def test_a_scopes_server_does_not_start_with_an_entry_that_is_not_a_host(
-    entry, monkeypatch
+    entry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     _allow_hosts(monkeypatch, "github.com", entry)
@@ -375,7 +389,9 @@ def test_a_scopes_server_does_not_start_with_an_entry_that_is_not_a_host(
         validate_source_url_settings()
 
 
-def test_valid_entries_start_and_are_not_checked_outside_scopes_mode(monkeypatch) -> None:
+def test_valid_entries_start_and_are_not_checked_outside_scopes_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     _allow_hosts(monkeypatch, "github.com", " GitLab.example.com ", "::1", "[::2]")
     validate_source_url_settings()
@@ -406,8 +422,9 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir) -> TestClient:
 
 
 @pytest.mark.parametrize("url", ["file:///srv/repo.git", "/srv/repo.git", "repo"])
+@pytest.mark.usefixtures("refuse_local")
 def test_put_refuses_a_local_source_and_stores_nothing(
-    url, tmp_path, monkeypatch, refuse_local
+    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """For a new scope and for an update of a stored one."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
@@ -426,7 +443,9 @@ def test_put_refuses_a_local_source_and_stores_nothing(
     assert pubsub.published == []
 
 
-def test_put_takes_a_local_source_with_the_setting_on(tmp_path, monkeypatch) -> None:
+def test_put_takes_a_local_source_with_the_setting_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes()
     scope = _scope("s1", "file:///srv/repo.git")
@@ -437,7 +456,7 @@ def test_put_takes_a_local_source_with_the_setting_on(tmp_path, monkeypatch) -> 
     assert store.scopes == {"s1": scope}
 
 
-def test_put_refuses_an_unsupported_url(tmp_path, monkeypatch) -> None:
+def test_put_refuses_an_unsupported_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes()
 
@@ -450,8 +469,9 @@ def test_put_refuses_an_unsupported_url(tmp_path, monkeypatch) -> None:
     assert store.scopes == {}
 
 
+@pytest.mark.usefixtures("refuse_local")
 def test_put_checks_the_allowlist_and_never_echoes_the_url(
-    tmp_path, monkeypatch, refuse_local
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     _allow_hosts(monkeypatch, "github.com")
@@ -477,7 +497,7 @@ def test_put_checks_the_allowlist_and_never_echoes_the_url(
 
 
 @pytest.fixture
-def fetcher_state(monkeypatch):
+def fetcher_state(monkeypatch: pytest.MonkeyPatch):
     """No fetcher state from another test, and none left for the next."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
@@ -490,14 +510,14 @@ def fetcher_state(monkeypatch):
 
 
 @pytest.fixture
-def git_ops(monkeypatch):
+def git_ops(monkeypatch: pytest.MonkeyPatch):
     """Every git op the fetcher starts, by where it runs (git_cli, or the git
     executor the repack runs on); each still runs.
     """
     started = []
 
     def _recording(name, run):
-        async def _run(*args, **kwargs):
+        async def _run(*args: Any, **kwargs: Any):
             started.append(name)
             return await run(*args, **kwargs)
 
@@ -531,8 +551,13 @@ def _errors(logs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
 async def test_a_stored_local_source_is_not_cloned(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
+    git_ops,
 ) -> None:
     """Refused before any git op: no clone, the failure counted and backed
     off, and an ERROR that names the setting.
@@ -557,8 +582,13 @@ async def test_a_stored_local_source_is_not_cloned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
 async def test_a_stored_local_source_cloned_before_is_not_fetched(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
+    git_ops,
 ) -> None:
     """A clone made while local sources were allowed stays as it was."""
     scope = _scope("s1", git_origin.url)
@@ -582,8 +612,14 @@ async def test_a_stored_local_source_cloned_before_is_not_fetched(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
 async def test_a_refused_scope_does_not_stop_the_sync_pass(
-    git_origin, git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures
+    git_origin: GitOrigin,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """The pass syncs the other scopes; the refused one is backed off, and the
     pass's next attempt skips it.
@@ -610,8 +646,14 @@ async def test_a_refused_scope_does_not_stop_the_sync_pass(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
 async def test_a_stored_source_off_the_allowlist_is_not_cloned(
-    git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
+    git_ops,
 ) -> None:
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
@@ -636,8 +678,12 @@ async def test_a_stored_source_off_the_allowlist_is_not_cloned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
 async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """OPAL_POLICY_REPO_URL is the operator's, and scopes mode stores it as the default scope."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
@@ -656,8 +702,9 @@ async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("refuse_local")
 async def test_git_may_read_the_policy_repo_url_from_disk(
-    git_origin, tmp_path, monkeypatch, refuse_local
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", git_origin.url)
     source = _source(git_origin.url)
@@ -669,8 +716,9 @@ async def test_git_may_read_the_policy_repo_url_from_disk(
 
 @pytest.mark.parametrize("form", ["file-url", "path"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("refuse_local")
 async def test_git_refuses_a_local_clone_with_local_sources_refused(
-    form, git_origin, tmp_path, refuse_local
+    form, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """Below the fetcher's own check: git itself is not allowed the file transport."""
     url = git_origin.url if form == "file-url" else str(git_origin.path)
@@ -680,7 +728,7 @@ async def test_git_refuses_a_local_clone_with_local_sources_refused(
     assert not (tmp_path / "clone").exists()
 
 
-def _redirecting(git_http, make_git_http, make_origin, tmp_path, target_host):
+def _redirecting(git_http, make_git_http, make_origin, tmp_path: Path, target_host):
     """git_http redirecting every request to another server, on
     ``target_host``, that serves repo.git; that server.
     """
@@ -697,7 +745,12 @@ def _source(url: str) -> GitPolicyScopeSource:
 @pytest.mark.parametrize("target_host", ["localhost", "127.0.0.1"])
 @pytest.mark.asyncio
 async def test_with_an_allowlist_git_follows_no_redirect(
-    target_host, git_http, make_git_http, make_origin, tmp_path, monkeypatch
+    target_host,
+    git_http: GitHttpServer,
+    make_git_http: Callable[[Path], GitHttpServer],
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """To another host, or to another port on the same one."""
     other = _redirecting(git_http, make_git_http, make_origin, tmp_path, target_host)
@@ -713,7 +766,10 @@ async def test_with_an_allowlist_git_follows_no_redirect(
 
 @pytest.mark.asyncio
 async def test_without_an_allowlist_git_follows_a_redirect(
-    git_http, make_git_http, make_origin, tmp_path
+    git_http: GitHttpServer,
+    make_git_http: Callable[[Path], GitHttpServer],
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
 ) -> None:
     other = _redirecting(git_http, make_git_http, make_origin, tmp_path, "localhost")
     url = git_http.url("repo.git")
@@ -725,7 +781,11 @@ async def test_without_an_allowlist_git_follows_a_redirect(
 
 @pytest.mark.asyncio
 async def test_with_an_allowlist_a_git_fetch_follows_no_redirect(
-    git_http, make_git_http, make_origin, tmp_path, monkeypatch
+    git_http: GitHttpServer,
+    make_git_http: Callable[[Path], GitHttpServer],
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fetch of a clone made before, as well as a clone."""
     make_origin(git_http.root / "repo.git")
@@ -760,7 +820,7 @@ _OPTION_LIKE = [
 
 @pytest.mark.parametrize("url", _OPTION_LIKE)
 def test_a_host_or_user_starting_with_a_dash_is_refused_whatever_the_settings(
-    url, monkeypatch
+    url, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git refuses such a host or user for ssh (connect.c's "strange hostname"
     and "strange username"); a scope's source may not have one, with any
@@ -789,7 +849,9 @@ def test_a_dash_inside_a_host_or_user_or_in_the_path_is_taken(url) -> None:
     assert source_url_refusal(url) is None
 
 
-def test_put_refuses_a_host_starting_with_a_dash(tmp_path, monkeypatch) -> None:
+def test_put_refuses_a_host_starting_with_a_dash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
 
@@ -924,10 +986,10 @@ _ZONED_SSH_URL = "ssh://[fe80::1%25eth0]/repo"
 
 
 @pytest.fixture
-def no_lookup(monkeypatch) -> None:
+def no_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A host name looked up fails the test."""
 
-    def _getaddrinfo(host, *args, **kwargs) -> Never:
+    def _getaddrinfo(host, *args: Any, **kwargs: Any) -> Never:
         msg = f"{host} was looked up"
         raise AssertionError(msg)
 
@@ -936,8 +998,9 @@ def no_lookup(monkeypatch) -> None:
 
 @pytest.mark.parametrize("allow_local_addresses", [False, True])
 @pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY)
+@pytest.mark.usefixtures("refuse_local", "no_lookup")
 def test_a_host_git_reads_differently_is_refused_whatever_the_settings(
-    url, allow_local_addresses, refuse_local, no_lookup, monkeypatch
+    url, allow_local_addresses, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git would connect to a host other than the one the server looks up and
     has it connect to, so no setting allows it: refused at PUT, and before
@@ -958,7 +1021,9 @@ def test_a_host_git_reads_differently_is_refused_whatever_the_settings(
 
 
 @pytest.mark.parametrize("url", _ORDINARY_SSH_AND_GIT_URLS)
-def test_an_ssh_or_git_url_git_reads_as_the_server_does_is_taken(url, monkeypatch) -> None:
+def test_an_ssh_or_git_url_git_reads_as_the_server_does_is_taken(
+    url, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Ports, an empty port, IPv6 addresses, with a zone that still starts with
     a % once decoded, a user with an encoded @, : or backslash, a password with
     an encoded / or @, ssh's old scheme names, and a path with ?, #, @, brackets
@@ -970,7 +1035,7 @@ def test_an_ssh_or_git_url_git_reads_as_the_server_does_is_taken(url, monkeypatc
     assert source_url_refusal(url) is None
 
 
-def test_an_ipv6_address_with_a_zone_is_taken(monkeypatch) -> None:
+def test_an_ipv6_address_with_a_zone_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert classify_source_url(_ZONED_SSH_URL).kind is REMOTE
@@ -997,8 +1062,9 @@ def test_an_http_or_scp_like_url_is_not_refused_for_how_git_reads_its_host(url) 
 
 @pytest.mark.parametrize("allow_local_addresses", [False, True])
 @pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY[:3])
+@pytest.mark.usefixtures("refuse_local", "no_lookup")
 def test_put_refuses_a_host_git_reads_differently(
-    url, allow_local_addresses, tmp_path, refuse_local, no_lookup, monkeypatch
+    url, allow_local_addresses, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One URL of each scheme; every form is refused in
     test_a_host_git_reads_differently_is_refused_whatever_the_settings.
@@ -1044,8 +1110,9 @@ _NOT_ASCII_HOSTS = [
 
 @pytest.mark.parametrize("allow_local_addresses", [False, True])
 @pytest.mark.parametrize("url", _NOT_ASCII_HOSTS)
+@pytest.mark.usefixtures("refuse_local", "no_lookup")
 def test_a_host_that_is_not_ascii_is_refused_whatever_the_settings(
-    url, allow_local_addresses, refuse_local, no_lookup, monkeypatch
+    url, allow_local_addresses, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Refused at PUT, and before each clone and fetch of a stored scope, before any lookup."""
     monkeypatch.setattr(
@@ -1090,8 +1157,9 @@ def test_an_ascii_host_is_taken_whatever_its_user_and_path_hold(url) -> None:
         "https://É.example/r.git",
     ],
 )
+@pytest.mark.usefixtures("refuse_local", "no_lookup")
 def test_put_refuses_a_host_that_is_not_ascii(
-    url, tmp_path, refuse_local, no_lookup, monkeypatch
+    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
@@ -1143,14 +1211,14 @@ _NO_ADDRESS = [
 
 
 @pytest.fixture
-def lookup_raises(monkeypatch):
+def lookup_raises(monkeypatch: pytest.MonkeyPatch):
     """Every lookup raises what the test hands this.
 
     Local addresses are refused, so a stored source's host name is looked up before its op.
     """
 
     def _set(error: Exception) -> None:
-        def _getaddrinfo(host, port, *args, **kwargs) -> Never:
+        def _getaddrinfo(host, port, *args: Any, **kwargs: Any) -> Never:
             raise error
 
         monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
@@ -1302,7 +1370,7 @@ class _Resolver:
         self.answers = set(answers)
         self.asked = []
 
-    def getaddrinfo(self, host, port, *args, **kwargs):
+    def getaddrinfo(self, host, port, *args: Any, **kwargs: Any):
         self.asked.append(host)
         if host not in self.answers:
             raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure")
@@ -1310,7 +1378,7 @@ class _Resolver:
 
 
 @pytest.fixture
-def resolver(monkeypatch):
+def resolver(monkeypatch: pytest.MonkeyPatch):
     """Install a _Resolver the test makes, with local addresses refused."""
 
     def _install(fake: _Resolver) -> _Resolver:
@@ -1401,7 +1469,7 @@ def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(scheme, char, res
 # --- what the server says at start ---------------------------------------------
 
 
-def _start_warnings(monkeypatch, tmp_path, scopes: bool) -> list[str]:
+def _start_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scopes: bool) -> list[str]:
     """The WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
     settings, scopes on or off.
     """
@@ -1423,7 +1491,9 @@ def _start_warnings(monkeypatch, tmp_path, scopes: bool) -> list[str]:
     ]
 
 
-def test_a_scopes_server_with_no_allowed_hosts_warns_at_start(monkeypatch, tmp_path) -> None:
+def test_a_scopes_server_with_no_allowed_hosts_warns_at_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     _allow_hosts(monkeypatch)
 
     [message] = _start_warnings(monkeypatch, tmp_path, scopes=True)
@@ -1439,7 +1509,7 @@ def test_a_scopes_server_with_no_allowed_hosts_warns_at_start(monkeypatch, tmp_p
     ids=["allowed hosts set", "scopes off"],
 )
 def test_with_allowed_hosts_or_without_scopes_there_is_no_such_warning(
-    monkeypatch, tmp_path, scopes, hosts
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scopes, hosts
 ) -> None:
     _allow_hosts(monkeypatch, *hosts)
 

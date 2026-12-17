@@ -13,6 +13,7 @@ so they see what the call site itself emits.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -45,7 +46,7 @@ def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
         yield logs.text, logs.serialized
 
 
-async def _no_publish(*args, **kwargs) -> None:
+async def _no_publish(*args: Any, **kwargs: Any) -> None:
     return None
 
 
@@ -58,7 +59,7 @@ def _client(source_type, git_changes=Depends(extracted_git_changes)):
 
 
 @pytest.fixture(autouse=True)
-def _config(monkeypatch) -> None:
+def _config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_URL", BUNDLE_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_ENFORCE_BRANCH", False)

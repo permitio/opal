@@ -11,12 +11,12 @@ and the next round started at once.
 
 import asyncio
 import os
+from typing import Any, Never
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.statistics import OpalStatistics
-from typing import Never
 
 _KEY = "OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT"
 _FAILED = "Statistics: periodic server keepalive failed"
@@ -24,12 +24,14 @@ _FAILED_ROUNDS = 3
 
 
 @pytest.fixture(autouse=True)
-def no_opal_environment(monkeypatch) -> None:
+def no_opal_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
 
 
-def test_a_value_that_is_not_a_number_stops_the_settings_loading(monkeypatch) -> None:
+def test_a_value_that_is_not_a_number_stops_the_settings_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv(_KEY, "twenty")
 
     with pytest.raises(SystemExit, match=f"{_KEY}='twenty' is not a number"):
@@ -38,7 +40,7 @@ def test_a_value_that_is_not_a_number_stops_the_settings_loading(monkeypatch) ->
 
 @pytest.mark.parametrize("value", ["0", "-1", "inf", "-inf", "nan"])
 def test_a_value_that_is_not_above_0_and_finite_stops_the_settings_loading(
-    monkeypatch, value
+    monkeypatch: pytest.MonkeyPatch, value
 ) -> None:
     monkeypatch.setenv(_KEY, value)
 
@@ -53,7 +55,7 @@ def test_a_value_that_is_not_above_0_and_finite_stops_the_settings_loading(
 @pytest.mark.parametrize(
     ("value", "seconds"), [(None, 20.0), ("20", 20.0), ("7.5", 7.5), ("1e1", 10.0)]
 )
-def test_the_value_is_read_as_seconds(monkeypatch, value, seconds) -> None:
+def test_the_value_is_read_as_seconds(monkeypatch: pytest.MonkeyPatch, value, seconds) -> None:
     if value is not None:
         monkeypatch.setenv(_KEY, value)
 
@@ -84,12 +86,12 @@ class _FailingEndpoint:
 
 @pytest.mark.asyncio
 async def test_a_failed_round_is_logged_once_and_the_next_waits_the_interval(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 20.0)
     events = []
 
-    async def recording_sleep(delay, *args, **kwargs) -> None:
+    async def recording_sleep(delay, *args: Any, **kwargs: Any) -> None:
         events.append(f"sleep {delay}")
 
     monkeypatch.setattr(asyncio, "sleep", recording_sleep)

@@ -113,7 +113,7 @@ def _data_sources_topics_not_a_list(tmp_path: Path) -> dict[str, str]:
     ],
 )
 def test_gunicorn_with_four_workers_outside_scopes_logs_a_refusal_once(
-    settings, refusal, tmp_path
+    settings, refusal, tmp_path: Path
 ) -> None:
     """Mutation: without the checks in ``when_ready``, each of the four
     workers logs the refusal; without the exit on the settings model's

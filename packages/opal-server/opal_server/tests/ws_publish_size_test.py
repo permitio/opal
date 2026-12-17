@@ -61,7 +61,7 @@ def _over_the_limit() -> dict:
 
 
 @pytest.fixture
-def limit(monkeypatch):
+def limit(monkeypatch: pytest.MonkeyPatch):
     """Set the limit for the servers a test builds; LIMIT bytes at first."""
 
     def set_limit(max_bytes: int) -> None:
@@ -222,13 +222,13 @@ async def test_a_limit_of_0_sets_no_limit(limit) -> None:
         await _accepted(listener, publisher, STATS, {"pad": "x" * 100_000})
 
 
-def test_the_limit_is_1_mib_less_64_kib_by_default(monkeypatch) -> None:
+def test_the_limit_is_1_mib_less_64_kib_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 1024 * 1024 - 64 * 1024
 
 
-def test_the_limit_is_read_from_its_environment_variable(monkeypatch) -> None:
+def test_the_limit_is_read_from_its_environment_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", "4096")
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 4096

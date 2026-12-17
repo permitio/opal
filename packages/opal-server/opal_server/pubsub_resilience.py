@@ -270,14 +270,14 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         reconnect_max_retries: int = 0,
         reconnect_backoff_min: float = 0.5,
         reconnect_backoff_max: float = 30.0,
         replay_buffer_size: int = 10000,
         replay_buffer_max_bytes: int = 64 * 1024 * 1024,
         resync_settle_seconds: float = 2.0,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._reconnect_max_retries = reconnect_max_retries
@@ -1348,10 +1348,10 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         freeze_on_disconnect: bool = True,
         freeze_exempt_topics=(),
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._freeze_on_disconnect = freeze_on_disconnect

@@ -32,7 +32,7 @@ pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:
 
 
 @pytest.fixture(autouse=True)
-def publish_within_the_request(monkeypatch) -> None:
+def publish_within_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """The route publishes in a task of its own; publish within the request
     instead, so that an update that went out (or did not) is seen.
     """

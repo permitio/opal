@@ -9,6 +9,8 @@ checks a text sink and a ``serialize=True`` sink.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from typing import Never
 
 import pytest
 import redis.exceptions
@@ -28,7 +30,6 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
-from typing import Never
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -116,7 +117,7 @@ def _not_populated_then(error):
 
 
 @pytest.fixture(autouse=True)
-def _base_dir(tmp_path, monkeypatch) -> None:
+def _base_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
 
@@ -164,7 +165,12 @@ def _base_dir(tmp_path, monkeypatch) -> None:
     ],
 )
 def test_policy_bundle_error_logs_redact_remote_auth(
-    tmp_path, monkeypatch, requested_scope, make_bundle, status_code, fragment
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested_scope,
+    make_bundle,
+    status_code,
+    fragment,
 ) -> None:
     repo = FakeScopeRepository([_scope("live"), _scope("default")])
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", make_bundle)
@@ -176,7 +182,9 @@ def test_policy_bundle_error_logs_redact_remote_auth(
     _assert_logged_and_redacted(text, serialized, fragment)
 
 
-def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch) -> None:
+def test_clone_wait_failure_log_redacts_remote_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The wait logs the exception that ended it when a later attempt fails for
     a reason other than the clone still being empty.
     """
@@ -194,9 +202,7 @@ def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch) -> No
     _assert_logged_and_redacted(text, serialized, "before failing")
 
 
-def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
-    tmp_path,
-) -> None:
+def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(tmp_path: Path) -> None:
     repo = FakeScopeRepository([], get_error=RuntimeError(GIT_ERROR_TEXT))
 
     with _captured_logs() as (text, serialized):
@@ -207,7 +213,7 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
 
 
 def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
     (``network:ConnectionError``), without the message.

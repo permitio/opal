@@ -156,7 +156,7 @@ def _app(scopes: InMemoryScopeRepository) -> FastAPI:
 
 
 @pytest.fixture
-def client(scopes):
+def client(scopes: InMemoryScopeRepository):
     with TestClient(_app(scopes)) as client:
         response = client.put("/scopes", json=SCOPE)
         assert response.status_code == 201, response.text
@@ -215,7 +215,7 @@ def test_get_all_scopes_masks_url_credentials_and_entry_configs(client) -> None:
     _assert_absent(response.text)
 
 
-def test_the_stored_scope_keeps_its_credentials(client, scopes) -> None:
+def test_the_stored_scope_keeps_its_credentials(client, scopes: InMemoryScopeRepository) -> None:
     client.get(f"/scopes/{SCOPE_ID}")
     client.get("/scopes")
 
@@ -253,7 +253,9 @@ def test_scoped_clients_still_get_the_entry_configs(client) -> None:
     ],
     ids=["empty", "null-headers", "header-pairs", "non-strings", "nested-fetcher"],
 )
-def test_entry_configs_of_any_shape_are_masked(scopes, config, masked) -> None:
+def test_entry_configs_of_any_shape_are_masked(
+    scopes: InMemoryScopeRepository, config, masked
+) -> None:
     """Only the top-level ``fetcher`` names the fetch provider."""
     body = json.loads(json.dumps(SCOPE))
     body["data"]["entries"][0]["config"] = config
@@ -299,7 +301,7 @@ def _scope(scope_id: str, auth) -> Scope:
 
 
 @pytest.fixture
-def auth_client(scopes):
+def auth_client(scopes: InMemoryScopeRepository):
     for name, auth in GIT_AUTHS.items():
         asyncio.run(scopes.put(_scope(name, auth)))
     with TestClient(_app(scopes)) as client:

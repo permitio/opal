@@ -71,7 +71,7 @@ IDS = [
 ]
 
 
-async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs) -> None:
+async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs: Any) -> None:
     connections = peer.connections
     with pytest.raises(RpcChannelClosedException):
         await getattr(peer.channel.other, method)(topics=topics, **kwargs)

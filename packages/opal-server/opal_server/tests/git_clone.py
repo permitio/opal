@@ -19,6 +19,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pygit2
 import pytest
@@ -117,7 +118,7 @@ def remote_refs(path: Path) -> dict:
         repo.free()
 
 
-def run_git(*args, cwd=None) -> None:
+def run_git(*args: Any, cwd=None) -> None:
     """The test's own ``git args``, with an author for a commit it makes."""
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
@@ -161,7 +162,7 @@ def git_op_failures(calls):
     return [tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"]
 
 
-def fresh_fetcher_state(monkeypatch) -> None:
+def fresh_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """No clone open, fetched, locked or backed off in this process, for the test.
 
     For a module's own autouse fixture to call.

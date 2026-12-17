@@ -14,8 +14,10 @@ import shutil
 import subprocess
 import time
 import uuid
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import httpx
 import opal_common.logger as opal_common_logger
@@ -48,6 +50,7 @@ from opal_server.scopes import api as api_module
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_cli_spawn_test import (  # noqa: F401 (fixture)
     _sh_wait_fails,
     sh_starts,
@@ -82,7 +85,7 @@ def _fetcher(
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fresh fetcher state per test, and a short kill grace."""
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
@@ -102,7 +105,7 @@ async def _clone_at(path: Path, origin_url: str, url: str) -> None:
         repo.free()
 
 
-def _ssh_shim(tmp_path: Path, monkeypatch, body: str) -> Path:
+def _ssh_shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
     """Put an ``ssh`` that runs ``body`` (sh) first on PATH; the file it
     creates first thing, to tell that it ran.
     """
@@ -130,7 +133,7 @@ async def _until(predicate, timeout=30.0) -> None:
 
 
 @pytest.mark.asyncio
-async def test_git_clones_and_fetches(git_origin, tmp_path) -> None:
+async def test_git_clones_and_fetches(git_origin: GitOrigin, tmp_path: Path) -> None:
     fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))
     clone = GitPolicyFetcher.repo_clone_path(tmp_path / "base", _source(git_origin.url))
     first = str(git_origin.repo.references["refs/heads/master"].target)
@@ -152,7 +155,7 @@ async def test_git_clones_and_fetches(git_origin, tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", ["index", "count"])
 async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(
-    git_origin, tmp_path, branch
+    git_origin: GitOrigin, tmp_path: Path, branch
 ) -> None:
     """The scope's branch is looked up by its ref name, so a branch named like
     a method of Python's list (``index``) is that branch.
@@ -171,7 +174,11 @@ async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(
 
 @pytest.mark.asyncio
 async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
-    git_http, make_origin, tmp_path, monkeypatch, emitted
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """The server stalls in the middle of a pack: the op is stopped and gone at
     timeout + grace, and once the server recovers the next sync fetches.
@@ -211,7 +218,7 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
 
 @pytest.mark.asyncio
 async def test_a_member_that_outlives_sigkill_holds_no_max_workers_slot(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """SCOPES_GIT_MAX_WORKERS bounds live ops.
 
@@ -260,7 +267,11 @@ async def test_a_member_that_outlives_sigkill_holds_no_max_workers_slot(
 
 @pytest.mark.asyncio
 async def test_stalled_clones_hold_a_healthy_clone_one_fetch_timeout_a_round(
-    blackhole, git_origin, tmp_path, monkeypatch, processes_with
+    blackhole: int,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """Clones of remotes that never answer, begun first, keep a healthy
     source's clone waiting one fetch timeout per round of slots.
@@ -355,7 +366,11 @@ async def _clone_on_a_slot(origin_url: str, path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_an_op_gives_its_slot_back_at_its_slot_timeout_and_runs_on(
-    blackhole, git_origin, tmp_path, monkeypatch, processes_with
+    blackhole: int,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     slot_timeout, timeout = _AN_HOUR, 4 * _AN_HOUR
@@ -388,7 +403,12 @@ async def test_an_op_gives_its_slot_back_at_its_slot_timeout_and_runs_on(
 @pytest.mark.parametrize("slot_timeout", [None, 0.0, -1.0, math.nan, math.inf])
 @pytest.mark.asyncio
 async def test_without_a_positive_finite_slot_timeout_an_op_holds_its_slot(
-    slot_timeout, blackhole, git_origin, tmp_path, monkeypatch, processes_with
+    slot_timeout,
+    blackhole: int,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     """It gives its slot back as it returns, at its own timeout."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
@@ -417,7 +437,7 @@ async def test_without_a_positive_finite_slot_timeout_an_op_holds_its_slot(
 
 @pytest.mark.asyncio
 async def test_a_hung_op_s_marker_is_written_at_its_timeout_and_removed_once_git_is_gone(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """SCOPES_GIT_RECLONE_HUNG_ON_START: the marker says an op is past its timeout and not over.
 
@@ -457,7 +477,7 @@ async def test_a_hung_op_s_marker_is_written_at_its_timeout_and_removed_once_git
 
 @pytest.mark.asyncio
 async def test_a_member_that_outlives_sigkill_keeps_its_clone_in_flight_until_it_exits(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The op returns at timeout + grace + kill wait, but the clone stays in
     flight (a later sync skips it, and waits for it to be gone) until the last
@@ -496,7 +516,9 @@ async def test_a_member_that_outlives_sigkill_keeps_its_clone_in_flight_until_it
 
 
 @pytest.mark.asyncio
-async def test_a_git_error_is_counted_and_backed_off(git_origin, tmp_path, emitted) -> None:
+async def test_a_git_error_is_counted_and_backed_off(
+    git_origin: GitOrigin, tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
+) -> None:
     source = _source(git_origin.url)
     fetcher = _fetcher(tmp_path / "base", source)
     await fetcher.fetch_and_notify_on_changes()
@@ -518,7 +540,9 @@ async def test_a_git_error_is_counted_and_backed_off(git_origin, tmp_path, emitt
 
 
 @pytest.mark.asyncio
-async def test_a_failed_sync_logs_no_credential(git_http, make_origin, tmp_path) -> None:
+async def test_a_failed_sync_logs_no_credential(
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> None:
     make_origin(git_http.root / "repo.git")
     token = f"tok{uuid.uuid4().hex}"
     url = git_http.url("repo.git", userinfo=f"alice:pw{token}")
@@ -555,7 +579,7 @@ class _NoAuth:
 
 @pytest.mark.asyncio
 async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """GET /scopes/:id/policy while git clones the scope's repository, with the
     longest clone wait honoured, and no branch refresh interval.
@@ -588,7 +612,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
     attempts = []
     make_bundle = api_module._make_bundle
 
-    def _counted(*args):
+    def _counted(*args: Any):
         attempts.append(args)
         return make_bundle(*args)
 
@@ -630,7 +654,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
 
 @pytest.mark.asyncio
 async def test_scopes_git_fetch_timeout_zero_syncs_with_the_cli(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))
@@ -642,7 +666,7 @@ async def test_scopes_git_fetch_timeout_zero_syncs_with_the_cli(
 
 @pytest.mark.asyncio
 async def test_a_cli_fetch_that_succeeds_clears_the_hung_markers_of_earlier_ops(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     source = _source(git_origin.url)
     fetcher = _fetcher(tmp_path / "base", source)
@@ -661,7 +685,7 @@ async def test_a_cli_fetch_that_succeeds_clears_the_hung_markers_of_earlier_ops(
 @pytest.mark.parametrize("prune", [True, False])
 @pytest.mark.asyncio
 async def test_a_cli_sync_prunes_exactly_when_scopes_git_fetch_prune_is_on(
-    prune, git_origin, tmp_path, monkeypatch
+    prune, git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A sync's fetch asks for its scope's branch, and prunes only that
     branch's refs: a branch deleted on the remote that it did not ask for
@@ -689,7 +713,11 @@ async def test_a_cli_sync_prunes_exactly_when_scopes_git_fetch_prune_is_on(
 
 @pytest.mark.asyncio
 async def test_a_cli_clone_that_times_out_is_counted_as_a_timeout_and_backed_off(
-    blackhole, tmp_path, monkeypatch, emitted, processes_with
+    blackhole: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: list[tuple[str, dict[str, str] | None]],
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
 ) -> None:
     marker = f"hung-{uuid.uuid4().hex}"
     source = _source(f"http://127.0.0.1:{blackhole}/{marker}.git")
@@ -715,7 +743,9 @@ async def test_a_cli_clone_that_times_out_is_counted_as_a_timeout_and_backed_off
 
 
 @pytest.mark.asyncio
-async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch) -> None:
+async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 1)
     monkeypatch.setattr(git_fetcher_module, "git_busy_count", lambda: 1)
     ran = []
@@ -743,7 +773,13 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch
 )
 @pytest.mark.asyncio
 async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
-    op, problem, git_origin, tmp_path, monkeypatch, emitted, request
+    op,
+    problem,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: list[tuple[str, dict[str, str] | None]],
+    request: pytest.FixtureRequest,
 ) -> None:
     """Nothing the remote did: counted with reason ``local`` and logged at ERROR.
 
@@ -819,7 +855,12 @@ _A_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PR
 )
 @pytest.mark.asyncio
 async def test_auth_a_source_cannot_use_is_refused(
-    op, problem, git_origin, tmp_path, monkeypatch, emitted
+    op,
+    problem,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """A user and password for a URL that is not http(s), a token for an SSH
     URL, or an SSH username ssh would read as something else for a URL that
@@ -869,16 +910,17 @@ async def test_auth_a_source_cannot_use_is_refused(
         assert _refs(clone) == before
 
 
+@pytest.mark.usefixtures("preload_sandbox", "no_redis")
 def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(
-    tmp_path, monkeypatch, preload_sandbox, no_redis
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events = []
 
     class _StubService:
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        async def sync_scopes(self, *args, **kwargs) -> None:
+        async def sync_scopes(self, *args: Any, **kwargs: Any) -> None:
             events.append("sync_scopes")
 
     class _StubGitPolicyFetcher:
@@ -900,7 +942,7 @@ def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["fetch", "clone"])
 async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
-    op, git_origin, tmp_path
+    op, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """An op refused before anything runs (a remote name git cannot be given)
     still calls on_gone, or its source would stay in flight, and be skipped,
@@ -928,7 +970,7 @@ async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
 # this test is about.
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import opal_server.server as server_module
 
@@ -957,7 +999,7 @@ def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
 
 @pytest.mark.asyncio
 async def test_a_fetch_whose_fetch_head_cannot_be_written_still_counts_as_one(
-    git_origin, tmp_path, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A fetch whose FETCH_HEAD cannot be rewritten (a full disk, say) did
     fetch: the scope is updated and the fetch recorded, and the ERROR names

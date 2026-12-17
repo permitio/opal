@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import gzip
 import json
+from typing import Any, Never
 
 import pytest
 from opal_common.config import opal_common_config
@@ -29,6 +30,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_server.config import opal_server_config
 from opal_server.data import external_source
+from opal_server.tests.conftest import TlsCert
 from opal_server.tests.data_config_external_fetch_test import (
     CONFIG,
     _fetch_setting,
@@ -36,7 +38,6 @@ from opal_server.tests.data_config_external_fetch_test import (
     _opal,
     _token,
 )
-from typing import Never
 
 _FAILED = "Fetching the external data config"
 _SETTING = "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
@@ -44,7 +45,7 @@ LIMIT = 4096
 
 
 @pytest.fixture(autouse=True)
-def fetch_default(monkeypatch) -> None:
+def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
     _fetch_setting(monkeypatch, None)
 
 
@@ -82,7 +83,7 @@ async def test_an_unreachable_host_is_logged_with_the_connect_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_tls_failure_is_logged_with_its_reason(tls_cert) -> None:
+async def test_a_tls_failure_is_logged_with_its_reason(tls_cert: TlsCert) -> None:
     async def handler(reader, writer) -> None:
         await reader.read(100)
         writer.close()
@@ -94,7 +95,7 @@ async def test_a_tls_failure_is_logged_with_its_reason(tls_cert) -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch) -> None:
+async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(external_source, "EXTERNAL_SOURCE_TIMEOUT_SECONDS", 3600)
     clock = LoopClock()
     asked = asyncio.Event()
@@ -127,8 +128,8 @@ async def test_a_url_with_credentials_is_logged_with_them_masked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_bug_is_not_turned_into_a_502(monkeypatch) -> None:
-    def broken(*args, **kwargs) -> Never:
+async def test_a_bug_is_not_turned_into_a_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Never:
         msg = "a bug in the fetch"
         raise TypeError(msg)
 
@@ -201,7 +202,7 @@ class _Source:
 
 
 @pytest.fixture
-def limit(monkeypatch):
+def limit(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT)
     return LIMIT
 
@@ -312,7 +313,7 @@ async def test_an_answer_at_the_limit_is_served(chunked, encoding) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
-async def test_zero_sets_no_limit(monkeypatch, chunked) -> None:
+async def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch, chunked) -> None:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0)
     source = _Source(_config_of(LIMIT * 256), chunked=chunked, chunk_bytes=64 * 1024)
     async with _tcp_server(source.handle) as port:

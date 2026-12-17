@@ -126,7 +126,9 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
-async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics) -> None:
+async def test_a_peer_that_disconnects_leaves_no_topic_behind(
+    monkeypatch: pytest.MonkeyPatch, statistics
+) -> None:
     """The server forgets a peer's subscriptions by its connection, with statistics on or off."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", statistics)
     pubsub = _pubsub()
@@ -154,7 +156,7 @@ async def test_a_topic_another_peer_holds_stays_after_one_peer_leaves() -> None:
 
 
 @pytest.fixture
-def limits(monkeypatch):
+def limits(monkeypatch: pytest.MonkeyPatch):
     """Set the topic limits a test names; the others keep their values."""
 
     def set_limits(
@@ -508,7 +510,9 @@ async def test_duplicates_count_once(limits) -> None:
 
 
 @pytest.mark.asyncio
-async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog) -> None:
+async def test_topics_nobody_holds_are_skipped_with_one_line(
+    limits, caplog: pytest.LogCaptureFixture
+) -> None:
     """One line for the call, not one for each topic, which held the event loop while it wrote them.
 
     Mutation: the library's own unsubscribe logs a WARNING for each.
@@ -616,7 +620,9 @@ async def test_zero_sets_no_length_limit(limits) -> None:
             await _wait_for(lambda: _peer_topics(pubsub) == [_topic(5000)])
 
 
-def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(monkeypatch) -> None:
+def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH", raising=False)
     default = OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_TOPIC_LENGTH
     assert default == 1024

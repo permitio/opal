@@ -41,7 +41,7 @@ class _Store:
 
 
 @pytest.fixture
-def quick(monkeypatch) -> None:
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 0.05 s limit per try, and retries from 1 ms doubling to 4 ms."""
     monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(loader_module, "_RETRY_MIN_SECONDS", 0.001)
@@ -49,7 +49,7 @@ def quick(monkeypatch) -> None:
 
 
 @pytest.fixture
-def logs(monkeypatch):
+def logs(monkeypatch: pytest.MonkeyPatch):
     seen = []
     for level in ("error", "info"):
         monkeypatch.setattr(
@@ -61,7 +61,7 @@ def logs(monkeypatch):
 
 
 @pytest.fixture
-def default_scope(monkeypatch) -> None:
+def default_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", _URL)
 
 
@@ -70,9 +70,8 @@ def _errors(logs):
 
 
 @pytest.mark.asyncio
-async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(
-    default_scope, quick, logs
-) -> None:
+@pytest.mark.usefixtures("default_scope", "quick")
+async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(logs) -> None:
     store = _Store(["refuse", "refuse"])
     await load_scopes(store)
     assert store.attempts == 3
@@ -87,18 +86,16 @@ async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(
     ("outcomes", "said"), [([], []), (["refuse"], [2])], ids=["first-try", "second-try"]
 )
 @pytest.mark.asyncio
-async def test_a_store_after_a_retry_says_how_many_tries_it_took(
-    default_scope, quick, logs, outcomes, said
-) -> None:
+@pytest.mark.usefixtures("default_scope", "quick")
+async def test_a_store_after_a_retry_says_how_many_tries_it_took(logs, outcomes, said) -> None:
     await load_scopes(_Store(outcomes))
 
     assert [k["attempt"] for level, m, k in logs if level == "info" and "tries" in m] == said
 
 
 @pytest.mark.asyncio
-async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(
-    default_scope, quick, logs
-) -> None:
+@pytest.mark.usefixtures("default_scope", "quick")
+async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(logs) -> None:
     store = _Store(["hang", "hang"])
     await asyncio.wait_for(load_scopes(store), timeout=30)
     assert store.attempts == 3
@@ -107,7 +104,8 @@ async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(
 
 
 @pytest.mark.asyncio
-async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, logs) -> None:
+@pytest.mark.usefixtures("default_scope", "quick")
+async def test_the_retry_doubles_to_its_cap_with_jitter(logs) -> None:
     store = _Store(["refuse"] * 6)
     await load_scopes(store)
     delays = [k["delay"] for _, k in _errors(logs)]
@@ -118,7 +116,8 @@ async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, lo
 
 
 @pytest.mark.asyncio
-async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, quick, logs) -> None:
+@pytest.mark.usefixtures("default_scope", "quick")
+async def test_an_error_that_is_not_redis_s_is_raised_at_once(logs) -> None:
     store = _Store(["broken"])
     with pytest.raises(ValueError):
         await load_scopes(store)
@@ -127,7 +126,8 @@ async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, qui
 
 
 @pytest.mark.asyncio
-async def test_no_default_scope_touches_no_redis(monkeypatch, quick) -> None:
+@pytest.mark.usefixtures("quick")
+async def test_no_default_scope_touches_no_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", None)
     store = _Store(["hang"])
     await asyncio.wait_for(load_scopes(store), timeout=30)
@@ -135,7 +135,8 @@ async def test_no_default_scope_touches_no_redis(monkeypatch, quick) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_load_stops_retrying(default_scope, monkeypatch) -> None:
+@pytest.mark.usefixtures("default_scope")
+async def test_a_cancelled_load_stops_retrying(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 3600.0)
     store = _Store(["hang"])
     loading = asyncio.create_task(load_scopes(store))

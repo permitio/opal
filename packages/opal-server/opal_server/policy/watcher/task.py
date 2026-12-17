@@ -121,7 +121,7 @@ class BasePolicyWatcherTask:
 
 
 class PolicyWatcherTask(BasePolicyWatcherTask):
-    def __init__(self, policy_source: BasePolicySource, *args, **kwargs) -> None:
+    def __init__(self, policy_source: BasePolicySource, *args: Any, **kwargs: Any) -> None:
         self._watcher = policy_source
         # At most one check runs and one waits (see trigger).
         self._check_lock = asyncio.Lock()

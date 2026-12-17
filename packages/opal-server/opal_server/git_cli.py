@@ -65,6 +65,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
+    Any,
     cast,
 )
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -1843,7 +1844,7 @@ async def cli_clone(
     )
 
 
-def _off_loop(func, *args) -> asyncio.Future:
+def _off_loop(func, *args: Any) -> asyncio.Future:
     """``func(*args)`` on the event loop's executor; once that is shut down, as
     the loop ends (asyncio.run shuts it down before it closes the loop), on the
     loop's own thread, so that an op the end overtakes is still finished.
@@ -1860,7 +1861,7 @@ def _off_loop(func, *args) -> asyncio.Future:
         return done
 
 
-async def _run_local(func, *args):
+async def _run_local(func, *args: Any):
     """``func(*args)`` off the event loop (_off_loop), with an OSError or a
     pygit2 error out of it turned into GitCliLocalError.
     """

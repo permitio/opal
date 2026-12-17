@@ -320,7 +320,7 @@ def _run(
         return Run(stderr=done.stderr, lags=_received_lags(statsd), **report)
 
 
-def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path) -> None:
+def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path: Path) -> None:
     _, stderr = _run_real(_STALL_CHILD, tmp_path / "stderr", _child_env())
 
     [dump] = _dumps_naming("block_the_loop", stderr)
@@ -402,7 +402,7 @@ def test_no_dump_comes_after_the_watchdog_stops() -> None:
     assert run.dumps == []
 
 
-def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path) -> None:
+def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path: Path) -> None:
     """Started with the worker's background tasks, read from the setting, and
     cancelled at shutdown: after the server's shutdown the loop stalls for a
     second, three times the threshold, and no dump names that stall.

@@ -10,7 +10,9 @@ be guaranteed.
 """
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
@@ -20,7 +22,6 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-import contextlib
 
 CHANNEL = "EventNotifier"
 _CLOSED = object()
@@ -86,7 +87,7 @@ class _Channel:
             raise ConnectionError(msg)
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     async def publish(self, channel, message) -> None:
@@ -109,7 +110,7 @@ class _Subscription:
         self._bus._subscribe(self._channel, self._queue)
         return _Subscriber(self._queue)
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         self._bus._unsubscribe(self._channel, self._queue)
         return False
 
@@ -133,7 +134,7 @@ class Instance:
     standing in for 'the state this worker's clients would have received'.
     """
 
-    def __init__(self, bus, name, **broadcaster_kwargs) -> None:
+    def __init__(self, bus, name, **broadcaster_kwargs: Any) -> None:
         self.name = name
         self.notifier = WebSocketRpcEventNotifier()
         self.broadcaster = ReconnectingBroadcaster(
@@ -230,7 +231,9 @@ async def test_instances_converge_after_backbone_outage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch) -> None:
+async def test_resync_is_single_flight_across_a_flap_during_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A second disconnect during the settle window must not spawn a second
     concurrent recovery (which would corrupt the buffer / double-resync).
 

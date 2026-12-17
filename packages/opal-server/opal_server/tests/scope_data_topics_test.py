@@ -13,6 +13,7 @@ data entries to serve.
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -112,7 +113,7 @@ class _PubSub:
 
 
 class _Server:
-    def __init__(self, tmp_path, scopes=(), claims: dict | None = None) -> None:
+    def __init__(self, tmp_path: Path, scopes=(), claims: dict | None = None) -> None:
         self.store = _Scopes(scopes)
         self.pubsub = _PubSub()
         service = ScopesService(base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub)
@@ -129,7 +130,7 @@ class _Server:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
@@ -170,7 +171,7 @@ def _entry_topics(data: dict[str, Any]) -> list[list[str]]:
     ],
 )
 def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
-    tmp_path, claims, topics, published
+    tmp_path: Path, claims, topics, published
 ) -> None:
     """The channel and the entries' topics are both what the scope's clients
     subscribe to, so they do not drop the entries.
@@ -189,7 +190,7 @@ def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
     assert _entry_topics(data) == [sorted(published)]
 
 
-def test_a_data_update_on_another_scope_s_topic_gets_this_scope_s_prefix(tmp_path) -> None:
+def test_a_data_update_on_another_scope_s_topic_gets_this_scope_s_prefix(tmp_path: Path) -> None:
     """An update sent for one scope never reaches another scope's clients.
 
     (A token whose allowed_scopes leaves out ``acme:data:other`` is refused it, as a PUT is below.).
@@ -211,7 +212,7 @@ def test_a_data_update_on_another_scope_s_topic_gets_this_scope_s_prefix(tmp_pat
 # --- GET /scopes/{scope_id}/data -----------------------------------------------
 
 
-def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path) -> None:
+def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path: Path) -> None:
     entries = [
         _entry(["policy_data"], periodic_update_interval=30),
         _entry(["acme:data:users", "groups"], config={"headers": {"X": "1"}}),
@@ -237,7 +238,9 @@ def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path) -
     ]
 
 
-def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch) -> None:
+def test_a_scope_that_is_not_stored_has_no_data_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
     scope's and whose topics no client of a scope takes.
     """
@@ -255,7 +258,7 @@ def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch) -
     assert response.json()["entries"] == []
 
 
-def _external_source(monkeypatch, url: str) -> str:
+def _external_source(monkeypatch: pytest.MonkeyPatch, url: str) -> str:
     """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server renders it."""
     config = ServerDataSourceConfig(external_source_url=url)
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_SOURCES", config)
@@ -268,7 +271,7 @@ def _external_source(monkeypatch, url: str) -> str:
     ids=["no-header", "not-bearer", "no-token"],
 )
 def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
-    tmp_path, monkeypatch, headers
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers
 ) -> None:
     """With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, and authentication
     off, a request can come without a bearer token; the redirect then goes to
@@ -285,7 +288,7 @@ def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
 
 
 def test_the_redirect_for_a_scope_not_stored_passes_the_bearer_token_on(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
@@ -341,7 +344,7 @@ async def _get_ghost(server: _Server, headers) -> httpx.Response:
 )
 @pytest.mark.asyncio
 async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
-    tmp_path, monkeypatch, headers, sent
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers, sent
 ) -> None:
     """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
     as it does GET /data/config: the server fetches the external config with
@@ -361,7 +364,9 @@ async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
 
 
 @pytest.mark.asyncio
-async def test_by_default_a_source_that_fails_is_a_502(tmp_path, monkeypatch) -> None:
+async def test_by_default_a_source_that_fails_is_a_502(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _fetch_setting(monkeypatch, None)
     source = _ExternalSource(status_code=500)
     async with _serving(source.app) as host:
@@ -380,7 +385,7 @@ async def test_by_default_a_source_that_fails_is_a_502(tmp_path, monkeypatch) ->
     [["policy_data"], ["acme:data:policy_data"]],
     ids=["plain", "already-prefixed"],
 )
-def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path, authored) -> None:
+def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path: Path, authored) -> None:
     entries = [
         _entry(
             authored,
@@ -428,7 +433,7 @@ def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path, author
     ],
 )
 def test_a_put_publishes_data_entries_only_when_they_are_new_or_changed(
-    tmp_path, stored, put, published
+    tmp_path: Path, stored, put, published
 ) -> None:
     server = _Server(tmp_path, [stored] if stored else [])
 
@@ -438,7 +443,7 @@ def test_a_put_publishes_data_entries_only_when_they_are_new_or_changed(
     assert [_entry_topics(data)[0] for _, data in server.pubsub.data_updates()] == published
 
 
-def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path) -> None:
+def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path: Path) -> None:
     server = _Server(tmp_path, [_scope(entries=[_entry(["policy_data"])])])
     server.store.unreadable = True
 
@@ -458,7 +463,7 @@ def _not_published_warnings(logs) -> list[str]:
     ]
 
 
-def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path) -> None:
+def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path: Path) -> None:
     server = _Server(tmp_path)
     server.store.put_fails = True
 
@@ -471,7 +476,7 @@ def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path) 
     assert "a retry will not publish it" in warning
 
 
-def test_a_put_stored_before_its_store_failed_is_not_published_by_its_retry(tmp_path) -> None:
+def test_a_put_stored_before_its_store_failed_is_not_published_by_its_retry(tmp_path: Path) -> None:
     """The store kept the record but answered an error: the retry finds the
     data stored and publishes nothing, so the failed request's WARNING is what
     says the clients get the entries only at their next connect.
@@ -489,7 +494,7 @@ def test_a_put_stored_before_its_store_failed_is_not_published_by_its_retry(tmp_
     assert len(_not_published_warnings(logs)) == 1
 
 
-def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path) -> None:
+def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path: Path) -> None:
     server = _Server(tmp_path)
     server.pubsub.sync_request_fails = True
 
@@ -506,7 +511,9 @@ def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path) 
         pytest.param(["other:policy:."], id="another-scope-s-policy-topic"),
     ],
 )
-def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, topics) -> None:
+def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(
+    tmp_path: Path, topics
+) -> None:
     """``acme:data:other:data:policy_data`` is also a topic of scope
     ``acme:data:other``, which the token's allowed_scopes does not list: the
     PUT is refused, as POST /scopes/{scope_id}/data/update refuses it.
@@ -524,7 +531,9 @@ def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, t
 
 
 @pytest.mark.parametrize("external", [False, True], ids=["inline", "redirect"])
-def test_a_scope_not_stored_gets_404_with_the_setting_on(tmp_path, monkeypatch, external) -> None:
+def test_a_scope_not_stored_gets_404_with_the_setting_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external
+) -> None:
     """Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
     the caller's token) nor an empty config: 404, for a scope that is not
     stored.
@@ -541,7 +550,9 @@ def test_a_scope_not_stored_gets_404_with_the_setting_on(tmp_path, monkeypatch, 
     assert "sentinel-token-value" not in response.text
 
 
-def test_a_stored_scope_is_served_with_the_setting_on(tmp_path, monkeypatch) -> None:
+def test_a_stored_scope_is_served_with_the_setting_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)
     server = _Server(tmp_path, scopes=[_scope(entries=[_entry(["policy_data"])])])
 

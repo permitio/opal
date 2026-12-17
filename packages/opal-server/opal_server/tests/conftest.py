@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import (
     BaseHTTPRequestHandler,
@@ -26,6 +27,7 @@ import opal_server.scopes.task as task_module
 import pygit2
 import pytest
 from opal_common.monitoring import metrics
+from opal_server import git_cli
 from opal_server.config import opal_server_config
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
@@ -67,7 +69,7 @@ class NoScopes:
 
 
 @pytest.fixture
-def preload_sandbox(monkeypatch, tmp_path) -> None:
+def preload_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """For tests that run ScopesPolicyWatcherTask.preload_scopes: no scopes,
     and a BASE_DIR under tmp_path.
 
@@ -91,7 +93,7 @@ class NoRedis:
 
 
 @pytest.fixture
-def no_redis(monkeypatch) -> None:
+def no_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     """For tests that run preload_scopes with its scope store stubbed out: the
     preload makes no real Redis client, and closes the one it has.
     """
@@ -99,27 +101,27 @@ def no_redis(monkeypatch) -> None:
 
 
 @pytest.fixture
-def keep_log_sinks(monkeypatch) -> None:
+def keep_log_sinks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keeps the server's log setup from removing the capturing sinks."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
 
 
 @pytest.fixture
-def emitted(monkeypatch):
+def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] | None]]:
     """Each metrics.increment, as (metric, tags); gauges are dropped.
 
     A module that checks gauges or events too has an ``emitted`` of its own.
     """
-    calls = []
+    calls: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
     monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
     return calls
 
 
 @pytest.fixture
-def failures(monkeypatch):
+def failures(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str] | None]:
     """The opal_server.scopes.git_op_failures counted, by their tags."""
-    counted = []
+    counted: list[dict[str, str] | None] = []
     increment = metrics.increment
 
     def _increment(metric, tags=None):
@@ -132,7 +134,7 @@ def failures(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
+def no_trusted_known_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Host keys trusted on first use only, whatever the known_hosts of whoever
     runs the tests lists: the server user's known_hosts is one that is not
     there (git_host_keys_test's tests of that file write one).
@@ -144,7 +146,7 @@ def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def start_lines_not_logged_yet(monkeypatch) -> None:
+def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     """A process that has logged none of the lines the start checks log once
     per process, so a test's check logs them whatever an earlier test's
     check logged.
@@ -157,7 +159,7 @@ def start_lines_not_logged_yet(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def allow_local_scope_sources(monkeypatch) -> None:
+def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tests' git remotes are repositories on local disk (GitOrigin, plain
     paths) and servers on 127.0.0.1, which a scope's source may be only with
     SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
@@ -169,7 +171,7 @@ def allow_local_scope_sources(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def records_resealed_at_start(monkeypatch) -> None:
+def records_resealed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     """The stored scope records already rewritten at start, as a preload
     leaves them for the workers it forks: neither the preload nor
     load_scopes reads the store for it then. Without this the start's
@@ -183,7 +185,7 @@ def records_resealed_at_start(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def fresh_host_shares(monkeypatch) -> None:
+def fresh_host_shares(monkeypatch: pytest.MonkeyPatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
     another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
     earlier test left running counting no more.
@@ -245,7 +247,7 @@ class GitOrigin:
 
 
 @pytest.fixture
-def make_origin():
+def make_origin() -> Iterator[Callable[[Path], GitOrigin]]:
     """A factory of GitOrigin: an origin at a path, with ``master`` and the
     branches ``dev`` and ``feature/x``.
     """
@@ -266,7 +268,7 @@ def make_origin():
 
 
 @pytest.fixture
-def git_origin(tmp_path, make_origin) -> GitOrigin:
+def git_origin(tmp_path: Path, make_origin: Callable[[Path], GitOrigin]) -> GitOrigin:
     """An origin in ``tmp_path / "origin.git"`` (see make_origin)."""
     return make_origin(tmp_path / "origin.git")
 
@@ -319,14 +321,14 @@ class _Holder:
 
 
 @pytest.fixture
-def blackhole():
+def blackhole() -> Iterator[int]:
     """The port of a local TCP endpoint that accepts and never answers."""
     holder = _Holder()
     yield holder.port
     holder.close()
 
 
-class _Dripper:
+class Dripper:
     """A local HTTP endpoint that answers every request with a 200 whose body
     never ends: one more line every 50 ms. The transfer keeps making
     progress, so nothing short of a hard timeout stops a client.
@@ -375,9 +377,9 @@ class _Dripper:
 
 
 @pytest.fixture
-def dripper():
+def dripper() -> Iterator[Dripper]:
     """A local HTTP endpoint whose answer drips in forever."""
-    server = _Dripper()
+    server = Dripper()
     yield server
     server.close()
 
@@ -572,7 +574,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def make_git_http():
+def make_git_http() -> Iterator[Callable[[Path], GitHttpServer]]:
     """A factory of GitHttpServer: a git HTTP server on a port of its own, for
     the repositories in a directory (created).
     """
@@ -589,7 +591,7 @@ def make_git_http():
 
 
 @pytest.fixture
-def git_http(tmp_path, make_git_http):
+def git_http(tmp_path: Path, make_git_http: Callable[[Path], GitHttpServer]) -> GitHttpServer:
     """A git HTTP server for the repositories in ``tmp_path / "served"``."""
     return make_git_http(tmp_path / "served")
 
@@ -655,7 +657,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
 
 
 @pytest.fixture
-def dumb_http(tmp_path):
+def dumb_http(tmp_path: Path) -> Iterator[DumbHttpServer]:
     """A static HTTP server for the repositories in ``tmp_path / "served"``."""
     root = tmp_path / "served"
     root.mkdir()
@@ -675,7 +677,7 @@ class TlsCert:
 
 
 @pytest.fixture
-def tls_cert(tmp_path) -> TlsCert:
+def tls_cert(tmp_path: Path) -> TlsCert:
     """A TlsCert, made for the test, valid for a day."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -756,7 +758,7 @@ def _processes_with(marker: str) -> list[tuple[int, int, str]]:
 
 
 @pytest.fixture
-def processes_with():
+def processes_with() -> Callable[[str], list[tuple[int, int, str]]]:
     """A function: (pid, process group, command line) of every process whose
     command line holds ``marker``.
     """
@@ -764,7 +766,7 @@ def processes_with():
 
 
 @pytest.fixture
-def git_groups(monkeypatch):
+def git_groups(monkeypatch: pytest.MonkeyPatch) -> list[git_cli._Group]:
     """Every group git_cli makes, as it makes it.
 
     A group is there once its op's start is over: a test that stops an
@@ -777,7 +779,7 @@ def git_groups(monkeypatch):
     made = []
 
     class _Recorded(git_cli._Group):
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             made.append(self)
 
@@ -786,7 +788,7 @@ def git_groups(monkeypatch):
 
 
 @pytest.fixture
-def process_table():
+def process_table() -> Callable[[], list[tuple[int, int, int, str]]]:
     """all_processes, as a fixture."""
     return all_processes
 
@@ -896,13 +898,13 @@ class Sshd:
 
 
 @pytest.fixture
-def make_sshd(tmp_path):
+def make_sshd(tmp_path: Path) -> Iterator[Callable[..., Sshd]]:
     """Makes local sshds serving git, given Sshd's arguments after its base
     directory; a skip where none can be started.
     """
     servers = []
 
-    def make(**kwargs) -> Sshd:
+    def make(**kwargs: Any) -> Sshd:
         server = Sshd(tmp_path / f"sshd-{len(servers)}", **kwargs)
         servers.append(server)
         return server
@@ -913,13 +915,13 @@ def make_sshd(tmp_path):
 
 
 @pytest.fixture
-def sshd(make_sshd):
+def sshd(make_sshd: Callable[..., Sshd]) -> Sshd:
     """A local sshd serving git, or a skip where none can be started."""
     return make_sshd()
 
 
 @pytest.fixture(params=["Etc/GMT-5", "Etc/GMT+5"], ids=["utc+5", "utc-5"])
-def local_time_off_utc(request):
+def local_time_off_utc(request: pytest.FixtureRequest) -> Iterator[None]:
     """The process's local time zone five hours east, then west, of UTC: a
     local clock read as UTC is five hours off there.
     """

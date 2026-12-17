@@ -8,6 +8,8 @@ sync skip — both still hold unchanged.
 
 import asyncio
 import pathlib
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
 import redis.exceptions
@@ -27,7 +29,6 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_policy_clone_wait_test import until
-from typing import Never
 
 
 class FakeScopeRepository:
@@ -86,7 +87,7 @@ async def _drain_floor(svc) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_publishes_request_without_touching_local_memory(tmp_path) -> None:
+async def test_delete_publishes_request_without_touching_local_memory(tmp_path: Path) -> None:
     scope = _scope("only", "https://git/repo-a.git")
     repo = FakeScopeRepository([scope])
     pubsub = FakePubSubEndpoint()
@@ -117,7 +118,7 @@ async def test_delete_publishes_request_without_touching_local_memory(tmp_path) 
 
 
 @pytest.mark.asyncio
-async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path) -> None:
+async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path: Path) -> None:
     """Master removed the clone dir INLINE in the DELETE-serving process, with
     no broadcast involved. The fleet purge that replaced it is droppable at
     shipped defaults, so without a local floor the lost-broadcast case is a
@@ -157,7 +158,7 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path) -> None:
+async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path: Path) -> None:
     """Master freed the handle unconditionally here.
 
     Freeing one a lingering timed-out pygit2 call still holds on a pool
@@ -197,7 +198,7 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path) -> None:
+async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path: Path) -> None:
     """pubsub_endpoint=None (preload path / degraded mode) must not crash.
 
     With no broadcast there is no leader-side purge at all, so the local
@@ -222,7 +223,7 @@ async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_delete_non_git_scope_deletes_record_only(tmp_path) -> None:
+async def test_delete_non_git_scope_deletes_record_only(tmp_path: Path) -> None:
     # Scope.policy is a required field typed Union[GitPolicyScopeSource] (the
     # only concrete policy-source type today), so a non-git policy can't be
     # constructed through normal validation; .model_construct() bypasses it to
@@ -249,7 +250,7 @@ class _AmbiguousDeleteRepository(FakeScopeRepository):
 
 
 @pytest.mark.asyncio
-async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path) -> None:
+async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path: Path) -> None:
     """The retry is a 204 no-op (ScopeNotFoundError), so a publish gated on a
     clean delete would orphan the leader-side purge permanently.
 
@@ -303,14 +304,16 @@ class _DeletedAfterSnapshotRepository(FakeScopeRepository):
 
 
 @pytest.mark.asyncio
-async def test_sync_scopes_skips_scope_deleted_after_snapshot(tmp_path, monkeypatch) -> None:
+async def test_sync_scopes_skips_scope_deleted_after_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scope = _scope("dead", "https://git/repo-a.git")
     repo = _DeletedAfterSnapshotRepository([scope])
     svc = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=None)
 
     fetch_calls = []
 
-    async def fake_fetch(self, *args, **kwargs) -> None:
+    async def fake_fetch(self, *args: Any, **kwargs: Any) -> None:
         fetch_calls.append(self._scope_id)
 
     monkeypatch.setattr(GitPolicyFetcher, "fetch_and_notify_on_changes", fake_fetch)
@@ -323,12 +326,14 @@ async def test_sync_scopes_skips_scope_deleted_after_snapshot(tmp_path, monkeypa
     assert not GitPolicyFetcher.repo_locks
 
 
-async def _pass_with_stubbed_syncs(svc, monkeypatch, **sync_scopes_kwargs) -> None:
+async def _pass_with_stubbed_syncs(
+    svc, monkeypatch: pytest.MonkeyPatch, **sync_scopes_kwargs: Any
+) -> None:
     """Run a sync pass whose scope syncs do nothing, so that what is left in
     scope_branches is what the pass itself kept.
     """
 
-    async def no_sync(**_) -> None:
+    async def no_sync(**_: Any) -> None:
         return None
 
     monkeypatch.setattr(svc, "sync_scope", no_sync)
@@ -337,7 +342,7 @@ async def _pass_with_stubbed_syncs(svc, monkeypatch, **sync_scopes_kwargs) -> No
 
 @pytest.mark.asyncio
 async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deleted scope whose sibling still uses the clone keeps its entry:
     forget_fetches drops a whole source at a time, and only when no scope
@@ -356,7 +361,9 @@ async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(
 
 
 @pytest.mark.asyncio
-async def test_sync_pass_forgets_a_source_no_stored_scope_uses(tmp_path, monkeypatch) -> None:
+async def test_sync_pass_forgets_a_source_no_stored_scope_uses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Mutation: keeping a source's emptied dict fails here."""
     live = _scope("live", "https://git/repo-a.git")
     gone = _scope("gone", "https://git/repo-b.git")
@@ -373,7 +380,7 @@ async def test_sync_pass_forgets_a_source_no_stored_scope_uses(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_sync_pass_forgets_a_repointed_scopes_branch_under_its_old_source(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Pruned by source and scope, not by scope id: a scope a PUT moved to
     another repository is still stored, but no longer on its old clone.
@@ -404,7 +411,7 @@ async def test_sync_pass_forgets_a_repointed_scopes_branch_under_its_old_source(
 
 @pytest.mark.asyncio
 async def test_polling_pass_keeps_the_branch_of_a_stored_scope_that_does_not_poll(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The pass prunes by every stored scope, before it narrows to the
     scopes that poll: a scope the periodic pass does not sync is stored all
@@ -445,7 +452,7 @@ class _RaisingPubSubEndpoint:
 
 
 @pytest.mark.asyncio
-async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path) -> None:
+async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path: Path) -> None:
     """The degraded case is the whole reason the floor exists, so the floor
     must not be downstream of the thing that is degraded.
 
@@ -480,7 +487,7 @@ async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path) -> None:
+async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path: Path) -> None:
     """DELETE + re-create of the SAME scope id on the SAME source, before the
     backgrounded floor runs.
 
@@ -507,7 +514,7 @@ async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path) -> No
 
 
 @pytest.mark.asyncio
-async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_path) -> None:
+async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_path: Path) -> None:
     """A store blip must not take a live tenant's policy offline.
 
     Master purged defensively on any scan failure. Here that would rmtree a
@@ -547,7 +554,7 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_service_stop_drains_the_floor(tmp_path) -> None:
+async def test_service_stop_drains_the_floor(tmp_path: Path) -> None:
     """A DELETE returns 204, then SIGTERM arrives.
 
     Without a drain the floor is a detached task nobody references and the dir survives with nothing
@@ -573,7 +580,9 @@ async def test_service_stop_drains_the_floor(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch) -> None:
+async def test_shutdown_drains_the_routers_scopes_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The drain must target the instance init_scope_router received.
 
     There are TWO ScopesService objects per process: the one server.py builds
@@ -662,7 +671,7 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_floor_keeps_a_live_siblings_repo_lock_entry(tmp_path) -> None:
+async def test_floor_keeps_a_live_siblings_repo_lock_entry(tmp_path: Path) -> None:
     """The floor's copy of d359ffb2's I4 fix had no test.
 
     The leader's identical guard is pinned by two tests; this one — the copy
@@ -696,7 +705,9 @@ async def test_floor_keeps_a_live_siblings_repo_lock_entry(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_floor_aborts_when_the_derived_path_disagrees(tmp_path, monkeypatch) -> None:
+async def test_floor_aborts_when_the_derived_path_disagrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The confinement COMPARISON must abort the floor, not merely assert.
 
     An earlier version of this pin only died when the derived-path usage was

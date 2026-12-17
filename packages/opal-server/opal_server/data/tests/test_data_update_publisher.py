@@ -323,7 +323,7 @@ async def test_a_single_topic_update_is_one_publish_with_its_whole_payload() -> 
 
 
 @pytest.fixture
-def limits(monkeypatch):
+def limits(monkeypatch: pytest.MonkeyPatch):
     """Set OPAL_DATA_UPDATE_MAX_BYTES and the broadcaster backbone."""
 
     def set_limits(max_bytes: int, broadcast_uri: str | None = None) -> None:

@@ -10,6 +10,8 @@ import hashlib
 import pathlib
 import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -173,7 +175,9 @@ def test_the_clone_id_is_the_same_in_every_process() -> None:
     assert ran.stdout.strip() == _id(_source(UserPassAuthData(username="u", password="p")))
 
 
-def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch) -> None:
+def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "source_backoff", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
     failing = GitPolicyFetcher(
@@ -199,7 +203,7 @@ def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch)
 
 
 @pytest.fixture
-def served(tmp_path, monkeypatch):
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Scope tenant-b, whose source is a private repository fetched with its
     token, with its clone in place; the scope routes, with authentication
     on.
@@ -298,7 +302,9 @@ def test_clones_per_credentials_is_on_by_default() -> None:
     ],
     ids=["token", "userpass", "ssh-key"],
 )
-def test_with_the_setting_off_every_source_keeps_the_url_only_clone(auth, monkeypatch) -> None:
+def test_with_the_setting_off_every_source_keeps_the_url_only_clone(
+    auth, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     url = _SSH_URL if isinstance(auth, SSHAuthData) else _URL
     source = _source(auth, url)
@@ -308,7 +314,9 @@ def test_with_the_setting_off_every_source_keeps_the_url_only_clone(auth, monkey
 
 @pytest.mark.parametrize("on", [True, False])
 @pytest.mark.parametrize("scopes", [True, False])
-def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeypatch) -> None:
+def test_a_scopes_server_warns_at_start_with_the_setting_off(
+    on, scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from opal_common.logger import logger
     from opal_server.git_cli import validate_git_cli_settings
 
@@ -325,7 +333,7 @@ def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeyp
     assert len(named) == (1 if scopes and not on else 0), warnings
 
 
-def test_a_password_is_stretched_once_per_process(monkeypatch) -> None:
+def test_a_password_is_stretched_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """The PBKDF2 of a userpass source runs once, however many times the id is
     read; a token or a key is hashed once each time, which costs nothing.
     """
@@ -334,7 +342,7 @@ def test_a_password_is_stretched_once_per_process(monkeypatch) -> None:
     runs = []
     real = git_fetcher_module.hashlib.pbkdf2_hmac
 
-    def _counting(*args, **kwargs):
+    def _counting(*args: Any, **kwargs: Any):
         runs.append(args)
         return real(*args, **kwargs)
 

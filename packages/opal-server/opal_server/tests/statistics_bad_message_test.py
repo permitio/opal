@@ -205,7 +205,7 @@ async def test_a_sync_request_that_is_not_an_object_is_refused(message) -> None:
 
 @pytest.mark.asyncio
 async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     endpoint = _Endpoint()
@@ -252,7 +252,7 @@ async def test_a_remove_client_message_after_ones_that_are_not_strings_removes()
 
 @pytest.mark.asyncio
 async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
-    monkeypatch, caplog
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Through the server's real ``/ws``: each record that is not an object
     gets the WARNING, the pub/sub library logs no handler failure, and the
@@ -343,7 +343,7 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
 
 @pytest.mark.asyncio
 async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_warning(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Through the server's real ``/ws``, with a client's token: a record
     with 400000 topics that are not strings, under the publish limit, gets
@@ -446,7 +446,9 @@ async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field) -> None
 
 
 @pytest.mark.asyncio
-async def test_a_record_past_the_per_client_limit_gets_a_short_warning(monkeypatch) -> None:
+async def test_a_record_past_the_per_client_limit_gets_a_short_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """It names the setting, and cuts the client id and the channel id."""
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 1)
     stats = OpalStatistics(endpoint=None)

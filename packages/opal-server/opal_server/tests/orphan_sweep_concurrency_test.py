@@ -53,7 +53,7 @@ class _PubSub:
 
 
 @pytest.fixture(autouse=True)
-def _state(monkeypatch, tmp_path):
+def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -96,7 +96,7 @@ def _scope(scope_id: str, url: str) -> Scope:
 
 @pytest.mark.asyncio
 async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     live_url = _origin(tmp_path / "live-origin", "package live\n")
     gone_url = _origin(tmp_path / "gone-origin", "package gone\n")
@@ -138,7 +138,7 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
 
 
 @pytest.mark.asyncio
-async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path) -> None:
+async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path: Path) -> None:
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     for i in range(20):
@@ -163,7 +163,7 @@ async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path) -> N
 
 
 def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """Ops on two threads take a clone's lock, hold it until the other has
     tried for it and drop it, while the sweep removes the clone and unlinks its
@@ -223,7 +223,9 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
 
 
 @pytest.mark.asyncio
-async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypatch) -> None:
+async def test_the_walks_of_git_sources_run_beside_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """What reads git_sources on every worker or every heartbeat (the bundle
     route's clone-under-way check, the fetch marks, the fetch metrics,
     readiness) never fails on a clone the sweep removes under it.
@@ -269,7 +271,7 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
 
 
 def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reflog removal thread deletes a clone's set-aside reflogs outside
     every lock; the sweep removing that clone at the same time never fails, and

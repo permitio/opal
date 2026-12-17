@@ -24,8 +24,10 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import opal_server
+import pytest
 from opal_common.monitoring import metrics
 from opal_server.git_fetcher import _emit_repack_attempt
 from opal_server.tests.conftest import require_in_checkout
@@ -329,14 +331,14 @@ def _recording(sent: dict, function: str, kind: str):
     signature = inspect.signature(getattr(metrics, function))
     name = _parameters(function)[0]
 
-    def send(*args, **kwargs) -> None:
+    def send(*args: Any, **kwargs: Any) -> None:
         call = signature.bind(*args, **kwargs).arguments
         sent[call[name]] = (kind, frozenset(call.get("tags") or ()))
 
     return send
 
 
-def test_the_repack_names_built_at_run_time_are_listed(monkeypatch) -> None:
+def test_the_repack_names_built_at_run_time_are_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     """_BUILT_AT_RUN_TIME is written by hand: a name the function stopped
     sending would keep its row on the page, and pass the tests above.
     """

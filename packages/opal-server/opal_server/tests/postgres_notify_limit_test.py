@@ -23,6 +23,7 @@ nothing, so on a Postgres backbone the server logs a WARNING at start.
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -146,7 +147,7 @@ def _put_scope_body() -> dict:
 
 
 @pytest.fixture
-def backbone(monkeypatch):
+def backbone(monkeypatch: pytest.MonkeyPatch):
     def set_backbone(uri: str | None) -> None:
         monkeypatch.setattr(opal_server_config, "BROADCAST_URI", uri)
 
@@ -187,7 +188,7 @@ def test_other_backbones_are_not_affected(backbone, uri) -> None:
 
 
 @pytest.mark.usefixtures("backbone")
-def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path) -> None:
+def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     response = server.client.post("/scopes/acme/data/update", json=_update(9000), headers=_HEADERS)
     assert response.status_code == 413
@@ -195,7 +196,7 @@ def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path) ->
 
 
 @pytest.mark.usefixtures("backbone")
-def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path) -> None:
+def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     body = {**_put_scope_body(), "data": _update(9000)}
     with capture_records() as logs:
@@ -251,7 +252,7 @@ def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads) ->
 
 
 @pytest.mark.usefixtures("backbone")
-def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path) -> None:
+def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     body = {**_put_scope_body(), "data": _on_topics({"x": 5000, "y": 5000})}
 
@@ -415,7 +416,7 @@ async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims) -> N
 _RECONNECT_OFF = "OPAL_BROADCAST_RECONNECT_ENABLED is off"
 
 
-def _start_logs(monkeypatch, reconnect: bool) -> list:
+def _start_logs(monkeypatch: pytest.MonkeyPatch, reconnect: bool) -> list:
     """What a worker logs as it builds its pub/sub, reconnecting or not."""
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", reconnect)
     with capture_records() as logs:
@@ -424,7 +425,9 @@ def _start_logs(monkeypatch, reconnect: bool) -> list:
 
 
 @pytest.mark.usefixtures("backbone")
-def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypatch) -> None:
+def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     [line] = starting_with(_start_logs(monkeypatch, False), _RECONNECT_OFF)
     assert line["level"].name == "WARNING"
     assert "8000 bytes or more" in line["message"]
@@ -442,7 +445,9 @@ def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypa
     ],
     ids=["postgres, reconnect on", "redis", "kafka", "no backbone"],
 )
-def test_no_notify_warning_at_start_otherwise(backbone, monkeypatch, uri, reconnect) -> None:
+def test_no_notify_warning_at_start_otherwise(
+    backbone, monkeypatch: pytest.MonkeyPatch, uri, reconnect
+) -> None:
     backbone(uri)
     logs = _start_logs(monkeypatch, reconnect)
     assert not [record for record in logs if "NOTIFY" in record["message"]]

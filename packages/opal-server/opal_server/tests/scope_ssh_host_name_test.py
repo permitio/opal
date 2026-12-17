@@ -7,6 +7,8 @@ refused at PUT /scopes and before every clone or fetch, whatever the
 settings.
 """
 
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -57,7 +59,9 @@ _PATTERNS = [
 
 
 @pytest.mark.parametrize("url", _LISTS + _PATTERNS)
-def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(url, monkeypatch) -> None:
+def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(
+    url, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Whatever the settings: with every refusal that a setting decides
     switched off, and without SCOPES_GIT_ALLOWED_HOSTS. (A few of these URLs
     do not parse as URLs either, which is the reason given for them.).
@@ -124,7 +128,9 @@ class _Scopes:
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _PATTERNS[0]])
-def test_put_refuses_such_a_host_and_stores_nothing(url, tmp_path, monkeypatch) -> None:
+def test_put_refuses_such_a_host_and_stores_nothing(
+    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)

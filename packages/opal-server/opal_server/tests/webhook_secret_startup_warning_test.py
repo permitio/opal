@@ -32,13 +32,13 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
     ],
     ids=["auth off", "setting off"],
 )
-def starting(request) -> dict:
+def starting(request: pytest.FixtureRequest) -> dict:
     """The settings of a server that starts with a weak secret."""
     return request.param
 
 
 def _warnings(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     starting: dict,
     secret: str | None,
     source=PolicySourceTypes.Git,
@@ -55,13 +55,17 @@ def _warnings(
 
 
 @pytest.mark.parametrize("secret", [None, ""], ids=["unset", "empty"])
-def test_without_a_secret_the_server_warns(monkeypatch, starting, secret) -> None:
+def test_without_a_secret_the_server_warns(
+    monkeypatch: pytest.MonkeyPatch, starting: dict, secret
+) -> None:
     [line] = _warnings(monkeypatch, starting, secret)
     assert "OPAL_POLICY_REPO_WEBHOOK_SECRET is not set" in line
 
 
 @pytest.mark.parametrize("secret", ["Z", SHORT_SECRET, "Q" * 15])
-def test_a_secret_shorter_than_16_characters_gets_a_warning(monkeypatch, starting, secret) -> None:
+def test_a_secret_shorter_than_16_characters_gets_a_warning(
+    monkeypatch: pytest.MonkeyPatch, starting: dict, secret
+) -> None:
     [line] = _warnings(monkeypatch, starting, secret)
     assert "shorter than 16 characters" in line
     assert secret not in line
@@ -69,17 +73,21 @@ def test_a_secret_shorter_than_16_characters_gets_a_warning(monkeypatch, startin
 
 
 @pytest.mark.parametrize("secret", ["x" * 16, "y" * 64])
-def test_a_secret_of_16_characters_or_more_gets_none(monkeypatch, starting, secret) -> None:
+def test_a_secret_of_16_characters_or_more_gets_none(
+    monkeypatch: pytest.MonkeyPatch, starting: dict, secret
+) -> None:
     assert _warnings(monkeypatch, starting, secret) == []
 
 
-def test_an_api_policy_source_gets_none(monkeypatch, starting) -> None:
+def test_an_api_policy_source_gets_none(monkeypatch: pytest.MonkeyPatch, starting: dict) -> None:
     assert _warnings(monkeypatch, starting, None, PolicySourceTypes.Api) == []
 
 
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, SHORT_SECRET], ids=["unset", "short"])
-def test_without_a_repository_url_there_is_none(monkeypatch, starting, secret, repo_url) -> None:
+def test_without_a_repository_url_there_is_none(
+    monkeypatch: pytest.MonkeyPatch, starting: dict, secret, repo_url
+) -> None:
     """POST /webhook starts no policy check without ``OPAL_POLICY_REPO_URL``,
     so there is nothing to warn about.
     """

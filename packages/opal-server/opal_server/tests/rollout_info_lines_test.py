@@ -14,7 +14,9 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Never
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
@@ -27,9 +29,9 @@ from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
-from typing import Never
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _TOKEN = "s3cr3t-token-value"
@@ -51,7 +53,7 @@ def _info(logs, starting_with: str) -> list:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_fetcher_state(monkeypatch):
+def _fresh_fetcher_state(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     GitPolicyFetcher.reset_caches()
@@ -84,7 +86,7 @@ async def _pass_over(base_dir: Path, url: str, branches: list, waiting=None):
 @_needs_git
 @pytest.mark.asyncio
 async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
-    git_http, make_origin, tmp_path
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     """With a token in the source URL: one line for the clone's one fetch of
     the pass, naming the source redacted and the two branches by name, and
@@ -124,7 +126,7 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
     ids=["narrow-off", "over-the-cap"],
 )
 async def test_a_pass_fetch_of_every_branch_says_why(
-    git_origin, tmp_path, monkeypatch, most, asked
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, most, asked
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", most)
     source_id = GitPolicyFetcher.source_id(_scope("s", git_origin.url, "master").policy)
@@ -141,7 +143,9 @@ async def test_a_pass_fetch_of_every_branch_says_why(
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, tmp_path) -> None:
+async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """Three refreshes waiting for the clone, two of them on one branch: the
     pass's fetch names three syncs.
 
@@ -163,7 +167,9 @@ async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, t
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin, tmp_path) -> None:
+async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """Every scope of the clone on a branch that cannot be a ref: the pass
     fetches every branch, and the line does not blame the cap.
 
@@ -186,7 +192,9 @@ async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin,
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tmp_path) -> None:
+async def test_a_cold_start_fetch_logs_its_source_once(
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> None:
     """The sync a policy request waits for (fresh_within): one line when it
     fetches, naming the source redacted, and none when a fetch of the branch
     that started after it was asked for stands in for it, nor for the clone or
@@ -224,7 +232,7 @@ async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tm
 
 
 @pytest.fixture
-def preload(monkeypatch, preload_sandbox, no_redis):
+def preload(monkeypatch: pytest.MonkeyPatch, preload_sandbox: None, no_redis: None):
     """preload_scopes() with no scopes, logging already configured (as
     scripts/gunicorn_conf.py leaves it), and SCOPES on.
     """
@@ -250,7 +258,7 @@ _SETTINGS_LINE = (
     ids=["trust-on-first-use", "strict"],
 )
 def test_the_preload_logs_the_scope_git_settings_once(
-    preload, monkeypatch, tmp_path, known_hosts, line
+    preload, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known_hosts, line
 ) -> None:
     known = tmp_path / "known_hosts"
     known.write_text("")
@@ -270,7 +278,9 @@ def test_the_preload_logs_the_scope_git_settings_once(
     assert _info(logs, "Scope git settings") == [line.format(known=known)]
 
 
-def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, monkeypatch) -> None:
+def test_with_narrow_fetches_off_the_settings_line_says_every_branch(
+    preload, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -283,7 +293,9 @@ def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, mo
     assert "a fetch asks for every branch (narrow off)" in line
 
 
-def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch) -> None:
+def test_a_timeout_of_0_reads_none_in_the_settings_line(
+    preload, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """0 is no limit for SCOPES_GIT_FETCH_TIMEOUT and so for the clone timeout it defaults from."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
@@ -316,7 +328,9 @@ def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload) ->
     assert lines[1].endswith("s of it in the scopes' sync")
 
 
-def test_a_failed_redis_close_is_not_logged_as_closed(preload, monkeypatch) -> None:
+def test_a_failed_redis_close_is_not_logged_as_closed(
+    preload, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _CloseFails:
         def __init__(self, url) -> None:
             pass
@@ -348,7 +362,12 @@ STUCK_AFTER = 30.0
     ids=["sigterm", "sigkill"],
 )
 async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
-    blackhole, tmp_path, monkeypatch, processes_with, grace, how
+    blackhole: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    processes_with: Callable[[str], list[tuple[int, int, str]]],
+    grace,
+    how,
 ) -> None:
     """A clone of a remote that never answers, stopped at its timeout: git
     exits on SIGTERM; with no kill grace it gets SIGKILL at once. The line
@@ -410,7 +429,9 @@ def _group(tmp_path: Path, ignore_term: bool) -> subprocess.Popen:
     [(False, STUCK_AFTER, ": SIGTERM was enough"), (True, 0.3, " with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
-def test_a_stopped_repack_git_logs_how_it_was_stopped(tmp_path, ignore_term, grace, how) -> None:
+def test_a_stopped_repack_git_logs_how_it_was_stopped(
+    tmp_path: Path, ignore_term, grace, how
+) -> None:
     proc = _group(tmp_path, ignore_term)
     try:
         with capture_records() as logs:

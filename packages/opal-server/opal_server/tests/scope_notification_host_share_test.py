@@ -23,6 +23,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import git
 import pytest
@@ -102,7 +103,7 @@ class Builds:
             {topic.split(":", 1)[0] for topics, _ in self.pubsub.published for topic in topics}
         )
 
-    def walk(self, files, viewer: CommitViewer, *args, **kwargs):
+    def walk(self, files, viewer: CommitViewer, *args: Any, **kwargs: Any):
         """CommitViewer.files, once the clone's gate opens."""
         name = self._by_clone_dir[Path(viewer._repo.working_dir).name]
         with self._lock:
@@ -115,7 +116,7 @@ class Builds:
 
 
 @pytest_asyncio.fixture
-async def builds(tmp_path, monkeypatch):
+async def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     builds = Builds(tmp_path / "opal")
     files = CommitViewer.files
     monkeypatch.setattr(
@@ -128,7 +129,7 @@ async def builds(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def cpus(monkeypatch):
+def cpus(monkeypatch: pytest.MonkeyPatch):
     """The process may run on this many CPUs (None: unknown), for a pool made afresh."""
 
     def _cpus(count: int | None) -> None:
@@ -275,7 +276,7 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count
     ],
 )
 async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
-    builds, cpus, monkeypatch, share, held
+    builds, cpus, monkeypatch: pytest.MonkeyPatch, share, held
 ) -> None:
     """With a pool of 8, once a build of host B was asked, host A's seven
     blocked builds run ``held`` at once: SCOPES_GIT_HOST_SHARE of the
@@ -329,7 +330,7 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(bui
 
 @pytest.mark.asyncio
 async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
-    builds, cpus, monkeypatch
+    builds, cpus, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """POLICY_REPO_URL's clones and fetches count for no host (share_host),
     and so do its builds: one starts while the builds of its URL's host

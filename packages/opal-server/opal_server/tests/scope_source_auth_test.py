@@ -11,6 +11,8 @@ An SSH key on a URL that is not an SSH one is not used, and is not refused:
 such a scope syncs a repository that needs no key. PUT logs a WARNING.
 """
 
+from pathlib import Path
+
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -50,7 +52,7 @@ def _scope(scope_id: str, url: str, auth=None) -> Scope:
     )
 
 
-def _assert_refused(tmp_path, monkeypatch, url, auth, error) -> None:
+def _assert_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url, auth, error) -> None:
     """For a new scope and for an update of a stored one: 422 with ``error``,
     the stored record unchanged and nothing published.
     """
@@ -82,7 +84,7 @@ def _assert_refused(tmp_path, monkeypatch, url, auth, error) -> None:
     ids=["ssh-url", "scp-like", "scp-like-with-no-user", "git", "file"],
 )
 def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(
-    tmp_path, monkeypatch, url
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url
 ) -> None:
     _assert_refused(tmp_path, monkeypatch, url, None, "userpass auth needs an http(s) URL")
 
@@ -92,7 +94,9 @@ def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(
     ["ssh://git@git.example.com/org/policy.git", "git@git.example.com:org/policy.git"],
     ids=["ssh-url", "scp-like"],
 )
-def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url) -> None:
+def test_put_scope_refuses_a_token_on_an_ssh_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url
+) -> None:
     """Ssh is given no token: such a scope could never fetch."""
     _assert_refused(
         tmp_path,
@@ -118,7 +122,7 @@ def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url) -> 
     "url", ["ssh://git.example.com/org/policy.git", "git.example.com:org/policy.git"]
 )
 def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
-    tmp_path, monkeypatch, url, username
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url, username
 ) -> None:
     """A URL that names no user would be given this username."""
     _assert_refused(
@@ -159,7 +163,9 @@ def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
         "ssh-username",
     ],
 )
-def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, auth) -> None:
+def test_put_scope_takes_auth_the_source_can_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url, auth
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
     scope = _scope("s1", url, auth)
@@ -181,7 +187,7 @@ def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, aut
     ids=["https", "git", "file"],
 )
 def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(
-    tmp_path, monkeypatch, url
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url
 ) -> None:
     """Git reaches the URL without ssh, so the key is not used.
 
@@ -202,7 +208,7 @@ def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(
     assert _KEY not in unused[0]
 
 
-def _put_and_warnings(store, tmp_path, scope):
+def _put_and_warnings(store, tmp_path: Path, scope):
     """The reply to a PUT of ``scope``, and the WARNING lines it logged."""
     records = []
     sink = logger.add(lambda m: records.append(m.record), level="WARNING")

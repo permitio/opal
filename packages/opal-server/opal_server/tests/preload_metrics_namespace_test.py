@@ -11,6 +11,8 @@ That the preload configures the client before its first sync is checked in
 preload_reset_test.py.
 """
 
+from typing import Any
+
 import datadog
 import pytest
 from opal_common.config import opal_common_config
@@ -50,26 +52,33 @@ def statsd_reset():
         client.disable_aggregation()
 
 
-def test_configure_server_metrics_sets_the_permit_opal_namespace(monkeypatch, statsd_reset) -> None:
+@pytest.mark.usefixtures("statsd_reset")
+def test_configure_server_metrics_sets_the_permit_opal_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", True)
     metrics_setup.configure_server_metrics()
     assert datadog.statsd.namespace == "permit.opal"
 
 
-def test_configure_server_metrics_is_fail_silent_when_disabled(monkeypatch, statsd_reset) -> None:
+@pytest.mark.usefixtures("statsd_reset")
+def test_configure_server_metrics_is_fail_silent_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", False)
     metrics_setup.configure_server_metrics()
     assert datadog.statsd.namespace is None, "disabled metrics must not touch the client"
 
 
-def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch, statsd_reset) -> None:
+@pytest.mark.usefixtures("statsd_reset")
+def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     """The property the dashboards depend on: the serialized packet name."""
     monkeypatch.setattr(opal_common_config, "ENABLE_METRICS", True)
     metrics_setup.configure_server_metrics()
     payloads = []
     orig = datadog.statsd._serialize_metric
 
-    def record(*a, **k):
+    def record(*a: Any, **k: Any):
         p = orig(*a, **k)
         payloads.append(p)
         return p

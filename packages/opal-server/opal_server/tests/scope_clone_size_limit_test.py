@@ -24,6 +24,7 @@ import asyncio
 import os
 import shutil
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ from opal_server.git_cli import (
     cli_fetch,
 )
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import DumbHttpServer, GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import clone_at as _clone_at
 from opal_server.tests.git_clone import fresh_fetcher_state
@@ -52,7 +54,7 @@ _OP_TIMEOUT = 3600.0
 
 
 @pytest.fixture(params=["smart", "dumb"])
-def http_server(request):
+def http_server(request: pytest.FixtureRequest):
     """A server for the repositories in ``tmp_path / "served"``, over git's
     smart HTTP transport (git_http) or its dumb one (dumb_http).
     """
@@ -60,7 +62,7 @@ def http_server(request):
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path) -> None:
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
@@ -69,7 +71,7 @@ def _isolated(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
 
 
-def _limit(monkeypatch, value: int) -> None:
+def _limit(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", value)
 
 
@@ -118,7 +120,7 @@ async def _stopped(op) -> None:
         await op
 
 
-def _watch_once_stalled(monkeypatch, server) -> None:
+def _watch_once_stalled(monkeypatch: pytest.MonkeyPatch, server) -> None:
     """The watch of a download finds nothing until ``server`` has sent its
     part: it stops a git that waits for the rest, however late it reads.
     """
@@ -130,7 +132,7 @@ def _watch_once_stalled(monkeypatch, server) -> None:
     )
 
 
-def test_the_limit_is_5_gib_by_default(monkeypatch) -> None:
+def test_the_limit_is_5_gib_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_MAX_CLONE_BYTES", raising=False)
 
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MAX_CLONE_BYTES == 5 * 1024**3
@@ -139,7 +141,11 @@ def test_the_limit_is_5_gib_by_default(monkeypatch) -> None:
 @pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.asyncio
 async def test_a_limit_of_zero_or_less_limits_nothing(
-    value, git_http, make_origin, monkeypatch, failures
+    value,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     head = origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
@@ -154,7 +160,10 @@ async def test_a_limit_of_zero_or_less_limits_nothing(
 
 @pytest.mark.asyncio
 async def test_a_clone_past_the_limit_is_not_kept(
-    git_http, make_origin, monkeypatch, failures
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
@@ -173,7 +182,10 @@ async def test_a_clone_past_the_limit_is_not_kept(
 
 @pytest.mark.asyncio
 async def test_a_fetch_past_the_limit_is_not_served(
-    git_http, make_origin, monkeypatch, failures
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     _limit(monkeypatch, _MIB)
@@ -195,7 +207,10 @@ async def test_a_fetch_past_the_limit_is_not_served(
 
 @pytest.mark.asyncio
 async def test_a_clone_within_the_limit_is_served(
-    git_http, make_origin, monkeypatch, failures
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     _limit(monkeypatch, 64 * _MIB)
@@ -211,7 +226,9 @@ async def test_a_clone_within_the_limit_is_served(
 
 @pytest.mark.asyncio
 async def test_git_takes_a_static_server_s_repository_over_the_dumb_transport(
-    dumb_http, make_origin, failures
+    dumb_http: DumbHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    failures: list[dict[str, str] | None],
 ) -> None:
     """What the dumb transport's tests stand on: git clones from dumb_http,
     and writes what it downloads as loose objects.
@@ -230,7 +247,10 @@ async def test_git_takes_a_static_server_s_repository_over_the_dumb_transport(
 
 @pytest.mark.asyncio
 async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
-    http_server, make_origin, monkeypatch, failures
+    http_server,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """The server sends 3 MiB of a 4 MiB pack or object, then nothing: git,
     waiting for the rest, is stopped once those 3 MiB are on disk, not at
@@ -257,7 +277,10 @@ async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
 
 @pytest.mark.asyncio
 async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
-    http_server, make_origin, monkeypatch, failures
+    http_server,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """As for a clone; the clone the fetch was stopped in keeps its refs, the
     pack or object git was downloading is removed, and the clone is still
@@ -289,7 +312,10 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
 
 @pytest.mark.asyncio
 async def test_a_dumb_http_clone_past_the_total_budget_is_stopped_during_its_download(
-    dumb_http, make_origin, tmp_path, monkeypatch
+    dumb_http: DumbHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     origin = make_origin(dumb_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
@@ -311,7 +337,10 @@ async def test_a_dumb_http_clone_past_the_total_budget_is_stopped_during_its_dow
 
 @pytest.mark.asyncio
 async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
-    git_http, make_origin, monkeypatch, failures
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """A clone made while the limit was higher (or off), then lowered: its
     next fetch, held until the watch has read it, counts too_large, removes
@@ -339,7 +368,10 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
 
 @pytest.mark.asyncio
 async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
-    git_http, make_origin, monkeypatch, failures
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
 ) -> None:
     """A fetch that times out before the watch first reads the clone (its first
     read is an hour away here): the clone is measured all the same once git
@@ -368,7 +400,7 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
 
-def _download_once_git_runs(monkeypatch, pack: Path, size: int) -> list:
+def _download_once_git_runs(monkeypatch: pytest.MonkeyPatch, pack: Path, size: int) -> list:
     """Write what a download writes into the pack directory, as git would, when
     the watch first reads the clone; what each of its reads found.
     """
@@ -387,7 +419,7 @@ def _download_once_git_runs(monkeypatch, pack: Path, size: int) -> list:
 
 @pytest.mark.asyncio
 async def test_a_git_fetch_whose_download_passes_the_limit_is_stopped(
-    git_origin, tmp_path, blackhole, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, blackhole: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}")
@@ -415,7 +447,7 @@ async def test_a_git_fetch_whose_download_passes_the_limit_is_stopped(
 
 @pytest.mark.asyncio
 async def test_a_git_fetch_whose_download_stays_under_the_limit_runs_on(
-    git_origin, tmp_path, blackhole, monkeypatch
+    git_origin: GitOrigin, tmp_path: Path, blackhole: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2 MiB downloaded into a clone that may take 64 MiB: git runs on, however
     often the watch reads the clone, until the test cancels the fetch.

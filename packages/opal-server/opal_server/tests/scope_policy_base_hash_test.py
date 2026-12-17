@@ -21,6 +21,8 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 import pygit2
 import pytest
@@ -31,6 +33,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import drop_clone_lock, take_clone_lock
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_cli_fetch_test import _fetcher, _source
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_policy_fresh_fetch_test import (  # noqa: F401 (fixtures)
@@ -53,7 +56,7 @@ from starlette.requests import Request
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
-async def _clone(git_origin, tmp_path):
+async def _clone(git_origin, tmp_path: Path):
     """The master scope's fetcher, after a fetch, and the commits of the
     origin: master has ``first`` and then ``head``; ``dev`` branched from
     ``first`` and has ``dev_head`` with ``dev.rego``, which master does not
@@ -77,7 +80,9 @@ def _assert_full(bundle: PolicyBundle, head: str, *absent: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_full_hash_from_the_scopes_own_history_gets_a_diff(git_origin, tmp_path) -> None:
+async def test_a_full_hash_from_the_scopes_own_history_gets_a_diff(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     fetcher, first, head, _ = await _clone(git_origin, tmp_path)
 
     bundle = fetcher.make_bundle(first)
@@ -87,7 +92,9 @@ async def test_a_full_hash_from_the_scopes_own_history_gets_a_diff(git_origin, t
 
 
 @pytest.mark.asyncio
-async def test_the_scopes_own_head_gets_an_empty_diff(git_origin, tmp_path) -> None:
+async def test_the_scopes_own_head_gets_an_empty_diff(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     fetcher, _, head, _ = await _clone(git_origin, tmp_path)
 
     bundle = fetcher.make_bundle(head)
@@ -98,7 +105,9 @@ async def test_the_scopes_own_head_gets_an_empty_diff(git_origin, tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_another_branchs_commit_gets_the_full_bundle(git_origin, tmp_path) -> None:
+async def test_another_branchs_commit_gets_the_full_bundle(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """Diffed from, it would name that branch's head and its files."""
     fetcher, _, head, dev_head = await _clone(git_origin, tmp_path)
 
@@ -127,7 +136,7 @@ async def test_another_branchs_commit_gets_the_full_bundle(git_origin, tmp_path)
     ],
 )
 async def test_a_name_that_is_not_a_full_hash_gets_the_full_bundle(
-    git_origin, tmp_path, name
+    git_origin: GitOrigin, tmp_path: Path, name
 ) -> None:
     fetcher, _, head, dev_head = await _clone(git_origin, tmp_path)
 
@@ -136,7 +145,9 @@ async def test_a_name_that_is_not_a_full_hash_gets_the_full_bundle(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("length", [4, 7, 12, 39])
-async def test_a_short_hash_gets_the_full_bundle(git_origin, tmp_path, length) -> None:
+async def test_a_short_hash_gets_the_full_bundle(
+    git_origin: GitOrigin, tmp_path: Path, length
+) -> None:
     fetcher, first, head, dev_head = await _clone(git_origin, tmp_path)
 
     for commit in (first, dev_head):
@@ -144,7 +155,9 @@ async def test_a_short_hash_gets_the_full_bundle(git_origin, tmp_path, length) -
 
 
 @pytest.mark.asyncio
-async def test_a_hash_that_is_not_in_the_clone_gets_the_full_bundle(git_origin, tmp_path) -> None:
+async def test_a_hash_that_is_not_in_the_clone_gets_the_full_bundle(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     fetcher, first, head, dev_head = await _clone(git_origin, tmp_path)
 
     for base_hash in ("0" * 40, "f" * 40, first.upper(), first + "0", first + "^"):
@@ -152,7 +165,9 @@ async def test_a_hash_that_is_not_in_the_clone_gets_the_full_bundle(git_origin, 
 
 
 @pytest.mark.asyncio
-async def test_a_hash_of_a_tree_or_a_file_gets_the_full_bundle(git_origin, tmp_path) -> None:
+async def test_a_hash_of_a_tree_or_a_file_gets_the_full_bundle(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     fetcher, _, head, dev_head = await _clone(git_origin, tmp_path)
     tree = git_origin.repo[head].tree
     for base_hash in (str(tree.id), str(tree["policy.rego"].id)):
@@ -160,7 +175,9 @@ async def test_a_hash_of_a_tree_or_a_file_gets_the_full_bundle(git_origin, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_the_hash_of_a_tag_object_gets_the_full_bundle(git_origin, tmp_path) -> None:
+async def test_the_hash_of_a_tag_object_gets_the_full_bundle(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
     """A tag object's hash is not a commit's hash, also for a tag on a commit
     of the scope's own history.
 
@@ -183,7 +200,7 @@ async def test_the_hash_of_a_tag_object_gets_the_full_bundle(git_origin, tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_head_a_force_push_took_off_the_branch_gets_the_full_bundle(
-    git_origin, tmp_path
+    git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """A client's last bundle may be of a commit a force-push has since taken
     off the scope's branch: it is no longer in the branch's history, so the
@@ -221,7 +238,11 @@ def _clone_head(bed) -> str:
 
 @pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_never_gets_an_older_bundle(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The clone is at H1 and the origin at H2, a child of H1; the client
     holds H2, from a server whose clone was fetched later. No fetch on this
@@ -261,7 +282,10 @@ def _assert_full_at(r, commit: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_fetch_fails(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """The origin refuses the fetch: the client keeps the commit it has, and
     is told to retry, as soon as the fetch has failed.
@@ -281,7 +305,11 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_fetch_fails(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("base", ["force_pushed", "foreign"])
 async def test_every_client_holding_a_commit_a_fetch_showed_gone_gets_the_full_bundle(
-    tmp_path, git_http, make_origin, emitted, base
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    base,
 ) -> None:
     """After a PUT /scopes moves a scope to another repository, every client
     of it holds a commit the new clone does not have. The first request asks
@@ -313,7 +341,10 @@ async def test_every_client_holding_a_commit_a_fetch_showed_gone_gets_the_full_b
 
 @pytest.mark.asyncio
 async def test_a_branch_a_force_push_moved_back_gets_the_full_bundle_after_one_fetch(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """The clone has the client's commit, and its branch head is in that
     commit's history: the branch was force-pushed back to that head. The
@@ -338,7 +369,10 @@ async def test_a_branch_a_force_push_moved_back_gets_the_full_bundle_after_one_f
 
 @pytest.mark.asyncio
 async def test_a_head_behind_a_commit_the_clone_has_waits_for_the_fetch(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """Another scope's fetch of the branch ``next`` brought H2 into the clone,
     before the scope's branch moved to H2 on the origin: the clone has the
@@ -365,7 +399,10 @@ async def test_a_head_behind_a_commit_the_clone_has_waits_for_the_fetch(
 
 @pytest.mark.asyncio
 async def test_requests_ahead_of_the_clone_ride_one_sync_request(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
@@ -395,7 +432,11 @@ async def test_requests_ahead_of_the_clone_ride_one_sync_request(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("base", ["head", "ancestor", "other_branch", "short"])
 async def test_a_base_hash_the_clone_has_reached_is_answered_at_once(
-    tmp_path, git_http, make_origin, emitted, base
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    base,
 ) -> None:
     """The clone's head is at or past the client's commit, or the commit is
     one the clone has off the branch's history (another branch's head), or
@@ -426,7 +467,11 @@ async def test_a_base_hash_the_clone_has_reached_is_answered_at_once(
 
 @pytest.mark.asyncio
 async def test_with_the_wait_off_a_base_hash_ahead_is_served_the_clone(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0 turns the wait off for
     such a request too: it is served what the clone holds, as before.
@@ -457,7 +502,12 @@ def _assert_told_to_retry(r) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("full", ["slots", "publishes"])
 async def test_a_base_hash_ahead_of_the_clone_shed_by_the_wait_is_a_503_at_once(
-    tmp_path, git_http, make_origin, emitted, monkeypatch, full
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    monkeypatch: pytest.MonkeyPatch,
+    full,
 ) -> None:
     """No slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT is free, or too many
     sync requests are still being published: the request does not wait, and
@@ -484,7 +534,11 @@ async def test_a_base_hash_ahead_of_the_clone_shed_by_the_wait_is_a_503_at_once(
 
 @pytest.mark.asyncio
 async def test_a_holder_s_request_ahead_of_the_clone_past_its_share_is_a_503_at_once(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under a cap of 4 a holder's share is one slot (_wait_holder: with
     authentication off, the scope's). While its first request waits for the
@@ -521,7 +575,10 @@ async def test_a_holder_s_request_ahead_of_the_clone_past_its_share_is_a_503_at_
 
 @pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_sync_is_not_published(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """The broadcaster refuses the sync request: the client keeps its commit,
     and the claim is given back, so that its retry asks again and is served
@@ -552,7 +609,10 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_sync_is_not_publ
 
 @pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_is_a_503_at_once_while_the_source_fails(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """A fetch of the branch failed within the wait before the request: the
     source is in its failure backoff, which a sync would honour, so nothing
@@ -581,7 +641,12 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_at_once_while_the_source_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", ["ahead", "no_policy"])
 async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
-    tmp_path, git_http, make_origin, emitted, monkeypatch, client
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
+    monkeypatch: pytest.MonkeyPatch,
+    client,
 ) -> None:
     """The client hangs up while it waits for the fetch: the wait ends at its
     next poll, and the route builds no bundle and sends no ScopePolicyUnavailable
@@ -619,7 +684,10 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
 
 @pytest.mark.asyncio
 async def test_a_client_told_to_retry_after_an_older_fetch_is_served_by_the_next_claim(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
     """A client ahead of the clone that rode a claim whose fetch started
     before its commit was pushed is told to retry. Once that claim is older
@@ -650,8 +718,14 @@ async def test_a_client_told_to_retry_after_an_older_fetch_is_served_by_the_next
         ("no_policy", "a client with no policy"),
     ],
 )
+@pytest.mark.usefixtures("emitted")
 async def test_the_wait_s_log_line_names_which_kind_of_client_waited(
-    tmp_path, git_http, make_origin, emitted, records, client, wording
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    records,
+    client,
+    wording,
 ) -> None:
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
@@ -674,8 +748,13 @@ async def test_the_wait_s_log_line_names_which_kind_of_client_waited(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("emitted")
 async def test_a_503_to_a_client_ahead_of_the_clone_is_logged_and_sent_as_an_event(
-    tmp_path, git_http, make_origin, emitted, records, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    records,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each such 503 is an INFO line that says how the wait ended, and a
     ScopePolicyUnavailable event apart from the one for a clone in progress.
@@ -749,8 +828,12 @@ class _CloneUnderWay:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("emitted")
 async def test_a_client_ahead_of_a_clone_being_made_is_not_served_its_older_head(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The clone, at H1, is still beside its path when the request comes, so
     nothing can tell yet that the client is ahead of it; H2, a child of H1,
@@ -775,8 +858,12 @@ async def test_a_client_ahead_of_a_clone_being_made_is_not_served_its_older_head
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("emitted")
 async def test_a_clone_that_started_after_the_request_shows_a_commit_gone(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A clone that started after the request and does not have the client's
     commit shows that the branch does not hold it: the full bundle of its

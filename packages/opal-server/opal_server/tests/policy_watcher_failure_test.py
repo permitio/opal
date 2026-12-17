@@ -11,6 +11,8 @@ the watcher's run raises.
 """
 
 import asyncio
+from pathlib import Path
+from typing import Never
 
 import pytest
 import uvicorn
@@ -27,19 +29,18 @@ from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
 from typer.testing import CliRunner
-from typing import Never
 
 _SSH_URL = "git@git.example.test:org/policy.git"
 _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"
 
 
 @pytest.fixture(autouse=True)
-def _keys(tmp_path, monkeypatch) -> None:
+def _keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key"))
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", None)
 
 
-async def _run_watcher(source, monkeypatch):
+async def _run_watcher(source, monkeypatch: pytest.MonkeyPatch):
     """Start a watcher on ``source``; what its failure path got, once the run task ended."""
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     failed = []
@@ -73,7 +74,7 @@ def _errors(logs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
-    ssh_key, tmp_path, monkeypatch
+    ssh_key, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The setting applies to every SSH policy repository, with
     POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's).
@@ -95,7 +96,7 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
 
 @pytest.mark.asyncio
 async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
     the branch is not in it.
@@ -122,7 +123,7 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
 
 @pytest.mark.asyncio
 async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
     its remote is another repository's: the ERROR names the clone's remote,
@@ -163,7 +164,7 @@ class _Broken(BasePolicySource):
 
 @pytest.mark.asyncio
 async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = _Broken(remote_source_url="x", local_clone_path=str(tmp_path))
 
@@ -186,7 +187,7 @@ async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
     ],
 )
 def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_start(
-    known_hosts, url, starts, ssh_key, tmp_path, monkeypatch
+    known_hosts, url, starts, ssh_key, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import opal_server.server as server_module
 
@@ -223,7 +224,7 @@ _POLICY_REPO_REFUSAL = "Cannot start with this policy repository: GIT_SSH_KNOWN_
 
 @pytest.mark.parametrize("engine_type", ["uvicorn", "gunicorn"])
 def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
-    engine_type, tmp_path, monkeypatch
+    engine_type, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``opal-server run`` refuses before it starts either engine, with the
     server's own line on stderr and exit code 1.
@@ -248,7 +249,7 @@ def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
     assert started == []
 
 
-def test_opal_server_run_with_a_known_hosts_setting_ssh_cannot_use_exits(tmp_path) -> None:
+def test_opal_server_run_with_a_known_hosts_setting_ssh_cannot_use_exits(tmp_path: Path) -> None:
     """A new interpreter with two uvicorn workers, as a deployment runs it: the
     command ends at once with the server's line.
 

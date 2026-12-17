@@ -17,7 +17,7 @@ from opal_server.statistics import OpalStatistics
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch: pytest.MonkeyPatch):
     """The time of day the statistics read.
 
     It stands still until the test moves ``seconds``, the time since the epoch, on.
@@ -35,7 +35,8 @@ def clock(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock) -> None:
+@pytest.mark.usefixtures("local_time_off_utc", "clock")
+async def test_a_worker_just_heard_from_stays_listed() -> None:
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
@@ -45,9 +46,8 @@ async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock) 
 
 
 @pytest.mark.asyncio
-async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
-    local_time_off_utc, clock
-) -> None:
+@pytest.mark.usefixtures("local_time_off_utc")
+async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(clock) -> None:
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
@@ -57,7 +57,8 @@ async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
     assert stats.state.servers == {stats._worker_id}
 
 
-def test_the_uptime_is_naive_utc_from_the_start(local_time_off_utc) -> None:
+@pytest.mark.usefixtures("local_time_off_utc")
+def test_the_uptime_is_naive_utc_from_the_start() -> None:
     before = datetime.now(UTC).replace(tzinfo=None)
     stats = OpalStatistics(endpoint=None)
     after = datetime.now(UTC).replace(tzinfo=None)

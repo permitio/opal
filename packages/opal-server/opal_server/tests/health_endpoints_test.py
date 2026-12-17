@@ -17,7 +17,9 @@ import socket
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.config import opal_common_config
@@ -45,9 +47,9 @@ from opal_server.health import (
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from starlette.routing import Match
 from starlette.testclient import TestClient
-from typing import Never
 
 pytestmark = [
     # server.py registers its startup and shutdown callbacks with on_event,
@@ -59,7 +61,7 @@ _REQUIRED = "https://git.example.com/org/policy.git"
 
 
 @pytest.fixture(scope="module")
-def scopes_server(tmp_path_factory):
+def scopes_server(tmp_path_factory: pytest.TempPathFactory):
     """A scopes server with the watcher, the publisher and a reconnecting
     broadcaster: one whose leader writes a heartbeat and whose workers each
     hold a backbone subscription. Built once; nothing here connects.
@@ -106,7 +108,7 @@ def _fresh_health(server) -> None:
 
 
 @pytest.fixture
-def scopes(scopes_server, monkeypatch, tmp_path):
+def scopes(scopes_server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """The scopes server as a worker that has just started (its background task
     not run yet), with a BASE_DIR of the test's own, an idle healthy
     broadcaster and a latch that has seen nothing.
@@ -127,7 +129,7 @@ def scopes(scopes_server, monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def plain(plain_server, monkeypatch, tmp_path):
+def plain(plain_server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(plain_server, "health", plain_server.health)
@@ -186,10 +188,10 @@ def _landed(base: Path, url: str) -> None:
 
 
 @pytest.fixture
-def no_network(monkeypatch) -> None:
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Any connection or child process raises: a route that needs one fails."""
 
-    def _refuse(*args, **kwargs) -> Never:
+    def _refuse(*args: Any, **kwargs: Any) -> Never:
         msg = "a health route tried to reach the network or run git"
         raise AssertionError(msg)
 
@@ -199,8 +201,9 @@ def no_network(monkeypatch) -> None:
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _refuse)
 
 
+@pytest.mark.usefixtures("no_network")
 def test_live_is_200_with_no_remote_no_redis_and_the_backbone_reconnecting(
-    scopes, tmp_path, no_network
+    scopes, tmp_path: Path
 ) -> None:
     _reconnecting(scopes)
     _heartbeat(tmp_path, time.time())
@@ -209,14 +212,14 @@ def test_live_is_200_with_no_remote_no_redis_and_the_backbone_reconnecting(
     assert response.json() == {"status": "ok"}
 
 
-def test_live_is_503_when_the_leader_heartbeat_is_older_than_300s(scopes, tmp_path) -> None:
+def test_live_is_503_when_the_leader_heartbeat_is_older_than_300s(scopes, tmp_path: Path) -> None:
     _heartbeat(tmp_path, time.time() - 301)
     response = _get(scopes, "/healthz/live")
     assert response.status_code == 503
     assert response.json() == {"status": "error", "failed": ["leader"]}
 
 
-def test_live_is_200_with_a_heartbeat_just_under_300s(scopes, tmp_path, clock) -> None:
+def test_live_is_200_with_a_heartbeat_just_under_300s(scopes, tmp_path: Path, clock) -> None:
     _heartbeat(tmp_path, clock.time() - 290)
     assert _get(scopes, "/healthz/live").status_code == 200
 
@@ -239,19 +242,19 @@ def test_live_is_503_without_a_heartbeat_file(scopes) -> None:
         '{"at": true}',
     ],
 )
-def test_live_reads_a_heartbeat_it_cannot_parse_as_none(scopes, tmp_path, content) -> None:
+def test_live_reads_a_heartbeat_it_cannot_parse_as_none(scopes, tmp_path: Path, content) -> None:
     (tmp_path / HEARTBEAT_FILE_NAME).write_text(content)
     assert _get(scopes, "/healthz/live").json()["failed"] == ["leader"]
 
 
-def test_live_reads_the_heartbeat_in_base_dir_not_in_git_sources(scopes, tmp_path) -> None:
+def test_live_reads_the_heartbeat_in_base_dir_not_in_git_sources(scopes, tmp_path: Path) -> None:
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     _heartbeat(clones, time.time())
     assert _get(scopes, "/healthz/live").json()["failed"] == ["leader"]
 
 
-def test_live_is_503_when_the_reader_gave_up(scopes, tmp_path) -> None:
+def test_live_is_503_when_the_reader_gave_up(scopes, tmp_path: Path) -> None:
     _heartbeat(tmp_path, time.time())
     _gave_up(scopes)
     response = _get(scopes, "/healthz/live")
@@ -259,7 +262,9 @@ def test_live_is_503_when_the_reader_gave_up(scopes, tmp_path) -> None:
     assert response.json() == {"status": "error", "failed": ["broadcaster"]}
 
 
-def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch) -> None:
+def test_live_leaves_the_reader_to_the_kill_switch(
+    scopes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _heartbeat(tmp_path, time.time())
     _gave_up(scopes)
     monkeypatch.setattr(opal_server_config, "BROADCAST_HEALTHCHECK_ENABLED", False)
@@ -268,7 +273,7 @@ def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
-    scopes_server, monkeypatch
+    scopes_server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The worker restarts itself without waiting for the probe.
 
@@ -297,7 +302,7 @@ def test_live_ignores_the_leader_without_scopes(plain) -> None:
     ids=["no-watcher", "no-publisher"],
 )
 def test_live_ignores_the_leader_when_no_worker_runs_the_watcher(
-    monkeypatch, tmp_path, watcher, publisher
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, watcher, publisher
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "REDIS_URL", "redis://localhost:1")
@@ -319,7 +324,7 @@ def test_live_ignores_the_leader_when_no_worker_runs_the_watcher(
 # --- /healthz/started ---------------------------------------------------------
 
 
-def test_started_waits_for_the_worker_then_for_a_heartbeat_after_it(scopes, tmp_path) -> None:
+def test_started_waits_for_the_worker_then_for_a_heartbeat_after_it(scopes, tmp_path: Path) -> None:
     response = _get(scopes, "/healthz/started")
     assert response.status_code == 503
     assert response.json() == {
@@ -337,7 +342,9 @@ def test_started_waits_for_the_worker_then_for_a_heartbeat_after_it(scopes, tmp_
     assert response.json() == {"status": "ok"}
 
 
-def test_started_waits_for_required_clones_then_stays_200(scopes, tmp_path, monkeypatch) -> None:
+def test_started_waits_for_required_clones_then_stays_200(
+    scopes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
     _started(scopes)
     _heartbeat(tmp_path, time.time() + 1)
@@ -356,7 +363,7 @@ def test_started_waits_for_required_clones_then_stays_200(scopes, tmp_path, monk
     assert _get(scopes, "/healthz/started").status_code == 200
 
 
-def test_started_names_the_clones_with_the_rest(scopes, monkeypatch) -> None:
+def test_started_names_the_clones_with_the_rest(scopes, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
     assert _get(scopes, "/healthz/started").json()["waiting_for"] == [
         "worker",
@@ -371,7 +378,9 @@ def test_started_without_scopes_waits_only_for_the_worker(plain) -> None:
     assert _get(plain, "/healthz/started").status_code == 200
 
 
-def test_no_health_route_names_a_clone_a_url_or_a_scope(scopes, monkeypatch) -> None:
+def test_no_health_route_names_a_clone_a_url_or_a_scope(
+    scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The three routes answer anyone.
 
     The id of a clone of a source with credentials is a hash of the URL and of them (a password's
@@ -443,7 +452,9 @@ def test_readiness_is_503_until_the_backbone_subscription_started(scopes) -> Non
     assert _get(scopes, "/healthcheck").json() == {"status": "ok"}
 
 
-def test_readiness_leaves_the_subscription_to_the_kill_switch(scopes, monkeypatch) -> None:
+def test_readiness_leaves_the_subscription_to_the_kill_switch(
+    scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scopes.health.backbone_subscribed = False
     _gave_up(scopes)
     monkeypatch.setattr(opal_server_config, "BROADCAST_HEALTHCHECK_ENABLED", False)
@@ -468,14 +479,16 @@ def test_the_broadcaster_503_still_comes_first(scopes) -> None:
     }
 
 
-def test_the_subscription_503_comes_before_the_clones(scopes, monkeypatch) -> None:
+def test_the_subscription_503_comes_before_the_clones(
+    scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
     assert _get(scopes, "/healthcheck").json()["pubsub"] == "no backbone subscription"
     scopes.health.backbone_subscribed = True
     assert _get(scopes, "/healthcheck").json()["scopes"] == "clones missing"
 
 
-def test_readiness_is_503_without_the_ws_route(plain, monkeypatch) -> None:
+def test_readiness_is_503_without_the_ws_route(plain, monkeypatch: pytest.MonkeyPatch) -> None:
     ws = {"type": "websocket", "path": "/ws", "root_path": "", "headers": []}
     routes = [route for route in plain.app.router.routes if route.matches(ws)[0] != Match.FULL]
     assert len(routes) == len(plain.app.router.routes) - 1, "no /ws route to remove"
@@ -492,7 +505,7 @@ class _Publisher:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -517,17 +530,17 @@ class _Context:
 
 
 class _NeverGranted:
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
     async def __aenter__(self):
         await asyncio.Event().wait()
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
-async def _start_worker(server, monkeypatch, context) -> None:
+async def _start_worker(server, monkeypatch: pytest.MonkeyPatch, context) -> None:
     """Run the worker's background task up to the leadership lock, which never
     comes (a non-leader worker).
     """
@@ -550,7 +563,9 @@ async def _start_worker(server, monkeypatch, context) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_entered_its_listening_context_is_ready(scopes, monkeypatch) -> None:
+async def test_a_worker_that_entered_its_listening_context_is_ready(
+    scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     before = time.time()
     await _start_worker(scopes, monkeypatch, _Context(fail=False))
     assert scopes.health.backbone_subscribed is True
@@ -559,7 +574,9 @@ async def test_a_worker_that_entered_its_listening_context_is_ready(scopes, monk
 
 
 @pytest.mark.asyncio
-async def test_a_worker_whose_listening_context_failed_is_not_ready(scopes, monkeypatch) -> None:
+async def test_a_worker_whose_listening_context_failed_is_not_ready(
+    scopes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _start_worker(scopes, monkeypatch, _Context(fail=True))
     assert scopes.health.backbone_subscribed is False
     assert scopes.health.started_at is not None
@@ -567,7 +584,9 @@ async def test_a_worker_whose_listening_context_failed_is_not_ready(scopes, monk
 
 
 @pytest.mark.asyncio
-async def test_a_worker_with_no_publisher_has_started_at_once(plain, monkeypatch) -> None:
+async def test_a_worker_with_no_publisher_has_started_at_once(
+    plain, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(plain, "publisher", None)
     await plain.start_server_background_tasks()
     assert plain.health.started_at is not None
@@ -579,7 +598,9 @@ def test_root_still_answers_200_whatever_the_probes_say(scopes) -> None:
     assert _get(scopes, "/").status_code == 200
 
 
-def test_statistics_alone_do_not_ask_for_a_backbone_subscription(monkeypatch) -> None:
+def test_statistics_alone_do_not_ask_for_a_backbone_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
     server = OpalServer(
@@ -603,7 +624,7 @@ def test_the_heartbeat_file_name_is_not_a_source_id() -> None:
 
 
 @pytest.fixture
-def quick_heartbeat(monkeypatch) -> None:
+def quick_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
     """A heartbeat every 0.05 s."""
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.05)
 
@@ -631,7 +652,7 @@ class _Clock:
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch: pytest.MonkeyPatch):
     clock = _Clock()
     monkeypatch.setattr(health, "time", clock)
     monkeypatch.setattr(health, "cli_ops_past_bound", clock.cli_ops_past_bound)
@@ -639,7 +660,9 @@ def clock(monkeypatch):
 
 
 @pytest.fixture
-def stalled_clone(git_http, make_origin, tmp_path):
+def stalled_clone(
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+):
     """A scope fetcher whose first sync is a git command-line clone that the
     server stalls mid-pack until released.
     """
@@ -688,14 +711,14 @@ def _wait_for_beat(base: Path, clock: _Clock) -> None:
         pytest.param(0.0, 10.0**9, id="no timeout"),
     ],
 )
+@pytest.mark.usefixtures("quick_heartbeat")
 async def test_a_clone_within_its_timeout_keeps_live_200(
     scopes,
-    tmp_path,
+    tmp_path: Path,
     clock,
-    quick_heartbeat,
     stalled_clone,
-    git_http,
-    monkeypatch,
+    git_http: GitHttpServer,
+    monkeypatch: pytest.MonkeyPatch,
     clone_timeout,
     running_for,
 ) -> None:
@@ -722,8 +745,9 @@ async def test_a_clone_within_its_timeout_keeps_live_200(
     assert live.status_code == 200, live.json()
 
 
+@pytest.mark.usefixtures("quick_heartbeat")
 def test_a_wedged_leader_loop_fails_live_once_its_heartbeat_is_too_old(
-    scopes, tmp_path, clock, quick_heartbeat
+    scopes, tmp_path: Path, clock
 ) -> None:
     """The leader's event loop, on a thread of its own, blocks until it is
     resumed; this worker answers from its own.
@@ -766,13 +790,13 @@ def test_a_wedged_leader_loop_fails_live_once_its_heartbeat_is_too_old(
 
 
 class _GrantedLock:
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
 
@@ -786,7 +810,7 @@ class _Watcher:
         self.entered.set()
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: Any):
         return False
 
     async def wait_until_should_stop(self) -> None:
@@ -815,7 +839,7 @@ class _Redis:
 
 
 @pytest.fixture
-def leader(scopes, monkeypatch, quick_heartbeat):
+def leader(scopes, monkeypatch: pytest.MonkeyPatch, quick_heartbeat: None):
     """The scopes server as the worker that wins the leadership lock, with
     OPAL_POLICY_REPO_URL set (its election stores the default scope in Redis)
     and quick retries of that store.
@@ -860,7 +884,7 @@ async def _assert_no_beat_follows(base: Path, clock: _Clock) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["refuses", "hangs"])
 async def test_a_redis_down_at_election_never_fails_live_or_startup(
-    leader, tmp_path, clock, monkeypatch, how
+    leader, tmp_path: Path, clock, monkeypatch: pytest.MonkeyPatch, how
 ) -> None:
     redis = _Redis(how)
     monkeypatch.setattr(leader, "_scopes", redis)
@@ -892,7 +916,7 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
-    leader, tmp_path, clock, monkeypatch
+    leader, tmp_path: Path, clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Broken:
         async def put(self, scope) -> Never:
@@ -910,7 +934,9 @@ async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
 
 
 @pytest.mark.asyncio
-async def test_a_leader_with_no_watcher_writes_no_heartbeat(plain, tmp_path, monkeypatch) -> None:
+async def test_a_leader_with_no_watcher_writes_no_heartbeat(
+    plain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _Keepalive:
         """A leader with no watcher holds the lock on the keepalive."""
 

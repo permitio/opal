@@ -10,6 +10,8 @@ new userpass scopes held it for about 280 ms.
 """
 
 import threading
+from pathlib import Path
+from typing import Any
 
 import pytest
 from opal_common.schemas.policy_source import (
@@ -51,12 +53,12 @@ def _scope(i: int, auth) -> Scope:
 
 
 @pytest.fixture
-def pbkdf2_threads(monkeypatch):
+def pbkdf2_threads(monkeypatch: pytest.MonkeyPatch):
     """The thread each PBKDF2 of a clone id runs on."""
     threads = []
     real = git_fetcher_module.hashlib.pbkdf2_hmac
 
-    def _noting(*args, **kwargs):
+    def _noting(*args: Any, **kwargs: Any):
         threads.append(threading.get_ident())
         return real(*args, **kwargs)
 
@@ -99,7 +101,9 @@ async def test_a_scope_read_alone_is_computed_off_the_loop_and_once(pbkdf2_threa
 
 
 @pytest.mark.asyncio
-async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path) -> None:
+async def test_an_ssh_key_is_parsed_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     import subprocess
 
     subprocess.run(
@@ -129,7 +133,9 @@ async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_with_the_setting_off_nothing_is_computed(pbkdf2_threads, monkeypatch) -> None:
+async def test_with_the_setting_off_nothing_is_computed(
+    pbkdf2_threads, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     store = ScopeRepository(_Redis([_scope(1, UserPassAuthData(username="u", password="p"))]))
 

@@ -56,6 +56,7 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.startup_checks import check_scopes_settings
+from opal_server.tests.conftest import GitOrigin, Sshd
 from opal_server.tests.redis_db_reconnect_test import (
     REDIS_HOST,
     REDIS_PORT,
@@ -96,7 +97,7 @@ class _Store:
 
 
 @pytest_asyncio.fixture
-async def store(monkeypatch) -> AsyncIterator[_Store]:
+async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Store]:
     """A Redis store under a key prefix of its own, its keys deleted at the end."""
     prefix = f"opal-test:{uuid.uuid4().hex}/Scope"
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")
@@ -165,7 +166,9 @@ def _envelope(raw: bytes) -> dict:
 @pytest.mark.parametrize("kind", ["ssh", "github_token", "userpass"])
 @requires_redis
 @pytest.mark.asyncio
-async def test_a_stored_record_holds_none_of_its_secrets_and_names_its_key(kind, store) -> None:
+async def test_a_stored_record_holds_none_of_its_secrets_and_names_its_key(
+    kind, store: _Store
+) -> None:
     """Mutation: storing the scope's JSON as before fails here."""
     auth_secret, url_password, header = _secret(), _secret(), _secret()
     scope = _scope("a", _auth(kind, auth_secret), url_password, header)
@@ -183,7 +186,9 @@ async def test_a_stored_record_holds_none_of_its_secrets_and_names_its_key(kind,
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_a_record_copied_under_another_scope_s_key_does_not_open(store, errors) -> None:
+async def test_a_record_copied_under_another_scope_s_key_does_not_open(
+    store: _Store, errors: Callable[[], list]
+) -> None:
     """The scope id is the envelope's associated data.
 
     Mutation: sealing without it opens A's record as B's.
@@ -203,7 +208,11 @@ async def test_a_record_copied_under_another_scope_s_key_does_not_open(store, er
 @requires_redis
 @pytest.mark.asyncio
 async def test_a_clone_through_git_cli_gets_the_key_the_record_holds(
-    store, sshd, make_origin, tmp_path, monkeypatch
+    store: _Store,
+    sshd: Sshd,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The sshd takes only its client key: the clone works only with the key
     the sealed record holds.
@@ -245,7 +254,7 @@ async def test_a_clone_through_git_cli_gets_the_key_the_record_holds(
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_with_no_key_a_record_is_stored_as_before(store) -> None:
+async def test_with_no_key_a_record_is_stored_as_before(store: _Store) -> None:
     scope = _scope("a", _auth("userpass", _secret()))
     repository = store.repository()
 
@@ -257,7 +266,7 @@ async def test_with_no_key_a_record_is_stored_as_before(store) -> None:
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_a_plain_record_is_still_read_with_a_key_set(store) -> None:
+async def test_a_plain_record_is_still_read_with_a_key_set(store: _Store) -> None:
     """A record stored before the key was set, or by an earlier release."""
     scope = _scope("plain", _auth("github_token", _secret()))
     await store.admin.set(store.redis_key("plain"), scope.model_dump_json())
@@ -270,7 +279,7 @@ async def test_a_plain_record_is_still_read_with_a_key_set(store) -> None:
 @requires_redis
 @pytest.mark.asyncio
 async def test_an_old_key_opens_the_records_it_sealed_and_put_seals_with_the_key(
-    store,
+    store: _Store,
 ) -> None:
     old = _key("k0")
     scope = _scope("a", _auth("userpass", _secret()))
@@ -287,7 +296,7 @@ async def test_an_old_key_opens_the_records_it_sealed_and_put_seals_with_the_key
 @requires_redis
 @pytest.mark.asyncio
 async def test_a_record_whose_key_the_settings_do_not_give_fails_by_its_key_id(
-    settings, store, errors
+    settings, store: _Store, errors: Callable[[], list]
 ) -> None:
     """Its own scope fails, by name; every other scope is still read."""
     await store.repository(key=_key("k9")).put(_scope("sealed"))
@@ -304,7 +313,7 @@ async def test_a_record_whose_key_the_settings_do_not_give_fails_by_its_key_id(
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_an_altered_record_does_not_open(store) -> None:
+async def test_an_altered_record_does_not_open(store: _Store) -> None:
     repository = store.repository(key=_key("k1"))
     await repository.put(_scope("a", url_password=_secret()))
     envelope = _envelope(await store.raw("a"))
@@ -319,7 +328,7 @@ async def test_an_altered_record_does_not_open(store) -> None:
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_two_seals_of_one_record_differ(store) -> None:
+async def test_two_seals_of_one_record_differ(store: _Store) -> None:
     """A nonce of its own per seal: the same record sealed twice is two different values."""
     scope = _scope("a", _auth("userpass", _secret()))
     repository = store.repository(key=_key("k1"))
@@ -359,7 +368,7 @@ async def test_two_seals_of_one_record_differ(store) -> None:
     ],
 )
 def test_a_key_setting_that_cannot_work_is_refused_by_name(
-    key, old_keys, setting, monkeypatch
+    key, old_keys, setting, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The refusal names the setting and never the key."""
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
@@ -381,7 +390,7 @@ _REWROTE = "Rewrote "
 
 
 @pytest.fixture
-def first_start(monkeypatch) -> None:
+def first_start(monkeypatch: pytest.MonkeyPatch) -> None:
     """A process in which no start has rewritten the stored records yet, as
     a server's first leader with no preload before it. (conftest says one
     has, for every other test.).
@@ -403,8 +412,9 @@ def _by_id(scopes: list[Scope]) -> list[Scope]:
 
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_at_start_plain_records_are_sealed_and_sealed_ones_are_left_as_stored(
-    store, first_start
+    store: _Store,
 ) -> None:
     """Mixed records: one stored before the key was set, one sealed since.
 
@@ -442,7 +452,8 @@ async def test_at_start_plain_records_are_sealed_and_sealed_ones_are_left_as_sto
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store, first_start) -> None:
+@pytest.mark.usefixtures("first_start")
+async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store: _Store) -> None:
     """OPAL_SCOPES_SECRETS_KEY is the new key and the earlier one is among
     OPAL_SCOPES_SECRETS_OLD_KEYS: after the start a server given the new key
     alone reads every record, with the same ids and clone ids.
@@ -472,7 +483,8 @@ async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store, fi
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_at_start_the_way_back_stores_every_record_as_its_json(store, first_start) -> None:
+@pytest.mark.usefixtures("first_start")
+async def test_at_start_the_way_back_stores_every_record_as_its_json(store: _Store) -> None:
     """OPAL_SCOPES_SECRETS_KEY unset and its key among
     OPAL_SCOPES_SECRETS_OLD_KEYS: every record is stored as an earlier
     release stores it, and a server with no key settings reads them all.
@@ -500,8 +512,9 @@ async def test_at_start_the_way_back_stores_every_record_as_its_json(store, firs
 @pytest.mark.parametrize("settings", ["other keys", "no key"])
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stops_it(
-    settings, store, first_start
+    settings, store: _Store
 ) -> None:
     """The refusal names the key id, its scope and both settings, is logged
     once at ERROR, and comes before any record is rewritten.
@@ -538,8 +551,9 @@ async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stop
 
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_a_leader_without_a_preload_rewrites_the_records_and_logs_a_lost_key(
-    store, first_start, monkeypatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no preload (uvicorn alone) the leader rewrites the records when it starts.
 
@@ -567,8 +581,9 @@ async def test_a_leader_without_a_preload_rewrites_the_records_and_logs_a_lost_k
 
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_at_start_a_record_written_after_it_was_read_keeps_that_write(
-    store, first_start, monkeypatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A PUT or a DELETE on another worker or replica between the read and
     the rewrite wins: the rewrite replaces only the value it read.
@@ -604,9 +619,8 @@ async def test_at_start_a_record_written_after_it_was_read_keeps_that_write(
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(
-    store, first_start
-) -> None:
+@pytest.mark.usefixtures("first_start")
+async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(store: _Store) -> None:
     """However many records a lost key sealed, the refusal stays one line."""
     lost = _key("k9")
     for index in range(7):
@@ -625,8 +639,9 @@ async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(
 
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored(
-    store, first_start
+    store: _Store,
 ) -> None:
     """As a read of it is: its scope fails, the start goes on, and every other record is rewritten.
 
@@ -651,8 +666,9 @@ async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored
 
 @requires_redis
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_logged(
-    store, first_start
+    store: _Store,
 ) -> None:
     """Two servers given one key id with other key bytes: the start reports
     the record the other sealed, rather than only the reads that follow.
@@ -673,8 +689,9 @@ async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_log
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("first_start")
 async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
-    first_start, monkeypatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The leader keeps its lock and goes on to its first sync; the next start rewrites.
 
@@ -697,7 +714,7 @@ async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
 
 
 def test_a_scopes_server_refuses_to_start_on_a_key_setting_that_cannot_work(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Among the scope settings that a worker, the preload and
     ``opal-server run`` check before they start; without OPAL_SCOPES nothing
@@ -758,7 +775,7 @@ class _Preload:
 
 
 @pytest.fixture
-def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
+def preload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Preload]:
     """preload_scopes() in scopes mode on a store of its own on the test Redis,
     with logging configured (as gunicorn_conf leaves it) and its sync
     recorded instead of run; the store's keys deleted at the end.
@@ -774,10 +791,10 @@ def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
         return made
 
     class _Service:
-        def __init__(self, **kwargs) -> None:
+        def __init__(self, **kwargs: Any) -> None:
             pass
 
-        async def sync_scopes(self, **kwargs) -> None:
+        async def sync_scopes(self, **kwargs: Any) -> None:
             seen.synced.append(seen.stored())
 
     monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
@@ -800,8 +817,9 @@ def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
 
 
 @requires_redis
+@pytest.mark.usefixtures("first_start")
 def test_the_preload_refuses_a_record_of_a_lost_key_before_its_sync(
-    preload, first_start, monkeypatch
+    preload: _Preload, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Gunicorn's master then ends with exit code 3 (gunicorn_conf.py).
 
@@ -820,8 +838,9 @@ def test_the_preload_refuses_a_record_of_a_lost_key_before_its_sync(
 
 
 @requires_redis
+@pytest.mark.usefixtures("first_start")
 def test_the_preload_seals_the_plain_records_before_its_sync(
-    preload, first_start, monkeypatch
+    preload: _Preload, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """And the leader forked from it does not rewrite them again.
 
@@ -842,7 +861,8 @@ def test_the_preload_seals_the_plain_records_before_its_sync(
 
 
 @requires_redis
-def test_with_no_key_the_start_rewrites_nothing_and_warns_once(preload, first_start) -> None:
+@pytest.mark.usefixtures("first_start")
+def test_with_no_key_the_start_rewrites_nothing_and_warns_once(preload: _Preload) -> None:
     """The preload warns, and the leader forked from it does not again.
 
     Mutation: a warning in each start step logs it twice.

@@ -59,7 +59,7 @@ SLOTS = 3
 
 @contextlib.asynccontextmanager
 async def _serving_with_statistics(
-    monkeypatch, make_pubsub: Callable[[], PubSub] = _pubsub
+    monkeypatch: pytest.MonkeyPatch, make_pubsub: Callable[[], PubSub] = _pubsub
 ) -> AsyncIterator[tuple]:
     """A server with statistics on, as a worker runs it; yields ``(host, pubsub, stats)``."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
@@ -123,7 +123,9 @@ async def _report(peers: list, client_id: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_peer_holds_one_record_filed_under_its_own_connection(monkeypatch) -> None:
+async def test_a_peer_holds_one_record_filed_under_its_own_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         async with _peer(host, _token(peer_type="client"), ["policy_data"]) as peer:
             for number in range(5):
@@ -140,7 +142,7 @@ async def test_a_peer_holds_one_record_filed_under_its_own_connection(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_each_peer_holds_its_own_record(monkeypatch) -> None:
+async def test_each_peer_holds_its_own_record(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         async with _peer(host, _token(peer_type="client")) as first:
             async with _peer(host, _token(peer_type="client")) as second:
@@ -153,7 +155,9 @@ async def test_each_peer_holds_its_own_record(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_record_names_its_token_by_a_hash_of_its_sub(monkeypatch) -> None:
+async def test_a_record_names_its_token_by_a_hash_of_its_sub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Whatever reporter the record names itself; the hash, not the sub, is
     what ``GET /statistics`` shows.
     """
@@ -168,7 +172,7 @@ async def test_a_record_names_its_token_by_a_hash_of_its_sub(monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_another_tokens_connections_leave_a_clients_own_connection_recorded(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Connections of token B that report client A's id up to the limit use
     up token B's records for it, not token A's.
@@ -191,7 +195,7 @@ async def test_another_tokens_connections_leave_a_clients_own_connection_recorde
 
 @pytest.mark.asyncio
 async def test_another_tokens_synced_records_leave_a_clients_own_record_kept(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=None)
@@ -212,7 +216,7 @@ async def test_another_tokens_synced_records_leave_a_clients_own_record_kept(
 
 @pytest.mark.asyncio
 async def test_one_tokens_records_for_a_client_past_the_limit_are_not_kept(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=None)
@@ -226,7 +230,7 @@ async def test_one_tokens_records_for_a_client_past_the_limit_are_not_kept(
 
 @pytest.mark.asyncio
 async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """As a worker of the release before hands them on.
 
@@ -248,7 +252,7 @@ async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
 
 @pytest.mark.asyncio
 async def test_with_authentication_off_the_limit_counts_every_connection(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No token is verified, so connections that send different tokens
     count as one reporter, as every connection did before.
@@ -281,7 +285,9 @@ async def test_with_authentication_off_the_limit_counts_every_connection(
 
 
 @pytest.mark.asyncio
-async def test_other_topics_of_the_publish_get_the_data_as_sent(monkeypatch) -> None:
+async def test_other_topics_of_the_publish_get_the_data_as_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         received = asyncio.Queue()
 
@@ -300,7 +306,7 @@ async def test_other_topics_of_the_publish_get_the_data_as_sent(monkeypatch) -> 
 
 @pytest.mark.asyncio
 async def test_a_peer_that_reports_another_peers_id_leaves_that_peer_as_it_was(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         token_b = _token(peer_type="client", allowed_scopes=["tenant-b"])

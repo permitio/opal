@@ -41,7 +41,9 @@ def _connections(pubsub) -> int:
     [{"peer_type": "listener"}, {"peer_type": "listener", "allowed_scopes": ["a"]}],
     ids=["listener", "scoped listener"],
 )
-async def test_a_listener_token_is_refused_at_the_handshake(monkeypatch, scopes, claims) -> None:
+async def test_a_listener_token_is_refused_at_the_handshake(
+    monkeypatch: pytest.MonkeyPatch, scopes, claims
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     with capture_records() as logs:

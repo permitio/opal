@@ -72,13 +72,13 @@ def key_files(directory: Path) -> dict[str, str]:
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
-def _default_requirement(monkeypatch) -> bool:
+def _default_requirement(monkeypatch: pytest.MonkeyPatch) -> bool:
     monkeypatch.delenv("OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", raising=False)
     return OpalServerConfig(prefix="OPAL_").POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
 
 
 def start(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     secret: str | None,
     *,
     auth_disabled: bool = False,
@@ -115,7 +115,7 @@ def start(
 
 @pytest.mark.parametrize("secret", [None, "", "Q" * 15], ids=["unset", "empty", "15 characters"])
 def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
-    monkeypatch, secret
+    monkeypatch: pytest.MonkeyPatch, secret
 ) -> None:
     with capture_records() as logs, pytest.raises(ValueError) as refusal:
         start(monkeypatch, secret)
@@ -132,14 +132,16 @@ def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
 
 
 @pytest.mark.parametrize("secret", ["Q" * 16, "y" * 64])
-def test_by_default_a_secret_of_16_characters_or_more_starts(monkeypatch, secret) -> None:
+def test_by_default_a_secret_of_16_characters_or_more_starts(
+    monkeypatch: pytest.MonkeyPatch, secret
+) -> None:
     with capture_records() as logs:
         start(monkeypatch, secret)
 
     assert [r for r in logs.emitted if "/webhook" in r["message"]] == []
 
 
-def test_an_api_policy_source_is_not_checked(monkeypatch) -> None:
+def test_an_api_policy_source_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     with capture_records() as logs:
         start(monkeypatch, None, source=PolicySourceTypes.Api)
 
@@ -148,7 +150,9 @@ def test_an_api_policy_source_is_not_checked(monkeypatch) -> None:
 
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, "Q" * 5], ids=["no secret", "5 characters"])
-def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_url, secret) -> None:
+def test_without_a_repository_url_the_secret_is_not_checked(
+    monkeypatch: pytest.MonkeyPatch, repo_url, secret
+) -> None:
     """Keys and a git source, but no ``OPAL_POLICY_REPO_URL``: POST /webhook
     starts no policy check (see the next test), so the server starts with
     neither a refusal nor a warning.
@@ -169,7 +173,7 @@ def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_ur
 )
 @pytest.mark.parametrize("match_sender_url", [True, False], ids=["sender matched", "any sender"])
 def test_post_webhook_starts_a_check_only_with_a_repository_url(
-    monkeypatch, repo_url, starts_check, match_sender_url
+    monkeypatch: pytest.MonkeyPatch, repo_url, starts_check, match_sender_url
 ) -> None:
     """What the secret check relies on: without a secret, an unsigned push
     to POST /webhook publishes the webhook topic only when
@@ -206,7 +210,7 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 
 
 @pytest.fixture
-def engine_starts(monkeypatch) -> list[dict]:
+def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """The options of each uvicorn.run, which is replaced: it would start the server."""
     started: list[dict] = []
     monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
@@ -224,7 +228,12 @@ def engine_starts(monkeypatch) -> list[dict]:
     ids=["keys", "strong secret not required", "auth off", "no repository URL"],
 )
 def test_opal_server_run_checks_the_secret_before_the_engine(
-    monkeypatch, engine_starts, auth_disabled, required, repo_url, starts
+    monkeypatch: pytest.MonkeyPatch,
+    engine_starts: list[dict],
+    auth_disabled,
+    required,
+    repo_url,
+    starts,
 ) -> None:
     """A short secret with keys and a repository URL refuses with exit code 1
     and the refusal on stderr, and no engine starts; with either opt-out, or
@@ -257,7 +266,7 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
         assert "Starting OPAL Server" not in result.stdout
 
 
-def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path) -> None:
+def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path: Path) -> None:
     """A new interpreter, as a deployment runs it: keys, the default git
     policy source, a repository, a 5-character secret, and 2 uvicorn
     workers, which would start each other again without end.

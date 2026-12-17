@@ -35,7 +35,7 @@ class _Channel:
 
 
 @pytest.fixture
-def counted(monkeypatch) -> list[str]:
+def counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     emitted: list[str] = []
     monkeypatch.setattr(metrics, "increment", lambda metric, tags=None: emitted.append(metric))
     return emitted
@@ -62,7 +62,7 @@ def _lines(logs, template: str, subscriber: str):
 
 
 @pytest.mark.asyncio
-async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted) -> None:
+async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted: list[str]) -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=_Clock())
 
     with capture_records() as logs:
@@ -80,7 +80,7 @@ async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted) ->
 
 
 @pytest.mark.asyncio
-async def test_each_subscriber_that_left_gets_its_own_warning(counted) -> None:
+async def test_each_subscriber_that_left_gets_its_own_warning(counted: list[str]) -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=_Clock())
 
     with capture_records() as logs:
@@ -93,7 +93,8 @@ async def test_each_subscriber_that_left_gets_its_own_warning(counted) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_subscriber_is_remembered_for_a_minute(counted) -> None:
+@pytest.mark.usefixtures("counted")
+async def test_a_subscriber_is_remembered_for_a_minute() -> None:
     clock = _Clock()
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=clock)
 

@@ -1,5 +1,6 @@
 import os
 import sys
+from typing import Any
 
 import typer
 from click.core import Context
@@ -63,7 +64,7 @@ def print_config() -> None:
 def cli() -> None:
     main_texts = MainTexts("💎 OPAL-SERVER 💎", "server")
 
-    def on_start(ctx: Context, **kwargs) -> None:
+    def on_start(ctx: Context, **kwargs: Any) -> None:
         if ctx.invoked_subcommand is None or ctx.invoked_subcommand == "run":
             typer.secho(main_texts.header, bold=True, fg=typer.colors.MAGENTA)
         if ctx.invoked_subcommand is None:

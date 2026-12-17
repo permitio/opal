@@ -17,8 +17,11 @@ address, is refused.
 import base64
 import shutil
 import socket
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
+from typing import Any, Never
 
 import pytest
 from opal_common.schemas.policy_source import (
@@ -32,8 +35,8 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.source_url import ResolvedHosts
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
-from typing import Never
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -45,7 +48,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch: pytest.MonkeyPatch):
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
@@ -56,7 +59,7 @@ def _settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def names(monkeypatch):
+def names(monkeypatch: pytest.MonkeyPatch):
     """The names a test's servers go by, checked at 127.0.0.1; _UNANSWERED gets
     no answer from the resolver (EAI_AGAIN); any other name under
     .example.test resolves to what ``elsewhere`` says, or to nothing.
@@ -71,7 +74,7 @@ def names(monkeypatch):
             return ResolvedHosts({host: ("127.0.0.1",)})
         return check(url, clones_dir)
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
         if host in elsewhere:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (elsewhere[host], 0))]
         if host == _UNANSWERED:
@@ -104,7 +107,7 @@ class _Redirector(ThreadingHTTPServer):
 
 
 class _RedirectHandler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args) -> None:
+    def log_message(self, format, *args: Any) -> None:
         pass
 
     def do_GET(self) -> None:
@@ -137,7 +140,7 @@ def _source(url: str, token: bool = False) -> GitPolicyScopeSource:
     )
 
 
-def _fetcher(tmp_path, url, token=False) -> GitPolicyFetcher:
+def _fetcher(tmp_path: Path, url, token=False) -> GitPolicyFetcher:
     return GitPolicyFetcher(tmp_path / "base", "scope-a", _source(url, token))
 
 
@@ -151,7 +154,7 @@ def _basic(user: str, password: str) -> str:
 
 @pytest.mark.asyncio
 async def test_a_renamed_repository_is_fetched_from_its_new_name(
-    git_http, make_origin, tmp_path
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     make_origin(git_http.root / "new.git")
     git_http.renames["/old.git/"] = "/new.git/"
@@ -167,7 +170,7 @@ async def test_a_renamed_repository_is_fetched_from_its_new_name(
 
 @pytest.mark.asyncio
 async def test_a_redirect_to_another_host_is_followed_without_the_credentials(
-    git_http, make_origin, redirector, tmp_path
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], redirector, tmp_path: Path
 ) -> None:
     make_origin(git_http.root / "repo.git")
     there = f"http://other.example.test:{git_http.server_address[1]}/repo.git"
@@ -195,7 +198,13 @@ async def test_a_redirect_to_another_host_is_followed_without_the_credentials(
 )
 @pytest.mark.asyncio
 async def test_a_redirect_to_a_local_address_is_refused(
-    location, host, names, git_http, make_origin, redirector, tmp_path
+    location,
+    host,
+    names,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    redirector,
+    tmp_path: Path,
 ) -> None:
     names["meta.example.test"] = "169.254.169.254"
     make_origin(git_http.root / "repo.git")
@@ -236,7 +245,7 @@ async def test_a_redirect_to_a_local_address_is_refused(
 )
 @pytest.mark.asyncio
 async def test_a_redirect_opal_cannot_follow_is_refused(
-    location, match, redirector, tmp_path
+    location, match, redirector, tmp_path: Path
 ) -> None:
     redirector.routes["/repo.git" + _SUFFIX] = location.format(port=redirector.port)
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
@@ -247,7 +256,7 @@ async def test_a_redirect_opal_cannot_follow_is_refused(
 
 @pytest.mark.asyncio
 async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
-    redirector, tmp_path
+    redirector, tmp_path: Path
 ) -> None:
     """The resolver did not answer for the redirect's host: that says nothing
     of it, so the op fails on the server's side (GitCliLocalError, reason
@@ -267,7 +276,7 @@ async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path) -> None:
+async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path: Path) -> None:
     base = f"http://src.example.test:{redirector.port}"
     redirector.routes["/a.git" + _SUFFIX] = f"{base}/b.git{_SUFFIX}"
     redirector.routes["/b.git" + _SUFFIX] = f"{base}/a.git{_SUFFIX}"
@@ -281,7 +290,7 @@ async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path) -> No
 
 @pytest.mark.asyncio
 async def test_a_redirect_s_user_and_password_are_not_given_to_git(
-    redirector, tmp_path, monkeypatch
+    redirector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen = []
 
@@ -304,7 +313,12 @@ async def test_a_redirect_s_user_and_password_are_not_given_to_git(
 
 
 @pytest.mark.asyncio
-async def test_git_itself_follows_no_redirect(tmp_path, monkeypatch, git_http, make_origin) -> None:
+async def test_git_itself_follows_no_redirect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+) -> None:
     seen = []
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None) -> Never:
@@ -328,7 +342,7 @@ async def test_git_itself_follows_no_redirect(tmp_path, monkeypatch, git_http, m
 
 @pytest.mark.asyncio
 async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
-    redirector, tmp_path, monkeypatch
+    redirector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As before: with the list set, no redirect is followed, so OPAL asks nothing first."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"])
@@ -436,7 +450,7 @@ def _tls(names):
 
 
 @pytest.fixture
-def git_stopped(monkeypatch):
+def git_stopped(monkeypatch: pytest.MonkeyPatch):
     """Git as the command line would run it, stopped before it starts: the URL
     it is given, and whether it gets the source's credential.
     """
@@ -457,7 +471,7 @@ def git_stopped(monkeypatch):
 
 
 @pytest.fixture
-def https(monkeypatch, git_http):
+def https(monkeypatch: pytest.MonkeyPatch, git_http: GitHttpServer):
     """git_http also over TLS on its port, as src.example.test and
     other.example.test, for OPAL's own requests; every request needs the
     source's credential.
@@ -479,7 +493,7 @@ def _asked(server, scheme):
 
 @pytest.mark.asyncio
 async def test_an_http_source_redirected_to_https_sends_no_credential_over_http(
-    https, make_origin, tmp_path, git_stopped
+    https, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, git_stopped
 ) -> None:
     make_origin(https.root / "repo.git")
     port = https.server_address[1]
@@ -499,7 +513,7 @@ async def test_an_http_source_redirected_to_https_sends_no_credential_over_http(
 
 @pytest.mark.asyncio
 async def test_an_https_source_that_answers_401_gets_the_credential_once(
-    https, make_origin, tmp_path, git_stopped
+    https, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, git_stopped
 ) -> None:
     make_origin(https.root / "repo.git")
     port = https.server_address[1]
@@ -513,8 +527,9 @@ async def test_an_https_source_that_answers_401_gets_the_credential_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("git_stopped")
 async def test_a_401_that_does_not_go_away_gets_the_credential_once(
-    https, make_origin, tmp_path, git_stopped
+    https, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     make_origin(https.root / "repo.git")
     https.authorization = "Basic another"
@@ -529,7 +544,7 @@ async def test_a_401_that_does_not_go_away_gets_the_credential_once(
 
 @pytest.mark.asyncio
 async def test_another_host_s_401_gets_no_credential(
-    https, make_origin, redirector, tmp_path, git_stopped
+    https, make_origin: Callable[[Path], GitOrigin], redirector, tmp_path: Path, git_stopped
 ) -> None:
     make_origin(https.root / "repo.git")
     there = f"http://other.example.test:{https.server_address[1]}/repo.git"
@@ -546,7 +561,7 @@ async def test_another_host_s_401_gets_no_credential(
 
 @pytest.mark.asyncio
 async def test_after_https_no_credential_goes_over_plain_http(
-    https, make_origin, tmp_path, git_stopped
+    https, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, git_stopped
 ) -> None:
     """An https source that redirects to plain http on its own host: the 401
     there gets no credential from OPAL, and git is given none either.

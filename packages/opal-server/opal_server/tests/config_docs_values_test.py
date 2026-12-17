@@ -112,7 +112,7 @@ def mdx() -> str:
     return CONFIGURATION_MDX.read_text()
 
 
-def test_every_section_has_a_default_this_test_reads(mdx) -> None:
+def test_every_section_has_a_default_this_test_reads(mdx: str) -> None:
     """A guard that finds no values guards nothing: a reformatted `Default:`
     line would empty the list below without failing anything.
     """
@@ -122,7 +122,7 @@ def test_every_section_has_a_default_this_test_reads(mdx) -> None:
     assert len(_VALUES) > 100
 
 
-def test_no_default_line_dates_the_default(mdx) -> None:
+def test_no_default_line_dates_the_default(mdx: str) -> None:
     """A note after the default that names a release (the one that will change
     it, the one that changed it) stays when the plan changes and then
     contradicts the code; what changes belongs in the section's text or in the
@@ -145,7 +145,7 @@ def test_no_default_line_dates_the_default(mdx) -> None:
     _VALUES,
     ids=[f"OPAL_{key}-{where}-{i}" for i, (key, _, where) in enumerate(_VALUES)],
 )
-def test_a_documented_value_loads(key, value, where, monkeypatch) -> None:
+def test_a_documented_value_loads(key, value, where, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv(f"OPAL_{key}", value)
@@ -174,7 +174,9 @@ def _literal(value: str):
 
 
 @pytest.mark.parametrize(("key", "value"), _DEFAULTS, ids=[f"OPAL_{key}" for key, _ in _DEFAULTS])
-def test_a_documented_default_is_the_value_of_the_unset_setting(key, value, monkeypatch) -> None:
+def test_a_documented_default_is_the_value_of_the_unset_setting(
+    key, value, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The test above checks that a default loads, not that it is the default:
     a default written as another value, or one the code has since changed,
     passes it.
@@ -224,7 +226,7 @@ def _identifier_uses():
     return uses
 
 
-def test_every_declared_setting_has_one_section(mdx) -> None:
+def test_every_declared_setting_has_one_section(mdx: str) -> None:
     """The other tests walk the reference's sections, so a setting with no
     `#### OPAL_<key>` section passes them all, and only the first of two
     sections for one setting is read, while both render.
@@ -242,7 +244,7 @@ def test_every_declared_setting_has_one_section(mdx) -> None:
     )
 
 
-def test_every_example_names_a_setting_some_config_declares(mdx) -> None:
+def test_every_example_names_a_setting_some_config_declares(mdx: str) -> None:
     """An example that names no declared setting does nothing when copied, as a
     removed setting's name left in an ``export`` line would; the values test
     above leaves such names out, since no config can load them.
@@ -258,7 +260,7 @@ def test_every_example_names_a_setting_some_config_declares(mdx) -> None:
     )
 
 
-def test_every_documented_setting_is_read_by_the_code(mdx) -> None:
+def test_every_documented_setting_is_read_by_the_code(mdx: str) -> None:
     """Read means that a config reads the documented name from the environment,
     and that the attribute it reads it into is used beyond its declaration.
     """

@@ -131,7 +131,7 @@ def _changed_directories(count: int) -> list[str]:
 
 
 @pytest.fixture
-def backbone(monkeypatch) -> _Backbone:
+def backbone(monkeypatch: pytest.MonkeyPatch) -> _Backbone:
     """A Postgres backbone: the server's BROADCAST_URI says so, and its
     broadcasts reach an in-memory backbone that refuses what NOTIFY does.
     """
@@ -296,7 +296,7 @@ async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
 
 @pytest.mark.asyncio
 async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
-    tmp_path, backbone
+    tmp_path: Path, backbone: _Backbone
 ) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     with capture_records() as logs:
@@ -308,7 +308,9 @@ async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
 
 
 @pytest.mark.asyncio
-async def test_each_topic_of_a_split_update_carries_its_own_directory(tmp_path, backbone) -> None:
+async def test_each_topic_of_a_split_update_carries_its_own_directory(
+    tmp_path: Path, backbone: _Backbone
+) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     await _publish(_worker(backbone), old, new)
 
@@ -321,7 +323,9 @@ async def test_each_topic_of_a_split_update_carries_its_own_directory(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_a_split_update_is_logged_once_as_a_warning(tmp_path, backbone) -> None:
+async def test_a_split_update_is_logged_once_as_a_warning(
+    tmp_path: Path, backbone: _Backbone
+) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     with capture_records() as logs:
         await _publish(_worker(backbone), old, new)
@@ -337,7 +341,7 @@ async def test_a_split_update_is_logged_once_as_a_warning(tmp_path, backbone) ->
 
 @pytest.mark.asyncio
 async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
-    tmp_path, backbone
+    tmp_path: Path, backbone: _Backbone
 ) -> None:
     """The watcher's notification of the whole repo names no directory when
     the repo has no policy file: there is no topic to measure.
@@ -353,7 +357,9 @@ async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_an_update_that_fits_is_not_split_and_logs_nothing(tmp_path, backbone) -> None:
+async def test_an_update_that_fits_is_not_split_and_logs_nothing(
+    tmp_path: Path, backbone: _Backbone
+) -> None:
     old, new = _push(tmp_path / "repo", FEW)
     with capture_records() as logs:
         await _publish(_worker(backbone), old, new)
@@ -400,7 +406,7 @@ def test_the_prefix_a_scope_puts_before_its_topics_counts_toward_the_limit() -> 
 @CLIENTS
 @KINDS
 async def test_a_client_of_the_publishing_worker_fetches_what_it_did(
-    tmp_path, backbone, count, subscription, client_kind
+    tmp_path: Path, backbone: _Backbone, count, subscription, client_kind
 ) -> None:
     """On the base, every topic carried every changed directory, and this
     client fetched its own directory once.
@@ -420,7 +426,7 @@ async def test_a_client_of_the_publishing_worker_fetches_what_it_did(
 @CLIENTS
 @KINDS
 async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_worker_does(
-    tmp_path, backbone, count, subscription, client_kind
+    tmp_path: Path, backbone: _Backbone, count, subscription, client_kind
 ) -> None:
     old, new = _push(tmp_path / "repo", count)
     client = client_kind(subscription)
@@ -435,7 +441,7 @@ async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_wor
 @SIZES
 @KINDS
 async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
-    tmp_path, backbone, count, client_kind
+    tmp_path: Path, backbone: _Backbone, count, client_kind
 ) -> None:
     """It subscribes to the topic of the directory only.
 
@@ -459,7 +465,7 @@ async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
 @pytest.mark.asyncio
 @KINDS
 async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_that_fits(
-    tmp_path, backbone, client_kind
+    tmp_path: Path, backbone: _Backbone, client_kind
 ) -> None:
     """Each update it gets names every changed directory it subscribes to, so
     its first fetch, which moves its policy hash to the new commit, gets all
@@ -487,7 +493,7 @@ async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_tha
     ],
 )
 async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own_when_split(
-    tmp_path, backbone, client_kind, fetches
+    tmp_path: Path, backbone: _Backbone, client_kind, fetches
 ) -> None:
     """This client fetches every directory it subscribes to at each of them;
     a 0.9 client the one directory each names, what the WARNING of a split
@@ -504,7 +510,7 @@ async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own
 
 @pytest.mark.asyncio
 async def test_a_client_of_sibling_directories_loads_every_change_of_a_split_update(
-    tmp_path, backbone
+    tmp_path: Path, backbone: _Backbone
 ) -> None:
     """Its first fetch moves the policy hash of its store to the new commit,
     so a later fetch of the same update gets an empty diff: the first one
@@ -527,7 +533,7 @@ async def test_a_client_of_sibling_directories_loads_every_change_of_a_split_upd
 @pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
 @KINDS
 async def test_other_backbones_get_every_directory_on_every_topic(
-    tmp_path, monkeypatch, uri, client_kind
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uri, client_kind
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_URI", None)
     worker = _pubsub()
@@ -552,7 +558,7 @@ async def test_other_backbones_get_every_directory_on_every_topic(
 @pytest.mark.asyncio
 @KINDS
 async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_worker(
-    tmp_path, backbone, monkeypatch, client_kind
+    tmp_path: Path, backbone: _Backbone, monkeypatch: pytest.MonkeyPatch, client_kind
 ) -> None:
     source = GitPolicyScopeSource(
         source_type="git",

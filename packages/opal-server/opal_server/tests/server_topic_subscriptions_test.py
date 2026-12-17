@@ -141,7 +141,7 @@ def test_other_topics_are_left_to_the_other_checks(topics, claims) -> None:
     _refuse_server_topic_subscribes(topics, claims)
 
 
-def test_the_server_topics_are_the_configured_ones(monkeypatch) -> None:
+def test_the_server_topics_are_the_configured_ones(monkeypatch: pytest.MonkeyPatch) -> None:
     for config, key in SERVER_TOPIC_KEYS:
         monkeypatch.setattr(config, key, f"custom-{key}")
     claims = {"peer_type": "client"}

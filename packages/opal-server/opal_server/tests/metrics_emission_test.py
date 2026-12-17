@@ -6,6 +6,8 @@ meaning what the monitor built on it assumes. Each test names the wrong
 reading it prevents.
 """
 
+from pathlib import Path
+
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -26,7 +28,7 @@ from starlette.testclient import TestClient
 
 
 @pytest.fixture
-def emitted(monkeypatch):
+def emitted(monkeypatch: pytest.MonkeyPatch):
     """Capture calls through the metrics facade.
 
     Patched on the module object rather than per-caller: every emitting
@@ -87,7 +89,9 @@ def test_in_flight_gauge_carries_the_emitting_pid(emitted) -> None:
 
 
 @pytest.mark.asyncio
-async def test_zombie_refusal_is_counted_on_every_refusal(emitted, monkeypatch) -> None:
+async def test_zombie_refusal_is_counted_on_every_refusal(
+    emitted, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The ERROR log latches once per episode; the counter must not.
 
     `_zombie_cap_logged` deliberately suppresses repeat logs so an outage
@@ -116,7 +120,7 @@ async def test_zombie_refusal_is_counted_on_every_refusal(emitted, monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path) -> None:
+async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path: Path) -> None:
     """Emitted before the poll-updates filter, so it cannot flap.
 
     `sync_scopes` is called both unfiltered (boot) and with

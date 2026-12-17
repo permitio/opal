@@ -1,5 +1,7 @@
 import asyncio
 import json
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -11,7 +13,6 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as scopes_task
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.task import ScopesPolicyWatcherTask
-from typing import Never
 
 
 class _Watcher(BasePolicyWatcherTask):
@@ -86,7 +87,7 @@ async def test_webhook_listener_line_is_debug_and_failure_line_stays_error() -> 
 
 
 class _HangingWatcher(BasePolicyWatcherTask):
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.started = asyncio.Event()
 
@@ -120,7 +121,7 @@ class _BrokenScopes:
 
 
 @pytest.fixture
-def heartbeat(monkeypatch, tmp_path) -> LeaderHeartbeat:
+def heartbeat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> LeaderHeartbeat:
     """The process's heartbeat, fresh, writing to tmp_path."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     fresh = LeaderHeartbeat()
@@ -133,7 +134,7 @@ def _last_attempt(heartbeat: LeaderHeartbeat, base_dir) -> str:
     return json.loads(heartbeat_path(base_dir).read_text())["last_attempt"]
 
 
-def _scopes_watcher(monkeypatch, scopes) -> ScopesPolicyWatcherTask:
+def _scopes_watcher(monkeypatch: pytest.MonkeyPatch, scopes) -> ScopesPolicyWatcherTask:
     monkeypatch.setattr(scopes_task, "RedisDB", lambda url: None)
     monkeypatch.setattr(scopes_task, "ScopeRepository", lambda db: scopes)
     return ScopesPolicyWatcherTask(pubsub_endpoint=None)
@@ -148,7 +149,7 @@ async def _two_webhooks(watcher, data) -> None:
 
 @pytest.mark.asyncio
 async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
-    monkeypatch, heartbeat, tmp_path
+    monkeypatch: pytest.MonkeyPatch, heartbeat: LeaderHeartbeat, tmp_path: Path
 ) -> None:
     """A deleted scope is an expected case: no failed trigger on the next
     webhook, no failed attempt on the leader's heartbeat, no repack.
@@ -173,7 +174,7 @@ async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
 
 @pytest.mark.asyncio
 async def test_a_refresh_that_fails_otherwise_is_still_an_error(
-    monkeypatch, heartbeat, tmp_path
+    monkeypatch: pytest.MonkeyPatch, heartbeat: LeaderHeartbeat, tmp_path: Path
 ) -> None:
     watcher = _scopes_watcher(monkeypatch, _BrokenScopes())
 

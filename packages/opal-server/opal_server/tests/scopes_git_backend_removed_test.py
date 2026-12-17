@@ -27,6 +27,7 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
 
@@ -35,7 +36,7 @@ _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 
 
 @pytest.fixture(autouse=True)
-def _scopes_server(monkeypatch) -> None:
+def _scopes_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """Scopes on, fresh fetcher state, neither variable set, and no process
     that has given the WARNING yet.
     """
@@ -59,7 +60,7 @@ def warnings() -> Callable[[], list[str]]:
     logger.remove(sink)
 
 
-def _start_with_the_environment(monkeypatch) -> None:
+def _start_with_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """What a server started now reads: every setting the environment sets,
     read as a fresh config reads it, then the start-up check of the scope git
     settings, run twice (the pre-fork preload and the worker of one
@@ -80,7 +81,11 @@ def _named(lines: list[str], variable: str) -> list[str]:
 @pytest.mark.parametrize("value", ["false", "0", "No", " off "])
 @pytest.mark.asyncio
 async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
-    value, monkeypatch, warnings, git_origin, tmp_path
+    value,
+    monkeypatch: pytest.MonkeyPatch,
+    warnings: Callable[[], list[str]],
+    git_origin: GitOrigin,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setenv(_FETCH_WITH_CLI, value)
 
@@ -100,7 +105,9 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
 
 @pytest.mark.parametrize("shards", ["2", "3", " 16 "])
-def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, warnings) -> None:
+def test_shards_above_1_are_named_in_the_same_one_warning(
+    shards, monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
+) -> None:
     monkeypatch.setenv(_FETCH_WITH_CLI, "false")
     monkeypatch.setenv(_SHARDS, shards)
 
@@ -112,7 +119,9 @@ def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, w
     assert "one clone per repository" in line
 
 
-def test_shards_above_1_alone_are_named(monkeypatch, warnings) -> None:
+def test_shards_above_1_alone_are_named(
+    monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
+) -> None:
     monkeypatch.setenv(_SHARDS, "3")
 
     _start_with_the_environment(monkeypatch)
@@ -143,7 +152,9 @@ def test_shards_above_1_alone_are_named(monkeypatch, warnings) -> None:
         "both-noops",
     ],
 )
-def test_what_changes_nothing_is_not_warned_about(environment, monkeypatch, warnings) -> None:
+def test_what_changes_nothing_is_not_warned_about(
+    environment, monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
+) -> None:
     for variable, value in environment.items():
         monkeypatch.setenv(variable, value)
 

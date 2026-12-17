@@ -201,7 +201,7 @@ def _handed_over(given: str, bin_dir: Path) -> str | None:
 
 
 @pytest.mark.parametrize("address", ["192.0.2.99", "2001:db8::99"])
-def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path) -> None:
+def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path: Path) -> None:
     """Each URL the classifier takes is run; one git refuses before it hands
     anything over is not compared.
     """
