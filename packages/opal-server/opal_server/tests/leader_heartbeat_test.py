@@ -13,7 +13,7 @@ import json
 import os
 import time
 from types import SimpleNamespace
-from typing import Any, Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, cast
 
 import pytest
 from opal_common.monitoring import metrics
@@ -33,9 +33,16 @@ from opal_server.tests.git_clone import ManualClock
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
+    from opal_server.git_cli import OnGone
+    from opal_server.scopes.service import ScopesService
+
 _URL = "https://git.example.com/org/policy.git"
+
+# Each gauge sent: its name, value and tags.
+_Sent = list[tuple[str, float, dict[str, str] | None]]
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +52,7 @@ def base(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state():
+def _clean_fetcher_state() -> Iterator[None]:
     caches = (
         GitPolicyFetcher.repos,
         GitPolicyFetcher.repos_last_fetched,
@@ -63,9 +70,9 @@ def _clean_fetcher_state():
 
 
 @pytest.fixture
-def sink(monkeypatch: pytest.MonkeyPatch):
+def sink(monkeypatch: pytest.MonkeyPatch) -> _Sent:
     """Every gauge sent, as (name, value, tags)."""
-    sent = []
+    sent: _Sent = []
     monkeypatch.setattr(
         metrics,
         "gauge",
@@ -82,34 +89,40 @@ def wall(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
-def _gauges(sent, name):
+def _gauges(sent: _Sent, name: str) -> list[tuple[float, dict[str, str] | None]]:
     return [(value, tags) for metric, value, tags in sent if metric == name]
 
 
+def _repo_tags(tags: dict[str, str] | None) -> dict[str, str]:
+    """The tags of a repository's gauge, which it always sends with them."""
+    assert tags is not None, "a repository's gauge was sent with no tags"
+    return tags
+
+
 @pytest.fixture
-def logs(monkeypatch: pytest.MonkeyPatch):
+def logs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """Every line the health module logs, as (level, message)."""
-    seen = []
+    seen: list[tuple[str, str]] = []
     for level in ("info", "warning", "debug"):
         monkeypatch.setattr(
             health.logger,
             level,
-            lambda message, *a, _level=level, **k: seen.append((_level, message)),
+            lambda message, *_a, _level=level, **_k: seen.append((_level, message)),
         )
     return seen
 
 
-def _read(base: Path) -> dict:
+def _read(base: Path) -> dict[str, Any]:
     return json.loads((base / HEARTBEAT_FILE_NAME).read_text())
 
 
-def _source(url=_URL, branch="main") -> GitPolicyScopeSource:
+def _source(url: str = _URL, branch: str = "main") -> GitPolicyScopeSource:
     return GitPolicyScopeSource(
         source_type="git", url=url, branch=branch, auth=NoAuthData(auth_type="none")
     )
 
 
-def _clone(base: Path, source_id: str, fetch_head_age=None) -> Path:
+def _clone(base: Path, source_id: str, fetch_head_age: float | None = None) -> Path:
     git_dir = GitPolicyFetcher.base_dir(base) / source_id / ".git"
     git_dir.mkdir(parents=True)
     if fetch_head_age is not None:
@@ -139,12 +152,12 @@ def test_a_beat_writes_the_heartbeat_in_base_dir(base: Path) -> None:
 
 def test_the_next_beat_carries_the_last_attempt(base: Path) -> None:
     heartbeat = LeaderHeartbeat()
-    heartbeat.note_attempt(False)
+    heartbeat.note_attempt(ok=False)
     heartbeat.beat(1)
     first = _read(base)
     assert first["last_attempt"] == "failed"
     assert first["last_attempt_at"] <= first["at"]
-    heartbeat.note_attempt(True)
+    heartbeat.note_attempt(ok=True)
     heartbeat.beat(2)
     assert _read(base)["last_attempt"] == "ok"
 
@@ -156,7 +169,7 @@ def test_a_beat_creates_base_dir(base: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_a_beat_that_cannot_write_warns_once_then_recovers(
-    base: Path, monkeypatch: pytest.MonkeyPatch, logs
+    base: Path, monkeypatch: pytest.MonkeyPatch, logs: list[tuple[str, str]]
 ) -> None:
     blocked = base / "blocked"
     blocked.write_text("a file where BASE_DIR should be")
@@ -179,7 +192,7 @@ def test_a_beat_that_cannot_write_warns_once_then_recovers(
 def test_a_failed_write_leaves_no_temporary_file(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fail(src, dst) -> Never:
+    def _fail(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> Never:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(health.os, "replace", _fail)
@@ -188,9 +201,9 @@ def test_a_failed_write_leaves_no_temporary_file(
 
 
 def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(
-    sink, monkeypatch: pytest.MonkeyPatch
+    sink: _Sent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    emitted = []
+    emitted: list[Path] = []
     monkeypatch.setattr(health, "emit_repo_fetch_metrics", emitted.append)
     heartbeat = LeaderHeartbeat()
     for tick in range(7):
@@ -202,7 +215,7 @@ def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(
 def test_the_fetch_metrics_failing_does_not_stop_the_heartbeat(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _broken(base_dir) -> Never:
+    def _broken(_base_dir: Path) -> Never:
         msg = "cannot list the clones"
         raise RuntimeError(msg)
 
@@ -237,9 +250,9 @@ async def test_run_goes_on_after_a_beat_that_raises(
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     heartbeat = LeaderHeartbeat()
     beat = heartbeat.beat
-    calls = []
+    calls: list[int] = []
 
-    def _first_raises(number) -> None:
+    def _first_raises(number: int) -> None:
         calls.append(number)
         if len(calls) == 1:
             msg = "a bug in one beat"
@@ -267,13 +280,13 @@ class _StuckOp:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def __call__(self, on_gone, on_started):
+    async def __call__(self, on_gone: OnGone, on_started: Callable[[], None]) -> None:
         on_started()
         self.started.set()
         try:
             await self.release.wait()
         finally:
-            on_gone(True)
+            on_gone(True)  # noqa: FBT003  # OnGone takes how the op went positionally
 
 
 @pytest.fixture
@@ -287,7 +300,7 @@ def tight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("tight_bound")
 async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
-    base: Path, wall: ManualClock, logs, monkeypatch: pytest.MonkeyPatch
+    base: Path, wall: ManualClock, logs: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     heartbeat = LeaderHeartbeat()
     op = _StuckOp()
@@ -304,7 +317,8 @@ async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
         heartbeat.beat(4)
         assert _read(base)["at"] == within, "the heartbeat moved past a stuck op"
         held = [m for level, m in logs if level == "warning"]
-        assert len(held) == 1 and "/healthz/live" in held[0], logs
+        assert len(held) == 1, logs
+        assert "/healthz/live" in held[0], logs
     finally:
         op.release.set()
         await running
@@ -354,10 +368,10 @@ async def test_the_bound_is_the_timeout_the_kill_grace_the_kill_wait_and_30s(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("timeout", [0, -1, float("inf")])
-async def test_an_op_with_no_timeout_never_holds_the_heartbeat(timeout) -> None:
+@pytest.mark.parametrize("op_timeout", [0, -1, float("inf")])
+async def test_an_op_with_no_timeout_never_holds_the_heartbeat(op_timeout: float) -> None:
     op = _StuckOp()
-    running = asyncio.create_task(run_git_cli_op(op, timeout=timeout, busy_key="n-0"))
+    running = asyncio.create_task(run_git_cli_op(op, timeout=op_timeout, busy_key="n-0"))
     try:
         await until(op.started.is_set)
         assert cli_ops_past_bound(now=time.monotonic() + 10**9) == 0
@@ -369,9 +383,9 @@ async def test_an_op_with_no_timeout_never_holds_the_heartbeat(timeout) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("tight_bound")
 async def test_an_op_that_raises_leaves_the_awaited_ops() -> None:
-    async def _fails(on_gone, on_started) -> Never:
+    async def _fails(on_gone: OnGone, on_started: Callable[[], None]) -> Never:
         on_started()
-        on_gone(True)
+        on_gone(True)  # noqa: FBT003  # OnGone takes how the op went positionally
         msg = "git failed"
         raise RuntimeError(msg)
 
@@ -395,20 +409,20 @@ async def test_a_cancelled_op_leaves_the_awaited_ops() -> None:
 
 
 @pytest.mark.usefixtures("wall")
-def test_fetch_age_equals_now_minus_fetch_head_mtime(base: Path, sink) -> None:
+def test_fetch_age_equals_now_minus_fetch_head_mtime(base: Path, sink: _Sent) -> None:
     old = f"{'a' * 64}-0"
     new = f"{'b' * 64}-2"
     _clone(base, old, fetch_head_age=123)
     _clone(base, new, fetch_head_age=7)
     emit_repo_fetch_metrics(base)
     ages = sorted(
-        (tags["repo"], tags["shard"], value)
+        (_repo_tags(tags)["repo"], _repo_tags(tags)["shard"], value)
         for value, tags in _gauges(sink, "opal_server.scopes.repo_fetch_age_seconds")
     )
     assert ages == [("a" * 12, "0", 123), ("b" * 12, "2", 7)]
 
 
-def test_a_clone_with_no_fetch_head_sends_no_age_but_its_failures(base: Path, sink) -> None:
+def test_a_clone_with_no_fetch_head_sends_no_age_but_its_failures(base: Path, sink: _Sent) -> None:
     source_id = f"{'c' * 64}-0"
     _clone(base, source_id)
     emit_repo_fetch_metrics(base)
@@ -418,13 +432,13 @@ def test_a_clone_with_no_fetch_head_sends_no_age_but_its_failures(base: Path, si
     ]
 
 
-def test_a_fetch_head_from_the_future_reads_as_age_0(base: Path, sink) -> None:
+def test_a_fetch_head_from_the_future_reads_as_age_0(base: Path, sink: _Sent) -> None:
     _clone(base, f"{'d' * 64}-0", fetch_head_age=-600)
     emit_repo_fetch_metrics(base)
     assert _gauges(sink, "opal_server.scopes.repo_fetch_age_seconds")[0][0] == 0
 
 
-def test_only_clone_directories_are_measured(base: Path, sink) -> None:
+def test_only_clone_directories_are_measured(base: Path, sink: _Sent) -> None:
     clones = GitPolicyFetcher.base_dir(base)
     _clone(base, f"{'e' * 64}-0", fetch_head_age=1)
     (clones / ".libgit2-home").mkdir()
@@ -433,16 +447,16 @@ def test_only_clone_directories_are_measured(base: Path, sink) -> None:
     (clones / f"{'f' * 64}-0").write_text("a file named like a clone")
     (clones / f"{'e' * 64}-0.tmp-clone").mkdir()
     emit_repo_fetch_metrics(base)
-    repos = {tags["repo"] for _, _, tags in sink}
+    repos = {_repo_tags(tags)["repo"] for _, _, tags in sink}
     assert repos == {"e" * 12}
 
 
-def test_no_clone_directory_sends_nothing(base: Path, sink) -> None:
+def test_no_clone_directory_sends_nothing(base: Path, sink: _Sent) -> None:
     emit_repo_fetch_metrics(base)
     assert sink == []
 
 
-def test_a_source_that_never_cloned_still_reports_its_failures(base: Path, sink) -> None:
+def test_a_source_that_never_cloned_still_reports_its_failures(base: Path, sink: _Sent) -> None:
     GitPolicyFetcher.fetch_failures[f"{'9' * 64}-1"] = 4
     emit_repo_fetch_metrics(base)
     assert _gauges(sink, "opal_server.scopes.repo_fetch_failures") == [
@@ -450,21 +464,22 @@ def test_a_source_that_never_cloned_still_reports_its_failures(base: Path, sink)
     ]
 
 
-def test_the_tags_carry_no_url(base: Path, sink) -> None:
+def test_the_tags_carry_no_url(base: Path, sink: _Sent) -> None:
     fetcher = GitPolicyFetcher(base, "scope", _source("https://u:hunter2@h.example/r.git"))
     fetcher._record_source_failure(TimeoutError("timed out"))
     _clone(base, fetcher._source_id, fetch_head_age=1)
     sink.clear()
     emit_repo_fetch_metrics(base)
     assert len(sink) == 2
-    for _, _, tags in sink:
+    for _, _, sent_tags in sink:
+        tags = _repo_tags(sent_tags)
         assert set(tags) == {"repo", "shard"}
         assert all(c in "0123456789abcdef" for c in tags["repo"] + tags["shard"])
 
 
 @pytest.mark.parametrize("backoff_base", [0.0, 30.0])
 def test_fetch_failures_count_with_the_backoff_on_or_off(
-    base: Path, sink, monkeypatch: pytest.MonkeyPatch, backoff_base
+    base: Path, sink: _Sent, monkeypatch: pytest.MonkeyPatch, backoff_base: float
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff_base)
     fetcher = GitPolicyFetcher(base, "scope", _source())
@@ -497,9 +512,11 @@ def test_the_failure_counts_survive_the_pre_fork_reset(base: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(
-    base: Path, sink, monkeypatch: pytest.MonkeyPatch
+    base: Path, sink: _Sent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clone git refuses (no such repository) counts one failure, and the
+    """A clone git refuses counts one failure, and the heartbeat goes on through it.
+
+    A clone git refuses (no such repository) counts one failure, and the
     heartbeat goes on through it.
     """
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.02)
@@ -527,25 +544,29 @@ async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(
 
 
 class _Service:
-    def __init__(self, fail: bool) -> None:
+    def __init__(self, *, fail: bool) -> None:
         self._fail = fail
 
-    async def sync_scopes(self, *args: Any, **kwargs: Any) -> None:
+    async def sync_scopes(self, *_args: Any, **_kwargs: Any) -> None:
         if self._fail:
             msg = "the scope store is down"
             raise RuntimeError(msg)
 
-    async def sync_scope(self, *args: Any, **kwargs: Any) -> None:
+    async def sync_scope(self, *_args: Any, **_kwargs: Any) -> None:
         if self._fail:
             msg = "the scope store is down"
             raise RuntimeError(msg)
 
 
-def _task(fail=False) -> ScopesPolicyWatcherTask:
+def _task(*, fail: bool = False) -> ScopesPolicyWatcherTask:
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = _Service(fail)
+    task._service = cast("ScopesService", _Service(fail=fail))
     task._passes = _SyncPassQueue(task._run_pass)
     return task
+
+
+# The topic a scope refresh arrives on, which trigger() does not read.
+_WEBHOOK_TOPIC = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
 
 @pytest.fixture
@@ -559,26 +580,26 @@ def heartbeat(monkeypatch: pytest.MonkeyPatch) -> LeaderHeartbeat:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("fail", "outcome"), [(False, "ok"), (True, "failed")])
 async def test_a_sync_pass_notes_its_attempt(
-    base: Path, heartbeat: LeaderHeartbeat, fail, outcome
+    base: Path, heartbeat: LeaderHeartbeat, *, fail: bool, outcome: str
 ) -> None:
-    await _task(fail)._passes.request(only_poll_updates=False, honor_backoff=True)
+    await _task(fail=fail)._passes.request(only_poll_updates=False, honor_backoff=True)
     heartbeat.beat(1)
     assert _read(base)["last_attempt"] == outcome
 
 
 @pytest.mark.asyncio
 async def test_a_scope_refresh_notes_its_attempt(base: Path, heartbeat: LeaderHeartbeat) -> None:
-    await _task().trigger(topic=None, data={"scope_id": "s1"})
+    await _task().trigger(topic=_WEBHOOK_TOPIC, data={"scope_id": "s1"})
     heartbeat.beat(1)
     assert _read(base)["last_attempt"] == "ok"
     with pytest.raises(RuntimeError):
-        await _task(fail=True).trigger(topic=None, data={"scope_id": "s1"})
+        await _task(fail=True).trigger(topic=_WEBHOOK_TOPIC, data={"scope_id": "s1"})
     heartbeat.beat(2)
     assert _read(base)["last_attempt"] == "failed"
 
 
 @pytest.mark.asyncio
 async def test_an_invalid_refresh_is_no_attempt(base: Path, heartbeat: LeaderHeartbeat) -> None:
-    await _task().trigger(topic=None, data={"no_scope_id": "s1"})
+    await _task().trigger(topic=_WEBHOOK_TOPIC, data={"no_scope_id": "s1"})
     heartbeat.beat(1)
     assert _read(base)["last_attempt"] is None
