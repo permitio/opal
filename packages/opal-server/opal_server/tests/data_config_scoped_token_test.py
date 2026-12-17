@@ -13,7 +13,7 @@ off, are served as before.
 """
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import jwt
@@ -32,6 +32,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 
+if TYPE_CHECKING:
+    import httpx
+    from opal_server.data.data_update_publisher import DataUpdatePublisher
+
 SECRET_HEADER = "Bearer secret-of-the-global-source"
 CONFIG = ServerDataSourceConfig(
     config=DataSourceConfig(
@@ -45,6 +49,8 @@ CONFIG = ServerDataSourceConfig(
     )
 )
 EXTERNAL = ServerDataSourceConfig(external_source_url="https://config.example.com/data/config")
+#: GET /data/config publishes nothing: the data router's publisher is never called.
+_UNUSED_PUBLISHER = cast("DataUpdatePublisher", object())
 
 
 def _token(**claims: Any) -> str:
@@ -60,18 +66,24 @@ def _token(**claims: Any) -> str:
     return jwt.encode(payload, PRIVATE_KEY, algorithm="RS256")
 
 
-def _client(config: ServerDataSourceConfig, with_keys: bool = True) -> TestClient:
-    router = data_api.init_data_updates_router(None, config, JWTAuthenticator(_signer(with_keys)))
+def _client(config: ServerDataSourceConfig, *, with_keys: bool = True) -> TestClient:
+    router = data_api.init_data_updates_router(
+        _UNUSED_PUBLISHER, config, JWTAuthenticator(_signer(with_keys=with_keys))
+    )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
 
 
-def _get(client: TestClient, token: str):
-    return client.get(
-        opal_server_config.DATA_CONFIG_ROUTE,
-        headers={"Authorization": f"Bearer {token}"},
-        follow_redirects=False,
+def _get(client: TestClient, token: str) -> httpx.Response:
+    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
+    return cast(
+        "httpx.Response",
+        client.get(
+            opal_server_config.DATA_CONFIG_ROUTE,
+            headers={"Authorization": f"Bearer {token}"},
+            follow_redirects=False,
+        ),
     )
 
 
@@ -85,7 +97,9 @@ def _get(client: TestClient, token: str):
     ],
     ids=["scoped client", "no scopes", "scoped datasource"],
 )
-def test_a_token_with_allowed_scopes_is_refused(config, claims) -> None:
+def test_a_token_with_allowed_scopes_is_refused(
+    config: ServerDataSourceConfig, claims: dict[str, object]
+) -> None:
     response = _get(_client(config), _token(**claims))
 
     assert response.status_code == 403
@@ -95,7 +109,7 @@ def test_a_token_with_allowed_scopes_is_refused(config, claims) -> None:
 
 
 @pytest.mark.parametrize("config", [CONFIG, EXTERNAL], ids=["inline", "external"])
-def test_a_listener_token_is_refused(config) -> None:
+def test_a_listener_token_is_refused(config: ServerDataSourceConfig) -> None:
     with capture_logs() as logs:
         response = _get(_client(config), _token(peer_type="listener"))
 
@@ -113,7 +127,7 @@ def test_a_listener_token_is_refused(config) -> None:
     [{"peer_type": "client"}, {"peer_type": "datasource"}, {}],
     ids=["client", "datasource", "no peer_type"],
 )
-def test_a_token_without_allowed_scopes_is_served(claims) -> None:
+def test_a_token_without_allowed_scopes_is_served(claims: dict[str, object]) -> None:
     response = _get(_client(CONFIG), _token(**claims))
 
     assert response.status_code == 200

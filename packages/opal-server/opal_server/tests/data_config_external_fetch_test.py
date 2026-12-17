@@ -1,5 +1,6 @@
-"""``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH``: the server fetches an external
-data config itself, the caller's token in a header, instead of redirecting the
+"""``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH``: the server fetches an external data config itself.
+
+It sends the caller's token in a header, instead of redirecting the
 caller with the token in the URL.
 
 By default (and with the setting true) GET /data/config makes the server
@@ -20,7 +21,7 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 
 import time
 from base64 import b64encode
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import httpx
@@ -30,7 +31,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
@@ -46,10 +47,15 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.token_route_master_token_test import _signer
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import TlsCert
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from opal_server.data.data_update_publisher import DataUpdatePublisher
+    from opal_server.tests.conftest import TlsCert
+
 CONFIG = {"entries": [{"url": "https://data.example.com/tenant-a", "topics": ["policy_data"]}]}
+#: GET /data/config publishes nothing: the data router's publisher is never called.
+_UNUSED_PUBLISHER = cast("DataUpdatePublisher", object())
 
 
 def _token() -> str:
@@ -73,11 +79,11 @@ class _ExternalSource:
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
-        self.answer: Any = JSONResponse(CONFIG)
+        self.answer: Response = JSONResponse(CONFIG)
         self.app = FastAPI()
 
-        @self.app.get("/config")
-        async def config(request: Request):
+        @self.app.get("/config", response_model=None)
+        async def config(request: Request) -> Response:
             self.requests.append(
                 {
                     "authorization": request.headers.get("authorization"),
@@ -87,11 +93,11 @@ class _ExternalSource:
             return self.answer
 
 
-def _opal(url: str, with_keys: bool = True) -> httpx.AsyncClient:
+def _opal(url: str, *, with_keys: bool = True) -> httpx.AsyncClient:
     router = data_api.init_data_updates_router(
-        None,
+        _UNUSED_PUBLISHER,
         ServerDataSourceConfig(external_source_url=url),
-        JWTAuthenticator(_signer(with_keys)),
+        JWTAuthenticator(_signer(with_keys=with_keys)),
     )
     app = FastAPI()
     app.include_router(router)
@@ -99,8 +105,9 @@ def _opal(url: str, with_keys: bool = True) -> httpx.AsyncClient:
 
 
 def _fetch_setting(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None:
-    """Sets ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` as the environment
-    gives it, ``None`` for unset, and has the server read it.
+    """Sets ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` as the environment gives it.
+
+    ``None`` for unset; the server then reads it.
     """
     if written is None:
         monkeypatch.delenv("OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH", raising=False)
@@ -119,15 +126,15 @@ def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
     _fetch_setting(monkeypatch, None)
 
 
-async def _get(opal: httpx.AsyncClient, token=None) -> httpx.Response:
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+async def _get(opal: httpx.AsyncClient, token: str | None = None) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"} if token is not None and token != "" else {}
     return await opal.get(opal_server_config.DATA_CONFIG_ROUTE, headers=headers)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_config(
-    monkeypatch: pytest.MonkeyPatch, written
+    monkeypatch: pytest.MonkeyPatch, written: str | None
 ) -> None:
     _fetch_setting(monkeypatch, written)
     source = _ExternalSource()
@@ -149,9 +156,11 @@ async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_conf
 @pytest.mark.usefixtures("fetch_default")
 async def test_with_authentication_off_and_no_token_no_header_is_sent() -> None:
     source = _ExternalSource()
-    async with _serving(source.app) as host:
-        async with _opal(f"http://{host}/config", with_keys=False) as opal:
-            response = await _get(opal)
+    async with (
+        _serving(source.app) as host,
+        _opal(f"http://{host}/config", with_keys=False) as opal,
+    ):
+        response = await _get(opal)
     assert response.status_code == 200
     assert source.requests == [{"authorization": None, "query": {}}]
 
@@ -168,14 +177,16 @@ async def test_with_authentication_off_and_no_token_no_header_is_sent() -> None:
     ],
     ids=["refused", "bad config", "not an object", "redirect"],
 )
-async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason) -> None:
+async def test_an_answer_the_server_cannot_use_is_a_502(answer: Response, reason: str) -> None:
     source = _ExternalSource()
     source.answer = answer
     token = _token()
     with capture_records() as logs:
-        async with _serving(source.app) as host:
-            async with _opal(f"http://{host}/config?key=secret") as opal:
-                response = await _get(opal, token)
+        async with (
+            _serving(source.app) as host,
+            _opal(f"http://{host}/config?key=secret") as opal,
+        ):
+            response = await _get(opal, token)
     assert response.status_code == 502
     assert reason in response.json()["detail"]
     assert token not in response.text
@@ -187,7 +198,9 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
 async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token() -> None:
-    """One Authorization header cannot carry both, so the source is not asked;
+    """A source URL's user and password beside a token is a 502, as one header cannot carry both.
+
+    One Authorization header cannot carry both, so the source is not asked;
     without a token (authentication off) it gets the user and password.
     """
     source = _ExternalSource()
@@ -222,8 +235,9 @@ async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
 
 
 class _Proxy:
-    """An HTTP proxy that answers every request itself, with the config, and
-    records the host it was asked for and the Authorization header.
+    """An HTTP proxy that answers every request itself, with the config.
+
+    It records the host it was asked for and the Authorization header.
     """
 
     def __init__(self) -> None:
@@ -243,16 +257,21 @@ class _Proxy:
         return web.json_response(CONFIG)
 
 
-@pytest.fixture
-def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clear_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture
+def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_env_proxy(monkeypatch)
+
+
 @pytest_asyncio.fixture
-async def env_proxy(monkeypatch: pytest.MonkeyPatch, no_env_proxy: None):
+async def env_proxy(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Proxy]:
+    _clear_env_proxy(monkeypatch)
     proxy = _Proxy()
     await proxy.server.start_server()
     monkeypatch.setenv("HTTP_PROXY", str(proxy.server.make_url("")))
@@ -264,8 +283,10 @@ async def env_proxy(monkeypatch: pytest.MonkeyPatch, no_env_proxy: None):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy) -> None:
-    """Mutation: the session opened without the environment's proxy resolves
+async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy: _Proxy) -> None:
+    """The server's fetch goes through the proxy its environment names.
+
+    Mutation: the session opened without the environment's proxy resolves
     the source's host itself, which does not resolve: a 502.
     """
     token = _token()
@@ -288,9 +309,11 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy) -> None
 @pytest.mark.usefixtures("fetch_default", "no_env_proxy")
 @pytest.mark.parametrize("with_keys", [True, False], ids=["token", "auth off"])
 async def test_no_netrc_credentials_go_to_the_source(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_keys
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, with_keys: bool
 ) -> None:
-    """Mutation: aiohttp's trust_env, which also reads ~/.netrc, refuses the
+    """The server's fetch sends no ~/.netrc credentials to the source.
+
+    Mutation: aiohttp's trust_env, which also reads ~/.netrc, refuses the
     request beside the token (a 502) and sends the netrc password without one.
     """
     netrc = tmp_path / "netrc"
@@ -299,16 +322,20 @@ async def test_no_netrc_credentials_go_to_the_source(
     monkeypatch.setenv("NETRC", str(netrc))
     source = _ExternalSource()
     token = _token() if with_keys else None
-    async with _serving(source.app) as host:
-        async with _opal(f"http://{host}/config", with_keys=with_keys) as opal:
-            response = await _get(opal, token)
+    async with (
+        _serving(source.app) as host,
+        _opal(f"http://{host}/config", with_keys=with_keys) as opal,
+    ):
+        response = await _get(opal, token)
     assert response.status_code == 200
     [sent] = source.requests
-    assert sent["authorization"] == (f"Bearer {token}" if token else None)
+    assert sent["authorization"] == (
+        f"Bearer {token}" if token is not None and token != "" else None
+    )
 
 
 @pytest_asyncio.fixture
-async def tls_source(tls_cert: TlsCert):
+async def tls_source(tls_cert: TlsCert) -> AsyncIterator[TestServer]:
     async def config(_request: web.Request) -> web.Response:
         return web.json_response(CONFIG)
 
@@ -325,9 +352,11 @@ async def tls_source(tls_cert: TlsCert):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
 async def test_the_fetch_trusts_the_custom_ca(
-    tls_source, tls_cert: TlsCert, monkeypatch: pytest.MonkeyPatch
+    tls_source: TestServer, tls_cert: TlsCert, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The source's certificate is trusted only through the two settings
+    """The server's fetch trusts the CA of OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE.
+
+    The source's certificate is trusted only through the two settings
     (without them, data_config_external_fetch_errors_test sees it fail).
 
     Mutation: the request sent without the custom context is a 502.

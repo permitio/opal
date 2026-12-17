@@ -21,7 +21,7 @@ import asyncio
 import contextlib
 import gzip
 import json
-from typing import Any, Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, cast
 
 import pytest
 from opal_common.config import opal_common_config
@@ -39,7 +39,14 @@ from opal_server.tests.data_config_external_fetch_test import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from ssl import SSLContext
+
+    import httpx
     from opal_server.tests.conftest import TlsCert
+
+#: What asyncio.start_server calls with each connection.
+type _Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
 
 _FAILED = "Fetching the external data config"
 _SETTING = "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
@@ -51,7 +58,7 @@ def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
     _fetch_setting(monkeypatch, None)
 
 
-async def _fetch_failure(url: str):
+async def _fetch_failure(url: str) -> tuple[httpx.Response, dict[str, Any], str]:
     token = _token()
     with capture_records() as logs:
         async with _opal(url) as opal:
@@ -62,10 +69,11 @@ async def _fetch_failure(url: str):
 
 
 @contextlib.asynccontextmanager
-async def _tcp_server(handler, ssl=None):
+async def _tcp_server(handler: _Handler, ssl: SSLContext | None = None) -> AsyncGenerator[int]:
     server = await asyncio.start_server(handler, "127.0.0.1", 0, ssl=ssl)
     try:
-        yield server.sockets[0].getsockname()[1]
+        # An AF_INET socket's name is (host, port).
+        yield cast("int", server.sockets[0].getsockname()[1])
     finally:
         server.close()
         await server.wait_closed()
@@ -86,7 +94,7 @@ async def test_an_unreachable_host_is_logged_with_the_connect_error() -> None:
 
 @pytest.mark.asyncio
 async def test_a_tls_failure_is_logged_with_its_reason(tls_cert: TlsCert) -> None:
-    async def handler(reader, writer) -> None:
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await reader.read(100)
         writer.close()
 
@@ -102,7 +110,7 @@ async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch: pytest.Mo
     clock = LoopClock()
     asked = asyncio.Event()
 
-    async def handler(reader, writer) -> None:
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await reader.readuntil(b"\r\n\r\n")
         asked.set()
         await reader.read()  # no answer: it waits for the server to hang up
@@ -131,7 +139,7 @@ async def test_a_url_with_credentials_is_logged_with_them_masked() -> None:
 
 @pytest.mark.asyncio
 async def test_a_bug_is_not_turned_into_a_502(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(*args: Any, **kwargs: Any) -> Never:
+    def broken(*_args: Any, **_kwargs: Any) -> Never:
         msg = "a bug in the fetch"
         raise TypeError(msg)
 
@@ -149,14 +157,16 @@ def _config_of(size: int) -> bytes:
 
 
 class _Source:
-    """An external source that answers 200 with ``body``, in chunks of a
-    chunked body or with its ``Content-Length``, and records how much of it
-    it could send.
+    """An external source that answers 200 with ``body``, and records how much of it it sent.
+
+    It sends ``body`` in chunks of a chunked body or with its
+    ``Content-Length``, and records how much of it it could send.
     """
 
     def __init__(
         self,
         body: bytes,
+        *,
         chunked: bool = False,
         chunk_bytes: int = 1000,
         encoding: str | None = None,
@@ -171,7 +181,7 @@ class _Source:
 
     def _head(self) -> bytes:
         lines: list[str] = ["HTTP/1.1 200 OK", "Content-Type: application/json"]
-        if self.encoding:
+        if self.encoding is not None and self.encoding != "":
             lines.append(f"Content-Encoding: {self.encoding}")
         if self.chunked:
             lines.append("Transfer-Encoding: chunked")
@@ -184,7 +194,7 @@ class _Source:
             return chunk
         return b"%x\r\n%s\r\n" % (len(chunk), chunk)
 
-    async def handle(self, reader, writer) -> None:
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             await reader.readuntil(b"\r\n\r\n")
             writer.write(self._head())
@@ -204,7 +214,7 @@ class _Source:
 
 
 @pytest.fixture
-def limit(monkeypatch: pytest.MonkeyPatch):
+def limit(monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT)
     return LIMIT
 
@@ -217,8 +227,9 @@ async def _served_config(port: int) -> DataSourceConfig:
 
 
 async def _refused_for_its_size(port: int) -> None:
-    """GET /data/config from the source on ``port``: a 502 that names the
-    limit, and one WARNING, which names the source's scheme, host and port
+    """GET /data/config from the source on ``port``: a 502 that names the limit, one WARNING.
+
+    A 502 that names the limit, and one WARNING, which names the source's scheme, host and port
     and the limit, and neither the rest of its URL, the body nor the
     caller's token.
     """
@@ -251,7 +262,9 @@ async def test_an_answer_one_byte_over_the_limit_is_a_502_with_one_warning() -> 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
 async def test_the_read_stops_at_the_limit_and_the_connection_is_closed() -> None:
-    """A body far larger than the socket buffers between the two: the source
+    """The server's read of an answer over the limit stops there, and closes the connection.
+
+    A body far larger than the socket buffers between the two: the source
     can send all of it only if the server reads all of it.
     """
     source = _Source(_config_of(32 * 1024**2), chunked=True, chunk_bytes=64 * 1024)
@@ -265,12 +278,14 @@ async def test_the_read_stops_at_the_limit_and_the_connection_is_closed() -> Non
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
 async def test_a_content_length_over_the_limit_is_refused_before_the_body() -> None:
-    """The source declares a body over the limit and sends none of it: only
+    """A Content-Length over the limit is refused before any of the body is read.
+
+    The source declares a body over the limit and sends none of it: only
     the header can have refused it.
     """
     went = asyncio.Event()
 
-    async def declare_and_hold(reader, writer) -> None:
+    async def declare_and_hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await reader.readuntil(b"\r\n\r\n")
         writer.write(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
@@ -303,7 +318,7 @@ async def test_a_gzip_answer_is_counted_after_decompression() -> None:
     [(False, None), (True, None), (False, "gzip")],
     ids=["content-length", "chunked", "gzip"],
 )
-async def test_an_answer_at_the_limit_is_served(chunked, encoding) -> None:
+async def test_an_answer_at_the_limit_is_served(*, chunked: bool, encoding: str | None) -> None:
     body = _config_of(LIMIT)
     if encoding == "gzip":
         body = gzip.compress(body)
@@ -315,7 +330,7 @@ async def test_an_answer_at_the_limit_is_served(chunked, encoding) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
-async def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch, chunked) -> None:
+async def test_zero_sets_no_limit(monkeypatch: pytest.MonkeyPatch, *, chunked: bool) -> None:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0)
     source = _Source(_config_of(LIMIT * 256), chunked=chunked, chunk_bytes=64 * 1024)
     async with _tcp_server(source.handle) as port:
