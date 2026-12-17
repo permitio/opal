@@ -1473,7 +1473,7 @@ def verify_private_key_or_throw(scope_in: Scope) -> None:
         auth = scope_in.policy.auth
         if "\n" not in auth.private_key:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error": "private key is expected to contain newlines!"},
             )
 
@@ -1481,7 +1481,7 @@ def verify_private_key_or_throw(scope_in: Scope) -> None:
         is_ssh_key = verify_private_key(auth.private_key, key_format=EncryptionKeyFormat.ssh)
         if not (is_pem_key or is_ssh_key):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error": "private key is invalid"},
             )
 
