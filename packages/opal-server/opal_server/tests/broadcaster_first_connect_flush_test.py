@@ -91,8 +91,9 @@ class _Channel:
     @asynccontextmanager
     async def subscribe(
         self,
-        channel: str,  # noqa: ARG002  # the broadcaster passes channel= by keyword
+        channel: str,
     ) -> AsyncGenerator[_Subscriber]:
+        del channel  # the broadcaster passes channel= by keyword; the backbone has one channel
         self._backbone.subscriptions += 1
         yield _Subscriber(self._backbone)
 

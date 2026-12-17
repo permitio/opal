@@ -325,8 +325,9 @@ class _Notifier:
         self,
         topics: Iterable[str],
         data: object,
-        notifier_id: str | None = None,  # noqa: ARG002  # the broadcaster passes it by keyword
+        notifier_id: str | None = None,
     ) -> None:
+        del notifier_id  # the broadcaster passes it by keyword; only topics and data are recorded
         self.notified.append((list(topics), data))
 
     async def subscribe(self, *args: Any, **kwargs: Any) -> None:

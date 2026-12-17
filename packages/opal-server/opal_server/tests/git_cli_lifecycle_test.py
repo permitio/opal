@@ -1549,14 +1549,15 @@ def test_a_key_dir_the_sweep_cannot_lock_is_logged_and_left(
 @pytest.fixture
 def preload(
     monkeypatch: pytest.MonkeyPatch,
-    preload_sandbox: None,  # noqa: ARG001  # asked for its setup; usefixtures skips fixtures
-    no_redis: None,  # noqa: ARG001  # asked for its setup; usefixtures skips fixtures
+    preload_sandbox: None,
+    no_redis: None,
 ) -> Preload:
     """preload_scopes with SCOPES on and the given sync_scopes, as when_ready runs it.
 
     Redis and logging set up are stubbed, as when_ready runs it in the
     gunicorn master.
     """
+    del preload_sandbox, no_redis  # asked for for their setup; usefixtures skips fixtures
 
     def _preload(sync_scopes: Callable[..., Awaitable[None]]) -> None:
         class _Service:
