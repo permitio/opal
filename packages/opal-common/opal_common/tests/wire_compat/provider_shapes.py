@@ -16,11 +16,15 @@ comparable matrix under either pydantic version. ``provider_conformance.py``
 runs it; ``provider_conformance_test.py`` asserts the v2 column in CI.
 """
 
-from typing import Any, cast
+import warnings
+from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from pydantic import Field
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 V1 = pydantic.VERSION.startswith("1.")
 
@@ -312,11 +316,27 @@ SHAPES = {
 }
 
 
+def _run(shape: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Runs one shape, recording the warnings it raises instead of letting the caller's filters act.
+
+    A v1 shape warns under v2 (PydanticDeprecatedSince20) and still works: under ``-W error`` the
+    warning would raise and read as a break. The record lists each warning under ``warned``.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        record = shape()
+    if caught:
+        record["warned"] = sorted(
+            {f"{w.category.__name__}: {str(w.message).splitlines()[0][:120]}" for w in caught}
+        )
+    return record
+
+
 def run_all() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for name, fn in SHAPES.items():
         try:
-            out[name] = fn()
+            out[name] = _run(fn)
         except Exception as exc:  # noqa: BLE001  # a shape must never kill the sweep
             out[name] = _broken(exc, "harness")
     return out
