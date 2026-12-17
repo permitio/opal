@@ -22,11 +22,15 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-set -- "$@" -- "$TIMEOUT" "$QUIET" "$PROTOCOL" "$HOST" "$PORT" "$result"
+set -eu
 TIMEOUT=15
 QUIET=0
 # The protocol to make the request with, either "tcp" or "http"
 PROTOCOL="tcp"
+HOST=""
+PORT=""
+result=""
+set -- "$@" -- "$TIMEOUT" "$QUIET" "$PROTOCOL" "$HOST" "$PORT" "$result"
 
 echoerr() {
   if [ "$QUIET" -ne 1 ]; then printf "%s\n" "$*" 1>&2; fi
@@ -34,7 +38,7 @@ echoerr() {
 
 usage() {
   exitcode="$1"
-  cat << USAGE >&2
+  cat <<USAGE >&2
 Usage:
   $0 host:port|url [-t timeout] [-- command args]
   -q | --quiet                        Do not output any status messages
@@ -46,42 +50,43 @@ USAGE
 
 wait_for() {
   case "$PROTOCOL" in
-    tcp)
-      if ! command -v nc >/dev/null; then
-        echoerr 'nc command is missing!'
-        exit 1
-      fi
-      ;;
-    wget)
-      if ! command -v wget >/dev/null; then
-        echoerr 'nc command is missing!'
-        exit 1
-      fi
-      ;;
+  tcp)
+    if ! command -v nc >/dev/null; then
+      echoerr 'nc command is missing!'
+      exit 1
+    fi
+    ;;
+  wget)
+    if ! command -v wget >/dev/null; then
+      echoerr 'wget command is missing!'
+      exit 1
+    fi
+    ;;
   esac
 
   while :; do
+    result=0
     case "$PROTOCOL" in
-      tcp)
-        nc -w 1 -z "$HOST" "$PORT" > /dev/null 2>&1
-        ;;
-      http)
-        wget --timeout=1 -q "$HOST" -O /dev/null > /dev/null 2>&1
-        ;;
-      *)
-        echoerr "Unknown protocol '$PROTOCOL'"
-        exit 1
-        ;;
+    tcp)
+      nc -w 1 -z "$HOST" "$PORT" >/dev/null 2>&1 || result=$?
+      ;;
+    http)
+      wget --timeout=1 -q "$HOST" -O /dev/null >/dev/null 2>&1 || result=$?
+      ;;
+    *)
+      echoerr "Unknown protocol '$PROTOCOL'"
+      exit 1
+      ;;
     esac
 
-    result=$?
-
-    if [ $result -eq 0 ] ; then
-      if [ $# -gt 7 ] ; then
-        for result in $(seq $(($# - 7))); do
+    if [ $result -eq 0 ]; then
+      if [ $# -gt 7 ]; then
+        rotate=$(($# - 7))
+        while [ "$rotate" -gt 0 ]; do
           result=$1
           shift
           set -- "$@" "$result"
+          rotate=$((rotate - 1))
         done
 
         TIMEOUT=$2 QUIET=$3 PROTOCOL=$4 HOST=$5 PORT=$6 result=$7
@@ -104,56 +109,56 @@ wait_for() {
 
 while :; do
   case "$1" in
-    http://*|https://*)
+  http://* | https://*)
     HOST="$1"
     PROTOCOL="http"
     shift 1
     ;;
-    *:* )
-    HOST=$(printf "%s\n" "$1"| cut -d : -f 1)
-    PORT=$(printf "%s\n" "$1"| cut -d : -f 2)
+  *:*)
+    HOST=$(printf "%s\n" "$1" | cut -d : -f 1)
+    PORT=$(printf "%s\n" "$1" | cut -d : -f 2)
     shift 1
     ;;
-    -q | --quiet)
+  -q | --quiet)
     QUIET=1
     shift 1
     ;;
-    -q-*)
+  -q-*)
     QUIET=0
     echoerr "Unknown option: $1"
     usage 1
     ;;
-    -q*)
+  -q*)
     QUIET=1
     result=$1
     shift 1
     set -- -"${result#-q}" "$@"
     ;;
-    -t | --timeout)
+  -t | --timeout)
     TIMEOUT="$2"
     shift 2
     ;;
-    -t*)
+  -t*)
     TIMEOUT="${1#-t}"
     shift 1
     ;;
-    --timeout=*)
+  --timeout=*)
     TIMEOUT="${1#*=}"
     shift 1
     ;;
-    --)
+  --)
     shift
     break
     ;;
-    --help)
+  --help)
     usage 0
     ;;
-    -*)
+  -*)
     QUIET=0
     echoerr "Unknown option: $1"
     usage 1
     ;;
-    *)
+  *)
     QUIET=0
     echoerr "Unknown argument: $1"
     usage 1
@@ -167,17 +172,17 @@ if ! [ "$TIMEOUT" -ge 0 ] 2>/dev/null; then
 fi
 
 case "$PROTOCOL" in
-  tcp)
-    if [ "$HOST" = "" ] || [ "$PORT" = "" ]; then
-      echoerr "Error: you need to provide a host and port to test."
-      usage 2
-    fi
+tcp)
+  if [ "$HOST" = "" ] || [ "$PORT" = "" ]; then
+    echoerr "Error: you need to provide a host and port to test."
+    usage 2
+  fi
   ;;
-  http)
-    if [ "$HOST" = "" ]; then
-      echoerr "Error: you need to provide a host to test."
-      usage 2
-    fi
+http)
+  if [ "$HOST" = "" ]; then
+    echoerr "Error: you need to provide a host to test."
+    usage 2
+  fi
   ;;
 esac
 
