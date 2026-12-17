@@ -44,7 +44,9 @@ jobs:
   # lists them. The job runs in the security-scan environment, which holds the webhook. The job's
   # own token checks out the repository and reads the alerts, which vulnerability-alerts: read
   # allows; no personal access token is used. A secret that is not set skips what needs it, and the
-  # report says so. Only the step that runs the script gets the token and the secrets, and the
+  # report says so; the webhook is the exception: without it the scan fails on the upstream
+  # repository, and a fork gets a notice. Only the step that runs the script gets the token and the
+  # secrets, and the
   # script passes each to the one command that needs it.
   security-scan:
     name: security-scan
@@ -60,16 +62,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # format_security_report.py, which the script runs, needs 3.14; the runner's python3 is older.
+      # vuln.sh runs package_ranges.py, which needs 3.14; the runner's python3 is older.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
       - name: Scan and report
         env:
           DEPENDABOT_ALERTS_TOKEN: ${{ github.token }}
           GITLEAKS_HISTORY_ACCEPT_SHA256: ${{ secrets.GITLEAKS_HISTORY_ACCEPT_SHA256 }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: .github/scripts/security-scan.sh --trufflehog run
 
   # Twice a week and in the security mode, the full history with gitleaks, reported to code
@@ -138,5 +145,5 @@ jobs:
       - name: Write and post the digest
         env:
           GH_TOKEN: ${{ github.token }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: .github/scripts/digest.sh
