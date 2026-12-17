@@ -19,7 +19,7 @@ delivering to every subscription made on it.
 import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, override
 
 import pytest
 from broadcaster import Broadcast, Event
@@ -30,8 +30,11 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+    from broadcaster._base import Subscriber
+    from fastapi_websocket_pubsub.event_notifier import Subscription
     from opal_server.pubsub import PubSub
-    from collections.abc import AsyncIterator
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -43,15 +46,17 @@ OTHER_WORKER = "another-worker"
 
 
 class _Backbone:
-    """Like Postgres LISTEN/NOTIFY: a broadcast reaches the connections that
-    are subscribed to its channel at that moment.
+    """A fake backbone that, like Postgres LISTEN/NOTIFY, delivers to whoever listens now.
+
+    A broadcast reaches the connections that are subscribed to its channel at
+    that moment.
     """
 
     def __init__(self) -> None:
         self.connections: set[_Connection] = set()
-        self.published: list[dict] = []
+        self.published: list[dict[str, Any]] = []
         # One entry for each subscription made on a channel, in order.
-        self.subscriptions: asyncio.Queue = asyncio.Queue()
+        self.subscriptions: asyncio.Queue[str] = asyncio.Queue()
 
     def channel(self, _url: str) -> _Channel:
         return _Channel(self)
@@ -61,7 +66,7 @@ class _Backbone:
         for connection in list(self.connections):
             connection.receive(channel, message)
 
-    def broadcast_from_another_worker(self, channel: str, data: Any) -> None:
+    def broadcast_from_another_worker(self, channel: str, data: object) -> None:
         note = BroadcastNotification(notifier_id=OTHER_WORKER, topics=[TOPIC], data=data)
         self.deliver(channel, note.model_dump_json())
 
@@ -75,23 +80,29 @@ class _Connection(BroadcastBackend):
     def __init__(self, backbone: _Backbone) -> None:
         self._backbone = backbone
         self._channels: set[str] = set()
-        self._inbox: asyncio.Queue = asyncio.Queue()
+        self._inbox: asyncio.Queue[Event] = asyncio.Queue()
 
+    @override
     async def connect(self) -> None:
         self._backbone.connections.add(self)
 
+    @override
     async def disconnect(self) -> None:
         self._backbone.connections.discard(self)
 
+    @override
     async def subscribe(self, group: str) -> None:
         self._channels.add(group)
 
+    @override
     async def unsubscribe(self, group: str) -> None:
         self._channels.discard(group)
 
-    async def publish(self, channel: str, message: Any) -> None:
+    @override
+    async def publish(self, channel: str, message: str) -> None:
         self._backbone.deliver(channel, message)
 
+    @override
     async def next_published(self) -> Event:
         return await self._inbox.get()
 
@@ -108,8 +119,9 @@ class _Channel(Broadcast):
         self._subscribers = {}
         self._backbone = backbone
 
+    @override
     @asynccontextmanager
-    async def subscribe(self, channel: str) -> AsyncIterator[Any]:
+    async def subscribe(self, channel: str) -> AsyncGenerator[Subscriber]:
         async with super().subscribe(channel) as subscriber:
             self._backbone.subscriptions.put_nowait(channel)
             yield subscriber
@@ -118,9 +130,10 @@ class _Channel(Broadcast):
 def _server(
     monkeypatch: pytest.MonkeyPatch, backbone: _Backbone
 ) -> tuple[PubSub, ReconnectingBroadcaster]:
-    """A server and its broadcaster, on ``backbone``, with the default freeze
-    and resync, no backoff between the reader's attempts and no settle
-    wait.
+    """A server and its broadcaster, on ``backbone``.
+
+    With the default freeze and resync, no backoff between the reader's
+    attempts and no settle wait.
     """
     config = {
         "BROADCAST_FREEZE_ON_DISCONNECT": True,
@@ -141,8 +154,9 @@ def _server(
 def _hold_the_first_reader_ending(
     monkeypatch: pytest.MonkeyPatch, broadcaster: ReconnectingBroadcaster
 ) -> tuple[asyncio.Event, asyncio.Event]:
-    """Hold the first reader that ends where it waits for the tasks it
-    started, as a reader with a delivery still running does.
+    """Hold the first reader that ends where it waits for the tasks it started.
+
+    As a reader with a delivery still running is held there.
 
     Returns:
         An event set once that reader is held, and the event that lets it go
@@ -152,7 +166,7 @@ def _hold_the_first_reader_ending(
     release = asyncio.Event()
     cancel_pending_tasks = broadcaster._cancel_pending_tasks
 
-    async def held_once(tasks) -> None:
+    async def held_once(tasks: set[asyncio.Task[object]]) -> None:
         if not held.is_set():
             held.set()
             await release.wait()
@@ -165,10 +179,11 @@ def _hold_the_first_reader_ending(
 @asynccontextmanager
 async def _handover(
     monkeypatch: pytest.MonkeyPatch, backbone: _Backbone, broadcaster: ReconnectingBroadcaster
-) -> AsyncIterator[None]:
-    """The worker's only listener leaves and a new one arrives while the old
-    reader is still ending; the block runs once the old reader has ended and
-    the new one has subscribed, with the new listener still there.
+) -> AsyncGenerator[None]:
+    """The worker's only listener leaves and a new one arrives while the old reader is ending.
+
+    The block runs once the old reader has ended and the new one has
+    subscribed, with the new listener still there.
     """
     held, release = _hold_the_first_reader_ending(monkeypatch, broadcaster)
     first = broadcaster.get_listening_context()
@@ -200,7 +215,9 @@ async def _handover(
 async def test_the_old_reader_closes_its_own_connection_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: an old reader that closes no connection leaves its own open
+    """The old reader closes its own connection only.
+
+    Mutation: an old reader that closes no connection leaves its own open
     for good; one that closes the shared channel leaves none.
     """
     backbone = _Backbone()
@@ -213,7 +230,9 @@ async def test_the_old_reader_closes_its_own_connection_only(
 async def test_a_reader_that_ends_with_no_new_listener_marks_the_subscription_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The last listener leaves and none comes: once the old reader has
+    """A reader that ends with no new listener marks the subscription lost.
+
+    The last listener leaves and none comes: once the old reader has
     ended, the worker holds no subscription and is in no gap.
 
     Mutation: letting only the broadcaster's current reader clear the flag
@@ -239,7 +258,9 @@ async def test_a_reader_that_ends_with_no_new_listener_marks_the_subscription_lo
 async def test_the_new_listener_gets_the_other_workers_broadcasts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: letting the old reader disconnect the channel the new one
+    """The new listener gets the other workers' broadcasts.
+
+    Mutation: letting the old reader disconnect the channel the new one
     subscribed on stops every broadcast from reaching this worker.
     """
     backbone = _Backbone()
@@ -247,7 +268,7 @@ async def test_the_new_listener_gets_the_other_workers_broadcasts(
     received: list[Any] = []
     arrived = asyncio.Event()
 
-    async def on_update(subscription, data) -> None:
+    async def on_update(_subscription: Subscription, data: object) -> None:
         received.append(data)
         arrived.set()
 
