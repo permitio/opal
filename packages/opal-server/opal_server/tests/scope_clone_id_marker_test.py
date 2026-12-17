@@ -1,5 +1,6 @@
-"""Each scope clone says how its id was derived, and a clone that does not is
-neither served nor fetched into.
+"""Each scope clone says how its id was derived, and a clone that does not is not used.
+
+A clone that does not is neither served nor fetched into.
 
 Earlier releases named the clone of every source of a URL
 sha256(url)-SHARD, whatever its credentials. That is this release's id
@@ -18,11 +19,12 @@ import json
 import os
 import pathlib
 from pathlib import Path
-from typing import Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from git.exc import NoSuchPathError
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
@@ -41,11 +43,17 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import run_git as _git
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
     from opal_server.tests.conftest import GitOrigin
 
 
@@ -60,8 +68,8 @@ def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def emitted(monkeypatch: pytest.MonkeyPatch):
-    calls = []
+def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] | None]]:
+    calls: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
     return calls
 
@@ -70,23 +78,25 @@ def _base() -> pathlib.Path:
     return pathlib.Path(opal_server_config.BASE_DIR)
 
 
-def _source(url: str, auth=None) -> GitPolicyScopeSource:
+def _source(url: str, auth: GitHubTokenAuthData | None = None) -> GitPolicyScopeSource:
     return GitPolicyScopeSource(
         source_type="git", url=url, branch="master", auth=auth or NoAuthData()
     )
 
 
 def _rc69_id(url: str) -> str:
-    """The id rc.6.9 and earlier gave every source of ``url``, with one clone
-    per repository (their default).
+    """The id rc.6.9 and earlier gave every source of ``url``.
+
+    That is with one clone per repository, their default.
     """
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
-def _earlier_release_clone(origin, url: str) -> pathlib.Path:
-    """A clone of ``origin`` where rc.6.9 put the clone of every source of
-    ``url``, made with another scope's credentials: no marker, and a file only
-    that scope could read.
+def _earlier_release_clone(origin: GitOrigin, url: str) -> pathlib.Path:
+    """A clone where rc.6.9 put every source of ``url``, made with another scope's credentials.
+
+    It is a clone of ``origin``, with no marker, and a file only that scope
+    could read.
     """
     clone = GitPolicyFetcher.base_dir(_base()) / _rc69_id(url)
     clone.parent.mkdir(parents=True, exist_ok=True)
@@ -95,20 +105,20 @@ def _earlier_release_clone(origin, url: str) -> pathlib.Path:
     return clone
 
 
-async def _sync(source, scope_id="tenant-a"):
+async def _sync(source: GitPolicyScopeSource, scope_id: str = "tenant-a") -> GitPolicyFetcher:
     fetcher = GitPolicyFetcher(_base(), scope_id, source, callbacks=_Recorder())
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     return fetcher
 
 
-def _marker(clone: pathlib.Path) -> dict:
+def _marker(clone: pathlib.Path) -> dict[str, Any]:
     return json.loads((clone / ".git" / CLONE_ID_MARKER).read_text())
 
 
 @pytest.mark.parametrize("per_credentials", [True, False])
 @pytest.mark.asyncio
 async def test_a_clone_made_now_says_how_its_id_was_derived(
-    per_credentials, git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
+    git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch, *, per_credentials: bool
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     source = _source(git_origin.url)
@@ -133,14 +143,18 @@ async def test_an_earlier_release_s_clone_is_not_served(git_origin: GitOrigin) -
     assert clone == GitPolicyFetcher.repo_clone_path(_base(), source)
     fetcher = GitPolicyFetcher(_base(), "tenant-a", source, callbacks=_Recorder())
 
-    assert "an earlier release made it" in clone_id_problem(clone)
+    problem = clone_id_problem(clone)
+    assert problem is not None
+    assert "an earlier release made it" in problem
     with pytest.raises(CloneNotPopulatedError):
         fetcher.make_bundle()
     assert not fetcher.has_branch_ref()
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_release_s_clone_is_cloned_again(git_origin: GitOrigin, emitted) -> None:
+async def test_an_earlier_release_s_clone_is_cloned_again(
+    git_origin: GitOrigin, emitted: list[tuple[str, dict[str, str] | None]]
+) -> None:
     source = _source(git_origin.url)
     clone = _earlier_release_clone(git_origin, git_origin.url)
     left = clone / ".git" / "made-by-another-scope"
@@ -159,9 +173,9 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin: GitOrigin,
 async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
     git_origin: GitOrigin, tmp_path: Path
 ) -> None:
-    """The scope's own clone fails (the repository moved, or its credentials
-    cannot read it): the old clone is removed all the same, and nothing is
-    served from it.
+    """The scope's own clone fails: the old clone is removed all the same and not served.
+
+    The repository moved, or its credentials cannot read it.
     """
     url = git_origin.url
     source = _source(url)
@@ -173,19 +187,17 @@ async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
     fetcher = await _sync(source)
 
     assert not left.exists()
-    try:
-        bundle = fetcher.make_bundle()
-    except Exception:
-        bundle = None
-    assert bundle is None
+    with pytest.raises(NoSuchPathError):
+        fetcher.make_bundle()
 
 
 @pytest.mark.asyncio
 async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(
-    git_origin: GitOrigin, emitted
+    git_origin: GitOrigin, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A git op of another process holds the clone's lock: the clone is not
-    removed under it, and stays unserved.
+    """A git op of another process holds the clone's lock: the clone is not removed under it.
+
+    It stays unserved.
     """
     source = _source(git_origin.url)
     clone = _earlier_release_clone(git_origin, git_origin.url)
@@ -216,19 +228,24 @@ async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(
         ('{"id_scheme": "url-2", "source_id": "SELF"}', "made with SCOPES_GIT"),
     ],
 )
-def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_path: Path) -> None:
+def test_a_marker_from_another_clone_or_scheme_is_refused(
+    content: str, problem: str, tmp_path: Path
+) -> None:
     clone = tmp_path / ("a" * 64 + "-0")
     (clone / ".git").mkdir(parents=True)
     (clone / ".git" / CLONE_ID_MARKER).write_text(content.replace("SELF", clone.name))
 
-    assert problem in clone_id_problem(clone)
+    found = clone_id_problem(clone)
+    assert found is not None
+    assert problem in found
 
 
 def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Clones are shared whatever the credentials then, as in earlier releases;
-    a marker of either scheme is taken too.
+    """Clones are shared whatever the credentials, and a marker of either scheme is taken.
+
+    That is with the setting off, as in earlier releases.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     clone = tmp_path / ("a" * 64 + "-0")
@@ -250,7 +267,9 @@ def _clone_dir(tmp_path: Path) -> pathlib.Path:
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file it has no right to")
 def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path: Path) -> None:
-    """The server's side, not the clone's: the sync keeps the clone for the
+    """A marker the server cannot read for a reason of its own keeps the clone for the next sync.
+
+    The server's side, not the clone's: the sync keeps the clone for the
     next one (git_op_skipped clone_unreadable), where a problem named would
     have it deleted and cloned again.
 
@@ -271,14 +290,16 @@ def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path: Path) -> N
 async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_yet(
     git_origin: GitOrigin, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The serving calls answer for a clone whose marker the server cannot
+    """A marker the server cannot read for a reason of its own is answered as a clone not ready yet.
+
+    The serving calls answer for a clone whose marker the server cannot
     read for a reason of its own (too many open files) as for a clone they
     cannot use yet.
     """
     fetcher = await _sync(_source(git_origin.url))
     assert fetcher.has_branch_ref()
 
-    def _unreadable(repo_path) -> Never:
+    def _unreadable(_repo_path: Path) -> Never:
         raise OSError(errno.EMFILE, "Too many open files")
 
     monkeypatch.setattr(git_fetcher, "clone_id_problem", _unreadable)
@@ -291,9 +312,11 @@ async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_y
 
 @pytest.mark.parametrize("per_credentials", [True, False])
 def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
-    per_credentials, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, per_credentials: bool
 ) -> None:
-    """``.git`` a file (NotADirectoryError reading the marker in it): no
+    """``.git`` a file is answered as a git directory without a marker.
+
+    ``.git`` a file (NotADirectoryError reading the marker in it): no
     marker there, the same answer as for a git directory without one.
 
     Mutation: re-raising NotADirectoryError, or answering it as a marker
@@ -319,8 +342,12 @@ def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
     ],
     ids=["a-directory", "not-utf-8"],
 )
-def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path: Path) -> None:
-    """A marker that is a directory, or not UTF-8, is the clone's fault: it is
+def test_a_marker_the_clone_holds_wrong_is_a_problem(
+    make_marker: Callable[[Path], object], tmp_path: Path
+) -> None:
+    """A marker that is a directory, or not UTF-8, is a problem of the clone, which is cloned again.
+
+    A marker that is a directory, or not UTF-8, is the clone's fault: it is
     named as a problem, so the sync deletes the clone and clones it again.
     Raised, every sync would keep that clone and skip it for good.
 
@@ -330,7 +357,9 @@ def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path: Path
     (clone / ".git").mkdir()
     make_marker(clone / ".git" / CLONE_ID_MARKER)
 
-    assert "cannot be read" in clone_id_problem(clone)
+    problem = clone_id_problem(clone)
+    assert problem is not None
+    assert "cannot be read" in problem
 
 
 # --- the routes, after an upgrade -----------------------------------------------
@@ -339,7 +368,9 @@ def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path: Path
 def test_a_scope_with_the_url_of_an_earlier_release_s_clone_is_not_served_it(
     tmp_path: Path,
 ) -> None:
-    """Tenant-b's private repository, synced with its token by rc.6.9, is where
+    """Tenant-b's private repository where rc.6.9 named it, and tenant-a on its URL.
+
+    Tenant-b's private repository, synced with its token by rc.6.9, is where
     rc.6.9 named it; tenant-a is stored with that URL and no credentials.
 
     Its policy route does not serve tenant-b's files.
@@ -362,7 +393,13 @@ def test_a_scope_with_the_url_of_an_earlier_release_s_clone_is_not_served_it(
     scopes.stored["tenant-a"] = Scope(scope_id="tenant-a", policy=_source(url))
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, _Authenticator(), _PubSub(), None), prefix="/scopes"
+        init_scope_router(
+            cast("ScopeRepository", scopes),
+            cast("JWTAuthenticator", _Authenticator()),
+            cast("PubSubEndpoint", _PubSub()),
+            UNUSED_SCOPES_SERVICE,
+        ),
+        prefix="/scopes",
     )
 
     got = TestClient(app).get("/scopes/tenant-a/policy")
