@@ -1,4 +1,5 @@
 from enum import Enum
+from typing import TYPE_CHECKING, ClassVar, override
 
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
@@ -6,9 +7,22 @@ from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.confi import Confi, confi
 
 # Not used here: downstream integrators import it from this module.
-from opal_common.config import opal_common_config  # noqa: F401
+from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
+
+if TYPE_CHECKING:
+    from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
+
+__all__ = [
+    "ConnRetryOptions",
+    "EngineLogFormat",
+    "OpalClientConfig",
+    "PolicyStoreAuth",
+    "PolicyStoreTypes",
+    "opal_client_config",
+    "opal_common_config",
+]
 
 
 def _websocket_url(server_url: str) -> str:
@@ -25,7 +39,9 @@ def _websocket_url(server_url: str) -> str:
 
 
 # Opal Client general configuration -------------------------------------------
-class EngineLogFormat(str, Enum):
+class EngineLogFormat(str, Enum):  # noqa: UP042  # print-config shows members with str()
+    """What the client logs of the inline engine's (OPA's or Cedar's) output."""
+
     NONE = "none"  # no opa logs are piped
     MINIMAL = "minimal"  # only the event name is logged
     HTTP = "http"  # tries to extract http method, path and response status code
@@ -33,6 +49,8 @@ class EngineLogFormat(str, Enum):
 
 
 class OpalClientConfig(Confi):
+    """The OPAL client's settings, each read from the OPAL_ environment variable of its name."""
+
     # opa client (policy store) configuration
     POLICY_STORE_TYPE = confi.enum(
         "POLICY_STORE_TYPE",
@@ -62,7 +80,8 @@ class OpalClientConfig(Confi):
     POLICY_STORE_AUTH_OAUTH_SERVER = confi.str(
         "POLICY_STORE_AUTH_OAUTH_SERVER",
         None,
-        description="The authentication server OPAL client will use to authenticate against for retrieving the access_token.",
+        description="The authentication server OPAL client will use to authenticate against for "
+        "retrieving the access_token.",
     )
     POLICY_STORE_AUTH_OAUTH_CLIENT_ID = confi.str(
         "POLICY_STORE_AUTH_OAUTH_CLIENT_ID",
@@ -78,10 +97,11 @@ class OpalClientConfig(Confi):
 
     POLICY_STORE_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_STORE_CONN_RETRY",
-        ConnRetryOptions,
+        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
         # defaults are being set according to ConnRetryOptions pydantic definitions (see class)
         {},
-        description="Retry options when connecting to the policy store (i.e. the agent that handles the policy, e.g. OPA)",
+        description="Retry options when connecting to the policy store (i.e. the agent that "
+        "handles the policy, e.g. OPA)",
     )
 
     # Background liveness probe of the policy store (e.g. OPA).
@@ -98,42 +118,47 @@ class OpalClientConfig(Confi):
     POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS = confi.int(
         "POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS",
         10,
-        description="Interval (seconds) between background liveness probes against the policy store.",
+        description="Interval (seconds) between background liveness probes against the policy "
+        "store.",
     )
     POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS = confi.int(
         "POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS",
         2,
-        description="Per-request HTTP timeout (seconds) for liveness probes against the policy store.",
+        description="Per-request HTTP timeout (seconds) for liveness probes against the policy "
+        "store.",
     )
     POLICY_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_UPDATER_CONN_RETRY",
-        ConnRetryOptions,
+        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
         {
             "wait_strategy": "random_exponential",
             "max_wait": 10,
             "attempts": 5,
             "wait_time": 1,
         },
-        description="Retry options when connecting to the policy source (e.g. the policy bundle server)",
+        description="Retry options when connecting to the policy source (e.g. the policy bundle "
+        "server)",
     )
 
-    DATA_STORE_CONN_RETRY: ConnRetryOptions = confi.model(
+    DATA_STORE_CONN_RETRY: ConnRetryOptions | None = confi.model(
         "DATA_STORE_CONN_RETRY",
-        ConnRetryOptions,
+        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
         None,
-        description="DEPRECATED - The old confusing name for DATA_UPDATER_CONN_RETRY, kept for backwards compatibility (for now)",
+        description="DEPRECATED - The old confusing name for DATA_UPDATER_CONN_RETRY, kept for "
+        "backwards compatibility (for now)",
     )
 
     DATA_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "DATA_UPDATER_CONN_RETRY",
-        ConnRetryOptions,
+        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
         {
             "wait_strategy": "random_exponential",
             "max_wait": 10,
             "attempts": 5,
             "wait_time": 1,
         },
-        description="Retry options when connecting to the base data source (e.g. an external API server which returns data snapshot)",
+        description="Retry options when connecting to the base data source (e.g. an external API "
+        "server which returns data snapshot)",
     )
 
     DATA_UPDATER_MAX_CONCURRENT_UPDATES = confi.int(
@@ -150,7 +175,10 @@ class OpalClientConfig(Confi):
     POLICY_STORE_POLICY_PATHS_TO_IGNORE = confi.list(
         "POLICY_STORE_POLICY_PATHS_TO_IGNORE",
         [],
-        description="When loading policies manually or otherwise externally into the policy store, use this list of glob patterns to have OPAL ignore and not delete or override them, end paths (without any wildcards in the middle) with '/**' to indicate you want all nested under the path to be ignored",
+        description="When loading policies manually or otherwise externally into the policy store, "
+        "use this list of glob patterns to have OPAL ignore and not delete or override them, end "
+        "paths (without any wildcards in the middle) with '/**' to indicate you want all nested "
+        "under the path to be ignored",
     )
 
     POLICY_UPDATER_ENABLED = confi.bool(
@@ -162,7 +190,8 @@ class OpalClientConfig(Confi):
     POLICY_STORE_TLS_CLIENT_CERT = confi.str(
         "POLICY_STORE_TLS_CLIENT_CERT",
         None,
-        description="Path to the client certificate used for TLS authentication with the policy store",
+        description="Path to the client certificate used for TLS authentication with the policy "
+        "store",
     )
     POLICY_STORE_TLS_CLIENT_KEY = confi.str(
         "POLICY_STORE_TLS_CLIENT_KEY",
@@ -172,7 +201,8 @@ class OpalClientConfig(Confi):
     POLICY_STORE_TLS_CA = confi.str(
         "POLICY_STORE_TLS_CA",
         None,
-        description="Path to the file containing the CA certificate(s) used for TLS authentication with the policy store",
+        description="Path to the file containing the CA certificate(s) used for TLS authentication "
+        "with the policy store",
     )
 
     AUTH_REQUIRE_EXP = confi.bool(
@@ -222,8 +252,10 @@ class OpalClientConfig(Confi):
     )
 
     # create an instance of a policy store upon load
-    def load_policy_store():
-        from opal_client.policy_store.policy_store_client_factory import (
+    def load_policy_store() -> BasePolicyStoreClient:
+        """Returns a policy store client for these settings (PolicyStoreClientFactory.create)."""
+        # imported here: the factory's modules import this one
+        from opal_client.policy_store.policy_store_client_factory import (  # noqa: PLC0415
             PolicyStoreClientFactory,
         )
 
@@ -241,14 +273,15 @@ class OpalClientConfig(Confi):
     INLINE_OPA_EXEC_PATH = confi.str(
         "INLINE_OPA_EXEC_PATH",
         None,
-        description="Path to the OPA executable. Defaults to searching for 'opa' binary in PATH if not specified.",
+        description="Path to the OPA executable. Defaults to searching for 'opa' binary in PATH if "
+        "not specified.",
     )
 
     # if inline OPA is indeed enabled, user can pass cli options
     # (configuration) that affects how OPA will run
     INLINE_OPA_CONFIG = confi.model(
         "INLINE_OPA_CONFIG",
-        OpaServerOptions,
+        OpaServerOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
         {},  # defaults are being set according to OpaServerOptions pydantic definitions (see class)
         description="CLI options used when running `opa run --server` inline",
     )
@@ -271,10 +304,12 @@ class OpalClientConfig(Confi):
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
         True,
-        description="Set to true to enable OPA v0 compatibility mode (--v0-compatible flag). This merges with INLINE_OPA_CONFIG.v0_compatible - if either is enabled, the flag will be added to OPA",
+        description="Set to true to enable OPA v0 compatibility mode (--v0-compatible flag). This "
+        "merges with INLINE_OPA_CONFIG.v0_compatible - if either is enabled, the flag will be "
+        "added to OPA",
     )
 
-    INLINE_OPA_LOG_FORMAT: EngineLogFormat = confi.enum(
+    INLINE_OPA_LOG_FORMAT: EngineLogFormat = confi.enum(  # ty: ignore[invalid-assignment]  # confi.enum's type
         "INLINE_OPA_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
@@ -287,25 +322,28 @@ class OpalClientConfig(Confi):
     INLINE_CEDAR_ENABLED = confi.bool(
         "INLINE_CEDAR_ENABLED",
         True,
-        description="Whether or not OPAL should run the Cedar agent by itself in the same container",
+        description="Whether or not OPAL should run the Cedar agent by itself in the same "
+        "container",
     )
 
     INLINE_CEDAR_EXEC_PATH = confi.str(
         "INLINE_CEDAR_EXEC_PATH",
         None,
-        description="Path to the Cedar Agent executable. Defaults to searching for 'cedar-agent' binary in PATH if not specified.",
+        description="Path to the Cedar Agent executable. Defaults to searching for 'cedar-agent' "
+        "binary in PATH if not specified.",
     )
 
     # if inline Cedar is indeed enabled, user can pass cli options
     # (configuration) that affects how the agent will run
     INLINE_CEDAR_CONFIG = confi.model(
         "INLINE_CEDAR_CONFIG",
-        CedarServerOptions,
-        {},  # defaults are being set according to CedarServerOptions pydantic definitions (see class)
+        CedarServerOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        # defaults are being set according to CedarServerOptions pydantic definitions (see class)
+        {},
         description="CLI options used when running the Cedar agent inline",
     )
 
-    INLINE_CEDAR_LOG_FORMAT: EngineLogFormat = confi.enum(
+    INLINE_CEDAR_LOG_FORMAT: EngineLogFormat = confi.enum(  # ty: ignore[invalid-assignment]  # confi.enum's type
         "INLINE_CEDAR_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
@@ -313,7 +351,7 @@ class OpalClientConfig(Confi):
     )
 
     # configuration for fastapi routes
-    ALLOWED_ORIGINS = ["*"]
+    ALLOWED_ORIGINS: ClassVar[list[str]] = ["*"]
 
     # general configuration for pub/sub clients
     KEEP_ALIVE_INTERVAL = confi.int(
@@ -366,7 +404,8 @@ class OpalClientConfig(Confi):
     OPAL_WS_ROUTE = "/ws"
     SERVER_WS_URL = confi.str(
         "SERVER_WS_URL",
-        confi.delay(lambda SERVER_URL="": _websocket_url(SERVER_URL)),
+        # confi.delay passes the lambda the setting its parameter names
+        confi.delay(lambda SERVER_URL="": _websocket_url(SERVER_URL)),  # noqa: N803
         description="The WebSocket URL of the OPAL server",
     )
     SERVER_PUBSUB_URL = confi.str(
@@ -406,7 +445,8 @@ class OpalClientConfig(Confi):
     WAIT_ON_SERVER_LOAD = confi.bool(
         "WAIT_ON_SERVER_LOAD",
         False,
-        description="If set, client would wait for 200 from server's loadlimit endpoint before starting background tasks",
+        description="If set, client would wait for 200 from server's loadlimit endpoint before "
+        "starting background tasks",
     )
 
     # Policy updater configuration ------------------------------------------------
@@ -458,7 +498,7 @@ class OpalClientConfig(Confi):
     )
     DEFAULT_UPDATE_CALLBACK_CONFIG = confi.model(
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
-        HttpFetcherConfig,
+        HttpFetcherConfig,  # ty: ignore[invalid-argument-type]  # confi.model's type
         {
             "method": "post",
             "headers": {"content-type": "application/json"},
@@ -471,8 +511,9 @@ class OpalClientConfig(Confi):
 
     DEFAULT_UPDATE_CALLBACKS = confi.model(
         "DEFAULT_UPDATE_CALLBACKS",
-        UpdateCallback,
-        confi.delay(lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}),
+        UpdateCallback,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        # confi.delay passes the lambda the setting its parameter names
+        confi.delay(lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}),  # noqa: N803
         description="Where/How the client should report on the completion of data updates",
         # callback urls can embed auth, and their configs auth headers
         sensitive=True,
@@ -519,12 +560,15 @@ class OpalClientConfig(Confi):
     OFFLINE_MODE_ENABLED = confi.bool(
         "OFFLINE_MODE_ENABLED",
         False,
-        description="If set, opal client will try to load policy store from backup file and operate even if server is unreachable. Ignored if INLINE_OPA_ENABLED=False",
+        description="If set, opal client will try to load policy store from backup file and "
+        "operate even if server is unreachable. Ignored if INLINE_OPA_ENABLED=False",
     )
     DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED = confi.bool(
         "DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED",
         False,
-        description="If set together with OFFLINE_MODE_ENABLED, the client will not connect to the OPAL server when a valid backup is loaded. Can be toggled at runtime via the /opal-server/connectivity endpoints.",
+        description="If set together with OFFLINE_MODE_ENABLED, the client will not connect to the "
+        "OPAL server when a valid backup is loaded. Can be toggled at runtime via the "
+        "/opal-server/connectivity endpoints.",
     )
     DATA_UPDATE_FETCH_PROVIDERS = confi.list(
         "DATA_UPDATE_FETCH_PROVIDERS",
@@ -540,7 +584,9 @@ class OpalClientConfig(Confi):
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )
 
+    @override
     def on_load(self) -> None:
+        """Uses the deprecated DATA_STORE_CONN_RETRY, when set, as DATA_UPDATER_CONN_RETRY."""
         if self.DATA_STORE_CONN_RETRY is not None:
             # You should use `DATA_UPDATER_CONN_RETRY`, but that's for backwards compatibility
             self.DATA_UPDATER_CONN_RETRY = self.DATA_STORE_CONN_RETRY
