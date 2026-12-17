@@ -81,7 +81,7 @@ services:
     # blocks reading the git smart-HTTP response, holding the fetch executor.
     # Deterministic, unlike a TEST-NET-1 address which many networks reject
     # fast with ICMP-unreachable (so the clone would fail fast, not hang).
-    image: alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
+    image: alpine/socat:1.8.1.1@sha256:7f9a06753033f2b7de18edc2353f2c15153413d95a039163c6db270fc7a6c3b0
     command: ["TCP-LISTEN:80,fork,reuseaddr", "SYSTEM:sleep 3600"]
 
   seed:
