@@ -802,7 +802,7 @@ jobs:
       - publish-packages
       - verify
       - attest-images
-    if: ${{ !cancelled() && github.event_name == 'release' }}
+    if: ${{ always() && github.event_name == 'release' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-notify
@@ -835,7 +835,7 @@ jobs:
       # post the message, or the run was cancelled. This posts that the release workflow failed,
       # with the run's link, from this step alone.
       - name: Post that the run failed
-        if: ${{ !cancelled() && steps.post.outcome != 'success' }}
+        if: ${{ always() && steps.post.outcome != 'success' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           SECRET_NAME: SLACK_WEBHOOK_URL
