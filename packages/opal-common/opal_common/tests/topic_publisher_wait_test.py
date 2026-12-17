@@ -88,7 +88,7 @@ async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending() -> No
     A pending publish there neither stops it nor blocks the other publishes.
     """
     endpoint, publisher = await _publisher_with_a_slow_publish()
-    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")  # ty: ignore[invalid-argument-type]  # takes any seconds
+    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
     keepalive.start()
     try:
         await asyncio.wait_for(

@@ -156,7 +156,7 @@ class RepoCloner:
 
     def __init__(
         self,
-        repo_url: str,
+        repo_url: str | None,
         clone_path: str | os.PathLike[str],
         *,
         branch_name: str = "master",
@@ -168,7 +168,8 @@ class RepoCloner:
         """Inits the repo cloner.
 
         Args:
-            repo_url (str): the url to the remote repo we want to clone
+            repo_url (str | None): the url to the remote repo we want to clone; None is
+                refused with a ValueError
             clone_path (str): the target local path in our file system we want the
                 repo to be cloned to
             branch_name (str): the branch to clone
