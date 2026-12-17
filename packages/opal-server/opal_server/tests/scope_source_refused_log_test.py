@@ -1,4 +1,6 @@
-"""A scope source this server refuses to give to git (GitCliRefusedSourceError:
+"""A scope source this server refuses to give to git is no problem of the server's.
+
+A scope source this server refuses to give to git (GitCliRefusedSourceError:
 a host name that does not resolve, a URL that would put a credential on git's
 command line) is no problem of the server's.
 
@@ -13,7 +15,7 @@ backoff. Either line names the source's URL redacted.
 import shutil
 import socket
 import uuid
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 import pygit2
 import pytest
@@ -30,8 +32,9 @@ from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import git_source as _source
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitOrigin
     from pathlib import Path
+
+    from opal_server.tests.conftest import GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -44,6 +47,19 @@ _RESOLVER_DOWN = "Temporary failure in name resolution"
 _REFUSED_ENDING = ". Only a change to the scope's source fixes this."
 _real_getaddrinfo = socket.getaddrinfo
 
+# What socket.getaddrinfo returns, as typeshed declares it.
+type _AddressInfo = list[
+    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
+    | tuple[
+        Literal[socket.AddressFamily.AF_INET6],
+        socket.SocketKind,
+        int,
+        str,
+        tuple[str, int, int, int] | tuple[int, bytes],
+    ]
+]
+type _Counted = list[tuple[str, dict[str, str] | None]]
+
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -53,26 +69,28 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def emitted(monkeypatch: pytest.MonkeyPatch):
-    calls = []
+def emitted(monkeypatch: pytest.MonkeyPatch) -> _Counted:
+    calls: _Counted = []
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda metric, value=1, tags=None: calls.append((metric, tags)),
+        lambda metric, _value=1, tags=None: calls.append((metric, tags)),
     )
-    monkeypatch.setattr(metrics, "gauge", lambda metric, value, tags=None: None)
+    monkeypatch.setattr(metrics, "gauge", lambda *_args, **_kwargs: None)
     return calls
 
 
 @pytest.fixture
 def names(monkeypatch: pytest.MonkeyPatch) -> None:
-    """_RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
+    """Each test host name resolves as the test needs, any other as the system resolves it.
+
+    _RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
     nothing, _UNANSWERED gets no answer from the resolver (EAI_AGAIN), any
     other name as the system resolves it. Local addresses are refused, so a
     source's host name is resolved and checked before git runs.
     """
 
-    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
+    def _getaddrinfo(host: str, port: int | None, *args: Any, **kwargs: Any) -> _AddressInfo:
         if host == _RESOLVED:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 443))]
         if host == _UNRESOLVED:
@@ -105,11 +123,11 @@ async def _fetcher_for(op: str, base: Path, origin_url: str, url: str) -> GitPol
     return GitPolicyFetcher(base, _SCOPE, _source(url))
 
 
-def _at(records, level: str):
-    return [r["message"] for r in records if r["level"].name == level]
+def _at(records: list[dict[str, Any]], level: str) -> list[str]:
+    return [str(r["message"]) for r in records if r["level"].name == level]
 
 
-def _refused_lines(records):
+def _refused_lines(records: list[dict[str, Any]]) -> list[str]:
     return [m for m in _at(records, "WARNING") if m.startswith("Refused to ")]
 
 
@@ -138,7 +156,7 @@ def _refused_lines(records):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("names")
 async def test_a_refused_source_is_one_warning_counted_as_source_refused(
-    op, url, refusal, git_origin: GitOrigin, tmp_path: Path, emitted
+    *, op: str, url: str, refusal: str, git_origin: GitOrigin, tmp_path: Path, emitted: _Counted
 ) -> None:
     fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
 
@@ -166,9 +184,11 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("names")
 async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
-    op, url, git_origin: GitOrigin, tmp_path: Path, emitted
+    op: str, url: str, git_origin: GitOrigin, tmp_path: Path, emitted: _Counted
 ) -> None:
-    """The resolver did not answer (EAI_AGAIN), which says nothing of the name:
+    """A lookup the resolver could not do is not a refusal, but an ERROR counted as local.
+
+    The resolver did not answer (EAI_AGAIN), which says nothing of the name:
     the source is not refused. One ERROR naming the host and the resolver's
     error, counted as local, and neither a backoff nor a failure counted
     against the source (repo_fetch_failures), as for the other failures on
@@ -195,7 +215,7 @@ async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("emitted", "names")
 async def test_the_url_in_the_refused_source_line_is_redacted(
-    op, git_origin: GitOrigin, tmp_path: Path
+    op: str, git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     password, token = f"pw{uuid.uuid4().hex}", f"tok{uuid.uuid4().hex}"
     url = f"https://deploy:{password}@{_RESOLVED}/repo.git?access_token={token}"
@@ -213,13 +233,17 @@ async def test_the_url_in_the_refused_source_line_is_redacted(
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
 async def test_a_disk_below_the_floor_is_still_an_error_counted_as_local(
-    op, git_origin: GitOrigin, tmp_path: Path, emitted, monkeypatch: pytest.MonkeyPatch
+    op: str,
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    emitted: _Counted,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = git_origin.url
     fetcher = await _fetcher_for(op, tmp_path / "base", url, url)
     floor = 1_000_000
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", floor)
-    monkeypatch.setattr(git_cli, "free_bytes", lambda path: floor - 1)
+    monkeypatch.setattr(git_cli, "free_bytes", lambda _path: floor - 1)
 
     with capture_records() as logs:
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
