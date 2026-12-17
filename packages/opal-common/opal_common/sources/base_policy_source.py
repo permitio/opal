@@ -91,7 +91,7 @@ class BasePolicySource:
         while True:
             try:
                 await polling_task()
-            except Exception as ex:  # noqa: BLE001  # logged with its traceback; polling goes on
+            except Exception as ex:
                 logger.exception(
                     "Error occurred during polling task {task}: {err}",
                     task=polling_task.__name__,

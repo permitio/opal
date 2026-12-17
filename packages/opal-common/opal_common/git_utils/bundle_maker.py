@@ -106,20 +106,22 @@ class BundleMaker:
         if path_entry.is_absolute() or directory.path.resolve() not in path_entry.resolve().parents:
             # Block absolute paths or paths with ".." (CommitViewer ignores those anyway,
             # but be explicit)
-            logger.warning(f"  Path '{path_entry}' is outside current .manifest directory")
+            logger.warning("  Path '{}' is outside current .manifest directory", path_entry)
             return True
 
         if not viewer.exists(path_entry):
-            logger.warning(f"  Path '{path_entry}' does not exist")
+            logger.warning("  Path '{}' does not exist", path_entry)
             return True
 
         ignore_path_match = find_ignore_match(Path(path_entry), self._bundle_ignore)
         if ignore_path_match is not None:
-            logger.warning(f"  Path'{path_entry} is ignored by ignore glob '{ignore_path_match}'")
+            logger.warning(
+                "  Path'{} is ignored by ignore glob '{}'", path_entry, ignore_path_match
+            )
             return True
 
         if path_entry in visited_paths:
-            logger.warning(f"  Path '{path_entry}' has redundant references")
+            logger.warning("  Path '{}' has redundant references", path_entry)
             return True
 
         return False
@@ -158,17 +160,18 @@ class BundleMaker:
             manifest_file_path = directory.path / manifest_file_name
             branch.append(str(manifest_file_path))
 
-            logger.debug(f"Compiling manifest file {' -> '.join(branch)}")
+            logger.debug("Compiling manifest file {}", " -> ".join(branch))
             try:
                 manifest_file = viewer.get_file(directory.path / manifest_file_name)
                 if manifest_file is None:
-                    logger.info(f"Manifest file {manifest_file_path} not found, assuming empty")
+                    logger.info("Manifest file {} not found, assuming empty", manifest_file_path)
                 else:
                     manifest_text = manifest_file.read()
                     if _is_opa_bundle_manifest(manifest_text):
                         logger.debug(
-                            f"Manifest file {manifest_file_path} is an OPA bundle's "
-                            "(JSON), not a list of paths: no explicit order"
+                            "Manifest file {} is an OPA bundle's (JSON), not a list of paths: "
+                            "no explicit order",
+                            manifest_file_path,
                         )
                         return []
                     for line in manifest_text.splitlines():
@@ -191,10 +194,10 @@ class BundleMaker:
 
                         # This is an existing file
                         explicit_manifest.append(str(path_entry))
-                        logger.debug(f"  Path '{path_entry}' was added to explicit manifest")
+                        logger.debug("  Path '{}' was added to explicit manifest", path_entry)
 
-            except Exception:  # noqa: BLE001  # logged with its traceback; the manifest is then empty
-                logger.exception(f"   Failed to compile manifest file '{manifest_file_path}'")
+            except Exception:
+                logger.exception("   Failed to compile manifest file '{}'", manifest_file_path)
                 return []
 
             return explicit_manifest
@@ -203,7 +206,7 @@ class BundleMaker:
         if isinstance(root_manifest, VersionedFile):
             # Root manifest is supplied in old-fashioned way (as file path) - support for
             # backward compatibility
-            logger.info(f"Using root manifest file path (old-fashioned): '{root_manifest.path}'")
+            logger.info("Using root manifest file path (old-fashioned): '{}'", root_manifest.path)
             # The folder of a file the viewer found is a directory the viewer has.
             root_directory = cast(
                 "VersionedDirectory", viewer.get_directory(root_manifest.path.parent)
@@ -216,7 +219,7 @@ class BundleMaker:
         if isinstance(root_manifest, VersionedDirectory):
             # Root manifest is supplied in new-fashioned way (as a directory path containing
             # ".manifest" file)
-            logger.info(f"Using root manifest dir path (new-fashioned): '{root_manifest.path}'")
+            logger.info("Using root manifest dir path (new-fashioned): '{}'", root_manifest.path)
             return _compile_manifest_file(root_manifest)
 
         logger.info(
@@ -277,7 +280,7 @@ class BundleMaker:
                 )
 
             explicit_manifest = self._get_explicit_manifest(viewer)
-            logger.debug(f"Explicit manifest to be used: {explicit_manifest}")
+            logger.debug("Explicit manifest to be used: {}", explicit_manifest)
 
             for source_file in viewer.files(is_bundled):
                 with tracer.trace("bundle_maker.git_file_read", resource=str(source_file.path)):

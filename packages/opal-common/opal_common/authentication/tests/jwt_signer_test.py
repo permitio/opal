@@ -39,7 +39,7 @@ async def run_subprocess(command: str) -> None:
 async def run_commands(commands: list[str]) -> None:
     # the await inside the for-loop is intentional, these commands should not run in parallel
     for command in commands:
-        logger.info(f"running command: {command}")
+        logger.info("running command: {}", command)
         await run_subprocess(command)
 
 

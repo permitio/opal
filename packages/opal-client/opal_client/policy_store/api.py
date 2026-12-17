@@ -31,7 +31,8 @@ def init_policy_store_router(authenticator: JWTAuthenticator) -> APIRouter:
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {e!r}")
+            # A refused caller: one line, no traceback.
+            logger.error("Unauthorized to publish update: {!r}", e)  # noqa: TRY400
             raise
 
         token = None

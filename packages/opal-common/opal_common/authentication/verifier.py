@@ -260,7 +260,8 @@ class JWTVerifier:
         try:
             _public_jwk(self._public_key, self._algorithm)
         except ValueError as err:
-            logger.error(str(err))
+            # A refused setting: its message says it all, without a traceback.
+            logger.error(str(err))  # noqa: TRY400
             raise
         too_short = get_default_algorithms()[self._algorithm].check_key_length(self._public_key)
         if too_short is not None:
@@ -282,7 +283,8 @@ class JWTVerifier:
                 self._public_key, self._algorithm, signing_kid, verification_keys
             )
         except ValueError as err:
-            logger.error(str(err))
+            # A refused setting: its message says it all, without a traceback.
+            logger.error(str(err))  # noqa: TRY400
             raise
 
     def get_jwks(self) -> dict[str, list[dict[str, Any]]]:

@@ -145,13 +145,14 @@ class ApiPolicySource(BasePolicySource):
                     2 * too_large_wait or _INITIAL_RETRY_SECONDS,
                     _TOO_LARGE_MAX_WAIT_SECONDS,
                 )
-                logger.error(
+                # An expected refusal: one line, no traceback.
+                logger.error(  # noqa: TRY400
                     "{error}; fetching it again in {seconds} seconds",
                     error=str(error),
                     seconds=too_large_wait,
                 )
                 await asyncio.sleep(too_large_wait)
-            except Exception:  # noqa: BLE001  # logged with its traceback, then retried
+            except Exception:
                 self.etag, self.bundle_hash = applied_versions
                 logger.exception("Failed to load initial policy from remote API bundle server")
                 await asyncio.sleep(_INITIAL_RETRY_SECONDS)
@@ -208,7 +209,8 @@ class ApiPolicySource(BasePolicySource):
                 self.remote_source_url, self.token
             )
         except PolicyBundleTooLarge as error:
-            logger.error("{error}", error=str(error))
+            # An expected refusal: one line, no traceback.
+            logger.error("{error}", error=str(error))  # noqa: TRY400
             raise
         except Exception:
             logger.exception("Failed to fetch policy from remote API bundle server")
@@ -355,7 +357,10 @@ class ApiPolicySource(BasePolicySource):
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise
             except Exception as e:
-                logger.error("unexpected server connection error: {err}", err=describe_error(e))
+                # describe_error's redacted text, without a traceback that could show the URL.
+                logger.error(  # noqa: TRY400
+                    "unexpected server connection error: {err}", err=describe_error(e)
+                )
                 raise
 
     async def _download(self, response: aiohttp.ClientResponse, path: Path) -> None:

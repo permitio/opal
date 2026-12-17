@@ -110,12 +110,14 @@ class PeriodicPublisher:
     def start(self) -> None:
         """Starts the periodic publisher task."""
         if self._task is not None:
-            logger.warning(f"{self._task_name} already started")
+            logger.warning("{} already started", self._task_name)
             return
 
         logger.info(
-            f"started {self._task_name}: topic is '{self._topic}', "
-            f"interval is {self._interval} seconds"
+            "started {}: topic is '{}', interval is {} seconds",
+            self._task_name,
+            self._topic,
+            self._interval,
         )
         self._task = asyncio.create_task(self._publish_task())
 
@@ -126,7 +128,7 @@ class PeriodicPublisher:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
-            logger.info(f"cancelled {self._task_name} to topic: {self._topic}")
+            logger.info("cancelled {} to topic: {}", self._task_name, self._topic)
 
     async def wait_until_done(self) -> None:
         """Waits for the periodic publisher task, which runs until stopped."""
@@ -139,8 +141,10 @@ class PeriodicPublisher:
         while True:
             await asyncio.sleep(self._interval)
             logger.info(
-                f"{self._task_name}: publishing message on topic '{self._topic}', "
-                f"next publish is scheduled in {self._interval} seconds"
+                "{}: publishing message on topic '{}', next publish is scheduled in {} seconds",
+                self._task_name,
+                self._topic,
+                self._interval,
             )
             # Not ``async with self._publisher``: the publisher may be shared
             # (opal-server's data updates use the same one), and leaving that

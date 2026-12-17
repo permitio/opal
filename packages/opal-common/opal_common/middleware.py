@@ -50,7 +50,7 @@ def register_default_server_exception_handler(app: FastAPI) -> None:
         request: Request, exception: Exception
     ) -> JSONResponse:
         response = get_response()
-        logger.exception("Uncaught server exception: {exc}", exc=exception)
+        logger.opt(exception=exception).error("Uncaught server exception: {exc}", exc=exception)
 
         # Since the CORSMiddleware is not executed when an unhandled server exception
         # occurs, we need to manually set the CORS headers ourselves if we want the FE

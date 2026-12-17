@@ -225,8 +225,8 @@ class RepoCloner:
             env.update(git_credential_env(self.url))
         except ValueError as e:
             # The SSH host-key settings, or the URL's credentials: no try can
-            # fix them.
-            logger.error("cannot clone policy repo: {error}", error=str(e))
+            # fix them. One line, no traceback: it could show the credentials.
+            logger.error("cannot clone policy repo: {error}", error=str(e))  # noqa: TRY400
             raise GitFailed(e) from e
         _clone_func = partial(self._clone, env=env)
         _clone_with_retries = retry(**self._retry_config)(_clone_func)
@@ -255,7 +255,8 @@ class RepoCloner:
                 env=env,
             )
         except (GitError, GitCommandError) as e:
-            logger.error(
+            # One line, no traceback: GitPython's error holds the unredacted URL.
+            logger.error(  # noqa: TRY400
                 "cannot clone policy repo: {error}",
                 error=redact_url_in_text(str(e), self.url),
             )

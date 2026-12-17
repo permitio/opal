@@ -184,8 +184,8 @@ class BranchTracker:
             env.update(git_credential_env(repo_url))
         except ValueError as e:
             # The SSH host-key settings, or the URL's credentials: no try can
-            # fix them.
-            logger.error("cannot fetch the policy repo: {error}", error=str(e))
+            # fix them. One line, no traceback: it could show the credentials.
+            logger.error("cannot fetch the policy repo: {error}", error=str(e))  # noqa: TRY400
             raise GitFailed(e) from e
         self._forget_url_credentials(remote, repo_url)
 
@@ -243,7 +243,8 @@ class BranchTracker:
             return cast("str", attempt_checkout())
         except GitCommandError as e:
             branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
-            logger.error(
+            # One line, no traceback: git's error can carry the URL's credentials.
+            logger.error(  # noqa: TRY400
                 "did not find main branch: {branch_name}, instead found: {branches_found}, "
                 "got error: {error}",
                 branch_name=self._branch_name,
