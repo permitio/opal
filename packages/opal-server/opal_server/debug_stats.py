@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, FastAPI
 from opal_common.authentication.authz import require_unscoped_datasource
-from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads require_datasource's signature
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.logger import logger
 from opal_server.git_fetcher import GitPolicyFetcher

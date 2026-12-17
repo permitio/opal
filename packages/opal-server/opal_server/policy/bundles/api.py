@@ -2,7 +2,6 @@ import asyncio
 import os
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator  # noqa: TC003  # FastAPI reads get_repo's signature
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -17,7 +16,7 @@ from fastapi import (
 )
 from git.repo import Repo
 from opal_common.async_utils import run_sync
-from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads refuse's signature
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
@@ -29,7 +28,7 @@ from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_fetcher import base_hash_not_reached, diff_base_commit
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from git.objects.commit import Commit
     from opal_common.authentication.deps import JWTAuthenticator
