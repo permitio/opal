@@ -60,7 +60,7 @@ def require_in_checkout(*paths: Path) -> None:
     if not missing:
         return
     in_checkout = (_REPO_ROOT / ".git").exists() or (
-        _REPO_ROOT / "packages" / "opal-server" / "setup.py"
+        _REPO_ROOT / "packages" / "opal-server" / "pyproject.toml"
     ).exists()
     if in_checkout:
         pytest.fail(

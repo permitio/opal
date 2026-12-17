@@ -1,5 +1,5 @@
 #! /usr/bin/env bash
-set -e
+set -euo pipefail
 
 # OPAL keeps OPAL_BASE_DIR and the policy repo's SSH key under HOME. A uid with no passwd entry, as
 # OpenShift runs the images, has HOME / (or none), which only root can write: it gets the image
@@ -16,7 +16,7 @@ export GUNICORN_KEEP_ALIVE_TIMEOUT=${GUNICORN_KEEP_ALIVE_TIMEOUT:-5}
 # Kubernetes' default 30-second grace period, so gunicorn exits before it is killed.
 export GUNICORN_GRACEFUL_TIMEOUT=${GUNICORN_GRACEFUL_TIMEOUT:-20}
 
-if [[ -z "${OPAL_BROADCAST_URI}" && "${UVICORN_NUM_WORKERS}" != "1" ]]; then
+if [[ -z "${OPAL_BROADCAST_URI:-}" && "${UVICORN_NUM_WORKERS:-}" != "1" ]]; then
   echo "OPAL_BROADCAST_URI must be set when having multiple workers"
   exit 1
 fi
@@ -43,7 +43,7 @@ esac
 # exec replaces this shell, so gunicorn is the container's PID 1 and gets its SIGTERM: a stop
 # shuts it down gracefully instead of waiting out the grace period for a SIGKILL.
 set -x
-exec $prefix gunicorn -b "0.0.0.0:${UVICORN_PORT}" -k uvicorn_worker.UvicornWorker \
-  --workers="${UVICORN_NUM_WORKERS}" -c "${GUNICORN_CONF}" "${UVICORN_ASGI_APP}" \
+exec $prefix gunicorn -b "0.0.0.0:${UVICORN_PORT:-}" -k uvicorn_worker.UvicornWorker \
+  --workers="${UVICORN_NUM_WORKERS:-}" -c "${GUNICORN_CONF}" "${UVICORN_ASGI_APP:-}" \
   -t "${GUNICORN_TIMEOUT}" --keep-alive "${GUNICORN_KEEP_ALIVE_TIMEOUT}" \
   --graceful-timeout "${GUNICORN_GRACEFUL_TIMEOUT}"

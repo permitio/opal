@@ -67,10 +67,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python
+      - name: Set up Python 3.14 for the workflow scripts
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: '3.14'
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
 
       # As in tests.yml: without it the inline-OPA tests skip, and the lines only they run look
       # uncovered.
@@ -83,14 +92,12 @@ jobs:
           "$opa" version
           dirname -- "$opa" >>"$GITHUB_PATH"
 
-      # As in tests.yml: every package from the hashed ci/dev/requirements.txt, which holds
-      # pytest-cov and coverage too, then the three packages editable without their dependencies.
+      # As in tests.yml: the workspace from uv.lock, with the dev group's pytest-cov and coverage.
+      # The mutation gate runs pytest by name, so the venv's bin directory goes on PATH.
       - name: Install the packages and the test tools
         run: |
-          python -m pip install --require-hashes -r ci/dev/requirements.txt
-          pip install --no-deps --no-build-isolation -e ./packages/opal-common \
-            -e ./packages/opal-client -e ./packages/opal-server
-          pip check
+          uv sync --locked
+          echo "$GITHUB_WORKSPACE/.venv/bin" >>"$GITHUB_PATH"
 
       # Exit 3 is inconclusive: the budget left more than a quarter of the sample not run, so the
       # score is no verdict. A job can only pass or fail, and this is neither a pass nor a failure

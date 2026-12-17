@@ -61,8 +61,7 @@ class ThrowawayRepo:
             directory.mkdir()
 
     def copy(self, *paths: str) -> None:
-        """Copy files from the real repository into the copy, at the same
-        relative paths.
+        """Copy files from the real repository into the copy, at the same relative paths.
 
         Args:
             *paths: Paths relative to the repository root, such as ".github/scripts/trivy.sh".
@@ -73,7 +72,7 @@ class ThrowawayRepo:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO_ROOT / relative, target)
 
-    def write(self, relative: str, text: str, executable: bool = False) -> Path:
+    def write(self, relative: str, text: str, *, executable: bool = False) -> Path:
         """Write a file into the copy.
 
         Args:
@@ -92,8 +91,7 @@ class ThrowawayRepo:
         return path
 
     def stub(self, name: str, body: str) -> Path:
-        """Write a fake command, a bash script, that ``run`` finds first on
-        PATH.
+        """Write a fake command, a bash script, that ``run`` finds first on PATH.
 
         Args:
             name: The command's name, such as "curl" or "gh".
@@ -108,8 +106,7 @@ class ThrowawayRepo:
         return path
 
     def path_with_only(self, *tools: str) -> str:
-        """Build a PATH that holds the fake commands and only the named real
-        commands.
+        """Build a PATH that holds the fake commands and only the named real commands.
 
         It is for checking what a script does when a command it needs is missing: the named
         commands are linked from the real PATH into a directory of their own.
@@ -130,7 +127,8 @@ class ThrowawayRepo:
             for tool in tools:
                 found = shutil.which(tool)
                 if found is None:
-                    raise FileNotFoundError(f"{tool} is not on PATH; the tests need it")
+                    message = f"{tool} is not on PATH; the tests need it"
+                    raise FileNotFoundError(message)
                 (directory / tool).symlink_to(found)
         return f"{self.stubs}{os.pathsep}{directory}"
 
@@ -158,7 +156,7 @@ class ThrowawayRepo:
             "TMPDIR": str(self.tmp),
         }
         full_env.update(env or {})
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603  # the script under test, with a fixed argv
             [str(self.root / script), *args],
             cwd=self.root,
             env=full_env,

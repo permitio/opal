@@ -85,10 +85,10 @@ services:
     command: ["TCP-LISTEN:80,fork,reuseaddr", "SYSTEM:sleep 3600"]
 
   seed:
-    # The bed's directory, for the bed's requirements.txt, which the image installs.
+    # The repository root, for the root uv.lock the seed image's git-leak group comes from.
     build:
-      context: .
-      dockerfile: seed/Dockerfile
+      context: ../..
+      dockerfile: app-tests/git-leak/seed/Dockerfile
     depends_on:
       gitea:
         condition: service_healthy

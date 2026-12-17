@@ -11,8 +11,7 @@
 #     (app-tests/*.py, not app-tests/git-leak): the Redis run's readiness check and compose file;
 #   - an added or removed line that names redis, in any case, or permit-broadcaster or
 #     fastapi-websocket-pubsub, the libraries the Redis broadcaster builds on, in a requirements
-#     file (requirements*.txt or requirements*.in), the images' lock docker/lock/requirements.txt
-#     included.
+#     file (requirements*.txt or requirements*.in), a pyproject.toml, or uv.lock.
 #
 # It compares head with its merge base with base, as a pull request's diff does, so a change that
 # reached base after the branch point is not counted. A file moved away counts as a change.
@@ -35,7 +34,7 @@ REDIS_FILES=(
   app-tests/docker-compose-redis.yml
 )
 SUITE=(':(glob)app-tests/*.py')
-REQUIREMENTS=('*requirements*.txt' '*requirements*.in')
+REQUIREMENTS=('*requirements*.txt' '*requirements*.in' '*pyproject.toml' 'uv.lock')
 REDIS_LINE='[Rr][Ee][Dd][Ii][Ss]'
 REQUIREMENT_LINE="$REDIS_LINE|broadcaster|websocket.pubsub"
 
@@ -66,7 +65,7 @@ suite=$(git diff --no-renames --name-only -G "$REDIS_LINE" \
   fail "git diff of the E2E suite from $merge_base to $head failed"
 requirements=$(git diff --no-renames --name-only -G "$REQUIREMENT_LINE" \
   "$merge_base" "$head" -- "${REQUIREMENTS[@]}") ||
-  fail "git diff of the requirements from $merge_base to $head failed"
+  fail "git diff of the dependency files from $merge_base to $head failed"
 
 if [[ -z $files && -z $suite && -z $requirements ]]; then
   echo "redis-paths-changed: no Redis code changed from $merge_base to $head" >&2

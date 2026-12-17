@@ -70,19 +70,23 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
-    - name: Set up Python ${{ matrix.python-version }}
+    - name: Set up Python 3.14 for the workflow scripts
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
-        python-version: ${{ matrix.python-version }}
-    # Every package comes from ci/dev/requirements.txt, which records each file's hash. The three
-    # packages are then installed editable without their dependencies, and pip check fails the job
-    # when the lock lacks one of them.
+        python-version: '3.14'
+    - name: Read the pinned uv version
+      id: uv-version
+      run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      with:
+        version: ${{ steps.uv-version.outputs.version }}
+        require-checksums: true
+        enable-cache: false
+    # The workspace installs from uv.lock: the three packages editable, with the dev group's tools.
+    # --locked fails the job when pyproject.toml and uv.lock disagree.
     - name: Install dependencies
-      run: |
-        python -m pip install --require-hashes -r ci/dev/requirements.txt
-        pip install --no-deps --no-build-isolation -e ./packages/opal-common \
-          -e ./packages/opal-client -e ./packages/opal-server
-        pip check
+      run: uv sync --locked
     # opa_argv_real_binary_test.py hands the argv OPAL generates to the REAL
     # binary. Without it those assertions SKIP. How the enums in that argv
     # render has changed with the python version before (Enum.__format__ in
@@ -98,24 +102,26 @@ jobs:
         "$opa" version
         dirname -- "$opa" >>"$GITHUB_PATH"
     - name: Test with pytest
-      run: pytest
-    # The release builds the three packages with the tools of ci/release-build and refuses a wheel
-    # or an sdist that carries a test module, a conftest.py, a key or a file outside the package
-    # (.github/scripts/check_dist.py), and its dry run starts only on a packaging change. The same
-    # build, from the committed files as the release's checkout has them, and the same check on
-    # every pull request, so such a file fails the pull request that adds it, not the release.
+      run: uv run --locked pytest --junitxml="$RUNNER_TEMP/pytest-unit.xml"
+    - name: Upload the unit test report
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: pytest-unit-${{ matrix.python-version }}
+        path: ${{ runner.temp }}/pytest-unit.xml
+        if-no-files-found: ignore
+        retention-days: 14
+    # The release builds the three packages and refuses a wheel or an sdist that carries a test
+    # module, a conftest.py, a key or a file outside the package (.github/scripts/check_dist.py).
+    # The same build, from the committed files as the release's checkout has them, runs on every
+    # pull request, so such a file fails the pull request that adds it, not the release.
     - name: Check what the packages would publish
       run: |
         build=$RUNNER_TEMP/release-build
-        python -m venv "$build/venv"
-        "$build/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
-          -r ci/release-build/requirements.txt
+        mkdir -p "$build"
         git archive HEAD packages README.md | tar -x -C "$build"
         for package in opal-common opal-client opal-server; do
-          (
-            cd "$build/packages/$package"
-            "$build/venv/bin/python" setup.py -q sdist -d "$build/dist" bdist_wheel -d "$build/dist"
-          )
+          uv build --quiet "$build/packages/$package" --out-dir "$build/dist"
         done
         .github/scripts/check_dist.py "$build"/dist/*
 
@@ -148,6 +154,10 @@ jobs:
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -305,10 +315,22 @@ jobs:
           docker buildx build --builder default --load -t opal-client:derived "$dir"
           docker run --rm --entrypoint python opal-client:derived -c 'import opal_fetcher_ci'
 
+      - name: Read the pinned uv version
+        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
+
       - name: Install the E2E suite's requirements
         id: suite_requirements
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
-        run: python -m pip install --require-hashes -r app-tests/requirements.txt
+        run: uv sync --locked --group app-tests
 
       # The policy repo is on the stack's own git server, so this needs no secret and runs
       # on pull requests from forks too. e2e-github.yml runs the policy repo tests again
@@ -319,7 +341,7 @@ jobs:
         working-directory: app-tests
         env:
           OPAL_IMAGE_TAG: test
-        run: python -m pytest
+        run: uv run --locked --group app-tests pytest --junitxml="$RUNNER_TEMP/pytest-e2e.xml"
 
       # The same suite on the same images with the broadcast channel on Redis: on a pull request
       # that changes the Redis code (redis_paths above), and on every push to master or a release
@@ -334,7 +356,7 @@ jobs:
         working-directory: app-tests
         env:
           OPAL_IMAGE_TAG: test
-        run: python -m pytest --broadcaster=redis
+        run: uv run --locked --group app-tests pytest --broadcaster=redis
 
   # The git command-line tests in the server image, so they run under the image's busybox sh,
   # git and ssh, the ones the server runs git with. server-test is the server image plus what
@@ -404,20 +426,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
+      - name: Set up Python 3.14 for the workflow scripts
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: '3.14'
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
 
       - name: Install the scope bed's requirements
-        run: python -m pip install --require-hashes -r app-tests/git-leak/requirements.txt
+        run: uv sync --locked --group git-leak
 
       - name: Run the scope bed
         working-directory: app-tests/git-leak
         env:
           COMPOSE_FILE: docker-compose.yml
         run: >-
-          python -m pytest -v --boot-scopes=10 test_backend.py test_leak.py
+          uv run --locked --group git-leak pytest -v --boot-scopes=10 test_backend.py test_leak.py
           test_transitions.py test_remote_transitions.py test_repack.py test_boot.py
 
   binary-stages:
@@ -435,6 +466,10 @@ jobs:
           persist-credentials: false
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       - name: Build the OPA stage for linux/amd64 and linux/arm64
@@ -488,7 +523,7 @@ jobs:
   # comments the summary on the pull request, which needs pull-requests: write. A fork's token is
   # read-only: the action then warns that it cannot comment, and the result is still the review's.
   # It reads no configuration file from the checkout, and checks out nothing. The graph reads
-  # the requirements.txt files (the root one and the packages' ranges), the docs site's pnpm
+  # the pyproject.toml files (the root one and the packages' ranges), the docs site's pnpm
   # lockfile and the workflows' actions.
   dependency-review:
     if: github.event_name == 'pull_request'
@@ -504,13 +539,12 @@ jobs:
           comment-summary-in-pr: on-failure
 
   # On a pull request only: .github/scripts/vuln.sh resolves the ranges the published packages
-  # declare (packages/requirements.txt and packages/*/requirements.txt) at their floor and at
+  # declare (packages/*/pyproject.toml) at their floor and at
   # their ceiling, for Python 3.14, and fails when either tree has a vulnerability of
   # high or critical severity that has a fixed version: raise the floor past it. It downloads uv
   # and Trivy with fetch-tool.sh and runs them without a token. The scheduled security scan
   # resolves and scans the same trees on the default branch.
   vuln:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -520,9 +554,159 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
       - name: Scan the floor and the ceiling of the published ranges
         run: .github/scripts/vuln.sh
 
+  # Every hook of .pre-commit-config.yaml on every file, with prek. The check moved here from its
+  # own workflow so that the CI check needs it.
+  pre-commit:
+    name: pre-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The number of hooks in .pre-commit-config.yaml but the commit-msg one, which
+      # `prek run --all-files` leaves out; change it when a hook is added or removed.
+      EXPECTED_HOOKS: "16"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
+      - name: Install prek
+        run: |
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          .github/scripts/fetch-tool.sh prek
+      # zizmor runs its online audits with GH_TOKEN (impostor commits, known-vulnerable actions,
+      # tags that do not match their version comment).
+      - name: Run the hooks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/prek-count.sh
+      # commit-msg.sh refuses a commit message that links a Claude Code session. prek runs it on the
+      # commit-msg stage only, so this step runs it over every commit of the pull request.
+      - name: Check the pull request's commit messages
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          message=$RUNNER_TEMP/commit-message
+          while read -r commit; do
+            git log -1 --format=%B "$commit" >"$message"
+            .github/scripts/commit-msg.sh "$message"
+          done < <(git rev-list --reverse "$BASE..$HEAD")
+      # The scripts that decide a check: ci-aggregate.sh (CI), prek-count.sh (this job),
+      # example-stack-check.sh (the release's example stack) and commit-msg.sh (the commit-msg
+      # hook), each run on made-up results.
+      - name: Test the check scripts
+        run: |
+          .github/scripts/tests/ci-aggregate.test.sh
+          .github/scripts/tests/prek-count.test.sh
+          .github/scripts/tests/example-stack-check.test.sh
+          .github/scripts/tests/commit-msg.test.sh
+      # The pytest tests of the scripts in .github/scripts and of the workflows' facts, with the
+      # dev group's pytest and PyYAML. test_security_scan.py downloads gitleaks and TruffleHog.
+      - name: Test the workflow scripts
+        run: |
+          uv run --locked pytest -c .github/scripts/tests/pytest.ini -p no:cacheprovider \
+            .github/scripts/tests
+
+  # The documentation site builds with its pnpm lockfile, on every change to it.
+  docs-build:
+    name: Docs build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # Corepack's signature check can fail to download newer pnpm on CI images; documented
+      # workaround. The pnpm version is still integrity-pinned by the sha512 hash in
+      # documentation/package.json "packageManager".
+      COREPACK_INTEGRITY_KEYS: "0"
+    defaults:
+      run:
+        working-directory: documentation
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: documentation/.nvmrc
+          package-manager-cache: false
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Build documentation
+        run: pnpm build
+
+  # The Slack scripts in .github/scripts are TypeScript, run by Node 22 as they are: pnpm run check
+  # type-checks, lints, format-checks and tests them. The previews the scripts write are never
+  # committed: slack-previews/ is git-ignored, and a tracked file there fails this job.
+  slack-scripts:
+    name: Slack scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install dependencies (frozen lockfile)
+        working-directory: .github/scripts
+        run: pnpm install --frozen-lockfile
+      - name: Check the scripts
+        working-directory: .github/scripts
+        run: pnpm run check
+      - name: Previews are not committed
+        run: |
+          preview=.github/scripts/slack-previews/preview.json
+          if ! git check-ignore --quiet "$preview"; then
+            echo "::error title=Slack previews::$preview is not git-ignored; add slack-previews/ to .gitignore." >&2
+            exit 1
+          fi
+          tracked=$(git ls-files -- .github/scripts/slack-previews)
+          if [[ -n $tracked ]]; then
+            echo "::error title=Slack previews::These previews are committed; remove them from git:" >&2
+            echo "$tracked" >&2
+            exit 1
+          fi
+
+  # The CI check: required by the branch ruleset, so it runs and fails in place of the jobs above.
   ci:
     # The branch ruleset requires only this check, so the jobs above and their
     # matrix legs can be renamed without editing the ruleset. always(): GitHub
@@ -530,7 +714,7 @@ jobs:
     # fail, when a needed job fails or is cancelled.
     name: CI
     if: always()
-    needs: [build, e2e-tests, git-cli-in-image, e2e-scopes, binary-stages, secrets, dependency-review, vuln]
+    needs: [build, e2e-tests, git-cli-in-image, e2e-scopes, binary-stages, secrets, dependency-review, vuln, pre-commit, docs-build, slack-scripts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -564,29 +748,34 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          EXPECTED_JOBS: 8
-          PULL_REQUEST_JOBS: dependency-review vuln
+          EXPECTED_JOBS: 11
+          PULL_REQUEST_JOBS: dependency-review
         run: .github/scripts/ci-aggregate.sh
 
-  # On a push to master only, when the CI check did not pass: a notice to the security Slack
-  # channel, through .github/scripts/notify.sh and the webhook of the security-scan environment,
-  # which admits master only. Not on pull requests, where the red check is already in front of
-  # the author: a failure on master means it got in. The run's link names the jobs that failed.
+  # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel,
+  # through PERMITIO_RND_SLACK_WEBHOOK_URL. Not on pull requests, where the red check is already in
+  # front of the author: a failure on master means it got in. The run's link names the jobs that
+  # failed. The text holds only values the runner sets, so the notice is a simple one.
   notify:
     needs: [ci]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: security-scan
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
       - name: Post to Slack
         env:
           RESULT: ${{ needs.ci.result }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
-        run: .github/scripts/notify.sh CI "$RESULT on master at ${GITHUB_SHA:0:12}"
+          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: |
+          if [[ -z $SLACK_WEBHOOK_URL ]]; then
+            if [[ $GITHUB_REPOSITORY == permitio/opal ]]; then
+              echo "::error title=Slack not configured::PERMITIO_RND_SLACK_WEBHOOK_URL is not set, so the CI notice was not posted."
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::The CI notice was not posted: this is not permitio/opal."
+            exit 0
+          fi
+          text="$GITHUB_REPOSITORY CI: $RESULT on master at ${GITHUB_SHA:0:12}. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg text "$text" '{text: $text}' |
+            curl --fail --silent --show-error --max-time 10 --header 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL" >/dev/null

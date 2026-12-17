@@ -1,6 +1,6 @@
 # Git hooks, run by prek (https://prek.j178.dev): `prek install` once, then they run on every
-# commit; `prek run --all-files` runs them all, as the pre-commit workflow does. Each remote rev
-# is a commit SHA, and its "# frozen:" comment names the tag it points at; `prek update` moves
+# commit; `prek run --all-files` runs them all, as the pre-commit job of tests.yml does. Each remote
+# rev is a commit SHA, and its "# frozen:" comment names the tag it points at; `prek update` moves
 # them to the newest release that is at least 7 days old.
 minimum_prek_version: "0.5.5"
 # `prek install` installs the commit-msg hook with the pre-commit one; see the last hook. A hook
@@ -11,33 +11,51 @@ update:
   cooldown_days: 7
   freeze: true
 
-# The Python hooks run on 3.14, the one Python of OPAL, whatever the machine's default python is.
-default_language_version:
-  python: python3.14
-
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: check-yaml
+        # pnpm 12 writes its lock as two YAML documents, which check-yaml rejects.
+        exclude: ^\.github/scripts/pnpm-lock\.yaml$
       - id: end-of-file-fixer
       - id: trailing-whitespace
-  # The rules and settings are in pyproject.toml. ruff-check sorts the imports before ruff-format
-  # formats the code.
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
+  # The Python tools come from the dev group of uv.lock, so each runs at the version the lock pins
+  # and on the workspace's Python. `uv run --locked` checks the lock first.
+  - repo: local
     hooks:
       - id: ruff-check
-        args: [--fix]
+        name: ruff check
+        entry: uv run --locked ruff check --fix --force-exclude
+        language: system
+        types: [python]
+        require_serial: true
       - id: ruff-format
-  # The ignored words are not typos: "re-declare" is the hyphenated spelling the docstrings and
-  # docs use, and "thirdparty" is a module name (opal_common.logging_utils.thirdparty).
-  - repo: https://github.com/codespell-project/codespell
-    rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
-    hooks:
-      - id: codespell
-        args: [--skip, "*.json,*.lock,*pnpm-lock.yaml", --ignore-words-list,
-               "re-declare,re-declares,thirdparty"]
+        name: ruff format
+        entry: uv run --locked ruff format --force-exclude
+        language: system
+        types: [python]
+        require_serial: true
+      - id: ty
+        name: ty check
+        entry: uv run --locked --group release ty check
+        language: system
+        types: [python]
+        require_serial: true
+      - id: typos
+        name: typos
+        entry: uv run --locked typos
+        language: system
+        types: [text]
+        require_serial: true
+      # The workspace lock and each package's pyproject.toml agree, and `uv lock --check` fails
+      # when they do not, with no change to the files.
+      - id: uv-lock
+        name: uv lock --check
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock|packages/[^/]+/pyproject\.toml)$
+        pass_filenames: false
   # Workflow checks. actionlint runs shellcheck on `run:` blocks when shellcheck is on
   # PATH (it is on GitHub's Ubuntu runners).
   - repo: https://github.com/rhysd/actionlint
@@ -50,9 +68,6 @@ repos:
       # zizmor runs its online audits when GH_TOKEN or GITHUB_TOKEN is set, as CI does.
       - id: zizmor
         args: [--no-progress, --config, .github/zizmor.yml]
-  # The scripts under .github/scripts. The older shell scripts elsewhere in the repository
-  # (app-tests, docker, scripts) are not checked yet: they have findings to fix first, and some
-  # ship in the images.
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: a6564f5d57444e123433a5c9af733e3975c77229  # frozen: v0.11.0.1-1
     hooks:
@@ -61,9 +76,10 @@ repos:
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: 479be5958357ba5ab65ce47172117348516860e9  # frozen: v3.14.1-1
     hooks:
+      # Every shell script, by its shebang or extension: two spaces, as the workflows and scripts
+      # are written.
       - id: shfmt
         args: [--write, -i, "2"]
-        files: ^\.github/scripts/
   # Secrets in staged changes, with the rules in .gitleaks.toml. It scans the staged diff
   # only, so `--all-files` runs (as in CI) check nothing; the secrets job of tests.yml covers
   # a PR's commits, and the scheduled security scan the full history.
@@ -71,55 +87,8 @@ repos:
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
       - id: gitleaks
-  # The locks that uv pip compile writes. When a lock, its requirements.in or a file that one
-  # includes changes, its hook compiles the lock again with the command its header records and
-  # fails if the result differs, so a requirement cannot change without the lock following. They
-  # need the network. `prek run --all-files`, the pre-commit check, runs them every time, and a
-  # lock records the hash of every file of each release it pins: when PyPI adds a file to such a
-  # release, or yanks one, the hook fails with no change in the repository. Then commit the lock
-  # the hook wrote.
-  - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: a4082238db3c89d91d857df2399780762c2cdf73  # frozen: 0.13.13
-    hooks:
-      - id: pip-compile
-        name: uv pip compile docker/lock
-        args: [--no-config, --directory, docker/lock, --python-version, "3.14", --python-platform,
-               x86_64-unknown-linux-gnu, --generate-hashes, requirements.in, --output-file,
-               requirements.txt]
-        files: ^(packages/(opal-[a-z]+/)?requirements\.txt|docker/lock/requirements\.(in|txt))$
-      - id: pip-compile
-        name: uv pip compile docker/server-test
-        args: [--no-config, --directory, docker/server-test, --python-version, "3.14", --universal,
-               --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^docker/server-test/requirements\.(in|txt)$
-      - id: pip-compile
-        name: uv pip compile app-tests
-        args: [--no-config, --directory, app-tests, --python-version, "3.14", --universal,
-               --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^app-tests/requirements\.(in|txt)$
-      - id: pip-compile
-        name: uv pip compile app-tests/git-leak
-        args: [--no-config, --directory, app-tests, --python-version, "3.14", --universal,
-               --generate-hashes, git-leak/requirements.in, --output-file,
-               git-leak/requirements.txt]
-        files: ^app-tests/git-leak/requirements\.(in|txt)$
-      - id: pip-compile
-        name: uv pip compile ci/script-tests
-        args: [--no-config, --directory, ci/script-tests, --python-version, "3.14", --universal,
-               --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^ci/script-tests/requirements\.(in|txt)$
-      - id: pip-compile
-        name: uv pip compile ci/release-build
-        args: [--no-config, --directory, ci/release-build, --python-version, "3.14", --universal,
-               --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^ci/release-build/requirements\.(in|txt)$
-      - id: pip-compile
-        name: uv pip compile ci/dev
-        args: [--no-config, --directory, ci/dev, --python-version, "3.14", --universal,
-               --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^(packages/(opal-[a-z]+/)?requirements\.txt|ci/dev/requirements\.(in|txt))$
   # The commit message, at the commit-msg stage only: `prek run --all-files` leaves this hook out,
-  # so EXPECTED_HOOKS in .github/workflows/pre-commit.yml does not count it.
+  # so EXPECTED_HOOKS in .github/workflows/tests.yml does not count it.
   - repo: local
     hooks:
       - id: no-claude-session-link

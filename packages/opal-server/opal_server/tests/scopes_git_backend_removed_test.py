@@ -245,7 +245,7 @@ def test_pygit2_bundles_libgit2_1_9_7_or_later() -> None:
     assert pygit2.LIBGIT2_VER >= _LIBGIT2_FLOOR, (
         f"pygit2 {pygit2.__version__} bundles libgit2 {pygit2.LIBGIT2_VERSION}, "
         f"older than {floor}: pin a pygit2 that bundles libgit2 {floor} or later "
-        "in packages/opal-server/requirements.txt and docker/lock/requirements.txt"
+        "in packages/opal-server/pyproject.toml, then uv lock"
     )
 
 

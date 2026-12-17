@@ -1,4 +1,4 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 import os
 import shutil
 from typing import TYPE_CHECKING
@@ -41,7 +41,7 @@ def repo_count(request: pytest.FixtureRequest) -> int:
 @pytest.fixture(scope="session")
 def stack(request: pytest.FixtureRequest, repo_count: int) -> Iterator[OpalServerClient]:
     # Defense-in-depth: this docker-compose suite is already excluded from the
-    # repo's default `pytest` run via `testpaths = packages` in pytest.ini, so
+    # repo's default `pytest` run via `testpaths = ["packages"]` in pyproject.toml, so
     # the unit-test CI matrix never collects it. If it is ever collected in an
     # environment without docker, skip cleanly instead of erroring.
     if shutil.which("docker") is None:
@@ -85,7 +85,7 @@ def opal(stack: OpalServerClient, request: pytest.FixtureRequest) -> Iterator[Op
     # Guard the single-worker invariant the cache gates depend on: if a prior
     # opal_multiworker teardown failed to restore 1 worker, the per-process cache
     # reads would be nondeterministic here (a `== 0` drain could false-pass).
-    # Fail loudly and ordering-independently rather than silently mis-measure.
+    # Fail loudly and ordering-independently rather than silently measuring wrongly.
     assert len(worker_pids()) == 1, (
         f"expected a single-worker stack, found workers {sorted(worker_pids())}"
     )

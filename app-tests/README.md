@@ -17,8 +17,8 @@ The stack (`docker-compose.yml`):
 
 - Docker with Docker Compose v2
 - git and ssh-keygen
-- Python 3.14, with this directory's requirements:
-  `python -m pip install --require-hashes -r requirements.txt`
+- uv, and Python 3.14 with the app-tests group from the repository root:
+  `uv sync --locked --group app-tests`
 
 ## Running the Tests
 
@@ -28,7 +28,7 @@ Build the images under test, then run pytest from this directory:
 docker build -f docker/Dockerfile --target server -t permitio/opal-server:test .
 docker build -f docker/Dockerfile --target client -t permitio/opal-client:test .
 cd app-tests
-OPAL_IMAGE_TAG=test python -m pytest
+OPAL_IMAGE_TAG=test uv run --locked --group app-tests pytest
 ```
 
 Without `OPAL_IMAGE_TAG`, compose pulls the `latest` images from Docker Hub.
@@ -46,7 +46,7 @@ over SSH (`docker-compose-github.yml`), the way most deployments fetch their pol
 
 ```bash
 OPAL_TESTS_POLICY_REPO_DEPLOY_KEY="$(cat deploy_key)" OPAL_IMAGE_TAG=test \
-  python -m pytest --policy-repo=github -m policy_repo
+  uv run --locked --group app-tests pytest --policy-repo=github -m policy_repo
 ```
 
 It pushes a `test-*` branch to `permitio/opal-tests-policy-repo` and deletes it at the end, so
@@ -60,7 +60,7 @@ The same tests run with the servers' broadcast channel on Redis in place of Post
 (`docker-compose-redis.yml` on top of the stack):
 
 ```bash
-OPAL_IMAGE_TAG=test python -m pytest --broadcaster=redis
+OPAL_IMAGE_TAG=test uv run --locked --group app-tests pytest --broadcaster=redis
 ```
 
 The service keeps its name, `broadcast_channel`, so the outage tests restart, kill and start
@@ -84,7 +84,7 @@ independently:
 ```bash
 # a released client against a server built from this tree
 docker build -f docker/Dockerfile --target server -t permitio/opal-server:test .
-OPAL_IMAGE_TAG=test OPAL_CLIENT_IMAGE_TAG=0.9.6 python -m pytest
+OPAL_IMAGE_TAG=test OPAL_CLIENT_IMAGE_TAG=0.9.6 uv run --locked --group app-tests pytest
 ```
 
 This matters because **opal-client is customer-deployed and upgrades on its own

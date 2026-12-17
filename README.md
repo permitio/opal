@@ -141,6 +141,21 @@ If you like our project, please consider giving us a ⭐️
 
 [![Button][join-slack-link]][badge-slack-link] </br> [![Button][follow-twitter-link]][badge-twitter-link]
 
+## Quick start
+
+OPAL needs Python 3.14 for the packages, and Docker for the images. From a checkout, with
+[uv](https://docs.astral.sh/uv/) 0.13.4 or later:
+
+```bash
+uv sync --locked                  # install the three packages and the development tools
+uv run --locked opal-server --help
+uv run --locked opal-client --help
+uv run --locked pytest            # run the unit tests
+```
+
+The images are built with `make docker-build-server` and `make docker-build-client`. See
+[CONTRIBUTING.md](CONTRIBUTING.md#development) for the full setup.
+
 ## Contributing to OPAL
 
 We would love for you to contribute to this project and help make it even better than it is today! 💎

@@ -1,4 +1,4 @@
-# ruff: noqa: INP001  # docker/Dockerfile copies this file and runs it by its path.
+# docker/Dockerfile copies this file and runs it by its path.
 """Build-time check that the image no longer trusts the compromised eMudhra CAs.
 
 The private keys of eight eMudhra intermediate CAs can be recovered from their
@@ -16,7 +16,7 @@ they chain to:
   through OpenSSL; git's HTTPS transport through libcurl and OpenSSL; and the
   bundled OPA through Go's crypto/x509.
 
-The fix is certifi >= 2026.10.19 (floored in opal-common's requirements.txt) and
+The fix is certifi >= 2026.10.19 (floored in opal-common's pyproject.toml) and
 the patched ca-certificates-bundle the Dockerfile requires (floored in `apk
 add`). This check is what notices when either is missing, e.g. a base image or
 package mirror without the fix. A layer taken from the build cache does not
@@ -76,7 +76,7 @@ BIT_STRING = 0x03
 CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
 CERTIFI_FIX = (
-    "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+    "certifi must be >= 2026.10.19: check the floor in packages/opal-common/pyproject.toml"
 )
 SYSTEM_FIX = (
     "the Dockerfile requires the fixed ca-certificates-bundle (>= 20261020-r0), so the key "

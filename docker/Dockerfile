@@ -8,6 +8,12 @@
 # tests the packages on, is declared once here for the whole file.
 ARG PYTHON_VERSION=3.14
 
+# UV ------------------------------------------------
+# The uv that exports the images' lock from uv.lock at build time. The official image, pinned by
+# its index digest; the dev group of pyproject.toml pins the same uv version.
+# ---------------------------------------------------
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
+
 # WOLFI BASE ----------------------------------------
 # The one base of every stage below. wolfi-base publishes :latest only and rebuilds it daily, so
 # it is pinned by digest; Dependabot proposes digest bumps. Its /etc/apk/world pins each of its
@@ -38,11 +44,15 @@ FROM python-base AS build-stage
 ARG PYTHON_VERSION
 # from now on, work in the /app directory
 WORKDIR /app/
-# The packages' requirements.txt files are ranges, which would take the newest release each build.
-# The images install docker/lock/requirements.txt instead (see docker/lock/requirements.in): one
+COPY --from=uv /uv /usr/local/bin/uv
+# The packages' pyproject.toml files are ranges, which would take the newest release each build.
+# uv exports the images' lock from uv.lock, and only the files it reads are copied here: one
 # version of every package, with its files' hashes, so every build of a commit installs the same
 # packages and a new release reaches them only through a reviewed change of the lock.
-COPY docker/lock/requirements.txt ./requirements.txt
+COPY pyproject.toml uv.lock ./
+COPY packages/opal-common/pyproject.toml ./packages/opal-common/pyproject.toml
+COPY packages/opal-client/pyproject.toml ./packages/opal-client/pyproject.toml
+COPY packages/opal-server/pyproject.toml ./packages/opal-server/pyproject.toml
 # OPAL and its dependencies go into a venv, apart from the packages apk owns.
 # --system-site-packages keeps the user site on sys.path, so `pip install --user` in an image
 # built FROM these (the documented way to add a fetch provider) keeps working.
@@ -50,10 +60,14 @@ RUN "python${PYTHON_VERSION}" -m venv --system-site-packages /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 # --require-hashes refuses a file whose hash the lock does not list, and --no-deps installs the
 # lock as it is, resolving nothing. --only-binary :all: runs no package's build code here: a build
-# from an sdist would also fetch its build backend, unhashed. The lock holds setuptools as well,
-# which a new venv lacks and the OPAL package installs below build with, so a setuptools major
-# (82 dropped pkg_resources) arrives only as a lock change whose image build tests it.
-RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: -r ./requirements.txt
+# from an sdist would also fetch its build backend, unhashed. The lock holds hatchling as well,
+# which the OPAL package installs below build with, so a hatchling major arrives only as a lock
+# change whose image build tests it.
+RUN UV_NO_CACHE=1 uv export --frozen --no-default-groups --group image --all-packages \
+    --no-emit-workspace --format requirements.txt --output-file /tmp/requirements.txt && \
+  pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: \
+    -r /tmp/requirements.txt && \
+  rm /tmp/requirements.txt
 
 # COMMON IMAGE --------------------------------------
 # ---------------------------------------------------
@@ -111,12 +125,10 @@ COPY ./README.md .
 # (docker build <git-url>) skips .dockerignore.
 COPY --exclude=**/tests ./packages ./packages/
 # Install the opal-common package. --no-deps installs none of its requirements: they all come
-# from the lock, whose setuptools builds it (--no-build-isolation). The build's leftovers go in
-# the same layer. pip check fails the build when a requirements.txt range admits no version the
-# lock pins, or names a package the lock lacks.
+# from the lock, whose hatchling builds it (--no-build-isolation). pip check fails the build when
+# a pyproject.toml range admits no version the lock pins, or names a package the lock lacks.
 RUN cd ./packages/opal-common && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 # With OPAL_ENABLE_DATADOG_APM, start.sh runs gunicorn under ddtrace-run. ddtrace 4 traces every
 # websocket message by default (3.x did not), which would turn each pub/sub update into spans.
@@ -133,7 +145,6 @@ FROM common AS client-standalone
 # install the opal-client package, as opal-common above
 RUN cd ./packages/opal-client && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 
 # WARNING: do not change the number of workers on the opal client!
@@ -295,7 +306,6 @@ RUN if [ -d /opal/.ssh ] ; then chgrp -R 0 /opal/.ssh && chmod -R g=u /opal/.ssh
 # install the opal-server package, as opal-common above
 RUN cd ./packages/opal-server && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 
 # uvicorn config ------------------------------------
@@ -331,10 +341,16 @@ USER opal
 # ---------------------------------------------------
 FROM server AS server-test
 USER root
-COPY docker/server-test/requirements.txt /tmp/server-test-requirements.txt
+COPY --from=uv /uv /usr/local/bin/uv
+# The root pyproject.toml and uv.lock, with the packages' pyproject.toml files the server stage
+# already holds, export the test group's hashed lock; they are removed again in the same step.
+COPY pyproject.toml uv.lock ./
 RUN apk add --no-cache git-daemon openssh-server openssh-keygen openssl && \
   python check_trust_store.py && \
-  pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt
+  UV_NO_CACHE=1 uv export --frozen --only-group server-test --no-emit-workspace \
+    --format requirements.txt --output-file /tmp/server-test-requirements.txt && \
+  pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt && \
+  rm /tmp/server-test-requirements.txt pyproject.toml uv.lock
 USER opal
 
 # DEFAULT IMAGE -------------------------------------
