@@ -22,12 +22,14 @@ import base64
 import json
 import os
 import re
-from collections.abc import Sequence
-from typing import Union
+from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from opal_server.config import opal_server_config
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 KEY_SETTING = "OPAL_SCOPES_SECRETS_KEY"
 OLD_KEYS_SETTING = "OPAL_SCOPES_SECRETS_OLD_KEYS"
@@ -50,7 +52,7 @@ _AAD_PREFIX = b"opal/scope-record/v1\x00"
 # costs nothing next to parsing the record.
 _ENVELOPE_START = re.compile(rb'\A\s*\{\s*"v"\s*:')
 
-StoredValue = Union[bytes, str]
+StoredValue = bytes | str
 
 
 class ScopeRecordError(Exception):
@@ -67,8 +69,9 @@ class ScopeRecordError(Exception):
 
 
 class UnknownRecordKeyError(ScopeRecordError):
-    """A stored scope record sealed with a key id that neither
-    OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives.
+    """A stored scope record sealed with a key id no setting gives.
+
+    Neither OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives it.
     """
 
 
@@ -113,7 +116,7 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def _envelope_bytes(scope_id: str, envelope: dict, field: str) -> bytes:
+def _envelope_bytes(scope_id: str, envelope: dict[str, Any], field: str) -> bytes:
     value = envelope[field]
     if isinstance(value, str):
         try:
@@ -123,7 +126,7 @@ def _envelope_bytes(scope_id: str, envelope: dict, field: str) -> bytes:
     raise ScopeRecordError(scope_id, envelope["kid"], f"has a {field} that is not base64")
 
 
-def _envelope(scope_id: str, stored: StoredValue) -> dict | None:
+def _envelope(scope_id: str, stored: StoredValue) -> dict[str, Any] | None:
     """The envelope ``stored`` is, None when it is a plain record.
 
     Raises:
@@ -159,8 +162,10 @@ def _envelope(scope_id: str, stored: StoredValue) -> dict | None:
 
 
 class RecordKeys:
-    """The keys scope records are sealed and opened with: the key records are
-    sealed with, if any, and every key they are opened with.
+    """The keys scope records are sealed and opened with.
+
+    Holds the key records are sealed with, if any, and every key they are
+    opened with.
     """
 
     def __init__(self, key: str | None, old_keys: Sequence[str]) -> None:
@@ -214,8 +219,9 @@ class RecordKeys:
         return self._sealing_key_id
 
     def seal(self, scope_id: str, record: bytes) -> str:
-        """The envelope that stores ``record``, the JSON of scope
-        ``scope_id``, sealed with the key of ``sealing_key_id``.
+        """The envelope that stores ``record`` sealed with the key of ``sealing_key_id``.
+
+        ``record`` is the JSON of scope ``scope_id``.
 
         Raises:
             RuntimeError: there is no key to seal with.
@@ -237,8 +243,9 @@ class RecordKeys:
         return json.dumps(envelope, separators=(",", ":"))
 
     def open(self, scope_id: str, stored: StoredValue) -> StoredValue:
-        """The JSON of scope ``scope_id`` that ``stored``, its stored value,
-        holds: a plain record as it is, an envelope opened.
+        """The JSON of scope ``scope_id`` that ``stored``, its stored value, holds.
+
+        A plain record is returned as it is, an envelope opened.
 
         Raises:
             UnknownRecordKeyError: an envelope that names a key these keys
@@ -280,12 +287,14 @@ class RecordKeys:
             ) from None
 
     def rewrite(self, scope_id: str, stored: StoredValue) -> StoredValue | None:
-        """What to store in place of ``stored``, the stored value of scope
-        ``scope_id``, for it to be in the form these keys store a record in:
-        sealed with the key of ``sealing_key_id``, or, with none, the
-        record's JSON (the way back). None when it is in that form already;
-        a record sealed with that key is opened all the same, so that one
-        sealed with other key bytes under its key id fails here.
+        """What to store in place of ``stored`` for it to be in these keys' form.
+
+        ``stored`` is the stored value of scope ``scope_id``; the form these
+        keys store a record in is sealed with the key of ``sealing_key_id``,
+        or, with none, the record's JSON (the way back). None when it is in
+        that form already; a record sealed with that key is opened all the
+        same, so that one sealed with other key bytes under its key id fails
+        here.
 
         Raises:
             ScopeRecordError: as ``open`` does.
@@ -303,9 +312,11 @@ class RecordKeys:
 
 
 def validate_record_key_settings() -> None:
-    """Stop a scopes server whose OPAL_SCOPES_SECRETS_KEY or
-    OPAL_SCOPES_SECRETS_OLD_KEYS cannot work, before it starts, as its other
-    scope settings do; without OPAL_SCOPES nothing is checked.
+    """Stop a scopes server whose record key settings cannot work.
+
+    Checks OPAL_SCOPES_SECRETS_KEY and OPAL_SCOPES_SECRETS_OLD_KEYS before the
+    server starts, as its other scope settings are checked; without
+    OPAL_SCOPES nothing is checked.
 
     Raises:
         ValueError: as RecordKeys does; the message names the setting.

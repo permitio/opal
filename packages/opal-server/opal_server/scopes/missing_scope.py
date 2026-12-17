@@ -9,13 +9,14 @@ own, so the request never waits for the webhook nor fails with it.
 """
 
 import asyncio
-import datetime
+import datetime as dt
 import ipaddress
 import os
 import time
 from collections import OrderedDict
-from enum import Enum
+from enum import StrEnum
 from functools import partial
+from http import HTTPStatus
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -44,7 +45,7 @@ _WEBHOOK_TRACKED_MAX = 10_000
 _cleartext_webhook_warned_pids: set[int] = set()
 
 
-class MissingScopeMode(str, Enum):
+class MissingScopeMode(StrEnum):
     """What a missing scope's policy and data requests answer."""
 
     default = "default"
@@ -134,8 +135,9 @@ def validate_missing_scope_settings() -> None:
 
 
 def _is_loopback(host: str) -> bool:
-    """Whether ``host``, as urlsplit gives it, is localhost or a loopback
-    address: a POST to it never leaves this host.
+    """Whether ``host``, as urlsplit gives it, is localhost or a loopback address.
+
+    A POST to such a host never leaves this host.
     """
     if host == "localhost":
         return True
@@ -157,7 +159,7 @@ def _shown(url: str) -> str:
         port = parts.port
     except ValueError:
         return "a URL that does not parse"
-    if not parts.scheme or not host:
+    if not parts.scheme or host is None or host == "":
         return "a URL with no scheme or no host"
     if ":" in host:
         host = f"[{host}]"
@@ -165,8 +167,9 @@ def _shown(url: str) -> str:
 
 
 def _after_the_host(url: str) -> list[str]:
-    """The parts of ``url`` after its host that are never logged: its path with
-    the query and fragment, and its path alone.
+    """The parts of ``url`` after its host that are never logged.
+
+    They are its path with the query and fragment, and its path alone.
     """
     try:
         parts = urlsplit(url)
@@ -177,10 +180,9 @@ def _after_the_host(url: str) -> list[str]:
 
 
 class MissingScopeReporter:
-    """Counts each request for a scope that is not stored and posts the scope
-    to the webhook, for one worker.
+    """Counts each request for a scope that is not stored and posts it to the webhook.
 
-    Lives on the event loop: ``report`` runs between awaits, so its
+    One per worker. Lives on the event loop: ``report`` runs between awaits, so its
     bookkeeping needs no lock.
     """
 
@@ -192,11 +194,15 @@ class MissingScopeReporter:
         self._posts: set[asyncio.Task[None]] = set()
 
     def report(self, scope_id: str, route: str) -> None:
-        """Count a request of ``route`` (policy or data) for ``scope_id``,
-        which is not stored, and post it unless this worker posted that scope
-        within the window.
+        """Count a request for a scope that is not stored, and post the scope.
 
-        Returns at once: the POST runs in a task of its own.
+        Counts a request of ``route`` (policy or data) for ``scope_id``, which
+        is not stored, and posts it unless this worker posted that scope within
+        the window. Returns at once: the POST runs in a task of its own.
+
+        Args:
+            scope_id: The id of the scope that is not stored.
+            route: The route that was requested, ``policy`` or ``data``.
         """
         # Not tagged with the scope id: a series per scope would be unbounded
         # (a store loss makes one per stored scope, and with authentication off
@@ -219,7 +225,7 @@ class MissingScopeReporter:
         body = {
             "scope_id": scope_id,
             "route": route,
-            "seen_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds"),
+            "seen_at": dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds"),
         }
         token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
         post = asyncio.get_running_loop().create_task(_post(url, token, body))
@@ -252,38 +258,39 @@ class MissingScopeReporter:
 
 
 def _describe(error: BaseException, url: str, token: str | None) -> str:
-    """``error`` as text with no credential: of the URL only what ``_shown``
-    shows, no token, no Authorization value.
+    """``error`` as text with no credential.
+
+    Of the URL only what ``_shown`` shows, no token, no Authorization value.
     """
     text = f"{type(error).__name__}: {error}".replace(url, _shown(url))
     for part in _after_the_host(url):
         text = text.replace(part, "/...")
     text = redact_sensitive_text(text)
-    if token:
+    if token is not None and token != "":
         text = text.replace(token, "***")
     return text
 
 
 async def _post(url: str, token: str | None, body: dict[str, str]) -> None:
     """POST ``body`` to the webhook once, and count and log how it went."""
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {"Authorization": f"Bearer {token}"} if token is not None and token != "" else {}
     shown = _shown(url)
     scope_id = body["scope_id"]
     timeout = aiohttp.ClientTimeout(total=_WEBHOOK_TIMEOUT_SECONDS)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            # Not followed: a redirect would carry the token to wherever it
-            # points. A 3xx is a rejection.
-            async with session.post(
-                url, json=body, headers=headers, allow_redirects=False
-            ) as response:
-                status = response.status
+        # Not followed: a redirect would carry the token to wherever it
+        # points. A 3xx is a rejection.
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(url, json=body, headers=headers, allow_redirects=False) as response,
+        ):
+            status = response.status
     except TimeoutError:
         outcome, detail = "timeout", f"no answer in {_WEBHOOK_TIMEOUT_SECONDS:g}s"
     except (aiohttp.ClientError, OSError) as error:
         outcome, detail = "failed", _describe(error, url, token)
     else:
-        if 200 <= status < 300:
+        if HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES:
             metrics.increment(WEBHOOK_METRIC, tags={"outcome": "sent"})
             logger.debug(
                 "Reported missing scope {scope_id} to {url}",

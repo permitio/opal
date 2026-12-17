@@ -21,11 +21,15 @@ DEFAULT_SCOPE_ID = "default"
 _STORE_TIMEOUT_SECONDS = broadcast_redis.PUBLISH_TIMEOUT_SECONDS
 _RETRY_MIN_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MIN_SECONDS
 _RETRY_MAX_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
+# Retry jitter, drawn from the OS's random source.
+_RANDOM = random.SystemRandom()
 
 
 async def load_scopes(repo: ScopeRepository) -> None:
-    """Store the default scope (POLICY_REPO_URL) when there is one, then, in
-    a process no preload ran before, rewrite the stored records into the
+    """Store the default scope, then rewrite the stored records for the key settings.
+
+    Stores the default scope (POLICY_REPO_URL) when there is one, then, in
+    a process no preload ran before, rewrites the stored records into the
     form the key settings ask for (reseal_at_start).
 
     The leader runs it once it holds the leadership lock. Each try to store
@@ -65,7 +69,7 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
             exponent = min(attempt - 1, 32)
             base = min(_RETRY_MIN_SECONDS * 2**exponent, _RETRY_MAX_SECONDS)
             # Equal jitter, as the broadcaster's: pods do not retry in step.
-            delay = base / 2 + random.uniform(0, base / 2)
+            delay = base / 2 + _RANDOM.uniform(0, base / 2)
             logger.error(
                 "Could not store the default scope in Redis (try {attempt}, "
                 "{timeout:g}s each): {err}; trying again in {delay:.1f}s. Until "
