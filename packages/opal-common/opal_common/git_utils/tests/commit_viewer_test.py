@@ -131,9 +131,7 @@ def test_file_removed_file_does_not_exist(local_repo: Repo, helpers):
     previous_head: Commit = repo.head.commit
 
     with CommitViewer(previous_head) as viewer:
-        paths = node_paths(
-            list(viewer.files(lambda node: str(node.path).startswith("some")))
-        )
+        paths = node_paths(list(viewer.files(lambda node: str(node.path).startswith("some"))))
         assert len(paths) == 1
         assert Path("some/dir/to/file.rego") in paths
 
@@ -145,8 +143,6 @@ def test_file_removed_file_does_not_exist(local_repo: Repo, helpers):
     assert previous_head != new_head
 
     with CommitViewer(new_head) as viewer:
-        paths = node_paths(
-            list(viewer.files(lambda node: str(node.path).startswith("some")))
-        )
+        paths = node_paths(list(viewer.files(lambda node: str(node.path).startswith("some"))))
         assert len(paths) == 0
         assert Path("some/dir/to/file.rego") not in paths

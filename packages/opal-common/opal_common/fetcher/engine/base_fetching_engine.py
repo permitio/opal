@@ -46,9 +46,7 @@ class BaseFetchingEngine:
         """
         raise NotImplementedError()
 
-    async def queue_fetch_event(
-        self, event: FetchEvent, callback: Coroutine
-    ) -> FetchEvent:
+    async def queue_fetch_event(self, event: FetchEvent, callback: Coroutine) -> FetchEvent:
         """Basic handler to queue a fetch event for a fetcher class. Waits if
         the queue is full.
 

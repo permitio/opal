@@ -36,9 +36,7 @@ def restore_stdlib_logging():
 
 def _client_with_no_rpc_logs(monkeypatch, value: bool) -> OpalClient:
     monkeypatch.setattr(opal_client_config, "NO_RPC_LOGS", value, raising=False)
-    return OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
 
 def _emit_rpc_library_records():
@@ -68,9 +66,7 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_log
     assert FAKE_HEADER not in logs.combined
 
 
-def test_library_debug_records_flow_with_no_rpc_logs_off(
-    monkeypatch, restore_stdlib_logging
-):
+def test_library_debug_records_flow_with_no_rpc_logs_off(monkeypatch, restore_stdlib_logging):
     _client_with_no_rpc_logs(monkeypatch, False)
 
     with capture_logs() as logs:

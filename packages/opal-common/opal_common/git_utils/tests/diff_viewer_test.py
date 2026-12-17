@@ -44,9 +44,7 @@ def test_diff_viewer_filter_changes(repo_with_diffs: Tuple[Repo, Commit, Commit]
 
         # now lets apply a filter
         diffs = list(
-            viewer.changes(
-                partial(diffed_file_is_under_directories, directories={Path("other")})
-            )
+            viewer.changes(partial(diffed_file_is_under_directories, directories={Path("other")}))
         )
         # only diffs under 'other' directory is returned
         # matching diffs:

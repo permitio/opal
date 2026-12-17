@@ -67,9 +67,7 @@ UNUSABLE_IDS = [
 
 
 def _verifier(public_key, algorithm: JWTAlgorithm) -> JWTVerifier:
-    return JWTVerifier(
-        public_key=public_key, algorithm=algorithm, audience=AUDIENCE, issuer=ISSUER
-    )
+    return JWTVerifier(public_key=public_key, algorithm=algorithm, audience=AUDIENCE, issuer=ISSUER)
 
 
 @pytest.mark.parametrize("public_key, algorithm", UNUSABLE, ids=UNUSABLE_IDS)

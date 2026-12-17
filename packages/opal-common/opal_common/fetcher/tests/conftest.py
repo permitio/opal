@@ -15,9 +15,7 @@ from tenacity import RetryCallState, stop_after_attempt, wait_none
 @pytest.fixture(params=["aiohttp", "httpx"])
 def http_client(request, monkeypatch):
     """Runs the test with each HTTP client the provider can use."""
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param)
     return request.param
 
 

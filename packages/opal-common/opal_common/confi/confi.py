@@ -68,9 +68,7 @@ def _settings_file_at_or_above(folder: str) -> str:
         if found:
             return found
         parent = os.path.dirname(folder)
-        if not parent or os.path.normcase(parent) == os.path.normcase(
-            os.path.abspath(os.sep)
-        ):
+        if not parent or os.path.normcase(parent) == os.path.normcase(os.path.abspath(os.sep)):
             return ""
         folder = parent
 
@@ -85,9 +83,7 @@ class _OneFolderConfig(AutoConfig):
     only.
     """
 
-    def __init__(
-        self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""
-    ):
+    def __init__(self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""):
         super().__init__(search_path)
         self.earlier_lookup = earlier_lookup
         # A settings file in the working directory, which a named folder
@@ -302,9 +298,7 @@ class UnreadableSettingError(SystemExit):
     def __init__(self, key: str, error: UnreadableValueError, sensitive: bool) -> None:
         value = redact_sensitive_text(repr(error.value))
         setting = key if sensitive else f"{key}={value}"
-        super().__init__(
-            f"Configuration error: {setting} {error.problem}. {error.remedy}"
-        )
+        super().__init__(f"Configuration error: {setting} {error.problem}. {error.remedy}")
 
 
 def cast_boolean(value):
@@ -369,9 +363,7 @@ class FloatOption(click.ParamType):
         return number
 
 
-def cast_number(
-    number_type: type, numbers: Optional[FloatRange] = None
-) -> Callable[[Any], Any]:
+def cast_number(number_type: type, numbers: Optional[FloatRange] = None) -> Callable[[Any], Any]:
     """A parser of entries read with ``number_type`` (``int`` or ``float``).
 
     Surrounding whitespace is ignored. An empty value counts as unset, as
@@ -442,9 +434,7 @@ def _brackets_only_around_ipv6_addresses(value: str, delimiter: str) -> bool:
     an IPv6 address in brackets, as a list of hosts may start with one."""
     items = re.split(f"[{re.escape(delimiter)}]", value)
     return all(
-        _is_bracketed_ipv6_address(item.strip())
-        for item in items
-        if "[" in item or "]" in item
+        _is_bracketed_ipv6_address(item.strip()) for item in items if "[" in item or "]" in item
     )
 
 
@@ -575,9 +565,7 @@ class Confi:
         self._delayed_defaults: Dict[str, ConfiEntry] = OrderedDict()
 
         # get members by creation order
-        members = sorted(
-            inspect.getmembers(self, self._is_entry), key=self._get_entry_index
-        )
+        members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
         # eval class entries into values (by order of definition - same order as in the config class lines)
         for name, entry in members:
             # unwrap delayed entries
@@ -679,9 +667,7 @@ class Confi:
             **kwargs,
         )
 
-    def _evaluate(
-        self, key, default=undefined, cast=no_cast, sensitive=False, **kwargs
-    ):
+    def _evaluate(self, key, default=undefined, cast=no_cast, sensitive=False, **kwargs):
         safe_cast_func = ignore_confi_delay_cast(cast)
         # decouple expects a string don't pass actual objects to it, as it will try and cast them - instead pass undefined
         passed_default = default if isinstance(default, str) else undefined
@@ -716,10 +702,7 @@ class Confi:
 
     def __repr__(self) -> str:
         return json.dumps(
-            {
-                k: _printable_value(entry, str(entry.value))
-                for k, entry in self.entries.items()
-            },
+            {k: _printable_value(entry, str(entry.value)) for k, entry in self.entries.items()},
             indent=2,
             sort_keys=True,
         )
@@ -764,9 +747,7 @@ class Confi:
             config_objects (List[Confi, optional): additional config objects to share the CLI with this one. Defaults to None.
             typer_app (Typer, optional): A typer cli app with commands to expose to the CLI. Defaults to None.
         """
-        self.get_cli_object(
-            config_objects, typer_app=typer_app, help=help, on_start=on_start
-        )()
+        self.get_cli_object(config_objects, typer_app=typer_app, help=help, on_start=on_start)()
 
     def on_load(self):
         """Callback called upon configuration load Add dynamic values you want
@@ -788,9 +769,7 @@ class Confi:
     # -- parser setters --
 
     def str(self, key, default=undefined, description=None, **kwargs) -> str:
-        return self._process(
-            key, description=description, default=default, type=str, **kwargs
-        )
+        return self._process(key, description=description, default=default, type=str, **kwargs)
 
     def choice(
         self,
@@ -873,9 +852,7 @@ class Confi:
             **kwargs,
         )
 
-    def model(
-        self, key, model_type: T, default=undefined, description=None, **kwargs
-    ) -> T:
+    def model(self, key, model_type: T, default=undefined, description=None, **kwargs) -> T:
         """Parse a config using a Pydantic model."""
         x = self._process(
             key,
@@ -917,9 +894,7 @@ class Confi:
         **kwargs,
     ) -> Optional[PrivateKey]:
         """Parse a cryptographic private key from env vars."""
-        cast_key = partial(
-            cast_private_key, key_format=key_format, passphrase=passphrase
-        )
+        cast_key = partial(cast_private_key, key_format=key_format, passphrase=passphrase)
         return self._process(
             key,
             description=description,

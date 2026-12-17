@@ -13,9 +13,7 @@ class NamedLock:
     """Creates a a file-lock (can be a normal file or a named pipe / fifo), and
     exposes a context manager to try to acquire the lock asynchronously."""
 
-    def __init__(
-        self, path: str, attempt_interval: float = DEFAULT_LOCK_ATTEMPT_INTERVAL
-    ):
+    def __init__(self, path: str, attempt_interval: float = DEFAULT_LOCK_ATTEMPT_INTERVAL):
         self._lock_file: str = path
         self._lock_file_fd = None
         self._attempt_interval = attempt_interval

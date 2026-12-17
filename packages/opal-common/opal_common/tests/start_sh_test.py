@@ -76,26 +76,20 @@ def _executable(path: Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _start(
-    tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str
-) -> subprocess.Popen:
+def _start(tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str) -> subprocess.Popen:
     """Runs start.sh with the stand-ins for gunicorn and ddtrace-run on PATH, and
     without the variables ``unset`` names."""
     fake = tmp_path / "bin" / "gunicorn"
     fake.parent.mkdir()
     _executable(
         fake,
-        _FAKE_GUNICORN.format(
-            python=sys.executable, folder=str(tmp_path), wait=wait, seconds=WAIT
-        ),
+        _FAKE_GUNICORN.format(python=sys.executable, folder=str(tmp_path), wait=wait, seconds=WAIT),
     )
     _executable(
         fake.parent / "ddtrace-run",
         _FAKE_DDTRACE_RUN.format(python=sys.executable, folder=str(tmp_path)),
     )
-    base: Dict[str, str] = {
-        k: v for k, v in os.environ.items() if not k.startswith("GUNICORN_")
-    }
+    base: Dict[str, str] = {k: v for k, v in os.environ.items() if not k.startswith("GUNICORN_")}
     base.pop("OPAL_ENABLE_DATADOG_APM", None)
     for name in unset:
         base.pop(name, None)
@@ -173,9 +167,7 @@ def test_graceful_timeout_follows_its_variable(tmp_path):
 
 
 def test_the_other_gunicorn_settings_are_kept(tmp_path):
-    cfg = _gunicorn_config(
-        tmp_path, GUNICORN_TIMEOUT="45", GUNICORN_KEEP_ALIVE_TIMEOUT="9"
-    )
+    cfg = _gunicorn_config(tmp_path, GUNICORN_TIMEOUT="45", GUNICORN_KEEP_ALIVE_TIMEOUT="9")
 
     assert cfg.bind == ["0.0.0.0:7002"]
     assert cfg.workers == 1

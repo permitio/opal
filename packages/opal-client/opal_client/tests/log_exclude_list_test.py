@@ -30,7 +30,5 @@ def test_exclude_list_names_only_modules_that_exist(monkeypatch, log_format):
 
     OpalClientConfig(prefix="OPAL_")
 
-    missing = [
-        name for name in opal_common_config.LOG_MODULE_EXCLUDE_LIST if not _exists(name)
-    ]
+    missing = [name for name in opal_common_config.LOG_MODULE_EXCLUDE_LIST if not _exists(name)]
     assert missing == []

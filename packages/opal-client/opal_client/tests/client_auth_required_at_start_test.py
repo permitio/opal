@@ -60,9 +60,7 @@ _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off
 _CANNOT_VERIFY_ES256 = (
     "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed with ES256"
 )
-_CEDAR_TLS = (
-    "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with OPAL_POLICY_STORE_TYPE=CEDAR"
-)
+_CEDAR_TLS = "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with OPAL_POLICY_STORE_TYPE=CEDAR"
 _TLS_FILES = (
     "POLICY_STORE_TLS_CLIENT_CERT",
     "POLICY_STORE_TLS_CLIENT_KEY",
@@ -101,9 +99,7 @@ def _settings(monkeypatch, with_key: bool, auth_disabled: bool) -> None:
 
 
 def _client(**kwargs) -> OpalClient:
-    return OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs
-    )
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
 
 
 def test_without_a_public_key_the_client_refuses_to_start(monkeypatch):
@@ -296,9 +292,7 @@ def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path):
 
     result = run([*engine, "--port", str(free_port())], env, tmp_path)
 
-    refusals = [
-        line for line in error_lines(result.stderr) if _CANNOT_VERIFY_ES256 in line
-    ]
+    refusals = [line for line in error_lines(result.stderr) if _CANNOT_VERIFY_ES256 in line]
     assert 1 <= len(refusals) <= 2, result.stderr
     assert "failed to start, stopping the parent process" in result.stderr
     assert "Traceback" not in result.stderr
@@ -367,9 +361,7 @@ def _cedar_store(monkeypatch, auth_type: PolicyStoreAuth) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", auth_type)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", "store-token")
     for setting in _TLS_FILES:
-        monkeypatch.setattr(
-            opal_client_config, setting, f"/certs/{setting.lower()}.pem"
-        )
+        monkeypatch.setattr(opal_client_config, setting, f"/certs/{setting.lower()}.pem")
 
 
 def test_tls_policy_store_auth_with_cedar_refuses_to_start(monkeypatch):

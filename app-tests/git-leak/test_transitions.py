@@ -25,9 +25,9 @@ def _put_hung_scope(opal, scope_id: str, url: str) -> None:
     cloning = f"Cloning repo at '{url}'"
     before = server_log_count(cloning)
     opal.put_scope(scope_id, url)
-    assert wait_until(
-        lambda: server_log_count(cloning) > before, timeout=120, interval=0.5
-    ), f"the leader never started to clone {url}"
+    assert wait_until(lambda: server_log_count(cloning) > before, timeout=120, interval=0.5), (
+        f"the leader never started to clone {url}"
+    )
 
 
 @pytest.mark.timeout(900)
@@ -40,9 +40,9 @@ def test_delete_recreate_storm(opal, repo_count):
     url = gitea_repo_url(list_seeded_repos(1)[0])
     for i in range(5):
         opal.put_scope("storm", url)
-        assert wait_until(
-            lambda: opal.get_scope_policy("storm").status_code == 200, timeout=300
-        ), f"round {i}: recreated scope never served"
+        assert wait_until(lambda: opal.get_scope_policy("storm").status_code == 200, timeout=300), (
+            f"round {i}: recreated scope never served"
+        )
         opal.delete_scope("storm")
     assert wait_until(lambda: opal.stats(samples=1)["repo_locks"] == 0, timeout=60), (
         f"caches did not drain after the storm: {opal.stats()}"
@@ -97,14 +97,10 @@ def test_randomized_churn_holds_invariants(opal, repo_count):
                 live.pop(sid_)
         opal.delete_scope(f"ghost-{round_no}")  # delete-missing stays a 204 no-op
         drained = wait_until(
-            lambda: (
-                opal.stats(samples=1)["repo_locks"] <= len({r for r in live.values()})
-            ),
+            lambda: opal.stats(samples=1)["repo_locks"] <= len({r for r in live.values()}),
             timeout=120,
         )
-        assert drained, (
-            f"round {round_no}: locks exceed live sources (seed {seed}): {opal.stats()}"
-        )
+        assert drained, f"round {round_no}: locks exceed live sources (seed {seed}): {opal.stats()}"
 
 
 @pytest.mark.timeout(900)
@@ -138,9 +134,7 @@ def test_delete_during_hung_fetch_no_crash(opal):
             lambda: source_id(url) not in opal.stats(samples=1)["repo_locks_keys"],
             timeout=180,
         ), "the deleted scope's source was never purged"
-        assert worker_pids() == pids, (
-            "worker crashed/respawned during delete-vs-hung-fetch"
-        )
+        assert worker_pids() == pids, "worker crashed/respawned during delete-vs-hung-fetch"
     finally:
         opal.hard_reset()
 
@@ -182,17 +176,16 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
     try:
         _put_hung_scope(opal, "rp", old_url)
         opal.put_scope("rp", gitea_repo_url(repo_b))  # repoint while hung
-        assert wait_until(
-            lambda: opal.get_scope_policy("rp").status_code == 200, timeout=300
-        ), "repointed scope never served its new source"
+        assert wait_until(lambda: opal.get_scope_policy("rp").status_code == 200, timeout=300), (
+            "repointed scope never served its new source"
+        )
 
         old_sid = source_id(old_url)
 
         def _old_entries_gone():
             s = opal.stats(samples=1)
             return (
-                old_sid not in s["repo_locks_keys"]
-                and old_sid not in s["repos_last_fetched_keys"]
+                old_sid not in s["repo_locks_keys"] and old_sid not in s["repos_last_fetched_keys"]
             )
 
         # The purge takes the old source's lock only once its hung clone is stopped,
@@ -264,9 +257,7 @@ def test_multiworker_churn_drains_every_worker(opal_multiworker, repo_count):
 # or fails on which worker replies, which is how the wrong marker survived two
 # green runs before failing.
 @pytest.mark.invariant_exempt("I2", "I3", "I4")
-def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
-    opal_multiworker, repo_count
-):
+def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(opal_multiworker, repo_count):
     """Gate for the local delete floor.
 
     Master's ``delete_scope`` removed the clone dir INLINE in the process

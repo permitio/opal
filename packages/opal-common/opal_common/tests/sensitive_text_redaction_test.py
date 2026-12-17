@@ -208,9 +208,7 @@ def _connector_error_with_proxy_auth() -> aiohttp.ClientConnectorError:
         ssl=True,
         proxy_auth=aiohttp.BasicAuth("fake-user", FAKE_KEY),
     )
-    return aiohttp.ClientConnectorError(
-        ConnectionKey(**fields), OSError(61, "Connection refused")
-    )
+    return aiohttp.ClientConnectorError(ConnectionKey(**fields), OSError(61, "Connection refused"))
 
 
 @pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning")
@@ -248,8 +246,7 @@ def test_describe_error_keeps_the_useful_parts():
     err = response_error({"Authorization": f"Bearer {FAKE_KEY}"}, status=502)
 
     assert describe_error(err) == (
-        "ClientResponseError: 502, message='Bad Gateway', "
-        "url='http://example.com/v1/data'"
+        "ClientResponseError: 502, message='Bad Gateway', url='http://example.com/v1/data'"
     )
 
 
@@ -272,9 +269,7 @@ def test_describe_validation_error_omits_the_input():
     err = _validation_error()
     assert FAKE_KEY in str(err)  # pydantic v2 renders input_value by default
 
-    assert describe_validation_error(err) == (
-        "1 validation error for _Entry: headers (dict_type)"
-    )
+    assert describe_validation_error(err) == ("1 validation error for _Entry: headers (dict_type)")
     assert FAKE_KEY not in describe_error(err)
 
 
@@ -325,9 +320,7 @@ def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
     """The patcher leaves non-``str`` extra values alone; the stream wrapper
     masks them in the final serialized line, keeping it valid JSON."""
     buffer = io.StringIO()
-    sink_id = logger.add(
-        CredentialScrubbingStream(buffer), level="DEBUG", serialize=True
-    )
+    sink_id = logger.add(CredentialScrubbingStream(buffer), level="DEBUG", serialize=True)
     try:
         logger.info("calling callback", headers={"Authorization": f"Bearer {FAKE_KEY}"})
     finally:
@@ -353,9 +346,7 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
     )
     try:
         try:
-            raise RuntimeError(
-                f"{response_error({'Authorization': FAKE_KEY})!r} for {url}"
-            )
+            raise RuntimeError(f"{response_error({'Authorization': FAKE_KEY})!r} for {url}")
         except RuntimeError:
             logger.exception("request failed")
     finally:
@@ -420,9 +411,7 @@ def test_scrubbing_file_sink_closes_and_compresses_on_remove(tmp_path):
     """logger.remove() reaches FileSink.stop(), which closes the file and
     applies the configured compression, as it does for a path sink."""
     log_file = tmp_path / "opal.log"
-    sink_id = logger.add(
-        CredentialScrubbingFileSink(log_file, compression="zip"), level="DEBUG"
-    )
+    sink_id = logger.add(CredentialScrubbingFileSink(log_file, compression="zip"), level="DEBUG")
     logger.info("one line")
     logger.remove(sink_id)
 

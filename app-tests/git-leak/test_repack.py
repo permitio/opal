@@ -119,16 +119,13 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
     os.environ[_COMPOSE_LIMIT_ENV] = server_limit
     try:
         up_seconds = _recreate_opal_server(opal)
-        print(
-            f"\n[repack gate] refresh {refresh}, limit {server_limit}: "
-            f"up in {up_seconds:.1f}s"
-        )
+        print(f"\n[repack gate] refresh {refresh}, limit {server_limit}: up in {up_seconds:.1f}s")
 
         gitea_admin.create_repo(_REPO)
         opal.put_scope(_SCOPE, gitea_repo_url(_REPO))
-        assert wait_until(
-            lambda: opal.get_scope_policy(_SCOPE).status_code == 200, timeout=300
-        ), "scope never served its first clone"
+        assert wait_until(lambda: opal.get_scope_policy(_SCOPE).status_code == 200, timeout=300), (
+            "scope never served its first clone"
+        )
 
         counts = [_pack_count_within_the_limit(sid)]
         mutator = RepoMutator(_REPO, tmp_path)
@@ -158,9 +155,9 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
 
         bundle = opal.get_scope_policy(_SCOPE).json()
         assert bundle["hash"] == sha, "the scope does not serve the last push"
-        assert [m["data"] for m in bundle["data_modules"]] == [
-            f'{{"push": {PUSHES}}}\n'
-        ], "the served bundle does not hold the last push's data.json"
+        assert [m["data"] for m in bundle["data_modules"]] == [f'{{"push": {PUSHES}}}\n'], (
+            "the served bundle does not hold the last push's data.json"
+        )
         assert counts[0] >= 1, f"the clone of {sid} holds no pack: {counts}"
         peak = counts.index(max(counts))
         assert max(counts) >= PACK_LIMIT - 1 and min(counts[peak:]) < max(counts), (
@@ -169,8 +166,7 @@ def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
         )
         assert repacks, f"the server log has no repack of {sid}"
         assert all(
-            e["packs_after"] == "1" and int(e["packs_before"]) >= PACK_LIMIT
-            for e in repacks
+            e["packs_after"] == "1" and int(e["packs_before"]) >= PACK_LIMIT for e in repacks
         ), f"a repack of {sid} did not merge the limit's packs into one: {repacks}"
     finally:
         # The default limit comes back FIRST: a failure in the cleanup below

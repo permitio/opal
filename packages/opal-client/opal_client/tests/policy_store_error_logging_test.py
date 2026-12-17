@@ -194,9 +194,7 @@ CEDAR_CALLS = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", CEDAR_CALLS)
 async def test_cedar_connection_error_log_omits_auth_header(name):
-    client = CedarClient(
-        STORE_URL, cedar_auth_token=FAKE_KEY, auth_type=PolicyStoreAuth.TOKEN
-    )
+    client = CedarClient(STORE_URL, cedar_auth_token=FAKE_KEY, auth_type=PolicyStoreAuth.TOKEN)
     with capture_logs() as logs:
         await _call(CEDAR_CALLS[name](client))
 

@@ -34,9 +34,7 @@ def _signed(**claims) -> str:
 
 def _client() -> TestClient:
     app = FastAPI()
-    verifier = JWTVerifier(
-        PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER
-    )
+    verifier = JWTVerifier(PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER)
     assert verifier.enabled
     jwt_auth = JWTAuthenticator(verifier)
     static_auth = StaticBearerAuthenticator("expected-master-token")

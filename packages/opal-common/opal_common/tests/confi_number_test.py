@@ -52,9 +52,7 @@ def _warnings(caplog):
     return [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-@pytest.mark.parametrize(
-    "raw, expected", [("7", 7), (" 7\t", 7), ("-1", -1), ("+3", 3), ("0", 0)]
-)
+@pytest.mark.parametrize("raw, expected", [("7", 7), (" 7\t", 7), ("-1", -1), ("+3", 3), ("0", 0)])
 def test_an_int_setting_reads_a_whole_number(monkeypatch, caplog, raw, expected):
     count = _load(monkeypatch, COUNT=raw).COUNT
 
@@ -76,9 +74,7 @@ def test_a_float_setting_reads_a_number(monkeypatch, caplog, raw, expected):
 
 
 @pytest.mark.parametrize("raw", NOT_WHOLE_NUMBERS)
-def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(
-    monkeypatch, raw
-):
+def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(monkeypatch, raw):
     message = _load_error(monkeypatch, COUNT=raw)
 
     assert message.startswith(f"Configuration error: SAMPLE_COUNT={raw!r} ")
@@ -88,9 +84,7 @@ def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(
 
 
 @pytest.mark.parametrize("raw", NOT_NUMBERS)
-def test_a_float_setting_ends_the_process_on_a_value_that_is_not_a_number(
-    monkeypatch, raw
-):
+def test_a_float_setting_ends_the_process_on_a_value_that_is_not_a_number(monkeypatch, raw):
     message = _load_error(monkeypatch, SECONDS=raw)
 
     assert message.startswith(f"Configuration error: SAMPLE_SECONDS={raw!r} ")
@@ -288,9 +282,7 @@ def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "inf", "nan", "1e309"])
-def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(
-    monkeypatch, raw
-):
+def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypatch, raw):
     """aiohttp took 0 or less as no timeout and failed each fetch on inf;
     httpx failed each fetch on 0 or less and on nan."""
     monkeypatch.setenv("OPAL_HTTP_FETCHER_TIMEOUT", raw)
@@ -299,15 +291,12 @@ def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(
         OpalCommonConfig(prefix="OPAL_")
 
     assert str(stopped.value).startswith(
-        f"Configuration error: OPAL_HTTP_FETCHER_TIMEOUT={raw!r} "
-        "is not a finite number above 0. "
+        f"Configuration error: OPAL_HTTP_FETCHER_TIMEOUT={raw!r} is not a finite number above 0. "
     )
 
 
 @pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])
-def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(
-    monkeypatch, raw
-):
+def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(monkeypatch, raw):
     """inf made the first recovery after a broadcaster gap sleep for good,
     holding back the buffered broadcasts and the clients' resync."""
     server_config = pytest.importorskip("opal_server.config")

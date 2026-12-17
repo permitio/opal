@@ -46,9 +46,7 @@ async def _redirect_loop(request: web.Request) -> web.Response:
 
 
 async def _html_bad_gateway(request: web.Request) -> web.Response:
-    return web.Response(
-        status=502, text="<html>502 Bad Gateway</html>", content_type="text/html"
-    )
+    return web.Response(status=502, text="<html>502 Bad Gateway</html>", content_type="text/html")
 
 
 def _server(handler) -> TestServer:
@@ -58,9 +56,7 @@ def _server(handler) -> TestServer:
 
 
 def _fetcher(server: TestServer) -> PolicyFetcher:
-    return PolicyFetcher(
-        backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN
-    )
+    return PolicyFetcher(backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN)
 
 
 def test_invalid_bundle_log_omits_bundle_contents():
@@ -99,9 +95,7 @@ async def test_connection_error_logs_omit_client_token():
 
     assert CLIENT_TOKEN in repr(exc_info.value)  # what the log lines must not render
     assert "server connection error: TooManyRedirects" in logs.combined
-    assert "Failed all attempts to fetch bundle, got error: TooManyRedirects" in (
-        logs.combined
-    )
+    assert "Failed all attempts to fetch bundle, got error: TooManyRedirects" in (logs.combined)
     assert CLIENT_TOKEN not in logs.combined
 
 
@@ -131,9 +125,7 @@ async def test_failed_update_records_error_without_client_token(monkeypatch):
     health-check policy) and in its ERROR log line."""
     store = _RecordingStore()
     async with _server(_redirect_loop) as server:
-        monkeypatch.setattr(
-            opal_client_config, "SERVER_URL", str(server.make_url("")).rstrip("/")
-        )
+        monkeypatch.setattr(opal_client_config, "SERVER_URL", str(server.make_url("")).rstrip("/"))
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", CLIENT_TOKEN)
         updater = PolicyUpdater(
             token=CLIENT_TOKEN, pubsub_url="ws://localhost:1/ws", policy_store=store

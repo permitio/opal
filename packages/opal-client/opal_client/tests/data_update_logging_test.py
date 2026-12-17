@@ -62,11 +62,7 @@ async def test_data_save_log_redacts_source_url():
         should_send_reports=False,
     )
     update = DataUpdate(
-        entries=[
-            DataSourceEntry(
-                url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users"
-            )
-        ]
+        entries=[DataSourceEntry(url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users")]
     )
 
     with capture_logs() as logs:
@@ -133,11 +129,7 @@ async def test_stored_data_error_names_an_exception_without_a_message(
         should_send_reports=False,
     )
     update = DataUpdate(
-        entries=[
-            DataSourceEntry(
-                url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users"
-            )
-        ]
+        entries=[DataSourceEntry(url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users")]
     )
 
     await updater.trigger_data_update(update)

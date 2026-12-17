@@ -58,9 +58,7 @@ def is_sensitive_name(name: str) -> bool:
     ``SENSITIVE_NAME_SUFFIXES``.
     """
     normalized = unquote(name).lower().replace("-", "_")
-    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(
-        SENSITIVE_NAME_SUFFIXES
-    )
+    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(SENSITIVE_NAME_SUFFIXES)
 
 
 #: A host as it follows userinfo: a bracketed IP literal or a name.
@@ -353,9 +351,7 @@ def is_http_error_response(
 ) -> bool:
     """HTTP 400 and above are considered error responses."""
     status: int = (
-        response.status
-        if isinstance(response, aiohttp.ClientResponse)
-        else response.status_code
+        response.status if isinstance(response, aiohttp.ClientResponse) else response.status_code
     )
 
     return status >= 400
@@ -423,9 +419,7 @@ def _trust_advice(whose: str) -> str:
     )
 
 
-def certificate_failure(
-    error: BaseException, url: str
-) -> Optional[FetchCertificateError]:
+def certificate_failure(error: BaseException, url: str) -> Optional[FetchCertificateError]:
     """The FetchCertificateError to raise for a fetch from ``url`` that failed
     with ``error``, when ``error`` is a TLS certificate that did not verify.
 
@@ -537,9 +531,7 @@ def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
     return json.loads(stripped.decode(aiohttp_body_encoding(response)))
 
 
-async def read_limited_json(
-    response: aiohttp.ClientResponse, url: str, limit: int
-) -> Any:
+async def read_limited_json(response: aiohttp.ClientResponse, url: str, limit: int) -> Any:
     """ClientResponse.json(), reading at most ``limit`` bytes (see
     read_limited_body)."""
     return decode_aiohttp_json(response, await read_limited_body(response, url, limit))

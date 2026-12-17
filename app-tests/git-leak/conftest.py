@@ -57,8 +57,7 @@ def stack(request, repo_count):
     present = set(GiteaAdmin().list_repos())
     missing = expected - present
     assert not missing, (
-        f"seed incomplete: {len(missing)}/{repo_count} repos missing "
-        f"(e.g. {sorted(missing)[:5]})"
+        f"seed incomplete: {len(missing)}/{repo_count} repos missing (e.g. {sorted(missing)[:5]})"
     )
     client = OpalServerClient()
     client.wait_healthy()
@@ -138,9 +137,7 @@ def opal_multiworker(stack, request) -> OpalServerClient:
         # test_multiworker_churn_drains_every_worker already uses directly.
         stack.delete_all_scopes()
         exempt_marker = request.node.get_closest_marker("invariant_exempt")
-        check_invariants(
-            stack, exempt=set(exempt_marker.args) if exempt_marker else set()
-        )
+        check_invariants(stack, exempt=set(exempt_marker.args) if exempt_marker else set())
     finally:
         os.environ["OPAL_TEST_WORKERS"] = "1"
         compose("up", "-d", "--no-deps", "--force-recreate", "opal_server")

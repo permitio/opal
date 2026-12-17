@@ -37,8 +37,7 @@ from pydantic_core import to_jsonable_python
 # Kept in the environment so that the server process, which imports this module
 # again (multiprocessing may spawn), uses the same one.
 PORT = int(
-    os.environ.get("PORT")
-    or os.environ.setdefault("OPAL_DATA_UPDATER_TEST_PORT", str(free_port()))
+    os.environ.get("PORT") or os.environ.setdefault("OPAL_DATA_UPDATER_TEST_PORT", str(free_port()))
 )
 UPDATES_URL = f"ws://localhost:{PORT}/ws"
 DATA_ROUTE = "/fetchable_data"
@@ -51,9 +50,7 @@ DATA_UPDATE_CALLBACK_ROUTE = "/data/callback_report_for_test"
 DATA_UPDATE_CALLBACK_URL = f"http://localhost:{PORT}{DATA_UPDATE_CALLBACK_ROUTE}"
 
 CHECK_DATA_UPDATE_CALLBACK_ROUTE = "/callback_count"
-CHECK_DATA_UPDATE_CALLBACK_URL = (
-    f"http://localhost:{PORT}{CHECK_DATA_UPDATE_CALLBACK_ROUTE}"
-)
+CHECK_DATA_UPDATE_CALLBACK_URL = f"http://localhost:{PORT}{CHECK_DATA_UPDATE_CALLBACK_ROUTE}"
 
 DATA_SOURCES_CONFIG = ServerDataSourceConfig(
     config=DataSourceConfig(entries=[{"url": DATA_URL, "topics": DATA_TOPICS}])
@@ -228,9 +225,7 @@ def trigger_update(entries):
         async with PubSubClient(
             server_uri=UPDATES_URL,
             methods_class=TenantAwareRpcEventClientMethods,
-            additional_headers=[
-                get_authorization_header(opal_client_config.CLIENT_TOKEN)
-            ],
+            additional_headers=[get_authorization_header(opal_client_config.CLIENT_TOKEN)],
         ) as client:
             # Channel must be ready before we can publish on it
             await asyncio.wait_for(client.wait_until_ready(), 5)
@@ -259,9 +254,7 @@ async def test_data_updater(server):
     try:
         await _wait_until_subscribed(updater)
         for entries in (FETCHED_ENTRIES, PATCH_ENTRIES):
-            proc = multiprocessing.Process(
-                target=trigger_update, args=(entries,), daemon=True
-            )
+            proc = multiprocessing.Process(target=trigger_update, args=(entries,), daemon=True)
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater
@@ -338,9 +331,7 @@ async def test_data_updater_with_report_callback(server):
         await _wait_until_subscribed(updater)
         for entries in (FETCHED_ENTRIES, PATCH_ENTRIES):
             count_before = await _callback_count()
-            proc = multiprocessing.Process(
-                target=trigger_update, args=(entries,), daemon=True
-            )
+            proc = multiprocessing.Process(target=trigger_update, args=(entries,), daemon=True)
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater

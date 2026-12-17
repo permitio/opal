@@ -53,10 +53,7 @@ def redact_engine_arguments(arguments: List[str]) -> List[str]:
         mask_next = (
             is_flag
             and not sep
-            and (
-                arg in _CREDENTIAL_VALUE_FLAGS
-                or _CREDENTIAL_FLAG_NAME_RE.search(arg) is not None
-            )
+            and (arg in _CREDENTIAL_VALUE_FLAGS or _CREDENTIAL_FLAG_NAME_RE.search(arg) is not None)
         )
     return redacted
 
@@ -157,9 +154,7 @@ def engine_environment() -> Dict[str, str]:
 
 def _log_withheld_secret_names(environment: Dict[str, str]) -> None:
     withheld = sorted(
-        name
-        for name in os.environ
-        if name not in environment and not name.startswith("OPAL_")
+        name for name in os.environ if name not in environment and not name.startswith("OPAL_")
     )
     if withheld:
         logger.info(
@@ -397,9 +392,7 @@ class PolicyEngineRunner(ABC):
         environment = self.get_environment()
         _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
-        logger.info(
-            f"Running policy engine inline: {executable_path} {logged_arguments}"
-        )
+        logger.info(f"Running policy engine inline: {executable_path} {logged_arguments}")
         self._process = await asyncio.create_subprocess_exec(
             executable_path,
             *arguments,
@@ -466,9 +459,7 @@ class PolicyEngineRunner(ABC):
             # no need to rehydrate the first time
             self._process_was_never_up_before = False
             logger.info("Running policy engine initial start callbacks")
-            asyncio.create_task(
-                self._run_callbacks(self._on_process_initial_start_callbacks)
-            )
+            asyncio.create_task(self._run_callbacks(self._on_process_initial_start_callbacks))
         else:
             logger.info("Running policy engine rehydration callbacks")
             asyncio.create_task(self._run_callbacks(self._on_process_restart_callbacks))
@@ -545,9 +536,7 @@ class OpaRunner(PolicyEngineRunner):
             health_url = f"{opal_client_config.POLICY_STORE_URL}/health"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-            async with aiohttp.ClientSession(
-                trust_env=True, timeout=timeout
-            ) as session:
+            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
                 response = await session.get(health_url)
                 return response.status == 200
         except Exception as e:
@@ -573,9 +562,7 @@ class OpaRunner(PolicyEngineRunner):
 
         # Check if v0 compatibility mode should be enabled
         # Either the top-level OPAL_OPA_V0_COMPAT setting or the inline OPA config v0_compatible setting
-        v0_compatible_enabled = (
-            opal_client_config.OPA_V0_COMPAT or self._options.v0_compatible
-        )
+        v0_compatible_enabled = opal_client_config.OPA_V0_COMPAT or self._options.v0_compatible
 
         # If v0 compatibility is enabled, add the --v0-compatible flag
         if v0_compatible_enabled:
@@ -674,13 +661,9 @@ class CedarRunner(PolicyEngineRunner):
         if not self._options.get_env():
             return
         url = f"{opal_client_config.POLICY_STORE_URL}/v1/policies"
-        timeout = aiohttp.ClientTimeout(
-            total=opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
-        )
+        timeout = aiohttp.ClientTimeout(total=opal_client_config.POLICY_STORE_CONN_RETRY.wait_time)
         try:
-            async with aiohttp.ClientSession(
-                trust_env=True, timeout=timeout
-            ) as session:
+            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
                 async with session.get(url) as response:
                     status = response.status
         except Exception as e:
@@ -711,9 +694,7 @@ class CedarRunner(PolicyEngineRunner):
             health_url = f"{opal_client_config.POLICY_STORE_URL}/v1/"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-            async with aiohttp.ClientSession(
-                trust_env=True, timeout=timeout
-            ) as session:
+            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
                 response = await session.get(health_url)
                 return response.status in [200, 204]
         except Exception as e:
@@ -742,9 +723,7 @@ class CedarRunner(PolicyEngineRunner):
         cedar_runner = CedarRunner(options=options, piped_logs_format=piped_logs_format)
 
         if initial_start_callbacks:
-            cedar_runner.register_process_initial_start_callbacks(
-                initial_start_callbacks
-            )
+            cedar_runner.register_process_initial_start_callbacks(initial_start_callbacks)
 
         if rehydration_callbacks:
             cedar_runner.register_process_restart_callbacks(rehydration_callbacks)

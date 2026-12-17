@@ -37,31 +37,23 @@ def _for_response(entry: CallbackEntry) -> CallbackEntry:
     if masked_config is not None:
         update = {}
         if masked_config.headers:
-            update["headers"] = {
-                name: MASKED_HEADER_VALUE for name in masked_config.headers
-            }
+            update["headers"] = {name: MASKED_HEADER_VALUE for name in masked_config.headers}
         if masked_config.data is not None:
             update["data"] = MASKED_HEADER_VALUE
         masked_config = masked_config.model_copy(update=update)
-    return entry.model_copy(
-        update={"url": redact_url(entry.url), "config": masked_config}
-    )
+    return entry.model_copy(update={"url": redact_url(entry.url), "config": masked_config})
 
 
 def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegister):
     async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
         try:
-            require_peer_type(
-                authenticator, claims, PeerType.listener
-            )  # may throw Unauthorized
+            require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:
             logger.error(f"Unauthorized to publish update: {repr(e)}")
             raise
 
     # all the methods in this router requires a valid JWT token with peer_type == listener
-    router = APIRouter(
-        prefix="/callbacks", dependencies=[Depends(require_listener_token)]
-    )
+    router = APIRouter(prefix="/callbacks", dependencies=[Depends(require_listener_token)])
 
     @router.get("", response_model=List[CallbackEntry])
     async def list_callbacks():

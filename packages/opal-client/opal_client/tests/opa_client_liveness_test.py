@@ -32,9 +32,7 @@ from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 
 
-def _make_transaction(
-    success: bool, transaction_type: TransactionType
-) -> StoreTransaction:
+def _make_transaction(success: bool, transaction_type: TransactionType) -> StoreTransaction:
     return StoreTransaction(
         id="test-id",
         actions=["set_policy_data"],
@@ -46,28 +44,18 @@ def _make_transaction(
 
 def _record_successful_transactions(client: OpaClient) -> None:
     """Mark both policy and data transactions as recently successful."""
-    client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.policy)
-    )
-    client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.data)
-    )
+    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.policy))
+    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.data))
 
 
 def _record_successful_cedar_transactions(client: CedarClient) -> None:
-    client._most_recent_policy_transaction = _make_transaction(
-        True, TransactionType.policy
-    )
+    client._most_recent_policy_transaction = _make_transaction(True, TransactionType.policy)
     client._most_recent_data_transaction = _make_transaction(True, TransactionType.data)
 
 
 def _record_failed_data_transaction(client: OpaClient) -> None:
-    client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.policy)
-    )
-    client._transaction_state.process_transaction(
-        _make_transaction(False, TransactionType.data)
-    )
+    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.policy))
+    client._transaction_state.process_transaction(_make_transaction(False, TransactionType.data))
 
 
 class _ToggleHealthServer:

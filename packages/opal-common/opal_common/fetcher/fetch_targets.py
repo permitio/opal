@@ -175,9 +175,7 @@ class EntryFetchGuard:
         if self._store_port in _ports_read(url):
             for host in hosts:
                 if self._is_store_host(host):
-                    return (
-                        f"host {host!r} and port {self._store_port} are {_POLICY_STORE}"
-                    )
+                    return f"host {host!r} and port {self._store_port} are {_POLICY_STORE}"
         return None
 
     async def refused_addresses(
@@ -260,14 +258,10 @@ async def check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
             resolves to, on ``port``.
     """
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port, type=socket.SOCK_STREAM
-        )
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError, UnicodeError:
         return
-    refusal = await guard.refused_addresses(
-        host, port, [str(info[4][0]) for info in infos]
-    )
+    refusal = await guard.refused_addresses(host, port, [str(info[4][0]) for info in infos])
     if refusal is not None:
         raise FetchTargetRefusedError(refusal)
 
@@ -282,9 +276,7 @@ async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
     """
     if is_local_host(host) or _is_ip_address(host):
         return frozenset({host})
-    infos = await asyncio.get_running_loop().getaddrinfo(
-        host, port, type=socket.SOCK_STREAM
-    )
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return frozenset(_bare(str(info[4][0])) for info in infos)
 
 
@@ -292,9 +284,7 @@ def _reaches_this_machine(address: str) -> bool:
     """Whether ``address`` is on this machine: a local address, or one of
     the machine's own (is_own_address, which raises OSError when it cannot
     tell)."""
-    return is_local_host(address) or (
-        _is_ip_address(address) and is_own_address(address)
-    )
+    return is_local_host(address) or (_is_ip_address(address) and is_own_address(address))
 
 
 def _is_ip_address(host: str) -> bool:

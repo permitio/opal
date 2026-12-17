@@ -79,9 +79,7 @@ async def test_attempt_operations_with_postponed_failure_retry():
 
             if not loadable:
                 # Remove a random module from the bundle, so dependent modules won't be able to ever load
-                self.badly_ordered_bundle.pop(
-                    random.randint(0, len(self.badly_ordered_bundle) - 2)
-                )
+                self.badly_ordered_bundle.pop(random.randint(0, len(self.badly_ordered_bundle) - 2))
 
             random.shuffle(self.badly_ordered_bundle)
 
@@ -99,8 +97,7 @@ async def test_attempt_operations_with_postponed_failure_retry():
 
         def get_badly_ordered_ops(self):
             return [
-                functools.partial(self._policy_op, module)
-                for module in self.badly_ordered_bundle
+                functools.partial(self._policy_op, module) for module in self.badly_ordered_bundle
             ]
 
     order_strict_ops = OrderStrictOps()
@@ -126,15 +123,9 @@ async def test_attempt_operations_with_postponed_failure_retry():
         pytest.param(["/"], [True, True, True, True], id="root"),
         pytest.param(["/**"], [True, True, True, True], id="root-and-contents"),
         pytest.param(["myFolder"], [True, False, False, False], id="folder-only"),
-        pytest.param(
-            ["myFolder/**"], [True, True, False, False], id="folder-and-contents"
-        ),
-        pytest.param(
-            ["!myFolder/**"], [False, False, False, False], id="negated-path-only"
-        ),
-        pytest.param(
-            ["/", "!myFolder"], [False, True, True, True], id="root-but-a-folder"
-        ),
+        pytest.param(["myFolder/**"], [True, True, False, False], id="folder-and-contents"),
+        pytest.param(["!myFolder/**"], [False, False, False, False], id="negated-path-only"),
+        pytest.param(["/", "!myFolder"], [False, True, True, True], id="root-but-a-folder"),
         pytest.param(
             ["/", "!myFolder/**"],
             [False, False, True, True],
@@ -328,9 +319,7 @@ async def test_error_reply_excerpt_masks_an_echoed_credential(store):
 
 
 @pytest.mark.asyncio
-async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
-    store, monkeypatch
-):
+async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(store, monkeypatch):
     real_sleep = asyncio.sleep
 
     async def no_wait(delay, *args, **kwargs):

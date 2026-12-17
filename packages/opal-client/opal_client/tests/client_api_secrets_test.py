@@ -24,9 +24,7 @@ DEFAULT_CALLBACK_AUTH = "Bearer default-callback-token-for-tests"
 def api_and_client(monkeypatch):
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", STORE_TOKEN)
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET", OAUTH_SECRET
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET", OAUTH_SECRET)
     monkeypatch.setattr(
         opal_client_config,
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
@@ -39,12 +37,8 @@ def api_and_client(monkeypatch):
         ),
     )
     # no key here: let a URL-only callback take the default config's headers
-    monkeypatch.setattr(
-        opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True
-    )
-    client = OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    monkeypatch.setattr(opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True)
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app), client
 
 

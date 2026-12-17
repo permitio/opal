@@ -24,9 +24,7 @@ def agent():
     client.close_socket()
     client.host, client.port = sink.getsockname()
     yield sink
-    metrics.configure_metrics(
-        enable_metrics=False, statsd_host=saved[0], statsd_port=saved[1]
-    )
+    metrics.configure_metrics(enable_metrics=False, statsd_host=saved[0], statsd_port=saved[1])
     client.close_socket()
     client.host, client.port, client.namespace = saved
     sink.close()

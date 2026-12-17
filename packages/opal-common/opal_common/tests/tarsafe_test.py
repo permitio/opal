@@ -145,12 +145,8 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
         "absolute, in the working directory",
     ],
 )
-def test_a_symlink_out_of_the_target_folder_is_refused(
-    tmp_path, work, target, member, linkname
-):
-    archive = _archive(
-        tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego")
-    )
+def test_a_symlink_out_of_the_target_folder_is_refused(tmp_path, work, target, member, linkname):
+    archive = _archive(tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego"))
 
     with pytest.raises(TarSafeException):
         _extractall(archive, target)
@@ -172,9 +168,7 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     tmp_path, work, target, linkname
 ):
     secret = work / "secret.txt"
-    archive = _archive(
-        tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE)
-    )
+    archive = _archive(tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE))
 
     with pytest.raises(TarSafeException):
         _extractall(archive, target)
@@ -183,9 +177,7 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     assert secret.stat().st_nlink == 1
 
 
-@pytest.mark.parametrize(
-    "kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"]
-)
+@pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"])
 def test_a_device_is_refused(tmp_path, target, kind):
     info = tarfile.TarInfo("device")
     info.type = kind
@@ -225,14 +217,10 @@ def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, targ
     for name in ("sub/policy.rego", "sub/alias.rego", "top.rego", "sub/up.rego"):
         assert (target / name).read_bytes() == POLICY
     assert os.readlink(target / "sub" / "up.rego") == "../copy.rego"
-    assert (target / "copy.rego").stat().st_ino == (
-        target / "sub/policy.rego"
-    ).stat().st_ino
+    assert (target / "copy.rego").stat().st_ino == (target / "sub/policy.rego").stat().st_ino
 
 
-def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
-    tmp_path, work, target
-):
+def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(tmp_path, work, target):
     name = _climb_to(work / "dropped_outside_clone.py")
     bundle = _archive(tmp_path, _file("policy.rego"), _file(name))
 
@@ -251,9 +239,7 @@ def _symlink_chain_members(target: Path):
     through."""
     steps = "abcdefghijklmnop"
     staging = len(str(target))
-    component = "d" * (
-        (os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1)
-    )
+    component = "d" * ((os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1))
     members = [_file("policy.rego")]
     path = ""
     for step in steps:
@@ -304,9 +290,7 @@ def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, tar
         "the symlink after the member",
     ],
 )
-def test_a_member_whose_path_goes_through_a_symlink_is_refused(
-    tmp_path, target, members
-):
+def test_a_member_whose_path_goes_through_a_symlink_is_refused(tmp_path, target, members):
     """Even when the symlink stays inside the target folder: the checks read a
     member's path as folders, which it then is not."""
     archive = _archive(tmp_path, *members)

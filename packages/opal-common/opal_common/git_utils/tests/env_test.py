@@ -27,9 +27,7 @@ def _isolated(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "repo_key")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "repo_key"))
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(env, "_SYSTEM_KNOWN_HOSTS", str(tmp_path / "no-system-file"))
     return home
@@ -86,9 +84,7 @@ def test_host_keys_are_trusted_on_first_use_and_recorded_beside_the_key():
     assert _option(argv, "UpdateHostKeys") == "no"
 
 
-def test_the_server_user_s_known_hosts_files_are_read_as_trusted(
-    _isolated, tmp_path, monkeypatch
-):
+def test_the_server_user_s_known_hosts_files_are_read_as_trusted(_isolated, tmp_path, monkeypatch):
     """The image ships GitHub's keys in ~/.ssh/known_hosts: a host they name
     must have one of their keys.
 
@@ -125,12 +121,8 @@ def test_a_known_hosts_setting_replaces_trust_on_first_use(tmp_path, monkeypatch
     assert _option(argv, "GlobalKnownHostsFile") == "/dev/null"
 
 
-def test_a_known_hosts_setting_naming_no_readable_file_fails_with_its_name(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+def test_a_known_hosts_setting_naming_no_readable_file_fails_with_its_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
 
     with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
         env.provide_git_ssh_environment(_SSH_URL, "KEY")
@@ -179,12 +171,8 @@ def test_without_a_key_a_known_hosts_setting_still_applies(url, tmp_path, monkey
     assert not Path(opal_common_config.GIT_SSH_KEY_FILE).exists()
 
 
-def test_without_a_key_a_known_hosts_setting_naming_no_readable_file_fails(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+def test_without_a_key_a_known_hosts_setting_naming_no_readable_file_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
 
     with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
         env.provide_git_ssh_environment(_SSH_URL, None)

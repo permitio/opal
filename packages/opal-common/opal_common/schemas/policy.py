@@ -9,9 +9,7 @@ class BaseSchema(BaseModel):
 
 
 class DataModule(BaseSchema):
-    path: str = Field(
-        ..., description="where to place the data module relative to opa data root"
-    )
+    path: str = Field(..., description="where to place the data module relative to opa data root")
     data: str = Field(..., description="data module file contents (json)")
 
 
@@ -35,9 +33,7 @@ class PolicyBundle(BaseSchema):
 
     manifest: List[str]
     hash: str = Field(..., description="commit hash (debug version)")
-    old_hash: Optional[str] = Field(
-        None, description="old commit hash (in diff bundles)"
-    )
+    old_hash: Optional[str] = Field(None, description="old commit hash (in diff bundles)")
     data_modules: List[DataModule]
     policy_modules: List[RegoModule]
     deleted_files: Optional[DeletedFiles] = None

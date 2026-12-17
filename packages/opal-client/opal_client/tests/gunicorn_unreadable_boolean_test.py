@@ -38,8 +38,7 @@ def _without_opal_server(directory: Path) -> str:
     package = directory / "opal_server"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
-        "raise ModuleNotFoundError(\"No module named 'opal_server'\", "
-        "name='opal_server')\n"
+        "raise ModuleNotFoundError(\"No module named 'opal_server'\", name='opal_server')\n"
     )
     return os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))
 
@@ -52,9 +51,7 @@ def _without_opal_server(directory: Path) -> str:
         ("all packages", "OPAL_INLINE_OPA_ENABLED", "maybe"),
     ],
 )
-def test_the_master_exits_with_the_error_before_any_worker(
-    image, name, value, tmp_path
-):
+def test_the_master_exits_with_the_error_before_any_worker(image, name, value, tmp_path):
     """Mutation: without the client's settings read in the master, gunicorn
     starts a worker again each time one exits, and the run never ends."""
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{name: value})

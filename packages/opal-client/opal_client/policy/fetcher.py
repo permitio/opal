@@ -40,9 +40,7 @@ def force_valid_bundle(bundle) -> PolicyBundle:
         return PolicyBundle(**bundle)
     except ValidationError as e:
         # Neither the bundle nor str(e) - both carry the policy and data contents.
-        logger.warning(
-            "server returned invalid bundle: {err}", err=describe_validation_error(e)
-        )
+        logger.warning("server returned invalid bundle: {err}", err=describe_validation_error(e))
         raise
 
 
@@ -59,9 +57,7 @@ class PolicyFetcher:
         self._backend_url = backend_url or opal_client_config.SERVER_URL
         self._auth_headers = tuple_to_dict(get_authorization_header(self._token))
 
-        self._retry_config = (
-            opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
-        )
+        self._retry_config = opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
         self._retry_config["reraise"] = True  # This is currently not configurable
         self._retry_config["retry"] = retry_if_exception(_retry_on_fetch_errors)
 
@@ -75,9 +71,7 @@ class PolicyFetcher:
         # custom SSL context (for self-signed certificates)
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
-            {"ssl": self._custom_ssl_context}
-            if self._custom_ssl_context is not None
-            else {}
+            {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
     @property
@@ -131,9 +125,7 @@ class PolicyFetcher:
                             "or paths not in the policy repo"
                         )
                         logger.warning("{reason}", reason=not_found)
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND, detail=not_found
-                        )
+                        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
 
                     # may throw ValueError
                     await throw_if_bad_status_code(

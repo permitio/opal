@@ -82,14 +82,10 @@ def _app() -> web.Application:
             headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
         ),
         "/text": lambda: web.Response(text="plain text", content_type="text/plain"),
-        "/json-as-text": lambda: web.Response(
-            text=json.dumps(SMALL), content_type="text/plain"
-        ),
+        "/json-as-text": lambda: web.Response(text=json.dumps(SMALL), content_type="text/plain"),
         "/empty": lambda: web.Response(body=b"", content_type="application/json"),
         "/error-big": lambda: web.json_response(BIG, status=500),
-        "/accented-text": lambda: web.Response(
-            text=ACCENTED, content_type="text/plain"
-        ),
+        "/accented-text": lambda: web.Response(text=ACCENTED, content_type="text/plain"),
         "/accented-json": lambda: web.Response(
             text=ACCENTED_JSON_TEXT, content_type="application/json"
         ),
@@ -114,9 +110,7 @@ async def server():
 
 @pytest.fixture
 def limit(monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False)
     return LIMIT
 
 
@@ -155,9 +149,7 @@ async def test_responses_within_the_limit_decode_as_before(server, http_client, 
 
 
 @pytest.mark.asyncio
-async def test_aiohttp_still_refuses_json_with_another_content_type(
-    server, monkeypatch, limit
-):
+async def test_aiohttp_still_refuses_json_with_another_content_type(server, monkeypatch, limit):
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
 
     with pytest.raises(aiohttp.ContentTypeError):
@@ -167,9 +159,7 @@ async def test_aiohttp_still_refuses_json_with_another_content_type(
 
 @pytest.mark.asyncio
 async def test_zero_sets_no_limit(server, http_client, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0, raising=False)
 
     assert await fetch_once(str(server.make_url("/expanding"))) == EXPANDING
 
@@ -184,8 +174,7 @@ async def test_a_response_over_the_warning_size_logs_one_warning_and_is_returned
 ):
     warn_at(SMALL_BYTES - 1)
     url = (
-        str(server.make_url("/small")).replace("://", f"://user:{SECRET}@", 1)
-        + f"?token={SECRET}"
+        str(server.make_url("/small")).replace("://", f"://user:{SECRET}@", 1) + f"?token={SECRET}"
     )
 
     with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
@@ -215,9 +204,7 @@ async def test_a_response_at_or_under_the_warning_size_logs_none(
 async def test_the_warning_counts_the_body_after_decompression(
     server, http_client, monkeypatch, warn_at, caplog
 ):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0, raising=False)
     warn_at(EXPANDING_BYTES - 1)
 
     with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
@@ -228,9 +215,7 @@ async def test_the_warning_counts_the_body_after_decompression(
 
 
 @pytest.mark.asyncio
-async def test_a_text_body_is_counted_in_bytes_not_characters(
-    server, http_client, warn_at, caplog
-):
+async def test_a_text_body_is_counted_in_bytes_not_characters(server, http_client, warn_at, caplog):
     warn_at(len(ACCENTED))
 
     with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
@@ -242,9 +227,7 @@ async def test_a_text_body_is_counted_in_bytes_not_characters(
 
 
 @pytest.mark.asyncio
-async def test_a_non_ascii_json_body_is_counted_in_utf8_bytes(
-    server, http_client, warn_at, caplog
-):
+async def test_a_non_ascii_json_body_is_counted_in_utf8_bytes(server, http_client, warn_at, caplog):
     warn_at(len(ACCENTED_JSON_TEXT))
 
     with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
@@ -265,9 +248,7 @@ async def test_zero_turns_the_warning_off(server, http_client, warn_at, caplog):
 
 
 @pytest.mark.asyncio
-async def test_an_error_reply_logs_no_size_warning(
-    server, http_client, warn_at, caplog
-):
+async def test_an_error_reply_logs_no_size_warning(server, http_client, warn_at, caplog):
     warn_at(1)
 
     with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
@@ -291,8 +272,7 @@ async def test_a_response_over_the_limit_logs_only_its_refusal(
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(
-        url in message and "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES" in message
-        for message in warnings
+        url in message and "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES" in message for message in warnings
     )
     assert _size_warnings(caplog) == []
 

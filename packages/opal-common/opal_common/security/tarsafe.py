@@ -8,14 +8,10 @@ class TarSafe(tarfile.TarFile):
     """A safe subclass of the TarFile class for interacting with tar files."""
 
     @classmethod
-    def open(
-        cls, name=None, mode="r", fileobj=None, bufsize=tarfile.RECORDSIZE, **kwargs
-    ):
+    def open(cls, name=None, mode="r", fileobj=None, bufsize=tarfile.RECORDSIZE, **kwargs):
         return super().open(name, mode, fileobj, bufsize, **kwargs)
 
-    def extract(
-        self, member, path="", set_attrs=True, *, numeric_owner=False, filter="data"
-    ):
+    def extract(self, member, path="", set_attrs=True, *, numeric_owner=False, filter="data"):
         """Override the parent extract method and add safety checks.
 
         Extracts with tarfile's ``data`` filter, Python 3.14's default,
@@ -51,9 +47,7 @@ class TarSafe(tarfile.TarFile):
         directory = os.path.realpath(path)
         for tarinfo in self:
             if not self._is_inside(directory, tarinfo.name):
-                raise TarSafeException(
-                    f"Attempted directory traversal for member: {tarinfo.name}"
-                )
+                raise TarSafeException(f"Attempted directory traversal for member: {tarinfo.name}")
             if self._is_unsafe_symlink(directory, tarinfo):
                 raise TarSafeException(
                     f"Attempted directory traversal via symlink for member: {tarinfo.linkname}"
@@ -77,9 +71,7 @@ class TarSafe(tarfile.TarFile):
         case, as a file system that ignores case reads them.
         """
         symlinks = {
-            posixpath.normpath(tarinfo.name).casefold()
-            for tarinfo in extracted
-            if tarinfo.issym()
+            posixpath.normpath(tarinfo.name).casefold() for tarinfo in extracted if tarinfo.issym()
         }
         if not symlinks:
             return
@@ -108,11 +100,7 @@ class TarSafe(tarfile.TarFile):
         for tarinfo in self.getmembers():
             if tarinfo.islnk() and id(tarinfo) in extracted_ids:
                 target = last_by_name.get(os.path.normpath(tarinfo.linkname))
-                if (
-                    target is None
-                    or not target.isreg()
-                    or id(target) not in extracted_ids
-                ):
+                if target is None or not target.isreg() or id(target) not in extracted_ids:
                     raise TarSafeException(
                         "Hard link to a member that is not a regular file "
                         f"extracted before it: {tarinfo.name}"

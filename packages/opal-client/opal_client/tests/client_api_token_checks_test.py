@@ -53,19 +53,13 @@ def _api(monkeypatch, require_exp: Optional[str] = None, revoked="[]") -> TestCl
     monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", revoked)
     fresh = OpalClientConfig(prefix="OPAL_")
     monkeypatch.setattr(opal_client_config, "AUTH_REQUIRE_EXP", fresh.AUTH_REQUIRE_EXP)
-    monkeypatch.setattr(
-        opal_client_config, "AUTH_REVOKED_TOKEN_IDS", fresh.AUTH_REVOKED_TOKEN_IDS
-    )
-    client = OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    monkeypatch.setattr(opal_client_config, "AUTH_REVOKED_TOKEN_IDS", fresh.AUTH_REVOKED_TOKEN_IDS)
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app)
 
 
 def _status(api: TestClient, token: str) -> int:
-    return api.get(
-        "/callbacks", headers={"Authorization": f"Bearer {token}"}
-    ).status_code
+    return api.get("/callbacks", headers={"Authorization": f"Bearer {token}"}).status_code
 
 
 def test_by_default_exp_is_required_and_no_token_is_revoked(monkeypatch):

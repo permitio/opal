@@ -77,9 +77,7 @@ class OpalServerStandIn:
 
 @pytest_asyncio.fixture
 async def opal_server(monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False)
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", "default")
     stand_in = OpalServerStandIn()
     server = TestServer(stand_in.app())

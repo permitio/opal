@@ -211,9 +211,7 @@ def test_sweep_skips_only_genuinely_absent_packages():
     smaller sweep.
     """
     wrongly_skipped = [
-        (name, top)
-        for name, top in NOT_INSTALLED
-        if importlib.util.find_spec(top) is not None
+        (name, top) for name, top in NOT_INSTALLED if importlib.util.find_spec(top) is not None
     ]
     assert not wrongly_skipped, (
         f"these packages were skipped as not-installed but ARE importable, so "

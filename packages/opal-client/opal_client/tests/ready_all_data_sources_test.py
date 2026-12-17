@@ -80,9 +80,7 @@ class DataSources:
         self.asked: Dict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.held: Dict[str, asyncio.Event] = {}
         self.failing: Set[str] = set()
-        self._scripted: Dict[str, Deque[Tuple[asyncio.Event, bool]]] = defaultdict(
-            deque
-        )
+        self._scripted: Dict[str, Deque[Tuple[asyncio.Event, bool]]] = defaultdict(deque)
         self._gates: List[asyncio.Event] = []
 
     def hold(self, url: str) -> asyncio.Event:
@@ -284,9 +282,7 @@ async def test_ready_waits_until_the_second_entry_is_saved(make_client, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_by_default_ready_answers_once_the_first_entry_is_saved(
-    make_client, monkeypatch
-):
+async def test_by_default_ready_answers_once_the_first_entry_is_saved(make_client, monkeypatch):
     _waits_for_all(monkeypatch, False)
     sources = DataSources()
     release_b = sources.hold(B)
@@ -302,9 +298,7 @@ async def test_by_default_ready_answers_once_the_first_entry_is_saved(
 
 
 @pytest.mark.asyncio
-async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(
-    make_client, monkeypatch
-):
+async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(make_client, monkeypatch):
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     sources.failing.add(B)
@@ -327,9 +321,7 @@ async def test_an_entry_the_client_refuses_keeps_ready_at_503_and_is_named(
 ):
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
-    client = make_client(
-        sources, [_entry(A), _entry(REFUSED, dst_path="/../policies/x")]
-    )
+    client = make_client(sources, [_entry(A), _entry(REFUSED, dst_path="/../policies/x")])
     await client.load_policy()
 
     with capture_logs() as logs:
@@ -340,12 +332,8 @@ async def test_an_entry_the_client_refuses_keeps_ready_at_503_and_is_named(
     assert REFUSED not in sources.asked
     assert await client.ready() == 503
     warnings = _warnings(logs)
-    assert [
-        line for line in warnings if f"Refused data entry for url {REFUSED}" in line
-    ]
-    assert [
-        line for line in warnings if REFUSED in line and "/ready answers 503" in line
-    ]
+    assert [line for line in warnings if f"Refused data entry for url {REFUSED}" in line]
+    assert [line for line in warnings if REFUSED in line and "/ready answers 503" in line]
     assert not [line for line in warnings if A in line]
 
 
@@ -356,9 +344,7 @@ async def test_ready_waits_for_a_periodic_entry_until_its_first_run_is_saved(
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     release_periodic = sources.hold(PERIODIC)
-    client = make_client(
-        sources, [_entry(A), _entry(PERIODIC, periodic_update_interval=3600)]
-    )
+    client = make_client(sources, [_entry(A), _entry(PERIODIC, periodic_update_interval=3600)])
     await client.load_policy()
 
     await client.updater.get_base_policy_data()
@@ -379,9 +365,7 @@ async def test_a_periodic_entry_whose_first_run_failed_counts_once_a_later_run_s
     sources = DataSources()
     sources.next_call(PERIODIC, fails=True).set()
     second_run = sources.next_call(PERIODIC)
-    client = make_client(
-        sources, [_entry(A), _entry(PERIODIC, periodic_update_interval=1)]
-    )
+    client = make_client(sources, [_entry(A), _entry(PERIODIC, periodic_update_interval=1)])
     await client.load_policy()
 
     with capture_logs() as logs:
@@ -390,11 +374,7 @@ async def test_a_periodic_entry_whose_first_run_failed_counts_once_a_later_run_s
 
     assert _reports(*first_updates) == {A: (True, True), PERIODIC: (False, False)}
     assert await client.ready() == 503
-    assert [
-        line
-        for line in _warnings(logs)
-        if PERIODIC in line and "/ready answers 503" in line
-    ]
+    assert [line for line in _warnings(logs) if PERIODIC in line and "/ready answers 503" in line]
 
     second_run.set()
     assert _reports(await client.update_done()) == {PERIODIC: (True, True)}
@@ -402,9 +382,7 @@ async def test_a_periodic_entry_whose_first_run_failed_counts_once_a_later_run_s
 
 
 @pytest.mark.asyncio
-async def test_an_entry_for_a_topic_the_client_skips_is_not_waited_for(
-    make_client, monkeypatch
-):
+async def test_an_entry_for_a_topic_the_client_skips_is_not_waited_for(make_client, monkeypatch):
     _waits_for_all(monkeypatch, True)
     other_topic = {**_entry(B), "topics": ["another_tenant_data"]}
     client = make_client(DataSources(), [_entry(A), other_topic])
@@ -447,13 +425,9 @@ async def test_entries_that_share_a_url_are_each_waited_for(make_client, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(
-    make_client, monkeypatch
-):
+async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(make_client, monkeypatch):
     _waits_for_all(monkeypatch, True)
-    monkeypatch.setattr(
-        opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False
-    )
+    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()
     client = make_client(sources, [_entry(A), _entry(B)])
     await client.load_policy()
@@ -480,9 +454,7 @@ async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
     """The first load's entry that is saved after the reload loaded its
     configuration does not count: the reload's own entry for that url does."""
     _waits_for_all(monkeypatch, True)
-    monkeypatch.setattr(
-        opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False
-    )
+    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()
     first_load_b = sources.next_call(B)
     reload_b = sources.next_call(B)
@@ -575,9 +547,7 @@ async def test_a_loaded_backup_answers_ready_before_the_entries_are_saved(
     _waits_for_all(monkeypatch, True)
     backup = tmp_path / "opa_backup.json"
     backup.write_text(
-        json.dumps(
-            {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
-        )
+        json.dumps({"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}})
     )
     sources = DataSources()
     sources.failing.add(B)

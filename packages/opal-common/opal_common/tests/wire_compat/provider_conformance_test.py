@@ -184,9 +184,7 @@ def test_import_time_breaks_are_called_out_separately():
     that reason.
     """
     import_breaks = sorted(
-        n
-        for n, r in RESULTS.items()
-        if r["status"] == "broken" and r.get("when") == "import"
+        n for n, r in RESULTS.items() if r["status"] == "broken" and r.get("when") == "import"
     )
 
     assert import_breaks == ["bare_root_validator"], (

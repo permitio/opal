@@ -83,9 +83,7 @@ def stores(tmp_path, monkeypatch):
     clean roots only."""
     certifi_pems = _blocks(Path(certifi.where()).read_text())
     clean = "".join(
-        pem
-        for pem in certifi_pems
-        if _key_hash(pem) not in check_trust_store.DISTRUSTED_KEYS
+        pem for pem in certifi_pems if _key_hash(pem) not in check_trust_store.DISTRUSTED_KEYS
     )
     certifi_bundle = tmp_path / "cacert.pem"
     system_bundle = tmp_path / "cert.pem"
@@ -150,9 +148,7 @@ def test_any_certificate_for_a_denied_key_is_found(stores, store, name):
 def test_root_in_the_certificate_directory_is_found(stores):
     _, _, certs_dir = stores
     (certs_dir / "14bc7599.0").write_text(CAS[G3])
-    assert check_trust_store.find_distrusted() == {
-        (certs_dir / "14bc7599.0").resolve(): [G3]
-    }
+    assert check_trust_store.find_distrusted() == {(certs_dir / "14bc7599.0").resolve(): [G3]}
 
 
 @pytest.mark.parametrize(
@@ -162,9 +158,7 @@ def test_root_in_the_certificate_directory_is_found(stores):
 )
 def test_every_label_openssl_loads_is_read(stores, label, trailer):
     _, system_bundle, _ = stores
-    system_bundle.write_text(
-        system_bundle.read_text() + _relabelled(CAS[G3], label, trailer)
-    )
+    system_bundle.write_text(system_bundle.read_text() + _relabelled(CAS[G3], label, trailer))
     assert check_trust_store.find_distrusted() == {system_bundle.resolve(): [G3]}
 
 
@@ -259,9 +253,7 @@ def _rebuilt(pem: str, edit_tbs) -> str:
 
 def test_a_v1_certificate_is_walked_without_the_version_field():
     # A v1 TBSCertificate has no [0] version (or [3] extensions); every certifi root is v3.
-    v1 = _rebuilt(
-        CAS[G3], lambda fields: [f for f in fields if f[0] not in (0xA0, 0xA3)]
-    )
+    v1 = _rebuilt(CAS[G3], lambda fields: [f for f in fields if f[0] not in (0xA0, 0xA3)])
     assert ssl.PEM_cert_to_DER_cert(v1) != ssl.PEM_cert_to_DER_cert(CAS[G3])
     assert check_trust_store.key_hashes(v1) == {_key_hash(CAS[G3])}
 
@@ -341,18 +333,12 @@ NON_DER = {
 
 
 @pytest.mark.parametrize("encoding", sorted(NON_DER))
-def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(
-    stores, encoding
-):
+def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(stores, encoding):
     # OpenSSL loads several of these as trust anchors with the root's real key, so the gate must
     # refuse the file rather than pass a hash of other bytes.
     _, system_bundle, _ = stores
-    system_bundle.write_text(
-        _rebuilt(CAS[G3], NON_DER[encoding]) + system_bundle.read_text()
-    )
-    with pytest.raises(
-        SystemExit, match=r"unparsable certificate \(block 1\): .*not DER"
-    ):
+    system_bundle.write_text(_rebuilt(CAS[G3], NON_DER[encoding]) + system_bundle.read_text())
+    with pytest.raises(SystemExit, match=r"unparsable certificate \(block 1\): .*not DER"):
         check_trust_store.find_distrusted()
 
 
@@ -360,15 +346,11 @@ def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(
     ("header", "reason"),
     [
         # Lengths of 128 or more, so the long form is the right form and only the named rule applies.
-        pytest.param(
-            b"\x30\x85\x01\x00\x00\x00\x00", "oversized", id="five length octets"
-        ),
+        pytest.param(b"\x30\x85\x01\x00\x00\x00\x00", "oversized", id="five length octets"),
         pytest.param(b"\x30\x82\x00\x80", "non-minimal", id="leading zero octet"),
         pytest.param(b"\x30\x80", "indefinite", id="indefinite"),
         pytest.param(b"\x3f\x10\x81\x80", "high-tag-number", id="high tag number"),
-        pytest.param(
-            b"\x1f\x02\x81\x80", "high-tag-number", id="primitive high tag number"
-        ),
+        pytest.param(b"\x1f\x02\x81\x80", "high-tag-number", id="primitive high tag number"),
     ],
 )
 def test_each_non_der_length_rule_on_its_own(header, reason):
@@ -384,13 +366,9 @@ def test_a_der_long_form_length_is_read():
     "edit",
     [
         # subject removed: the walk ends on the [3] extensions.
-        pytest.param(
-            lambda f: [x for i, x in enumerate(f) if i != SUBJECT], id="no subject"
-        ),
+        pytest.param(lambda f: [x for i, x in enumerate(f) if i != SUBJECT], id="no subject"),
         # issuer duplicated: the walk ends on the subject Name, a SEQUENCE too.
-        pytest.param(
-            lambda f: [*f[: ISSUER + 1], f[ISSUER], *f[ISSUER + 1 :]], id="issuer twice"
-        ),
+        pytest.param(lambda f: [*f[: ISSUER + 1], f[ISSUER], *f[ISSUER + 1 :]], id="issuer twice"),
     ],
 )
 def test_a_walk_that_does_not_end_on_the_key_fails(stores, edit):
@@ -429,9 +407,7 @@ NOT_SPKI = {
     ],
     "algorithm tagged SET": _key_edited(lambda a, b: [_reencoded(a, tag=b"\x31"), b]),
     "algorithm without OID": _key_edited(lambda a, b: [_algorithm_oid_retagged(a), b]),
-    "key bits as OCTET STRING": _key_edited(
-        lambda a, b: [a, _reencoded(b, tag=b"\x04")]
-    ),
+    "key bits as OCTET STRING": _key_edited(lambda a, b: [a, _reencoded(b, tag=b"\x04")]),
     "element after the key bits": _key_edited(lambda a, b: [a, b, b"\x05\x00"]),
 }
 
@@ -439,9 +415,7 @@ NOT_SPKI = {
 @pytest.mark.parametrize("shape", sorted(NOT_SPKI))
 def test_a_key_without_spki_shape_fails(stores, shape):
     _, system_bundle, _ = stores
-    system_bundle.write_text(
-        _rebuilt(CAS[G3], NOT_SPKI[shape]) + system_bundle.read_text()
-    )
+    system_bundle.write_text(_rebuilt(CAS[G3], NOT_SPKI[shape]) + system_bundle.read_text())
     with pytest.raises(SystemExit, match=r"block 1\): .*no SubjectPublicKeyInfo"):
         check_trust_store.find_distrusted()
 
@@ -483,9 +457,7 @@ def test_main_names_the_fix_for_each_store(stores, store, capsys):
     assert check_trust_store.main() == 1
     err = capsys.readouterr().err
     assert f"{bundle.resolve()}: {G3}" in err
-    assert (
-        check_trust_store.CERTIFI_FIX if store == 0 else check_trust_store.SYSTEM_FIX
-    ) in err
+    assert (check_trust_store.CERTIFI_FIX if store == 0 else check_trust_store.SYSTEM_FIX) in err
 
 
 @pytest.mark.parametrize("trusted", [True, False], ids=["compromised", "clean"])

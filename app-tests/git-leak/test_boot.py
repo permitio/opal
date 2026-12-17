@@ -73,9 +73,6 @@ def test_boot_loads_all_scopes(opal, repo_count):
     elapsed = time.time() - start
 
     BOOT_TARGET_SECONDS = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
-    print(
-        f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s "
-        f"(target {BOOT_TARGET_SECONDS}s)"
-    )
+    print(f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {BOOT_TARGET_SECONDS}s)")
     assert len(served) == n, f"only {len(served)}/{n} scopes served after boot"
     assert elapsed < BOOT_TARGET_SECONDS, f"boot too slow: {elapsed:.1f}s"

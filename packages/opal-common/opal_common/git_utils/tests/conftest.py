@@ -124,12 +124,8 @@ def local_repo(tmp_path, helpers: Helpers) -> Repo:
     helpers.create_new_file_commit(repo, root / "mylist.txt")
 
     # create rego module file at root dir
-    helpers.create_new_file_commit(
-        repo, root / "rbac.rego", contents=helpers.rego_contents()
-    )
-    helpers.create_new_file_commit(
-        repo, root / "ignored.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, root / "rbac.rego", contents=helpers.rego_contents())
+    helpers.create_new_file_commit(repo, root / "ignored.json", contents=helpers.json_contents())
 
     # create another rego and data module files at subdirectory
     other = root / "other"
@@ -137,13 +133,9 @@ def local_repo(tmp_path, helpers: Helpers) -> Repo:
     helpers.create_new_file_commit(
         repo, other / "abac.rego", contents=helpers.rego_contents("app.abac")
     )
-    helpers.create_new_file_commit(
-        repo, other / "data.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, other / "data.json", contents=helpers.json_contents())
     # this json is not an opa data module
-    helpers.create_new_file_commit(
-        repo, other / "some.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, other / "some.json", contents=helpers.json_contents())
 
     # create another rego at another subdirectory
     somedir = root / "some/dir/to"
@@ -180,9 +172,7 @@ def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> Tuple[Repo, Commit, C
     )
     helpers.create_modify_file_commit(repo, root / "mylist.txt")
     helpers.create_delete_file_commit(repo, root / "other/data.json")
-    helpers.create_rename_file_commit(
-        repo, root / "ignored.json", root / "ignored2.json"
-    )
+    helpers.create_rename_file_commit(repo, root / "ignored.json", root / "ignored2.json")
 
     # save the new head as the new commit
     new_head: Commit = repo.head.commit
@@ -293,9 +283,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def basic_auth_git_server(
-    request, local_repo: Repo, monkeypatch
-) -> Iterator[BasicAuthGitServer]:
+def basic_auth_git_server(request, local_repo: Repo, monkeypatch) -> Iterator[BasicAuthGitServer]:
     """A BasicAuthGitServer of ``local_repo`` (at ``url("myrepo")``), whose
     user is ``alice`` and whose password is made as the test runs; with the
     param ``user-alone``, whose user is made as the test runs (a token in the

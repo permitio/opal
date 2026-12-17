@@ -48,9 +48,7 @@ class FetchingEngine(BaseFetchingEngine):
         # register of the fetch providers workers can use; with entry_guard,
         # the engine fetches data source entries or a message's callbacks, and
         # its fetchers refuse what the guard refuses
-        self._fetcher_register = FetcherRegister(
-            register_config, entry_guard=entry_guard
-        )
+        self._fetcher_register = FetcherRegister(register_config, entry_guard=entry_guard)
         # core event callback registers
         self._failure_handlers: List[OnFetchFailureCallback] = []
         # the outcome each handle_url call waits on, by the id of its event
@@ -164,9 +162,7 @@ class FetchingEngine(BaseFetchingEngine):
             fetcher = config.fetcher
 
         # init a URL event
-        event = FetchEvent(
-            url=url, fetcher=fetcher, config=config, retry=self._retry_config
-        )
+        event = FetchEvent(url=url, fetcher=fetcher, config=config, retry=self._retry_config)
         return await self.queue_fetch_event(event, callback)
 
     async def queue_fetch_event(
@@ -188,9 +184,7 @@ class FetchingEngine(BaseFetchingEngine):
             asyncio.QueueFull: if the queue is full and enqueue_timeout is set as None
             asyncio.TimeoutError: if enqueue_timeout is not None, and the queue is full and hasn't cleared by the timeout time
         """
-        enqueue_timeout = (
-            enqueue_timeout if enqueue_timeout is not None else self._enqueue_timeout
-        )
+        enqueue_timeout = enqueue_timeout if enqueue_timeout is not None else self._enqueue_timeout
         # Assign a unique identifier for the event
         event.id = self.gen_uid()
         # add to the queue for handling
@@ -218,9 +212,7 @@ class FetchingEngine(BaseFetchingEngine):
         """
         self._failure_handlers.append(callback)
 
-    async def _management_event_handler(
-        self, handlers: List[Coroutine], *args, **kwargs
-    ):
+    async def _management_event_handler(self, handlers: List[Coroutine], *args, **kwargs):
         """
         Generic management event subscriber caller
         Args:

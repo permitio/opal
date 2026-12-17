@@ -30,9 +30,7 @@ class AbstractPolicyStore:
     async def get_policy_module_ids(self) -> List[str]:
         raise NotImplementedError()
 
-    async def set_policies(
-        self, bundle: PolicyBundle, transaction_id: Optional[str] = None
-    ):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
         raise NotImplementedError()
 
     async def get_policy_version(self) -> Optional[str]:
@@ -46,9 +44,7 @@ class AbstractPolicyStore:
     ):
         raise NotImplementedError()
 
-    async def delete_policy_data(
-        self, path: str = "", transaction_id: Optional[str] = None
-    ):
+    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
         raise NotImplementedError()
 
     async def get_data(self, path: str) -> Dict:
@@ -118,9 +114,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         self._actions = []
         self._remotes_status: List[RemoteStatus] = []
         self._transaction_type = transaction_type
-        self._creation_time = (
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
-        )
+        self._creation_time = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
     def __getattribute__(self, name: str) -> Any:
         # internal members are prefixed with '-'
@@ -143,9 +137,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
                 return store_attr
 
     def _update_remote_status(self, url: str, status: bool, error: str):
-        self._remotes_status.append(
-            {"remote_url": url, "succeed": status, "error": error}
-        )
+        self._remotes_status.append({"remote_url": url, "succeed": status, "error": error})
 
     async def __aenter__(self):
         await self._store.start_transaction(transaction_id=self._transaction_id)
@@ -222,12 +214,9 @@ class BasePolicyStoreClient(AbstractPolicyStore):
                     error_message = describe_error(exc)
                 elif exception_fetching_transaction:
                     network_errors = [
-                        remote.get("error", None)
-                        for remote in exception_fetching_transaction
+                        remote.get("error", None) for remote in exception_fetching_transaction
                     ]
-                    network_errors = [
-                        str(err) for err in network_errors if err is not None
-                    ]
+                    network_errors = [str(err) for err in network_errors if err is not None]
                     error_message = ";".join(network_errors) if network_errors else None
                 else:
                     error_message = None

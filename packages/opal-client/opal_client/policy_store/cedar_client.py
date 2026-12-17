@@ -90,9 +90,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         transaction_id: Optional[str] = None,
     ):
         # ignore explicitly configured paths
-        if should_ignore_path(
-            policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE
-        ):
+        if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
                 f"Ignoring setting policy - {policy_id}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE."
             )
@@ -117,9 +115,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                         ],
                     )
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @fail_silently()
@@ -138,9 +134,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     result = await cedar_response.json()
                     return result.get("result", {}).get("raw", None)
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @fail_silently()
@@ -158,18 +152,14 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     result = await cedar_response.json()
                     return {policy["id"]: policy["content"] for policy in result}
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @affects_transaction
     @retry(**RETRY_CONFIG)
     async def delete_policy(self, policy_id: str, transaction_id: Optional[str] = None):
         # ignore explicitly configured paths
-        if should_ignore_path(
-            policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE
-        ):
+        if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
                 f"Ignoring deleting policy - {policy_id}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE."
             )
@@ -193,9 +183,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                         ],
                     )
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @affects_transaction
@@ -234,16 +222,12 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     )
                     return response
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @affects_transaction
     @retry(**RETRY_CONFIG)
-    async def delete_policy_data(
-        self, path: str = "", transaction_id: Optional[str] = None
-    ):
+    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
         if path != "":
             raise ValueError("Cedar can only change the entire data structure at once.")
 
@@ -265,9 +249,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     )
                     return response
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "Cedar Agent connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
     @fail_silently()
@@ -350,9 +332,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
         policies = await self.get_policies()
         data = await self.get_data("")
-        await writer.write(
-            json.dumps({"policies": policies, "data": data}, default=str)
-        )
+        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
         import_data = json.loads(await reader.read())
@@ -366,9 +346,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         return self._policy_version
 
     @affects_transaction
-    async def set_policies(
-        self, bundle: PolicyBundle, transaction_id: Optional[str] = None
-    ):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
         for policy in bundle.policy_modules:
             await self.set_policy(policy.path, policy.rego)
 
@@ -379,9 +357,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 policy.path for policy in bundle.policy_modules
             )
         elif bundle.deleted_files is not None:
-            deleted_modules = [
-                str(module) for module in bundle.deleted_files.policy_modules
-            ]
+            deleted_modules = [str(module) for module in bundle.deleted_files.policy_modules]
 
         for module_id in deleted_modules:
             await self.delete_policy(policy_id=module_id)

@@ -82,11 +82,7 @@ def print_config(
     Skips the test when ``package`` is not installed.
     """
     pytest.importorskip(f"{package}.cli")
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if name != "OPAL_CONFIG_FILE_DIR"
-    }
+    env = {name: value for name, value in os.environ.items() if name != "OPAL_CONFIG_FILE_DIR"}
     env.update(settings)
     command = f"from {package}.cli import cli; cli()"
     return run(["-c", command, *options, "print-config"], env, cwd)
@@ -148,7 +144,5 @@ def _stop(process: subprocess.Popen) -> None:
 def error_lines(output: str) -> List[str]:
     """The ERROR lines OPAL's log wrote in ``output``, without colour."""
     return [
-        line
-        for line in COLOUR.sub("", output).splitlines()
-        if re.search(r"\|\s*ERROR\s*\|", line)
+        line for line in COLOUR.sub("", output).splitlines() if re.search(r"\|\s*ERROR\s*\|", line)
     ]

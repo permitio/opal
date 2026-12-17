@@ -163,6 +163,4 @@ class JWTSigner(JWTVerifier):
         headers = {}
         if self.signing_kid is not None:
             headers = {"kid": self.signing_kid}
-        return jwt.encode(
-            payload, self._private_key, algorithm=self._algorithm, headers=headers
-        )
+        return jwt.encode(payload, self._private_key, algorithm=self._algorithm, headers=headers)

@@ -24,9 +24,7 @@ class StartupLoadLimiter:
         self._auth_headers = tuple_to_dict(get_authorization_header(self._token))
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
-            {"ssl": self._custom_ssl_context}
-            if self._custom_ssl_context is not None
-            else {}
+            {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
     @retry(wait=wait_random_exponential(max=10), stop=stop.stop_never, reraise=True)
@@ -40,9 +38,7 @@ class StartupLoadLimiter:
                     **self._ssl_context_kwargs,
                 ) as response:
                     if response.status != status.HTTP_200_OK:
-                        logger.warning(
-                            f"loadlimit endpoint returned status {response.status}"
-                        )
+                        logger.warning(f"loadlimit endpoint returned status {response.status}")
                         raise HTTPException(response.status)
             except aiohttp.ClientError as e:
                 logger.warning("server connection error: {err}", err=describe_error(e))

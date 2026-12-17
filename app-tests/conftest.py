@@ -146,9 +146,7 @@ def policy_repo(
 
 
 @pytest.fixture(scope="session")
-def fleet(
-    compose: Compose, auth: OpalAuth, broadcaster: str, policy_repo: PolicyRepo
-) -> Fleet:
+def fleet(compose: Compose, auth: OpalAuth, broadcaster: str, policy_repo: PolicyRepo) -> Fleet:
     """The whole stack, up once each client has connected to a server and
     loaded the policy and the static data."""
     compose("up", "--detach", "--wait", "--wait-timeout", "300")

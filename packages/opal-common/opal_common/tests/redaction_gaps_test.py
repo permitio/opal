@@ -96,9 +96,7 @@ def test_other_parameters_are_kept(name):
     assert redact_sensitive_text(f"see {url}") == f"see {url}"
 
 
-@pytest.mark.parametrize(
-    "password", ["pa/ss", "pa?ss", "pa#ss", "p@ss/w?rd#x", "a/b@c", "/"]
-)
+@pytest.mark.parametrize("password", ["pa/ss", "pa?ss", "pa#ss", "p@ss/w?rd#x", "a/b@c", "/"])
 def test_a_password_with_url_delimiters_is_masked(password):
     url = f"https://user:{password}@git.example.com:8443/org/repo.git?ref=main"
 
@@ -202,9 +200,7 @@ def test_a_long_word_is_scanned_in_linear_time():
     [None, type(sys)("loguru._error_interceptor")],
     ids=["module gone", "class gone"],
 )
-def test_a_loguru_without_the_private_error_report_still_starts(
-    monkeypatch, interceptor_module
-):
+def test_a_loguru_without_the_private_error_report_still_starts(monkeypatch, interceptor_module):
     """The replacement of loguru's failing-sink report reaches into a private
     module; a loguru release that moves it must not stop OPAL (or an app built
     on it) from starting: the report is then left as loguru writes it, and a
@@ -230,9 +226,7 @@ def test_a_report_without_a_handler_id_is_still_written(capsys):
     try:
         raise OSError(f"cannot write https://user:{SECRET}@host/p")
     except OSError as error:
-        scrubbing._report_handler_error(
-            Interceptor(), {"message": "m"}, exception=error
-        )
+        scrubbing._report_handler_error(Interceptor(), {"message": "m"}, exception=error)
 
     err = capsys.readouterr().err
     assert "Logging error in Loguru Handler" in err
@@ -357,9 +351,7 @@ SCHEMELESS_URLS = [
 @pytest.mark.parametrize("url,expected", SCHEMELESS_URLS)
 def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected):
     assert redact_url(url) == expected
-    assert redact_sensitive_text(f"fetching {url} failed") == (
-        f"fetching {expected} failed"
-    )
+    assert redact_sensitive_text(f"fetching {url} failed") == (f"fetching {expected} failed")
     assert redact_sensitive_text(f"url='{url}'") == f"url='{expected}'"
     assert redact_sensitive_text(url) == expected
 

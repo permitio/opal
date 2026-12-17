@@ -41,9 +41,7 @@ def _load_error(monkeypatch, **env: str) -> str:
         ("  Green\t", "GREEN"),
     ],
 )
-def test_a_value_in_any_case_reads_as_the_choice_s_own_spelling(
-    monkeypatch, raw, expected
-):
+def test_a_value_in_any_case_reads_as_the_choice_s_own_spelling(monkeypatch, raw, expected):
     assert _load(monkeypatch, COLOUR=raw).COLOUR == expected
 
 
@@ -113,9 +111,7 @@ def test_an_unknown_log_level_ends_the_process_naming_the_levels(monkeypatch, na
     ["opal_client", "opal_server"],
 )
 def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package):
-    result = print_config(
-        tmp_path, package, OPAL_LOG_LEVEL="debug", OPAL_LOG_FILE_LEVEL="warning"
-    )
+    result = print_config(tmp_path, package, OPAL_LOG_LEVEL="debug", OPAL_LOG_FILE_LEVEL="warning")
 
     assert result.returncode == 0, result.stderr
     assert '"LOG_LEVEL": "DEBUG"' in result.stdout

@@ -65,8 +65,7 @@ async def throw_if_bad_status_code(
     except FetchedResponseTooLargeError:
         if logger:
             logger.warning(
-                "Unexpected response code {status}: its body is over {cap} bytes "
-                "and is not shown",
+                "Unexpected response code {status}: its body is over {cap} bytes and is not shown",
                 status=response.status,
                 cap=cap,
             )
@@ -83,9 +82,7 @@ async def throw_if_bad_status_code(
                 status=response.status,
                 details=details,
             )
-    raise ValueError(
-        f"unexpected response code while fetching bundle: {response.status}"
-    )
+    raise ValueError(f"unexpected response code while fetching bundle: {response.status}")
 
 
 def tuple_to_dict(tup: Tuple[str, str]) -> Dict[str, str]:
@@ -96,9 +93,7 @@ def get_authorization_header(token: str) -> Tuple[str, str]:
     return "Authorization", f"Bearer {token}"
 
 
-def build_aws_rest_auth_headers(
-    key_id: str, secret_key: str, host: str, path: str, region: str
-):
+def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: str, region: str):
     """Use the AWS signature algorithm (https://docs.aws.amazon.com/AmazonS3/la
     test/userguide/RESTAuthentication.html) to generate the hTTP headers.
 
@@ -159,9 +154,7 @@ def build_aws_rest_auth_headers(
         + hashlib.sha256(canonical_request.encode("utf-8")).hexdigest()
     )
     signing_key = getSignatureKey(secret_key, datestamp, region, "s3")
-    signature = hmac.new(
-        signing_key, (string_to_sign).encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(signing_key, (string_to_sign).encode("utf-8"), hashlib.sha256).hexdigest()
 
     authorization_header = (
         algorithm

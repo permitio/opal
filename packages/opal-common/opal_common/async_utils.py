@@ -24,9 +24,7 @@ async def run_sync(
         async def async_function():
             await run_sync(sync_function_that_takes_time_to_run, 1, arg2=5)
     """
-    return await asyncio.get_event_loop().run_in_executor(
-        None, partial(func, *args, **kwargs)
-    )
+    return await asyncio.get_event_loop().run_in_executor(None, partial(func, *args, **kwargs))
 
 
 class TasksPool:

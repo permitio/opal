@@ -62,9 +62,7 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
         # would hang for the blackhole's full duration and starve the
         # session-scoped stack for every later test.
         for i in range(OFFLINE_REPOS):
-            opal.put_scope(
-                f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main"
-            )
+            opal.put_scope(f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main")
 
         # Point the healthy scope at a repo *no other test clones*
         # (HEALTHY_PROBE_REPO is seeded outside the numeric range the boot/leak
@@ -149,9 +147,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     post_bounce_repo, during_bounce_repo = list_seeded_repos(2)
 
     before = worker_pids()
-    assert len(before) == 2, (
-        f"expected 2 gunicorn workers for this test, got {sorted(before)}"
-    )
+    assert len(before) == 2, f"expected 2 gunicorn workers for this test, got {sorted(before)}"
     # baseline reader (re)connect counts: assertion (b) requires them to increase
     before_connects = worker_log_counts(BROADCASTER_CONNECTED)
 

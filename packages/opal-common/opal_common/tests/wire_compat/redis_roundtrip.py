@@ -56,9 +56,7 @@ def _is_v1() -> bool:
 
 
 def _load(scope_cls, payload):
-    return (
-        scope_cls.parse_obj(payload) if _is_v1() else scope_cls.model_validate(payload)
-    )
+    return scope_cls.parse_obj(payload) if _is_v1() else scope_cls.model_validate(payload)
 
 
 def _dump_json(instance) -> str:
@@ -108,9 +106,7 @@ async def cmd_write(args) -> int:
         )
         + "\n"
     )
-    print(
-        f"wrote {len(written)} scopes under pydantic {_pydantic_version()} -> {args.state}"
-    )
+    print(f"wrote {len(written)} scopes under pydantic {_pydantic_version()} -> {args.state}")
     return EXIT_PASS
 
 
@@ -195,9 +191,7 @@ def main() -> int:
     parser.add_argument("--state", default="redis_roundtrip_state.json")
     args = parser.parse_args()
 
-    handler = {"write": cmd_write, "verify": cmd_verify, "clean": cmd_clean}[
-        args.command
-    ]
+    handler = {"write": cmd_write, "verify": cmd_verify, "clean": cmd_clean}[args.command]
     return asyncio.run(handler(args))
 
 

@@ -114,14 +114,10 @@ def _forged(header: dict, hmac_secret: Optional[bytes]) -> str:
     """A token with ``header``, signed with HMAC-SHA256 over ``hmac_secret``,
     or with no signature at all; pyjwt refuses to make either with a public
     key."""
-    signing_input = (
-        f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
-    )
+    signing_input = f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
     signature = b""
     if hmac_secret is not None:
-        signature = hmac.new(
-            hmac_secret, signing_input.encode(), hashlib.sha256
-        ).digest()
+        signature = hmac.new(hmac_secret, signing_input.encode(), hashlib.sha256).digest()
     return f"{signing_input}.{_b64(signature)}"
 
 
@@ -197,9 +193,7 @@ def test_the_refusal_does_not_repeat_the_kid():
     [(KEY_B, "RS256", "a"), (KEY_A, "RS256", "b"), (KEY_C, "ES256", "b")],
     ids=["b's signature, kid a", "a's signature, kid b", "c's signature, kid b"],
 )
-def test_a_token_signed_by_another_key_than_its_kid_names_is_refused(
-    private_key, algorithm, kid
-):
+def test_a_token_signed_by_another_key_than_its_kid_names_is_refused(private_key, algorithm, kid):
     with pytest.raises(Unauthorized):
         _verifier().verify(_token(private_key, algorithm, kid=kid))
 
@@ -221,14 +215,10 @@ def test_a_token_without_kid_is_checked_with_the_public_key_alone():
             id="HS256 over b's public key",
         ),
         pytest.param(
-            _forged(
-                {"alg": "HS256", "typ": "JWT", "kid": "b"}, json.dumps(JWK_B).encode()
-            ),
+            _forged({"alg": "HS256", "typ": "JWT", "kid": "b"}, json.dumps(JWK_B).encode()),
             id="HS256 over b's JWK",
         ),
-        pytest.param(
-            _forged({"alg": "none", "typ": "JWT", "kid": "b"}, None), id="none"
-        ),
+        pytest.param(_forged({"alg": "none", "typ": "JWT", "kid": "b"}, None), id="none"),
         pytest.param(_forged({"alg": "none", "typ": "JWT"}, None), id="none, no kid"),
         pytest.param(
             _forged({"alg": "HS256", "typ": "JWT"}, _pem(KEY_A)),
@@ -248,15 +238,9 @@ def test_a_token_without_kid_is_checked_with_the_public_key_alone():
         pytest.param(_token(KEY_P384, "ES384", kid="c"), id="ES384, kid c"),
         pytest.param(_token(KEY_C, "ES256", kid="a"), id="ES256, kid of the RSA key a"),
         pytest.param(_token(KEY_ED, "EdDSA", kid="b"), id="EdDSA, kid b"),
-        pytest.param(
-            _forged({"alg": "None", "typ": "JWT", "kid": "b"}, None), id="None"
-        ),
-        pytest.param(
-            _forged({"alg": "NONE", "typ": "JWT", "kid": "b"}, None), id="NONE"
-        ),
-        pytest.param(
-            _forged({"alg": "none", "typ": "JWT", "kid": "a"}, None), id="none, kid a"
-        ),
+        pytest.param(_forged({"alg": "None", "typ": "JWT", "kid": "b"}, None), id="None"),
+        pytest.param(_forged({"alg": "NONE", "typ": "JWT", "kid": "b"}, None), id="NONE"),
+        pytest.param(_forged({"alg": "none", "typ": "JWT", "kid": "a"}, None), id="none, kid a"),
     ],
 )
 @pytest.mark.parametrize(
@@ -318,9 +302,7 @@ def _certificate(private_key) -> str:
         .not_valid_after(now + timedelta(days=1))
         .sign(private_key, hashes.SHA256())
     )
-    return base64.b64encode(
-        certificate.public_bytes(serialization.Encoding.DER)
-    ).decode()
+    return base64.b64encode(certificate.public_bytes(serialization.Encoding.DER)).decode()
 
 
 OUTSIDE_JWK = _public_jwk(OUTSIDE_KEY, "RS256", None)
@@ -370,9 +352,7 @@ def test_a_key_the_token_header_carries_or_points_to_is_never_used(
     """Only the configured keys verify: a key in the header, or at a URL it
     gives, is neither trusted nor fetched."""
     url, requested = key_url
-    token = jwt.encode(
-        _claims(), OUTSIDE_KEY, algorithm="RS256", headers=_header_trick(trick, url)
-    )
+    token = jwt.encode(_claims(), OUTSIDE_KEY, algorithm="RS256", headers=_header_trick(trick, url))
 
     with pytest.raises(Unauthorized):
         _verifier(signing_kid, verification_keys).verify(token)
@@ -382,9 +362,7 @@ def test_a_key_the_token_header_carries_or_points_to_is_never_used(
 @pytest.mark.parametrize("kid", [123, ["b"], {"kid": "b"}, None])
 def test_a_kid_that_is_not_a_string_is_refused(kid):
     header = {"alg": "RS256", "typ": "JWT", "kid": kid}
-    signing_input = (
-        f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
-    )
+    signing_input = f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
     signature = get_default_algorithms()["RS256"].sign(signing_input.encode(), KEY_A)
     token = f"{signing_input}.{_b64(signature)}"
     with pytest.raises(Unauthorized):
@@ -598,30 +576,18 @@ SYMMETRIC_JWK = {"kty": "oct", "k": _b64(b"0" * 32), "kid": "s", "alg": "HS256"}
 #: Further keys that stop the start, and what the refusal says.
 START_REFUSALS = [
     pytest.param(_jwks(JWK_B, SYMMETRIC_JWK), "symmetric key (kty oct)", id="kty oct"),
-    pytest.param(
-        _jwks({k: v for k, v in JWK_B.items() if k != "kid"}), "has no kid", id="no kid"
-    ),
-    pytest.param(
-        _jwks({k: v for k, v in JWK_B.items() if k != "alg"}), "has no alg", id="no alg"
-    ),
-    pytest.param(
-        _jwks(JWK_B, JWK_C | {"kid": "b"}), "two keys with kid 'b'", id="repeated kid"
-    ),
+    pytest.param(_jwks({k: v for k, v in JWK_B.items() if k != "kid"}), "has no kid", id="no kid"),
+    pytest.param(_jwks({k: v for k, v in JWK_B.items() if k != "alg"}), "has no alg", id="no alg"),
+    pytest.param(_jwks(JWK_B, JWK_C | {"kid": "b"}), "two keys with kid 'b'", id="repeated kid"),
     pytest.param(_jwks(JWK_B | {"kid": "a"}), "OPAL_AUTH_SIGNING_KID", id="kid a"),
-    pytest.param(
-        _jwks(JWK_B | {"alg": "HS256"}), "not an asymmetric algorithm", id="HS256"
-    ),
-    pytest.param(
-        _jwks(JWK_B | {"alg": "none"}), "not an asymmetric algorithm", id="none"
-    ),
+    pytest.param(_jwks(JWK_B | {"alg": "HS256"}), "not an asymmetric algorithm", id="HS256"),
+    pytest.param(_jwks(JWK_B | {"alg": "none"}), "not an asymmetric algorithm", id="none"),
     pytest.param("{not json", "is not JSON", id="not JSON"),
 ]
 
 
 @pytest.mark.parametrize("verification_keys, reason", START_REFUSALS)
-def test_the_start_check_refuses_what_the_verifier_refuses(
-    monkeypatch, verification_keys, reason
-):
+def test_the_start_check_refuses_what_the_verifier_refuses(monkeypatch, verification_keys, reason):
     """``opal-server run`` and ``opal-client run`` print this refusal and
     exit before any worker starts; it is the verifier's own."""
     _key_settings(monkeypatch, "a", verification_keys)
@@ -709,9 +675,7 @@ def test_a_key_set_that_cannot_be_used_stops_start_with_one_error(monkeypatch):
 def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
     """The metrics the test increments."""
     calls: List[Tuple[str, Optional[dict]]] = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda name, tags=None: calls.append((name, tags))
-    )
+    monkeypatch.setattr(metrics, "increment", lambda name, tags=None: calls.append((name, tags)))
     return calls
 
 
@@ -769,6 +733,4 @@ def test_a_revoked_token_is_counted_as_revoked(counted):
 def test_with_neither_setting_a_kid_is_counted_as_unknown(counted):
     verifier = _verifier(signing_kid=None, verification_keys=None)
     verifier.verify(_token(KEY_A, "RS256", kid="a"))
-    assert counted == [
-        ("opal_server.auth.verified", {"result": "ok", "kid": "unknown"})
-    ]
+    assert counted == [("opal_server.auth.verified", {"result": "ok", "kid": "unknown"})]

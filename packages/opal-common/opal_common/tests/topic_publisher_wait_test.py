@@ -76,9 +76,7 @@ async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending():
     keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
     keepalive.start()
     try:
-        await asyncio.wait_for(
-            _until(lambda: endpoint.published.count("keepalive") >= 3), TIMEOUT
-        )
+        await asyncio.wait_for(_until(lambda: endpoint.published.count("keepalive") >= 3), TIMEOUT)
         await asyncio.wait_for(publisher.publish(["other"]), TIMEOUT)
         await asyncio.wait_for(_until(lambda: "other" in endpoint.published), TIMEOUT)
     finally:

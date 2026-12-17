@@ -60,7 +60,5 @@ def read_revoked_token_ids(value: str) -> List[str]:
     except ValueError as error:
         refuse_to_start(f"Cannot start: {error}")
     if ids:
-        logger.info(
-            "{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING
-        )
+        logger.info("{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING)
     return ids

@@ -4,9 +4,7 @@ from typing import List
 class ModuleFilter:
     """Filter logs by module name."""
 
-    def __init__(
-        self, exclude_list: List[str] = None, include_list: List[str] = None
-    ) -> None:
+    def __init__(self, exclude_list: List[str] = None, include_list: List[str] = None) -> None:
         """[summary]
 
         Args:

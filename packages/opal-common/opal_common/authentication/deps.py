@@ -59,9 +59,7 @@ def verify_logged_in(verifier: JWTVerifier, token: Optional[str]) -> JWTClaims:
             details = {"msg": repr(err.detail)}
 
         # logs the error and reraises
-        logger.error(
-            f"Authentication failed with {err.status_code} due to error: {details}"
-        )
+        logger.error(f"Authentication failed with {err.status_code} due to error: {details}")
         raise
 
 

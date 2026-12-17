@@ -211,9 +211,7 @@ class PolicyStoreClientFactory:
             res = MockPolicyStoreClient()
 
         if res is None:
-            raise InvalidPolicyStoreTypeException(
-                f"{store_type} is not a valid policy store type"
-            )
+            raise InvalidPolicyStoreTypeException(f"{store_type} is not a valid policy store type")
 
         # save to cache
         if save_to_cache:
@@ -222,9 +220,7 @@ class PolicyStoreClientFactory:
         return res
 
     @staticmethod
-    def get_cache_key(
-        store_type: PolicyStoreTypes, url: str, credentials: _Credentials
-    ) -> str:
+    def get_cache_key(store_type: PolicyStoreTypes, url: str, credentials: _Credentials) -> str:
         """The key a client is cached under.
 
         The store type, then a SHA-256 digest of the URL and every

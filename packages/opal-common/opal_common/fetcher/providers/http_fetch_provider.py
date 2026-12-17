@@ -177,15 +177,11 @@ class HttpFetchProvider(BaseFetchProvider):
         self._resolver: Optional[_CheckedResolver] = None
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
-            {"ssl": self._custom_ssl_context}
-            if self._custom_ssl_context is not None
-            else {}
+            {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
     def parse_event(self, event: FetchEvent) -> HttpFetchEvent:
-        return HttpFetchEvent(
-            **event.model_dump(exclude={"config"}), config=event.config
-        )
+        return HttpFetchEvent(**event.model_dump(exclude={"config"}), config=event.config)
 
     async def __aenter__(self):
         headers = {}
@@ -194,9 +190,7 @@ class HttpFetchProvider(BaseFetchProvider):
             headers = self._event.config.headers
         if opal_common_config.HTTP_FETCHER_PROVIDER_CLIENT == "httpx":
             # httpx takes the ssl context per client, not per request
-            verify = (
-                {"verify": self._custom_ssl_context} if self._custom_ssl_context else {}
-            )
+            verify = {"verify": self._custom_ssl_context} if self._custom_ssl_context else {}
             self._session = httpx.AsyncClient(
                 headers=headers, timeout=timeout, trust_env=True, **verify
             )
@@ -280,9 +274,7 @@ class HttpFetchProvider(BaseFetchProvider):
             )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)
-            result = await self._session.send(
-                request, stream=self._event.config.process_data
-            )
+            result = await self._session.send(request, stream=self._event.config.process_data)
             if result.is_error:
                 await result.aclose()
             result.raise_for_status()

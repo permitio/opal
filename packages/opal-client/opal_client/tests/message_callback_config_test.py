@@ -94,9 +94,7 @@ def test_without_default_callbacks_no_url_gets_the_default_headers():
 
 
 def test_a_default_callback_with_its_own_config_does_not_admit_its_url():
-    register = CallbacksRegister(
-        [(OPERATOR_URL, HttpFetcherConfig(headers={"X-Own": "own"}))]
-    )
+    register = CallbacksRegister([(OPERATOR_URL, HttpFetcherConfig(headers={"X-Own": "own"}))])
 
     ((_, config),) = _publishers(register, [OPERATOR_URL])
 
@@ -145,9 +143,7 @@ STORE_CALLBACK = ("http://localhost:8181/v1/policies/p", DELETE)
 
 
 @pytest.mark.parametrize("allowed", [False, True])
-def test_a_message_callback_on_a_local_address_or_the_policy_store_is_dropped(
-    monkeypatch, allowed
-):
+def test_a_message_callback_on_a_local_address_or_the_policy_store_is_dropped(monkeypatch, allowed):
     """By default; with the opt-out, only the one on the policy store."""
     _allow_local(monkeypatch, allowed)
     register = CallbacksRegister([OPERATOR_URL])
@@ -222,9 +218,7 @@ async def receiver():
 
 
 @pytest.mark.asyncio
-async def test_a_data_update_message_callback_gets_no_operator_headers(
-    receiver, monkeypatch
-):
+async def test_a_data_update_message_callback_gets_no_operator_headers(receiver, monkeypatch):
     # the receiver is on 127.0.0.1, which a message's callback may reach only so
     _allow_local(monkeypatch, True)
     recorder, base = receiver
@@ -242,9 +236,7 @@ async def test_a_data_update_message_callback_gets_no_operator_headers(
     await updater._callbacks_reporter.start()
     message = {
         "reason": "test",
-        "entries": [
-            {"url": "", "data": {"x": 1}, "topics": ["policy_data"], "dst_path": "/x"}
-        ],
+        "entries": [{"url": "", "data": {"x": 1}, "topics": ["policy_data"], "dst_path": "/x"}],
         "callback": {"callbacks": [f"{base}/collect", operator_url]},
     }
     try:
@@ -262,8 +254,7 @@ async def test_a_data_update_message_callback_gets_no_operator_headers(
     # the register's own callback, and the message's two
     assert len(by_path["/data/callback_report"]) == 2
     assert all(
-        request["authorization"] == OPERATOR_AUTH
-        for request in by_path["/data/callback_report"]
+        request["authorization"] == OPERATOR_AUTH for request in by_path["/data/callback_report"]
     )
     (collected,) = by_path["/collect"]
     assert "authorization" not in collected

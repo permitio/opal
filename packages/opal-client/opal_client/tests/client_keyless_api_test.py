@@ -40,9 +40,7 @@ def _client(monkeypatch, public_key=None) -> OpalClient:
     """A client with ``public_key``; without one, with OPAL_AUTH_DISABLED, which
     a client without a key needs to start."""
     _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
-    return OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
 
 def _registered_urls(client: OpalClient):
@@ -82,9 +80,7 @@ def test_without_a_key_a_callback_with_its_own_config_registers(monkeypatch):
 
 
 def test_the_operator_can_allow_the_default_headers_without_a_key(monkeypatch):
-    monkeypatch.setattr(
-        opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True
-    )
+    monkeypatch.setattr(opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True)
     client = _client(monkeypatch)
 
     response = TestClient(client.app).post(

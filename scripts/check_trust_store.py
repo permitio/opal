@@ -74,7 +74,9 @@ OBJECT_IDENTIFIER = 0x06
 BIT_STRING = 0x03
 CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
-CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+CERTIFI_FIX = (
+    "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+)
 SYSTEM_FIX = (
     "the Dockerfile requires the fixed ca-certificates-bundle (>= 20261020-r0), so the key "
     "comes from elsewhere: a ca-certificates-bundle release that still ships it, or a file "
@@ -192,9 +194,7 @@ def trust_stores() -> tuple[list[Path], list[Path]]:
     bundles = [Path(certifi.where()).resolve(), Path(paths.cafile).resolve()]
     # get_default_verify_paths() reports capath as None when the directory does not exist.
     certs_dir = Path(paths.capath).iterdir() if paths.capath else []
-    dir_files = sorted(
-        {path.resolve() for path in certs_dir if path.is_file()} - set(bundles)
-    )
+    dir_files = sorted({path.resolve() for path in certs_dir if path.is_file()} - set(bundles))
     return bundles, dir_files
 
 
@@ -212,18 +212,12 @@ def find_distrusted() -> dict[Path, list[str]]:
     hits = {}
     for path in bundles + dir_files:
         try:
-            found = (
-                key_hashes(path.read_text(errors="replace"))
-                if path.is_file()
-                else set()
-            )
+            found = key_hashes(path.read_text(errors="replace")) if path.is_file() else set()
         except ValueError as e:
             sys.exit(f"check_trust_store: {path}: {e}")
         if path in bundles and not found:
             sys.exit(f"check_trust_store: no certificates in trust store {path}")
-        if names := sorted(
-            DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()
-        ):
+        if names := sorted(DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()):
             hits[path] = names
     return hits
 

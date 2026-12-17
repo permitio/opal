@@ -119,9 +119,7 @@ async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_serve
 async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_server):
     updater = _updater("policies", SERVICE_A)
 
-    await _receive(
-        updater, _update(".", "policies", SERVICE_A, SERVICE_B), policy_server
-    )
+    await _receive(updater, _update(".", "policies", SERVICE_A, SERVICE_B), policy_server)
 
     assert policy_server.asked == [["policies", SERVICE_A]]
 

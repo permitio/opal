@@ -29,9 +29,7 @@ EC_KEY = ec.generate_private_key(ec.SECP256R1())
 
 
 def _opal_client(**kwargs) -> OpalClient:
-    return OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs
-    )
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
 
 
 def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
@@ -103,9 +101,7 @@ def _token(peer_type=None) -> str:
 def _client_with_updaters(monkeypatch, public_key):
     _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
     updaters = _RecordingUpdaters()
-    client = OpalClient(
-        inline_opa_enabled=False, data_updater=updaters, policy_updater=updaters
-    )
+    client = OpalClient(inline_opa_enabled=False, data_updater=updaters, policy_updater=updaters)
     return TestClient(client.app), updaters
 
 
@@ -145,9 +141,7 @@ def test_with_a_key_the_trigger_routes_refuse_all_but_listener_tokens(
 def test_with_a_key_a_listener_token_triggers_a_reload(monkeypatch, route):
     api, updaters = _client_with_updaters(monkeypatch, RSA_KEY.public_key())
 
-    response = api.post(
-        route, headers={"Authorization": f"Bearer {_token('listener')}"}
-    )
+    response = api.post(route, headers={"Authorization": f"Bearer {_token('listener')}"})
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}

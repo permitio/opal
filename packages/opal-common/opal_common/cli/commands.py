@@ -208,9 +208,7 @@ def obtain_token(
             headers={"Authorization": f"bearer {master_token}"},
             trust_env=True,
         ) as session:
-            details = AccessTokenRequest(
-                type=type, ttl=ttl, claims=claims
-            ).model_dump_json()
+            details = AccessTokenRequest(type=type, ttl=ttl, claims=claims).model_dump_json()
             async with session.post(
                 server_url, data=details, headers={"content-type": "application/json"}
             ) as res:
@@ -249,9 +247,7 @@ def publish_data_update(
         "http://localhost:7002",
         help="url of the OPAL-server to send the update through",
     ),
-    server_route: str = typer.Option(
-        "/data/config", help="route in the server for update"
-    ),
+    server_route: str = typer.Option("/data/config", help="route in the server for update"),
     reason: str = typer.Option("", help="The reason for the update"),
     entries: str = typer.Option(
         "[]",
@@ -308,9 +304,7 @@ def publish_data_update(
     )
     from pydantic import ValidationError
 
-    token = _secret_or_positional(
-        token_positional, token, "--token", "OPAL_CLIENT_TOKEN"
-    )
+    token = _secret_or_positional(token_positional, token, "--token", "OPAL_CLIENT_TOKEN")
     entry_list = _json_option(entries, "--entries")
     if not isinstance(entry_list, list):
         _fail("--entries must be a JSON list of data source entries")
@@ -357,10 +351,7 @@ def publish_data_update(
     try:
         status, reply_reason, reply_body = asyncio.run(publish_update())
     except InvalidURL, NonHttpUrlClientError:
-        _fail(
-            f"{failure}: not a valid http or https URL "
-            "(check --server-url and --server-route)"
-        )
+        _fail(f"{failure}: not a valid http or https URL (check --server-url and --server-route)")
     except (ClientError, TimeoutError, ValueError) as error:
         _fail(f"{failure}: {describe_error(error, server_url)}")
     if status != 200:

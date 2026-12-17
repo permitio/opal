@@ -83,9 +83,7 @@ def _warnings(caplog):
         "read-as-written-not-as-shell-words",
     ],
 )
-def test_a_json_array_of_strings_is_read_as_its_items(
-    monkeypatch, caplog, raw, expected
-):
+def test_a_json_array_of_strings_is_read_as_its_items(monkeypatch, caplog, raw, expected):
     config = _load(monkeypatch, ITEMS=raw)
 
     assert config.ITEMS == expected
@@ -189,9 +187,7 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
     ],
     ids=["one", "with-a-name", "two-with-zone-and-port", "ipv4-mapped"],
 )
-def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(
-    monkeypatch, caplog, raw, expected
-):
+def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(monkeypatch, caplog, raw, expected):
     assert _load(monkeypatch, ITEMS=raw).ITEMS == expected
     assert _warnings(caplog) == []
 

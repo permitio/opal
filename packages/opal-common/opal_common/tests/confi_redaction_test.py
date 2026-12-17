@@ -34,18 +34,14 @@ class _KeyFormat(str, Enum):
 class _SampleConfig(Confi):
     SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})
     # flagged explicitly - the name alone would not mark these
-    UPSTREAM_CREDENTIAL = confi.str(
-        "UPSTREAM_CREDENTIAL", "dev-placeholder", sensitive=True
-    )
+    UPSTREAM_CREDENTIAL = confi.str("UPSTREAM_CREDENTIAL", "dev-placeholder", sensitive=True)
     SIGNING_SETTINGS = confi.model(
         "SIGNING_SETTINGS",
         _Source,
         {"url": "http://signer", "headers": {"X-Signature-Key": "dev-placeholder"}},
         sensitive=True,
     )
-    DELAYED_CREDENTIAL = confi.delay(
-        lambda: confi.str("DELAYED_CREDENTIAL", None, sensitive=True)
-    )
+    DELAYED_CREDENTIAL = confi.delay(lambda: confi.str("DELAYED_CREDENTIAL", None, sensitive=True))
     # caught by the name fallback
     SERVICE_API_KEY = confi.str("SERVICE_API_KEY", None)
     WEBHOOK_PASSPHRASE = confi.str("WEBHOOK_PASSPHRASE", "")
@@ -243,9 +239,7 @@ def test_server_print_config_masks_credentials(monkeypatch, capsys):
     from opal_server.config import opal_server_config
 
     monkeypatch.setattr(opal_server_config, "AUTH_MASTER_TOKEN", FAKE_KEY)
-    monkeypatch.setattr(
-        opal_server_config, "BROADCAST_URI", f"postgres://opal:{FAKE_KEY}@db/opal"
-    )
+    monkeypatch.setattr(opal_server_config, "BROADCAST_URI", f"postgres://opal:{FAKE_KEY}@db/opal")
     print_config()
 
     printed = capsys.readouterr().out

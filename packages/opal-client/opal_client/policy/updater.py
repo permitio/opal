@@ -85,9 +85,7 @@ class PolicyUpdater:
             self._extra_headers = [get_authorization_header(self._token)]
         # Pub/Sub topics we subscribe to for policy updates
         if self._scope_id == "default":
-            self._topics = pubsub_topics_from_directories(
-                self._subscription_directories
-            )
+            self._topics = pubsub_topics_from_directories(self._subscription_directories)
         else:
             self._topics = [f"{self._scope_id}:policy:."]
         # The pub/sub client for data updates
@@ -102,15 +100,11 @@ class PolicyUpdater:
         self._data_fetcher = data_fetcher or DataFetcher()
         self._callbacks_register = callbacks_register or CallbacksRegister()
         self._callbacks_reporter = CallbacksReporter(self._callbacks_register)
-        self._should_send_reports = (
-            opal_client_config.SHOULD_REPORT_ON_DATA_UPDATES or False
-        )
+        self._should_send_reports = opal_client_config.SHOULD_REPORT_ON_DATA_UPDATES or False
         # custom SSL context (for self-signed certificates)
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
-            {"ssl": self._custom_ssl_context}
-            if self._custom_ssl_context is not None
-            else {}
+            {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
         self._policy_update_queue = asyncio.Queue()
         self._tasks = TasksPool()
@@ -129,18 +123,14 @@ class PolicyUpdater:
         if not self._stopping:
             await self.stop()
 
-    async def _update_policy_callback(
-        self, data: dict = None, topic: str = "", **kwargs
-    ):
+    async def _update_policy_callback(self, data: dict = None, topic: str = "", **kwargs):
         """
         Pub/Sub callback - triggering policy updates
         will run when we get notifications on the policy topic.
         i.e: when the source repository changes (new commits)
         """
         if data is None:
-            logger.warning(
-                "got policy update message without data, skipping policy update!"
-            )
+            logger.warning("got policy update message without data, skipping policy update!")
             return
 
         try:
@@ -182,9 +172,7 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected and not await wait_before_reconnect_reload(
-            self._stop_requested, channel
-        ):
+        if reconnected and not await wait_before_reconnect_reload(self._stop_requested, channel):
             return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:
@@ -232,9 +220,7 @@ class PolicyUpdater:
             try:
                 await asyncio.wait_for(self._client.disconnect(), timeout=3)
             except asyncio.TimeoutError:
-                logger.debug(
-                    "Timeout waiting for PolicyUpdater pubsub client to disconnect"
-                )
+                logger.debug("Timeout waiting for PolicyUpdater pubsub client to disconnect")
 
         # stop subscriber task
         if self._subscriber_task is not None:
@@ -305,9 +291,7 @@ class PolicyUpdater:
             force_full_update (bool, optional): if true, ignore stored hash and fetch full policy bundle.
         """
         directories = (
-            directories
-            if directories is not None
-            else default_subscribed_policy_directories()
+            directories if directories is not None else default_subscribed_policy_directories()
         )
         if force_full_update:
             logger.info("full update was forced (ignoring stored hash if exists)")
@@ -326,9 +310,7 @@ class PolicyUpdater:
         bundle = None
         bundle_succeeded = True
         try:
-            bundle: Optional[
-                PolicyBundle
-            ] = await self._policy_fetcher.fetch_policy_bundle(
+            bundle: Optional[PolicyBundle] = await self._policy_fetcher.fetch_policy_bundle(
                 directories, base_hash=base_hash
             )
             if bundle:
@@ -342,9 +324,7 @@ class PolicyUpdater:
                     )
                 else:
                     deleted_files = (
-                        None
-                        if bundle.deleted_files is None
-                        else bundle.deleted_files.model_dump()
+                        None if bundle.deleted_files is None else bundle.deleted_files.model_dump()
                     )
                     logger.info(
                         "got policy bundle (delta): '{diff_against_hash}' -> '{commit_hash}', manifest: {manifest}, deleted: {deleted}",
@@ -376,9 +356,7 @@ class PolicyUpdater:
                 if self._should_send_reports:
                     # spin off reporting (no need to wait on it)
                     report = DataUpdateReport(policy_hash=bundle.hash, reports=[])
-                    self._tasks.add_task(
-                        self._callbacks_reporter.report_update_results(report)
-                    )
+                    self._tasks.add_task(self._callbacks_reporter.report_update_results(report))
 
     async def handle_policy_updates(self):
         while True:

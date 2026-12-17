@@ -105,9 +105,7 @@ class _HeldFetch:
 def _held_engine(held: _HeldFetch) -> FetchingEngine:
     """One worker, so the next event waits for the held fetch to end."""
     once = {"stop": stop_after_attempt(1), "reraise": True}
-    engine = _engine(
-        worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once
-    )
+    engine = _engine(worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once)
     engine.register.register_fetcher("HeldProvider", held.provider)
 
     async def on_failure(error, event):
@@ -141,16 +139,13 @@ async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog):
             with pytest.raises(TimeoutError):
                 await caller
             async with asyncio.timeout(STUCK_AFTER):
-                result = await engine.handle_url(
-                    _QUICK_URL, config={"fetcher": "QuickProvider"}
-                )
+                result = await engine.handle_url(_QUICK_URL, config={"fetcher": "QuickProvider"})
 
     assert result == "quick result"
     assert failures == [(TimeoutError, _HELD_URL)]
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(
-        _HELD_URL in message and f"{CALLBACK_TIMEOUT} seconds" in message
-        for message in warnings
+        _HELD_URL in message and f"{CALLBACK_TIMEOUT} seconds" in message for message in warnings
     )
 
 
@@ -177,9 +172,7 @@ async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fai
                 await caller
             assert engine._waiters == {}
             held.release.set()
-            result = await engine.handle_url(
-                _QUICK_URL, config={"fetcher": "QuickProvider"}
-            )
+            result = await engine.handle_url(_QUICK_URL, config={"fetcher": "QuickProvider"})
 
     assert result == "quick result"
     assert engine._waiters == {}
@@ -218,9 +211,7 @@ async def test_a_cancelled_wait_leaves_no_waiter(caplog, fails, first):
             # future is collected
             del caller, waiter
             gc.collect()
-            result = await engine.handle_url(
-                _QUICK_URL, config={"fetcher": "QuickProvider"}
-            )
+            result = await engine.handle_url(_QUICK_URL, config={"fetcher": "QuickProvider"})
 
     assert result == "quick result"
     assert held.failures == held.expected_failures

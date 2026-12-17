@@ -31,9 +31,7 @@ PACKAGES = REPOSITORY / "packages"
 
 
 def _run(command, cwd: Path):
-    result = subprocess.run(
-        command, cwd=cwd, capture_output=True, text=True, timeout=300
-    )
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -44,9 +42,7 @@ def checkout(tmp_path_factory) -> Path:
     shutil.copytree(
         PACKAGES,
         root / "packages",
-        ignore=shutil.ignore_patterns(
-            "tests", "__pycache__", "*.egg-info", "build", "dist"
-        ),
+        ignore=shutil.ignore_patterns("tests", "__pycache__", "*.egg-info", "build", "dist"),
     )
     shutil.copy(REPOSITORY / "README.md", root / "README.md")
     return root

@@ -39,9 +39,7 @@ def run_gunicorn(app, number_of_workers=None, host=None, port=None, **kwargs):
     GunicornApp(app, options).run()
 
 
-def run_uvicorn(
-    app_path, number_of_workers=None, host=None, port=None, reload=False, **kwargs
-):
+def run_uvicorn(app_path, number_of_workers=None, host=None, port=None, reload=False, **kwargs):
     options = {
         "host": host or "127.0.0.1",
         "port": port or "8080",

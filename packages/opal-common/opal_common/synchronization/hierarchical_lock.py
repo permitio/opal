@@ -122,9 +122,7 @@ class HierarchicalLock:
             raise RuntimeError(f"Cannot release path '{path}' that is not locked.")
 
         if path not in self._task_locks.get(task, set()):
-            raise RuntimeError(
-                f"Task {task} cannot release lock on '{path}' it does not hold."
-            )
+            raise RuntimeError(f"Task {task} cannot release lock on '{path}' it does not hold.")
 
         self._drop(path, task)
 

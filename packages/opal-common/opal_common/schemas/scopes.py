@@ -44,9 +44,7 @@ class Scope(BaseSchema):
 
     @field_validator("scope_id")
     @classmethod
-    def _scope_id_names_only_its_own_topics(
-        cls, scope_id: str, info: ValidationInfo
-    ) -> str:
+    def _scope_id_names_only_its_own_topics(cls, scope_id: str, info: ValidationInfo) -> str:
         """Refuse an id scope_id_refusal refuses, unless the scope is read from
         the store (STORED_SCOPE_CONTEXT)."""
         if isinstance(info.context, dict) and info.context.get("stored_scope"):

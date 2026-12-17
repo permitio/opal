@@ -88,9 +88,7 @@ def test_the_default_lists_show_uvicorns_lifespan_http_and_server_lines_only(
 
 @pytest.fixture(scope="module")
 def failed_startup_output(tmp_path_factory) -> str:
-    result = run(
-        ["-c", FAILING_STARTUP], keyless_env(), tmp_path_factory.mktemp("startup")
-    )
+    result = run(["-c", FAILING_STARTUP], keyless_env(), tmp_path_factory.mktemp("startup"))
     output = COLOUR.sub("", result.stdout + result.stderr)
     assert result.returncode != 0, output
     return output
@@ -103,9 +101,9 @@ def test_a_failing_startup_logs_its_traceback(failed_startup_output: str):
         failed_startup_output
     )
     assert REFUSAL in failed_startup_output
-    assert any(
-        line.endswith("Application startup failed. Exiting.") for line in errors
-    ), failed_startup_output
+    assert any(line.endswith("Application startup failed. Exiting.") for line in errors), (
+        failed_startup_output
+    )
 
 
 def test_uvicorns_server_lines_show(failed_startup_output: str):

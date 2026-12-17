@@ -70,9 +70,7 @@ def init_connectivity_router(client: OpalClient, authenticator: JWTAuthenticator
                 detail="Cannot disable OPAL server connectivity: offline mode is not enabled",
             )
         changed = await client.disable_opal_server_connectivity()
-        return ConnectivityActionResult(
-            status="disabled" if changed else "already_disabled"
-        )
+        return ConnectivityActionResult(status="disabled" if changed else "already_disabled")
 
     @router.post(
         "/connectivity/enable",
@@ -90,8 +88,6 @@ def init_connectivity_router(client: OpalClient, authenticator: JWTAuthenticator
                 detail="Cannot enable OPAL server connectivity: offline mode is not enabled",
             )
         changed = await client.enable_opal_server_connectivity()
-        return ConnectivityActionResult(
-            status="enabled" if changed else "already_enabled"
-        )
+        return ConnectivityActionResult(status="enabled" if changed else "already_enabled")
 
     return router

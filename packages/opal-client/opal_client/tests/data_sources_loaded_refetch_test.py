@@ -65,9 +65,7 @@ def _entry(url: str, **fields) -> DataSourceEntryWithPollingInterval:
     return DataSourceEntryWithPollingInterval(url=url, topics=[TOPIC], **fields)
 
 
-def _updater(
-    sources: _Sources, entries: List[DataSourceEntryWithPollingInterval]
-) -> DataUpdater:
+def _updater(sources: _Sources, entries: List[DataSourceEntryWithPollingInterval]) -> DataUpdater:
     updater = DataUpdater(
         token="client-token",
         pubsub_url="ws://127.0.0.1:1/ws",
@@ -77,17 +75,13 @@ def _updater(
         data_topics=[TOPIC],
         should_send_reports=False,
     )
-    updater.get_policy_data_config = AsyncMock(
-        return_value=DataSourceConfig(entries=entries)
-    )
+    updater.get_policy_data_config = AsyncMock(return_value=DataSourceConfig(entries=entries))
     return updater
 
 
 @pytest.fixture
 def waits_for_all(monkeypatch):
-    monkeypatch.setattr(
-        opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True, raising=False
-    )
+    monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True, raising=False)
     monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", WAIT)
 
 
@@ -181,9 +175,7 @@ async def test_a_reload_that_drops_the_entry_ends_its_refetches(waits_for_all):
         await updater.get_base_policy_data()
         await _wait_until(lambda: sources.asked[B] >= 2)
 
-        updater.get_policy_data_config.return_value = DataSourceConfig(
-            entries=[_entry(A)]
-        )
+        updater.get_policy_data_config.return_value = DataSourceConfig(entries=[_entry(A)])
         asked_before_the_reload = sources.asked[B]
         await updater.get_base_policy_data(data_fetch_reason="reconnect")
         await _wait_until(lambda: updater.data_sources_loaded)

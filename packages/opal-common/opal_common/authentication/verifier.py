@@ -58,9 +58,7 @@ def _public_jwk(public_key: PublicKey, algorithm: str) -> PyJWK:
         ) from err
 
 
-def public_key_problem(
-    public_key: Optional[PublicKey], algorithm: JWTAlgorithm
-) -> Optional[str]:
+def public_key_problem(public_key: Optional[PublicKey], algorithm: JWTAlgorithm) -> Optional[str]:
     """Why ``public_key`` cannot verify tokens signed with ``algorithm``, as
     ``JWTVerifier`` refuses it, without its ERROR; None without a key, which
     turns verification off, or when it can."""
@@ -201,9 +199,7 @@ class JWTVerifier:
         self._audience = audience
         self._issuer = issuer
         self._require_exp = require_exp
-        self._revoked_token_ids = frozenset(
-            _token_id(token_id) for token_id in revoked_token_ids
-        )
+        self._revoked_token_ids = frozenset(_token_id(token_id) for token_id in revoked_token_ids)
         self._enabled = True
         self._key_set: Optional[KeySet] = None
         self._verify_public_key()
@@ -228,9 +224,7 @@ class JWTVerifier:
         except ValueError as err:
             logger.error(str(err))
             raise
-        too_short = get_default_algorithms()[self._algorithm].check_key_length(
-            self._public_key
-        )
+        too_short = get_default_algorithms()[self._algorithm].check_key_length(self._public_key)
         if too_short is not None:
             logger.warning(
                 "OPAL_AUTH_PUBLIC_KEY is too short to verify tokens safely: "
@@ -239,9 +233,7 @@ class JWTVerifier:
                 too_short=too_short,
             )
 
-    def _build_key_set(
-        self, signing_kid: Optional[str], verification_keys: Optional[str]
-    ) -> None:
+    def _build_key_set(self, signing_kid: Optional[str], verification_keys: Optional[str]) -> None:
         """Builds the key set that picks a token's key by its kid.
 
         Raises:

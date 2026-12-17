@@ -472,9 +472,7 @@ class OpalClientConfig(Confi):
     DEFAULT_UPDATE_CALLBACKS = confi.model(
         "DEFAULT_UPDATE_CALLBACKS",
         UpdateCallback,
-        confi.delay(
-            lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}
-        ),
+        confi.delay(lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}),
         description="Where/How the client should report on the completion of data updates",
         # callback urls can embed auth, and their configs auth headers
         sensitive=True,

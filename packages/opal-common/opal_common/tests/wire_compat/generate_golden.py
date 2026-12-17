@@ -97,9 +97,7 @@ def main() -> int:
                 # v1's own answer keeps the reverse assertion meaningful for
                 # those cases instead of demanding something that was never true.
                 "json_reparsed": json.loads(
-                    model.parse_obj(json.loads(instance.json(by_alias=True))).json(
-                        by_alias=True
-                    )
+                    model.parse_obj(json.loads(instance.json(by_alias=True))).json(by_alias=True)
                 ),
             }
         except Exception as exc:  # noqa: BLE001 - report, do not abort the sweep

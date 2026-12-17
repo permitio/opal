@@ -18,9 +18,7 @@ def test_run_masks_a_credential_in_the_refusal(monkeypatch):
     """
     starts = []
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: starts.append(args))
-    monkeypatch.setattr(
-        corn_utils, "run_gunicorn", lambda *args, **kwargs: starts.append(args)
-    )
+    monkeypatch.setattr(corn_utils, "run_gunicorn", lambda *args, **kwargs: starts.append(args))
     monkeypatch.setattr(cli, "auth_settings_refusal", lambda key_settings: None)
     monkeypatch.setattr(
         cli,

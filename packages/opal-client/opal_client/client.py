@@ -101,12 +101,8 @@ class OpalClient:
         policy_store_type: PolicyStoreTypes = (
             policy_store_type or opal_client_config.POLICY_STORE_TYPE
         )
-        inline_opa_enabled: bool = (
-            inline_opa_enabled or opal_client_config.INLINE_OPA_ENABLED
-        )
-        inline_cedar_enabled: bool = (
-            inline_cedar_enabled or opal_client_config.INLINE_CEDAR_ENABLED
-        )
+        inline_opa_enabled: bool = inline_opa_enabled or opal_client_config.INLINE_OPA_ENABLED
+        inline_cedar_enabled: bool = inline_cedar_enabled or opal_client_config.INLINE_CEDAR_ENABLED
         opal_client_identifier: str = (
             opal_client_config.OPAL_CLIENT_STAT_ID or f"CLIENT_{uuid.uuid4().hex}"
         )
@@ -117,9 +113,7 @@ class OpalClient:
             refuse_to_start_on_auth_settings(CLIENT_KEY_SETTINGS)
             refuse_to_start_on_public_key()
 
-        self.offline_mode_enabled = (
-            offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED
-        )
+        self.offline_mode_enabled = offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED
         if self.offline_mode_enabled and not inline_opa_enabled:
             logger.warning(
                 "Offline mode was enabled, but isn't supported when using an external policy store (inline OPA is disabled)"
@@ -137,11 +131,8 @@ class OpalClient:
 
         # Init policy store client
         self.policy_store_type: PolicyStoreTypes = policy_store_type
-        self.policy_store: BasePolicyStoreClient = (
-            policy_store
-            or PolicyStoreClientFactory.create(
-                policy_store_type, offline_mode_enabled=self.offline_mode_enabled
-            )
+        self.policy_store: BasePolicyStoreClient = policy_store or PolicyStoreClientFactory.create(
+            policy_store_type, offline_mode_enabled=self.offline_mode_enabled
         )
         # callbacks register
         if hasattr(opal_client_config.DEFAULT_UPDATE_CALLBACKS, "callbacks"):
@@ -176,9 +167,7 @@ class OpalClient:
                 self.data_updater = data_updater
             else:
                 data_topics = (
-                    data_topics
-                    if data_topics is not None
-                    else opal_client_config.DATA_TOPICS
+                    data_topics if data_topics is not None else opal_client_config.DATA_TOPICS
                 )
 
                 self.data_updater = DataUpdater(
@@ -207,9 +196,7 @@ class OpalClient:
             opal_common_config.CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED
             and custom_ssl_context is not None
         ):
-            logger.warning(
-                "OPAL client is configured to trust self-signed certificates"
-            )
+            logger.warning("OPAL client is configured to trust self-signed certificates")
 
         if verifier is not None:
             self.verifier = verifier
@@ -220,9 +207,7 @@ class OpalClient:
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
                 require_exp=opal_client_config.AUTH_REQUIRE_EXP,
-                revoked_token_ids=read_revoked_token_ids(
-                    opal_client_config.AUTH_REVOKED_TOKEN_IDS
-                ),
+                revoked_token_ids=read_revoked_token_ids(opal_client_config.AUTH_REVOKED_TOKEN_IDS),
                 signing_kid=opal_common_config.AUTH_SIGNING_KID,
                 verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
             )
@@ -242,9 +227,7 @@ class OpalClient:
                 "OPAL_POLICY_STORE_KEEP_NULLS=true to write data as its source sent it "
                 "(this can change policy decisions: see the docs)."
             )
-        self.store_backup_path = (
-            store_backup_path or opal_client_config.STORE_BACKUP_PATH
-        )
+        self.store_backup_path = store_backup_path or opal_client_config.STORE_BACKUP_PATH
         self.store_backup_interval = (
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
         )
@@ -261,9 +244,7 @@ class OpalClient:
         inline_cedar_options: Optional[CedarServerOptions] = None,
     ) -> Union[OpaRunner, CedarRunner, Literal[False]]:
         if inline_opa_enabled and self.policy_store_type == PolicyStoreTypes.OPA:
-            inline_opa_options = (
-                inline_opa_options or opal_client_config.INLINE_OPA_CONFIG
-            )
+            inline_opa_options = inline_opa_options or opal_client_config.INLINE_OPA_CONFIG
             rehydration_callbacks = []
 
             if self.offline_mode_enabled:
@@ -298,9 +279,7 @@ class OpalClient:
             )
 
         elif inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
-            inline_cedar_options = (
-                inline_cedar_options or opal_client_config.INLINE_CEDAR_CONFIG
-            )
+            inline_cedar_options = inline_cedar_options or opal_client_config.INLINE_CEDAR_CONFIG
             return CedarRunner.setup_cedar_runner(
                 options=inline_cedar_options,
                 piped_logs_format=opal_client_config.INLINE_CEDAR_LOG_FORMAT,
@@ -350,8 +329,7 @@ class OpalClient:
             and not self._backup_loaded
         ):
             return (
-                self.data_updater.data_sources_loaded
-                and await self.policy_store.is_policy_ready()
+                self.data_updater.data_sources_loaded and await self.policy_store.is_policy_ready()
             )
         return await self._is_ready()
 
@@ -372,9 +350,7 @@ class OpalClient:
         data_router = init_data_router(data_updater=self.data_updater)
         policy_store_router = init_policy_store_router(authenticator)
         callbacks_router = init_callbacks_api(authenticator, self._callbacks_register)
-        connectivity_router = init_connectivity_router(
-            client=self, authenticator=authenticator
-        )
+        connectivity_router = init_connectivity_router(client=self, authenticator=authenticator)
 
         # mount the api routes on the app object
         app.include_router(
@@ -423,9 +399,7 @@ class OpalClient:
         async def ready():
             """Returns 200 if the policy store is ready to serve requests."""
             if await self._answers_ready():
-                return JSONResponse(
-                    status_code=status.HTTP_200_OK, content={"status": "ok"}
-                )
+                return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ok"})
             else:
                 return JSONResponse(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -455,9 +429,7 @@ class OpalClient:
 
         return app
 
-    async def _run_or_delay_for_engine_runner(
-        self, callback: Callable[[], Awaitable[None]]
-    ):
+    async def _run_or_delay_for_engine_runner(self, callback: Callable[[], Awaitable[None]]):
         if self.engine_runner:
             # runs the callback after policy store is up
             self.engine_runner.register_process_initial_start_callbacks([callback])
@@ -480,14 +452,11 @@ class OpalClient:
         """
         if self._startup_wait:
             if not (
-                self.opal_server_connectivity_disabled
-                and os.path.isfile(self.store_backup_path)
+                self.opal_server_connectivity_disabled and os.path.isfile(self.store_backup_path)
             ):
                 await self._startup_wait()
 
-        await self._run_or_delay_for_engine_runner(
-            self.launch_policy_store_dependent_tasks
-        )
+        await self._run_or_delay_for_engine_runner(self.launch_policy_store_dependent_tasks)
 
     async def stop_client_background_tasks(self):
         """Stops all background tasks (called on shutdown event)"""
@@ -534,9 +503,7 @@ class OpalClient:
         """Exports the policy store's data to a backup file."""
         try:
             async with self._backup_lock:
-                await aiofiles.os.makedirs(
-                    os.path.dirname(self.store_backup_path), exist_ok=True
-                )
+                await aiofiles.os.makedirs(os.path.dirname(self.store_backup_path), exist_ok=True)
                 tmp_backup_path = ""
                 async with aiofiles.tempfile.NamedTemporaryFile(
                     "w",
@@ -569,9 +536,7 @@ class OpalClient:
                 to disconnected state and let the client continue serving.
         """
         if self.opal_server_connectivity_disabled:
-            logger.debug(
-                "_start_updaters: skipping because OPAL server connectivity is disabled"
-            )
+            logger.debug("_start_updaters: skipping because OPAL server connectivity is disabled")
             return
         try:
             tasks = []
@@ -594,9 +559,7 @@ class OpalClient:
                 logger.exception("Failed to launch background task")
                 self._trigger_shutdown()
             else:
-                logger.exception(
-                    "Runtime enable failed, reverting to disconnected state"
-                )
+                logger.exception("Runtime enable failed, reverting to disconnected state")
                 self.opal_server_connectivity_disabled = True
 
     async def _stop_updaters(self):
@@ -658,9 +621,7 @@ class OpalClient:
                 self.policy_updater.reset()
             if self.data_updater:
                 self.data_updater.reset()
-            self._enable_task = asyncio.create_task(
-                self._start_updaters(shutdown_on_failure=False)
-            )
+            self._enable_task = asyncio.create_task(self._start_updaters(shutdown_on_failure=False))
             return True
 
     async def launch_policy_store_dependent_tasks(self):
@@ -735,9 +696,7 @@ class OpalClient:
             with open(healthcheck_policy_path, "r") as file:
                 healthcheck_policy_code = file.read()
         except IOError as err:
-            logger.error(
-                "Critical: Cannot read healthcheck policy: {err}", err=repr(err)
-            )
+            logger.error("Critical: Cannot read healthcheck policy: {err}", err=repr(err))
             raise
 
         try:

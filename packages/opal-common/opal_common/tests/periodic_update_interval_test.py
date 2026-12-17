@@ -24,9 +24,7 @@ _WARNING = "periodic_update_interval"
 
 
 def _entry(interval):
-    return DataSourceEntryWithPollingInterval(
-        url=URL, periodic_update_interval=interval
-    )
+    return DataSourceEntryWithPollingInterval(url=URL, periodic_update_interval=interval)
 
 
 @pytest.mark.parametrize("interval", [0, 0.0001, 0.5, -3, math.nan, -math.inf])

@@ -113,9 +113,7 @@ def pubsub_connect_kwargs() -> dict:
     }
 
 
-async def wait_before_reconnect_reload(
-    stopping: asyncio.Event, channel: RpcChannel
-) -> bool:
+async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChannel) -> bool:
     """Waits a random time before the full reload that follows a reconnect.
 
     The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS

@@ -59,9 +59,7 @@ _LOG_PID = re.compile(r"^\S+ \| (\d+) \|")
 _RESYNCED_CONNECTIONS = re.compile(BACKBONE_RESYNCED + r": closed (\d+) ")
 
 
-def wait_until(
-    condition: Callable[[], object], timeout: float, interval: float = 1.0
-) -> bool:
+def wait_until(condition: Callable[[], object], timeout: float, interval: float = 1.0) -> bool:
     """Poll ``condition`` until it returns a true value or ``timeout`` seconds
     pass.
 
@@ -76,9 +74,7 @@ def wait_until(
         time.sleep(interval)
 
 
-def run(
-    command: list[str], env: dict[str, str] | None = None, cwd: Path | None = None
-) -> str:
+def run(command: list[str], env: dict[str, str] | None = None, cwd: Path | None = None) -> str:
     """Run a command and return its output; raise with the output when it
     fails."""
     proc = subprocess.run(
@@ -92,8 +88,7 @@ def run(
     )
     if proc.returncode != 0:
         raise RuntimeError(
-            f"`{' '.join(command)}` failed (exit {proc.returncode}):\n"
-            f"{proc.stdout}{proc.stderr}"
+            f"`{' '.join(command)}` failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
         )
     return proc.stdout
 
@@ -187,9 +182,7 @@ def _answers(url: str) -> bool:
 
 
 def _running(container: str) -> bool:
-    state = run(
-        ["docker", "container", "inspect", "--format", "{{.State.Running}}", container]
-    )
+    state = run(["docker", "container", "inspect", "--format", "{{.State.Running}}", container])
     return state.strip() == "true"
 
 
@@ -214,9 +207,7 @@ def _mint_token(url: str, master_token: str, token_type: str) -> str:
         json={"type": token_type},
         timeout=30,
     )
-    assert response.ok, (
-        f"POST /token ({token_type}): {response.status_code} {response.text}"
-    )
+    assert response.ok, f"POST /token ({token_type}): {response.status_code} {response.text}"
     return response.json()["token"]
 
 
@@ -247,9 +238,7 @@ class Compose:
         """Run ``docker compose <args>`` and return whether it exited 0."""
         return self._run(args, timeout).returncode == 0
 
-    def _run(
-        self, args: tuple[str, ...], timeout: float
-    ) -> subprocess.CompletedProcess:
+    def _run(self, args: tuple[str, ...], timeout: float) -> subprocess.CompletedProcess:
         command = ["docker", "compose"]
         for path in self._files:
             command += ["--file", str(path)]
@@ -296,9 +285,7 @@ class Fleet:
     """The running stack: two servers on a broadcast channel, Postgres or Redis,
     and two clients."""
 
-    def __init__(
-        self, compose: Compose, data_source_token: str, broadcaster: str
-    ) -> None:
+    def __init__(self, compose: Compose, data_source_token: str, broadcaster: str) -> None:
         self.compose = compose
         self._data_source_token = data_source_token
         self._broadcaster_ready = BROADCASTER_READY[broadcaster]
@@ -309,9 +296,7 @@ class Fleet:
     def clients_missing(self, text: str) -> list[int]:
         """The client replicas whose logs do not contain ``text``."""
         return [
-            replica
-            for replica in REPLICAS
-            if text not in self.compose.logs("opal_client", replica)
+            replica for replica in REPLICAS if text not in self.compose.logs("opal_client", replica)
         ]
 
     def wait_for_each_client(self, text: str, timeout: float = 60) -> None:
@@ -429,9 +414,7 @@ class Fleet:
         return response.json()
 
     def broadcaster_accepts_connections(self) -> bool:
-        return self.compose.succeeds(
-            "exec", "-T", "broadcast_channel", *self._broadcaster_ready
-        )
+        return self.compose.succeeds("exec", "-T", "broadcast_channel", *self._broadcaster_ready)
 
     def wait_for_broadcaster(self) -> None:
         assert wait_until(self.broadcaster_accepts_connections, timeout=30), (
@@ -519,9 +502,7 @@ class PolicyRepo:
     """A working copy of the policy repo on a test branch, pushed to the remote
     the servers track."""
 
-    def __init__(
-        self, server_url: str, workdir: Path, env: dict[str, str], branch: str
-    ) -> None:
+    def __init__(self, server_url: str, workdir: Path, env: dict[str, str], branch: str) -> None:
         self.server_url = server_url
         self.branch = branch
         self._workdir = workdir
@@ -600,10 +581,7 @@ class Gitea:
         workdir = home / "repo"
         shutil.copytree(POLICY_FILES, workdir)
         port = self.url.rpartition(":")[2]
-        remote = (
-            f"http://{self.USER}:{self.PASSWORD}@localhost:{port}"
-            f"/{self.USER}/{self.REPO}.git"
-        )
+        remote = f"http://{self.USER}:{self.PASSWORD}@localhost:{port}/{self.USER}/{self.REPO}.git"
         repo = PolicyRepo(self.REPO_URL, workdir, git_environment(home), branch)
         repo.git("init", "--quiet", "--initial-branch=main")
         repo.git("add", ".")

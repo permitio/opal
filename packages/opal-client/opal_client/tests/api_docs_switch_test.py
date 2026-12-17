@@ -18,12 +18,8 @@ DOCS_ROUTES = ["/docs", "/redoc", "/openapi.json"]
 
 def _api(monkeypatch, docs_enabled: bool) -> TestClient:
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
-    monkeypatch.setattr(
-        opal_client_config, "API_DOCS_ENABLED", docs_enabled, raising=False
-    )
-    client = OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    monkeypatch.setattr(opal_client_config, "API_DOCS_ENABLED", docs_enabled, raising=False)
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app)
 
 
@@ -48,9 +44,7 @@ def test_other_routes_are_served_when_the_docs_are_disabled(monkeypatch):
     assert api.get("/policy-store/config").status_code == 200
 
 
-@pytest.mark.parametrize(
-    "route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)]
-)
+@pytest.mark.parametrize("route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)])
 def test_the_pages_are_opals_own(monkeypatch, route, script):
     """FastAPI's own pages load a floating version without an integrity
     value; the client serves OPAL's, which pin both."""

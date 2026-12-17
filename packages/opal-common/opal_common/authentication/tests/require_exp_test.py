@@ -28,9 +28,7 @@ def _token(with_exp: bool) -> str:
 
 
 def _verifier(**kwargs) -> JWTVerifier:
-    return JWTVerifier(
-        PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER, **kwargs
-    )
+    return JWTVerifier(PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER, **kwargs)
 
 
 def test_by_default_a_token_without_exp_is_accepted():

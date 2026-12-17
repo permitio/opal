@@ -26,8 +26,7 @@ FAKE_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n"
 FAKE_URL_PASSWORD = "FAKE-URL-PASS-321"
 FAKE_URL_TOKEN = "FAKE-URL-TOKEN-654"
 REPO_URL = (
-    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git"
-    f"?token={FAKE_URL_TOKEN}"
+    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git?token={FAKE_URL_TOKEN}"
 )
 FAKE_VALUES = (
     FAKE_TOKEN,

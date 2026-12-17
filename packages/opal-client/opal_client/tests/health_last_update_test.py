@@ -28,16 +28,12 @@ def _transaction(success: bool, transaction_type: TransactionType) -> StoreTrans
 def client() -> OpaClient:
     client = OpaClient(opa_server_url="http://127.0.0.1:1")
     for transaction_type in (TransactionType.policy, TransactionType.data):
-        client._transaction_state.process_transaction(
-            _transaction(True, transaction_type)
-        )
+        client._transaction_state.process_transaction(_transaction(True, transaction_type))
     return client
 
 
 def _record(client: OpaClient, success: bool, transaction_type: TransactionType):
-    client._transaction_state.process_transaction(
-        _transaction(success, transaction_type)
-    )
+    client._transaction_state.process_transaction(_transaction(success, transaction_type))
 
 
 def test_the_setting_is_off_by_default():
@@ -46,12 +42,8 @@ def test_the_setting_is_off_by_default():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [TransactionType.policy, TransactionType.data])
-async def test_by_default_a_failed_update_leaves_the_client_healthy(
-    client, monkeypatch, failed
-):
-    monkeypatch.setattr(
-        opal_client_config, "HEALTH_REFLECTS_LAST_UPDATE", False, raising=False
-    )
+async def test_by_default_a_failed_update_leaves_the_client_healthy(client, monkeypatch, failed):
+    monkeypatch.setattr(opal_client_config, "HEALTH_REFLECTS_LAST_UPDATE", False, raising=False)
 
     _record(client, False, failed)
 
@@ -63,14 +55,8 @@ async def test_by_default_a_failed_update_leaves_the_client_healthy(
 async def test_with_the_setting_a_failed_update_makes_the_client_unhealthy_until_one_succeeds(
     client, monkeypatch, failed
 ):
-    monkeypatch.setattr(
-        opal_client_config, "HEALTH_REFLECTS_LAST_UPDATE", True, raising=False
-    )
-    other = (
-        TransactionType.data
-        if failed == TransactionType.policy
-        else TransactionType.policy
-    )
+    monkeypatch.setattr(opal_client_config, "HEALTH_REFLECTS_LAST_UPDATE", True, raising=False)
+    other = TransactionType.data if failed == TransactionType.policy else TransactionType.policy
     assert await client.is_healthy() is True
 
     _record(client, False, failed)

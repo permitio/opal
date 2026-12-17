@@ -58,9 +58,7 @@ class FromStr:
             if not self._sensitive:
                 raise
             # e.g. a private key that does not load - click < 8.2 would print it
-            raise click.BadParameter(
-                f"could not be parsed ({type(err).__name__})"
-            ) from None
+            raise click.BadParameter(f"could not be parsed ({type(err).__name__})") from None
 
     @property
     def __name__(self) -> str:

@@ -56,9 +56,7 @@ def _remove_folder(path: str):
     try:
         shutil.rmtree(path)
     except OSError as error:
-        logger.warning(
-            "Could not remove the folder {path}: {error}", path=path, error=error
-        )
+        logger.warning("Could not remove the folder {path}: {error}", path=path, error=error)
 
 
 def _update_folder_prefix(clone_path: str) -> str:
@@ -115,13 +113,11 @@ def _remove_unfinished_update_folders(clone_path: str):
                 stale.extend(
                     entry.path
                     for entry in entries
-                    if entry.name.startswith(prefix)
-                    and entry.is_dir(follow_symlinks=False)
+                    if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False)
                 )
         except OSError as error:
             logger.warning(
-                "Could not look for unfinished policy bundle updates in {folder}: "
-                "{error}",
+                "Could not look for unfinished policy bundle updates in {folder}: {error}",
                 folder=folder,
                 error=error,
             )
@@ -139,8 +135,7 @@ def _remove_stale_index_lock(clone_path: str):
     lock = os.path.join(clone_path, GIT_FOLDER, "index.lock")
     if os.path.lexists(lock):
         logger.warning(
-            "Removing {lock}, left by a write of the policy repo's index that did "
-            "not finish",
+            "Removing {lock}, left by a write of the policy repo's index that did not finish",
             lock=lock,
         )
         os.remove(lock)
@@ -222,9 +217,7 @@ class TarFileToLocalGitExtractor:
         """
         return self._apply_bundle(commit_msg)
 
-    def _apply_bundle(
-        self, commit_msg: str
-    ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
+    def _apply_bundle(self, commit_msg: str) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
         """Extracts the bundle into a new folder next to the local repo (or in
         the system temp folder, when the repo's parent cannot be written),
         commits it to the repo from there, and then moves its files in place of
@@ -332,9 +325,7 @@ class TarFileToLocalGitExtractor:
                 if name != GIT_FOLDER:
                     # A rename, or a copy from the system temp folder on
                     # another file system.
-                    shutil.move(
-                        os.path.join(staging, name), os.path.join(clone_path, name)
-                    )
+                    shutil.move(os.path.join(staging, name), os.path.join(clone_path, name))
         except OSError as error:
             logger.warning(
                 "Could not replace the files in {path} with the policy bundle's; "

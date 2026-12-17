@@ -120,9 +120,7 @@ async def test_simple_rpc_fetch(server):
     callback gets the result."""
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
-        engine.register.register_fetcher(
-            FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider
-        )
+        engine.register.register_fetcher(FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider)
         fetch_event = FastApiRpcFetchEvent(
             url=RPC_URL,
             config=FastApiRpcFetchConfig(

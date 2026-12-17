@@ -36,18 +36,14 @@ class RefusingServer:
         return connection.respond(self.status, "refused\n")
 
 
-@pytest_asyncio.fixture(
-    params=[http.HTTPStatus.FORBIDDEN, http.HTTPStatus.UNAUTHORIZED]
-)
+@pytest_asyncio.fixture(params=[http.HTTPStatus.FORBIDDEN, http.HTTPStatus.UNAUTHORIZED])
 async def refusing_server(request):
     server = RefusingServer(request.param)
 
     async def never_called(websocket):
         raise AssertionError("the handshake should have been refused")
 
-    async with serve(
-        never_called, "127.0.0.1", 0, process_request=server.refuse
-    ) as ws_server:
+    async with serve(never_called, "127.0.0.1", 0, process_request=server.refuse) as ws_server:
         port = ws_server.sockets[0].getsockname()[1]
         server.url = f"ws://127.0.0.1:{port}/ws"
         yield server
@@ -75,25 +71,19 @@ def _policy_updater(url: str) -> PolicyUpdater:
 
 def _refusal_warnings(lines: List[str]) -> List[str]:
     return [
-        line
-        for line in lines
-        if "WARNING" in line and "refused the pub/sub connection" in line
+        line for line in lines if "WARNING" in line and "refused the pub/sub connection" in line
     ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "make_updater", [_data_updater, _policy_updater], ids=["data", "policy"]
-)
+@pytest.mark.parametrize("make_updater", [_data_updater, _policy_updater], ids=["data", "policy"])
 async def test_a_refused_handshake_is_retried_with_backoff(
     refusing_server, make_updater, monkeypatch
 ):
     """Attempt n waits a random time of up to 2**(n-1) seconds (120 at most)
     before the next one: here always the longest. The test moves the loop's
     clock past each wait, and each handshake comes no sooner."""
-    monkeypatch.setattr(
-        "tenacity.wait.random", SimpleNamespace(uniform=lambda low, high: high)
-    )
+    monkeypatch.setattr("tenacity.wait.random", SimpleNamespace(uniform=lambda low, high: high))
     clock = LoopClock()
     updater = make_updater(refusing_server.url)
 

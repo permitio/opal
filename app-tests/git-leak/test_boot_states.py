@@ -48,9 +48,9 @@ def test_warm_boot_reuses_clones(opal, repo_count):
             timeout=300,
         ), f"warm-{i} not served after warm restart"
     # The new leader's first pass is the last sync of a boot.
-    assert wait_until(
-        lambda: server_log_count(SYNC_PASS_ENDED) > passes_before, timeout=300
-    ), "the leader's first sync pass never ended after the warm restart"
+    assert wait_until(lambda: server_log_count(SYNC_PASS_ENDED) > passes_before, timeout=300), (
+        "the leader's first sync pass never ended after the warm restart"
+    )
     assert _clone_log_count() == clones_before, (
         "warm boot re-cloned instead of reusing the on-disk clones"
     )
@@ -66,9 +66,7 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
     forever wedge and no re-clone loop."""
     repo = list_seeded_repos(3)[2]
     opal.put_scope("dirty", gitea_repo_url(repo))
-    assert wait_until(
-        lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300
-    )
+    assert wait_until(lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300)
 
     invalid_before = server_log_count("Deleting invalid repo")
 
@@ -93,26 +91,23 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
         "recovery did not take the invalid-repo (warm cached handle) branch — "
         "the corruption failed to exercise the Bug A path"
     )
-    assert wait_until(
-        lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300
-    ), "scope never recovered after clone corruption"
+    assert wait_until(lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300), (
+        "scope never recovered after clone corruption"
+    )
 
     # A server that still took the clone for invalid would clone it in every pass.
     clones_1 = _clone_log_count()
     opal.refresh_all_and_wait()
     clones_2 = _clone_log_count()
     assert clones_2 == clones_1, (
-        f"re-clone loop: clone count kept growing after recovery "
-        f"({clones_1} -> {clones_2})"
+        f"re-clone loop: clone count kept growing after recovery ({clones_1} -> {clones_2})"
     )
 
 
 def _orphan_sweeps(outcome: str) -> int:
     """How many looks of the orphan sweep the server logged with
     ``outcome``."""
-    return compose("logs", "--no-log-prefix", "opal_server").stdout.count(
-        f"outcome {outcome} ("
-    )
+    return compose("logs", "--no-log-prefix", "opal_server").stdout.count(f"outcome {outcome} (")
 
 
 def _give_clones_to_the_server() -> None:
@@ -182,9 +177,7 @@ def test_orphan_clone_dir_is_reclaimed(opal):
             timeout=300,
         ), "orphan-live never served"
         live = clone_dirs()
-        assert source_id(url) in live, (
-            f"orphan-live's clone is not on disk: {sorted(live)}"
-        )
+        assert source_id(url) in live, f"orphan-live's clone is not on disk: {sorted(live)}"
         compose(
             "exec",
             "-T",
@@ -226,9 +219,9 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
                 f"the wiped scope's clone is gone before any look: {sorted(wiped)}"
             )
             refused = _orphan_sweeps("refused")
-            assert wait_until(
-                lambda: _orphan_sweeps("refused") >= refused + 3, timeout=120
-            ), "the orphan sweep did not refuse three looks in a row after the wipe"
+            assert wait_until(lambda: _orphan_sweeps("refused") >= refused + 3, timeout=120), (
+                "the orphan sweep did not refuse three looks in a row after the wipe"
+            )
             assert clone_dirs() == wiped, "a refused sweep removed clones"
             # A person decides the scopes really are gone: the share goes to
             # 1.0. The recreate wipes the fs, so the clones go back by hand.
@@ -242,8 +235,7 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
                 _give_clones_to_the_server()
                 restored = clone_dirs()
                 assert restored == wiped, (
-                    f"the saved clones did not come back: {sorted(restored)}, "
-                    f"saved {sorted(wiped)}"
+                    f"the saved clones did not come back: {sorted(restored)}, saved {sorted(wiped)}"
                 )
                 assert wait_until(lambda: clone_dirs() == set(), timeout=60), (
                     "clones of the wiped scope store not reclaimed at a share of "

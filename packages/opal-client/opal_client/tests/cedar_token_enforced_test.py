@@ -59,15 +59,11 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 def fake_agent(monkeypatch, tmp_path):
     def install(ignores_token: bool) -> CedarRunner:
         script = tmp_path / "cedar-agent"
-        script.write_text(
-            FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token)
-        )
+        script.write_text(FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token))
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
-        monkeypatch.setattr(
-            opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}"
-        )
+        monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}")
         monkeypatch.setenv("CEDAR_AGENT_LOG_LEVEL", "not-a-level")
         options = CedarServerOptions(
             authentication="token",
@@ -92,9 +88,7 @@ async def _run(runner: CedarRunner) -> bool:
         # shielded: cancelling a wait on the run task would cancel the run task
         done = asyncio.ensure_future(asyncio.shield(runner.wait_until_done()))
         dependents = asyncio.ensure_future(started.wait())
-        await asyncio.wait(
-            {done, dependents}, timeout=10, return_when=asyncio.FIRST_COMPLETED
-        )
+        await asyncio.wait({done, dependents}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
         for task in (done, dependents):
             task.cancel()
     return started.is_set()

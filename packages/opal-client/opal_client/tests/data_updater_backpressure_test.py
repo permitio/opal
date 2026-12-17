@@ -197,9 +197,7 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
     try:
         await asyncio.wait_for(store.other_path_written.wait(), timeout=5)
     except TimeoutError:
-        pytest.fail(
-            f"the update to /other waited behind {cap + 2} updates queued on /shared"
-        )
+        pytest.fail(f"the update to /other waited behind {cap + 2} updates queued on /shared")
     finally:
         store.release.set()
         await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
@@ -261,9 +259,7 @@ async def _let_tasks_run():
     ],
     ids=["one-spelling", "spellings-of-one-path"],
 )
-async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
-    cap, spellings
-):
+async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(cap, spellings):
     """A slow update writes /shared. One update to /shared arrives while it
     writes and two more in the loop turn its write ends: the three are saved
     in the order they arrived, so the last to arrive is the value kept. This
@@ -314,9 +310,7 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths():
     try:
         await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
     except TimeoutError:
-        pytest.fail(
-            "updates over parent and child paths did not finish with a cap of 1"
-        )
+        pytest.fail("updates over parent and child paths did not finish with a cap of 1")
 
     assert store.writes == rounds * sum(len(paths) for paths in path_orders)
     assert store.peak_active == 1
@@ -375,13 +369,9 @@ async def test_cancelled_updates_give_their_slot_back():
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
 
-    holding = asyncio.create_task(
-        updater._update_policy_data(_data_update("slow", "/slow"))
-    )
+    holding = asyncio.create_task(updater._update_policy_data(_data_update("slow", "/slow")))
     await asyncio.wait_for(store.slow_write_started.wait(), timeout=5)
-    waiting = asyncio.create_task(
-        updater._update_policy_data(_data_update("gone", "/gone"))
-    )
+    waiting = asyncio.create_task(updater._update_policy_data(_data_update("gone", "/gone")))
     await _let_tasks_run()
     for task in (waiting, holding):
         task.cancel()

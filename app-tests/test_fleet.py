@@ -24,9 +24,7 @@ DISCONNECT_ERROR = "list.remove(x): x not in list"
 
 # How many CA certificates the default SSL context loads, the context a client's HTTPS
 # fetches use. It reads the image's trust store and needs no network.
-CA_CERTIFICATES = (
-    "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
-)
+CA_CERTIFICATES = "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
 
 
 def data_applied(user: str) -> str:
@@ -74,9 +72,7 @@ def test_a_data_update_reaches_every_client(fleet: Fleet) -> None:
 
 
 @pytest.mark.policy_repo
-def test_a_pushed_policy_reaches_every_client(
-    fleet: Fleet, policy_repo: PolicyRepo
-) -> None:
+def test_a_pushed_policy_reaches_every_client(fleet: Fleet, policy_repo: PolicyRepo) -> None:
     push_and_expect(fleet, policy_repo, "something")
 
 
@@ -87,10 +83,7 @@ def test_every_server_counts_two_servers_and_two_clients(fleet: Fleet) -> None:
         def eight_reads_agree() -> bool:
             # Each read may land on a different worker of the server.
             reads[:] = [fleet.statistics(replica) for _ in range(8)]
-            return all(
-                read["client_count"] == 2 and read["server_count"] == 2
-                for read in reads
-            )
+            return all(read["client_count"] == 2 and read["server_count"] == 2 for read in reads)
 
         assert wait_until(eight_reads_agree, timeout=60), (replica, reads)
 
@@ -143,8 +136,7 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     before_gap = fleet.resync_mark()
     before = {
-        text: fleet.server_lines(text)
-        for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
+        text: fleet.server_lines(text) for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
     }
 
     fleet.compose("kill", "broadcast_channel")

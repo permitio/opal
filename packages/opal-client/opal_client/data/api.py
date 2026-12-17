@@ -12,9 +12,7 @@ def init_data_router(data_updater: Optional[DataUpdater]):
     async def trigger_policy_data_update():
         logger.info("triggered policy data update from api")
         if data_updater:
-            await data_updater.get_base_policy_data(
-                data_fetch_reason="request from sdk"
-            )
+            await data_updater.get_base_policy_data(data_fetch_reason="request from sdk")
             return {"status": "ok"}
         else:
             raise HTTPException(

@@ -26,13 +26,9 @@ def _waits(options: ConnRetryOptions) -> list[float]:
     return waits
 
 
-@pytest.mark.parametrize(
-    "strategy", [WaitStrategy.exponential, WaitStrategy.random_exponential]
-)
+@pytest.mark.parametrize("strategy", [WaitStrategy.exponential, WaitStrategy.random_exponential])
 def test_max_wait_caps_each_wait(strategy):
-    options = ConnRetryOptions(
-        wait_strategy=strategy, wait_time=1, attempts=8, max_wait=3
-    )
+    options = ConnRetryOptions(wait_strategy=strategy, wait_time=1, attempts=8, max_wait=3)
 
     assert max(_waits(options)) <= 3
 

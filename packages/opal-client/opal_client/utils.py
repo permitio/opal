@@ -40,10 +40,6 @@ def policy_store_json(data):
     """
     if not opal_client_config.POLICY_STORE_KEEP_NULLS:
         return exclude_none_fields(data)
-    if (
-        isinstance(data, list)
-        and data
-        and all(isinstance(item, JSONPatchAction) for item in data)
-    ):
+    if isinstance(data, list) and data and all(isinstance(item, JSONPatchAction) for item in data):
         return [_patch_action_json(action) for action in data]
     return jsonable_encoder(data)

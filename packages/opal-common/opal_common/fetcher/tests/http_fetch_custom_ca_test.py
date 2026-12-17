@@ -57,9 +57,7 @@ def _self_signed(where: Path) -> _Tls:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-            ),
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
             critical=False,
         )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -147,12 +145,8 @@ async def test_a_fetch_trusts_a_server_whose_certificate_the_custom_ca_signed(
 ):
     """Mutation: the httpx client built without the custom context (no
     ``verify``) fails the httpx case with CERTIFICATE_VERIFY_FAILED."""
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True
-    )
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file)
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True)
+    monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file))
 
     assert await fetch_once(str(server.make_url("/data"))) == DATA
 
@@ -169,9 +163,7 @@ async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_
     three handshakes; the httpx ConnectError not read for its cause raises it
     unnamed; the URL unmasked shows the password and token; the host:port
     aiohttp connected to named though it is the URL's repeats the server."""
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", False
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", False)
     monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", None)
     url = str(
         server.make_url("/data")
@@ -205,12 +197,8 @@ async def test_with_another_ca_file_the_failure_says_only_that_file_is_trusted(
     other_ca = tmp_path / "other"
     other_ca.mkdir()
     ca_file = str(_self_signed(other_ca).ca_file)
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True
-    )
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", ca_file
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True)
+    monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", ca_file)
 
     with pytest.raises(FetchCertificateError) as failure:
         await fetch_once(str(server.make_url("/data")))
@@ -232,12 +220,8 @@ async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_rea
 
     Mutation: the reason read from the error's ``reason`` rather than its
     ``verify_message`` gives only CERTIFICATE_VERIFY_FAILED."""
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True
-    )
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file)
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True)
+    monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file))
     url = f"https://localhost:{server.port}/data"
 
     with pytest.raises(FetchCertificateError) as failure:
@@ -258,9 +242,7 @@ async def test_a_redirect_to_a_server_whose_certificate_does_not_verify_names_it
     Mutation: a message without the host:port aiohttp connected to names
     only the plain HTTP server, which has no certificate."""
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", False
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", False)
     monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", None)
     url = str(plain_http.make_url("/data"))
 
@@ -274,9 +256,7 @@ async def test_a_redirect_to_a_server_whose_certificate_does_not_verify_names_it
 
 
 @pytest.mark.asyncio
-async def test_a_server_that_does_not_speak_tls_is_still_retried(
-    plain_http, http_client
-):
+async def test_a_server_that_does_not_speak_tls_is_still_retried(plain_http, http_client):
     """A TLS handshake with a server that answers in plain HTTP fails with an
     SSL error that is no verdict on a certificate: that is retried.
 

@@ -115,9 +115,7 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
     assert FAKE_KEY not in caplog.text
 
 
-def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(
-    monkeypatch, caplog
-):
+def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(monkeypatch, caplog):
     for key in ["OFF_BY_DEFAULT", "ON_BY_DEFAULT"]:
         monkeypatch.delenv(f"SAMPLE_{key}", raising=False)
 

@@ -30,9 +30,7 @@ def _allow_credentials() -> bool:
 def get_response() -> JSONResponse:
     error = ErrorResponse(error="Uncaught server exception")
     json_error = jsonable_encoder(error.model_dump())
-    return JSONResponse(
-        content=json_error, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-    )
+    return JSONResponse(content=json_error, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 def register_default_server_exception_handler(app: FastAPI):

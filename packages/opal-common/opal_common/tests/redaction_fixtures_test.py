@@ -19,9 +19,7 @@ def restore_patcher():
 
 
 @pytest.mark.parametrize("installed", [_scrub_record_message, None])
-def test_capture_logs_bypasses_and_restores_the_global_patcher(
-    restore_patcher, installed
-):
+def test_capture_logs_bypasses_and_restores_the_global_patcher(restore_patcher, installed):
     logger._core.patcher = installed
 
     with capture_logs() as logs:

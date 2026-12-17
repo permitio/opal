@@ -129,9 +129,7 @@ def test_library_record_keeps_the_librarys_module_name():
             id="included-over-excluded",
         ),
         pytest.param(ModuleFilter(exclude_list=["other"]), True, id="other-excluded"),
-        pytest.param(
-            ModuleFilter(exclude_list=["logging"]), True, id="logging-excluded"
-        ),
+        pytest.param(ModuleFilter(exclude_list=["logging"]), True, id="logging-excluded"),
     ],
 )
 def test_module_filter_acts_on_the_callers_name(
@@ -151,10 +149,7 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
     with _captured_records(ModuleFilter(exclude_list=["other"])) as records:
         _thread.start_new_thread(stdlib_logger.warning, ("probe",))
         deadline = time.monotonic() + 30
-        while (
-            not any(r["message"] == "probe" for r in records)
-            and time.monotonic() < deadline
-        ):
+        while not any(r["message"] == "probe" for r in records) and time.monotonic() < deadline:
             time.sleep(0.01)
 
     (record,) = [r for r in records if r["message"] == "probe"]

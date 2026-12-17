@@ -65,9 +65,7 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
             # NOTE: raise ValueError (not TypeError) - pydantic v2 only wraps
             # ValueError/AssertionError into a ValidationError, while v1 also
             # wrapped TypeError. This keeps the v1 caller contract.
-            raise ValueError(
-                "'data' must be of type JSON patch request when save_method is PATCH"
-            )
+            raise ValueError("'data' must be of type JSON patch request when save_method is PATCH")
         return value
 
     # How to obtain the data
@@ -77,9 +75,7 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
         description="Suggested fetcher configuration (e.g. auth or method) to fetch data with",
     )
     # How to catalog data
-    topics: List[str] = Field(
-        [DEFAULT_DATA_TOPIC], description="topics the data applies to"
-    )
+    topics: List[str] = Field([DEFAULT_DATA_TOPIC], description="topics the data applies to")
     # How to save the data
     # see https://www.openpolicyagent.org/docs/latest/rest-api/#data-api path is the path nested under <OPA_SERVER>/<version>/data
     dst_path: str = Field("", description="OPA data api path to store the document at")
@@ -212,9 +208,7 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     def check_passwords_match(self):
         config, redirect_url = self.config, self.external_source_url
         if config is None and redirect_url is None:
-            raise ValueError(
-                "you must provide one of these fields: config, external_source_url"
-            )
+            raise ValueError("you must provide one of these fields: config, external_source_url")
         if config is not None and redirect_url is not None:
             raise ValueError(
                 "you must provide ONLY ONE of these fields: config, external_source_url"
@@ -231,9 +225,7 @@ class CallbackEntry(RedactedReprMixin, BaseModel):
     _redacted_url_fields: ClassVar[Set[str]] = {"url"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    key: Optional[str] = Field(
-        None, description="unique id to identify this callback (optional)"
-    )
+    key: Optional[str] = Field(None, description="unique id to identify this callback (optional)")
     url: str = Field(..., description="http/https url to call back on update")
     config: Optional[HttpFetcherConfig] = Field(
         None,
@@ -297,9 +289,7 @@ class DataEntryReport(BaseModel):
     # ``SerializeAsAny`` for the same reason as ``DataUpdate.entries`` above -
     # and this is the one that reaches the wire, since the report is POSTed to
     # the callback URL by ``CallbacksReporter``.
-    entry: SerializeAsAny[DataSourceEntry] = Field(
-        ..., description="The entry that was processed"
-    )
+    entry: SerializeAsAny[DataSourceEntry] = Field(..., description="The entry that was processed")
     # Was the entry successfully fetched
     fetched: Optional[bool] = False
     # Was the entry successfully saved into the policy-data-store

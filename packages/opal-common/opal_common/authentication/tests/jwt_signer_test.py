@@ -64,9 +64,7 @@ async def verify_crypto_keys(
     assert private_key is not None
 
     logger.info("trying to cast public key from string...")
-    public_key: Optional[PublicKey] = cast_public_key(
-        public_key_filename, public_key_format
-    )
+    public_key: Optional[PublicKey] = cast_public_key(public_key_filename, public_key_format)
     assert public_key is not None
 
     logger.info("trying to init JWT Verifier...")
@@ -74,9 +72,7 @@ async def verify_crypto_keys(
     assert verifier.enabled
 
     logger.info("trying to init JWT Signer...")
-    signer = JWTSigner(
-        private_key, public_key, algorithm, AUTH_JWT_AUDIENCE, AUTH_JWT_ISSUER
-    )
+    signer = JWTSigner(private_key, public_key, algorithm, AUTH_JWT_AUDIENCE, AUTH_JWT_ISSUER)
     assert signer.enabled
 
     logger.info("trying to sign a token...")
@@ -161,9 +157,7 @@ async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(tmp_p
     """
     these hardcoded keys are for test purposes only - NEVER use them!!!!
     """
-    logger.info(
-        "TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys"
-    )
+    logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
     private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
@@ -262,9 +256,7 @@ async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(
     """
     these hardcoded keys are for test purposes only - NEVER use them!!!!
     """
-    logger.info(
-        "TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys"
-    )
+    logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
     private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))

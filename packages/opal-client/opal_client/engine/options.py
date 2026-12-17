@@ -5,9 +5,7 @@ from typing import ClassVar, Dict, Iterable, List, Optional, Set
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-HOST_ADDR_PATTERN = re.compile(
-    r"^(?P<addr>(?:\d{1,3}\.){3}\d{1,3}|)(?::(?P<port>\d+))?$"
-)
+HOST_ADDR_PATTERN = re.compile(r"^(?P<addr>(?:\d{1,3}\.){3}\d{1,3}|)(?::(?P<port>\d+))?$")
 
 
 def _cli_alias(field_name: str) -> str:
@@ -66,15 +64,9 @@ class OpaServerOptions(BaseModel):
         None,
         description="path of opa configuration file (format defined here: https://www.openpolicyagent.org/docs/latest/configuration/)",
     )
-    tls_ca_cert_file: Optional[str] = Field(
-        None, description="path of TLS CA cert file"
-    )
-    tls_cert_file: Optional[str] = Field(
-        None, description="path of TLS certificate file"
-    )
-    tls_private_key_file: Optional[str] = Field(
-        None, description="path of TLS private key file"
-    )
+    tls_ca_cert_file: Optional[str] = Field(None, description="path of TLS CA cert file")
+    tls_cert_file: Optional[str] = Field(None, description="path of TLS certificate file")
+    tls_private_key_file: Optional[str] = Field(None, description="path of TLS private key file")
     tls_cert_refresh_period: Optional[str] = Field(
         None,
         description="how often OPA should check the TLS certificate and private key file for changes",
@@ -160,9 +152,7 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     @classmethod
     def validate_authentication_token(cls, v: Optional[str], info: ValidationInfo):
         if info.data.get("authentication") == AuthenticationScheme.token and v is None:
-            raise ValueError(
-                "A token must be specified for AuthenticationScheme.token."
-            )
+            raise ValueError("A token must be specified for AuthenticationScheme.token.")
         return v
 
     def get_env(self) -> Dict[str, str]:

@@ -45,9 +45,7 @@ class _PolledTimer:
 
     def _wait(self) -> None:
         left = min(max(self._when - self._clock.time(), 0.0), 0.02)
-        self._handle = self._clock.real_call_later(
-            left, self._look, context=self._context
-        )
+        self._handle = self._clock.real_call_later(left, self._look, context=self._context)
 
     def _look(self) -> None:
         if self._clock.time() < self._when:

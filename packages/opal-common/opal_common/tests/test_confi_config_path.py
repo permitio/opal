@@ -51,16 +51,12 @@ def site_packages(monkeypatch, tmp_path_factory):
     """
     folder = tmp_path_factory.mktemp("install") / "site-packages"
     (folder / "opal_common" / "confi").mkdir(parents=True)
-    monkeypatch.setattr(
-        confi_module, "PACKAGE_FOLDER", str(folder / "opal_common" / "confi")
-    )
+    monkeypatch.setattr(confi_module, "PACKAGE_FOLDER", str(folder / "opal_common" / "confi"))
     return folder
 
 
 @pytest.mark.parametrize("name", [".env", "settings.ini"])
-def test_a_file_in_the_working_directory_left_unread_is_a_warning(
-    tmp_path, monkeypatch, name
-):
+def test_a_file_in_the_working_directory_left_unread_is_a_warning(tmp_path, monkeypatch, name):
     """As in the OPAL images, which read settings from a folder the server
     cannot write (OPAL_CONFIG_FILE_DIR=/etc/opal), not from its home: a file
     put in the home is not read, and the startup line says where it goes."""
@@ -83,9 +79,7 @@ def test_a_file_in_the_working_directory_left_unread_is_a_warning(
     assert f"{_FOLDER_SETTING} ({named})" in message
 
 
-def test_no_warning_when_the_named_folder_is_the_working_directory(
-    tmp_path, monkeypatch
-):
+def test_no_warning_when_the_named_folder_is_the_working_directory(tmp_path, monkeypatch):
     _write_env_file(tmp_path, "from_named_folder")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
     monkeypatch.chdir(tmp_path)
@@ -206,9 +200,7 @@ def test_the_description_names_the_file_read(tmp_path, monkeypatch):
     )
 
 
-def test_the_description_names_settings_ini_when_both_files_are_there(
-    tmp_path, monkeypatch
-):
+def test_the_description_names_settings_ini_when_both_files_are_there(tmp_path, monkeypatch):
     _write_env_file(tmp_path, "from_env")
     _write_ini_file(tmp_path, "from_ini")
     monkeypatch.chdir(tmp_path)
@@ -272,9 +264,7 @@ def test_a_file_in_the_working_directory_wins_over_the_earlier_file(
     assert config.describe()[0] == "INFO"
 
 
-def test_the_named_folder_wins_over_the_earlier_file(
-    tmp_path, monkeypatch, site_packages
-):
+def test_the_named_folder_wins_over_the_earlier_file(tmp_path, monkeypatch, site_packages):
     _write_env_file(site_packages, "from_earlier_lookup")
     named = tmp_path / "conf"
     named.mkdir()

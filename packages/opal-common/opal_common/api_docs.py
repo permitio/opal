@@ -53,8 +53,7 @@ _IMAGES_FROM_THIS_HOST_ONLY = (
 
 def _script_tag(asset: PinnedAsset) -> str:
     return (
-        f'<script src="{asset.url}" integrity="{asset.integrity}"'
-        ' crossorigin="anonymous"></script>'
+        f'<script src="{asset.url}" integrity="{asset.integrity}" crossorigin="anonymous"></script>'
     )
 
 
@@ -67,12 +66,7 @@ def _stylesheet_tag(asset: PinnedAsset) -> str:
 
 def _json_in_script(value: object) -> str:
     """JSON that cannot end the inline ``<script>`` it is written into."""
-    return (
-        json.dumps(value)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-    )
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def swagger_ui_page(title: str, openapi_url: str) -> str:

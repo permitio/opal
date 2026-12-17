@@ -54,9 +54,7 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     detected_new_commits = asyncio.Event()
     detected_commits: Dict[str, Optional[Commit]] = dict(old=None, new=None)
 
-    async def new_commits_callback(
-        commits: Dict[str, Optional[Commit]], old: Commit, new: Commit
-    ):
+    async def new_commits_callback(commits: Dict[str, Optional[Commit]], old: Commit, new: Commit):
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -89,9 +87,7 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     prev_head: Commit = repo.head.commit
 
     # create new file commit on the remote repo
-    helpers.create_new_file_commit(
-        remote_repo, Path(remote_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_tree_dir) / "2.txt")
     # now the remote repo head is different
     assert remote_repo.head.commit != repo.head.commit
 
@@ -123,9 +119,7 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     detected_new_commits = asyncio.Event()
     detected_commits: Dict[str, Optional[Commit]] = dict(old=None, new=None)
 
-    async def new_commits_callback(
-        commits: Dict[str, Optional[Commit]], old: Commit, new: Commit
-    ):
+    async def new_commits_callback(commits: Dict[str, Optional[Commit]], old: Commit, new: Commit):
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -159,9 +153,7 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     prev_head: Commit = repo.head.commit
 
     # create new file commit on the remote repo
-    helpers.create_new_file_commit(
-        remote_repo, Path(remote_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_tree_dir) / "2.txt")
     # now the remote repo head is different
     assert remote_repo.head.commit != repo.head.commit
 
@@ -189,9 +181,7 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     """A policy branch named like a method of Python's list (``index``) is
     cloned, tracked and pulled as that branch."""
     local_repo.git.switch("-c", branch)
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "on-branch.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "on-branch.txt")
     local_repo.git.switch("master")
     failures, updates = [], []
 
@@ -211,9 +201,7 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     await watcher.run()
     first = local_repo.heads[branch].commit
     local_repo.git.switch(branch)
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
 
     await watcher.check_for_changes()
 
@@ -244,9 +232,7 @@ async def _restart_and_pull(url: str, target: str, local_repo: Repo, helpers):
     restarted.add_on_new_policy_callback(on_new_policy)
     await restarted.run()
     if not failures:
-        helpers.create_new_file_commit(
-            local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-        )
+        helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
         await restarted.check_for_changes()
     await restarted.stop()
     return failures, updates, before
@@ -272,9 +258,7 @@ async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
         git_dir = Path(target) / ".git"
         assert helpers.files_holding(git_dir, server.password) == ["config"]
 
-    failures, updates, before = await _restart_and_pull(
-        url, target, local_repo, helpers
-    )
+    failures, updates, before = await _restart_and_pull(url, target, local_repo, helpers)
 
     assert failures == []
     assert updates == [(before, local_repo.head.commit)]
@@ -303,9 +287,7 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     server.password = secrets.token_urlsafe(16)
     new_url = server.url("myrepo", f"{server.user}:{server.password}")
 
-    failures, updates, before = await _restart_and_pull(
-        new_url, target, local_repo, helpers
-    )
+    failures, updates, before = await _restart_and_pull(new_url, target, local_repo, helpers)
 
     assert failures == []
     assert updates == [(before, local_repo.head.commit)]

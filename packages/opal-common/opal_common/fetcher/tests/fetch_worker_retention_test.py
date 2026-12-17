@@ -81,9 +81,7 @@ async def test_worker_releases_the_payload_when_the_callback_fails():
     async with FetchingEngine(worker_count=1) as engine:
         engine.register.register_fetcher("SentinelProvider", _SentinelProvider)
         engine.register_failure_handler(on_failure)
-        await engine.queue_url(
-            "sentinel://x", failing_callback, fetcher="SentinelProvider"
-        )
+        await engine.queue_url("sentinel://x", failing_callback, fetcher="SentinelProvider")
         await _worker_idle(engine)
         assert failures == [(RuntimeError, "sentinel://x")]
 

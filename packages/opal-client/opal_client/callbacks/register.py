@@ -59,9 +59,7 @@ class CallbacksRegister:
             self._load_initial_callbacks(initial_callbacks)
         logger.info("Callbacks register loaded")
 
-    def _load_initial_callbacks(
-        self, initial_callbacks: List[Union[str, CallbackConfig]]
-    ) -> None:
+    def _load_initial_callbacks(self, initial_callbacks: List[Union[str, CallbackConfig]]) -> None:
         self._default_config_urls = {
             callback for callback in initial_callbacks if isinstance(callback, str)
         }
@@ -78,17 +76,13 @@ class CallbacksRegister:
         for callback in callbacks:
             if isinstance(callback, str):
                 url = callback
-                config = cast(
-                    HttpFetcherConfig, opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
-                )
+                config = cast(HttpFetcherConfig, opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG)
                 normalized_callbacks.append((url, config))
                 continue
             elif isinstance(callback, tuple):
                 normalized_callbacks.append(callback)
                 continue
-            logger.warning(
-                f"Unsupported type for callback config: {type(callback).__name__}"
-            )
+            logger.warning(f"Unsupported type for callback config: {type(callback).__name__}")
 
         return normalized_callbacks
 

@@ -111,9 +111,7 @@ def has_extension(f: VersionedFile, extensions: Optional[List[str]] = None) -> b
         return f.path.suffix in extensions
 
 
-def find_ignore_match(
-    maybe_path: Path, bundle_ignore: Optional[List[str]]
-) -> Optional[str]:
+def find_ignore_match(maybe_path: Path, bundle_ignore: Optional[List[str]]) -> Optional[str]:
     """Determines the ignored glob path, if any, which matches the given file's
     path.
 
@@ -122,9 +120,7 @@ def find_ignore_match(
     matched paths in manifests.
     """
     if bundle_ignore is not None:
-        return PathUtils.glob_style_match_path_to_list(
-            Path(maybe_path).as_posix(), bundle_ignore
-        )
+        return PathUtils.glob_style_match_path_to_list(Path(maybe_path).as_posix(), bundle_ignore)
     return None
 
 
@@ -165,9 +161,7 @@ class CommitViewer:
     def __exit__(self, exc_type, exc, tb):
         pass
 
-    def nodes(
-        self, predicate: Optional[NodeFilter] = None
-    ) -> Generator[VersionedNode, None, None]:
+    def nodes(self, predicate: Optional[NodeFilter] = None) -> Generator[VersionedNode, None, None]:
         """A generator yielding all the nodes (files and directories) found in
         the repository for the current commit, after applying the filter.
 
@@ -183,9 +177,7 @@ class CommitViewer:
         else:
             return filter(predicate, nodes_generator)
 
-    def files(
-        self, predicate: Optional[FileFilter] = None
-    ) -> Generator[VersionedFile, None, None]:
+    def files(self, predicate: Optional[FileFilter] = None) -> Generator[VersionedFile, None, None]:
         """A generator yielding all the files found in the repository for the
         current commit, after applying the filter.
 
@@ -195,9 +187,7 @@ class CommitViewer:
         Yields:
             the next file found (only for files passing the filter).
         """
-        return (
-            node for node in self.nodes(predicate) if isinstance(node, VersionedFile)
-        )
+        return (node for node in self.nodes(predicate) if isinstance(node, VersionedFile))
 
     def directories(
         self, predicate: Optional[DirectoryFilter] = None

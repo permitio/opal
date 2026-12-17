@@ -36,9 +36,7 @@ def _loads_cleanly(worker_class: str) -> subprocess.CompletedProcess:
 
 def _run_gunicorn_worker_class(monkeypatch) -> str:
     started = []
-    monkeypatch.setattr(
-        gunicorn.app.base.BaseApplication, "run", lambda app: started.append(app)
-    )
+    monkeypatch.setattr(gunicorn.app.base.BaseApplication, "run", lambda app: started.append(app))
     corn_utils.run_gunicorn(app=object(), number_of_workers=1)
     (app,) = started
     return app.cfg.worker_class_str

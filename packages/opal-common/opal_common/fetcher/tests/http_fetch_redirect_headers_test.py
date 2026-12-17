@@ -109,9 +109,7 @@ async def test_headers_stay_dropped_after_coming_back(origins):
     "status, method, body",
     [(303, "GET", ""), (302, "GET", ""), (301, "GET", ""), (307, "POST", "payload")],
 )
-async def test_methods_change_on_redirect_as_aiohttp_does(
-    origins, status, method, body
-):
+async def test_methods_change_on_redirect_as_aiohttp_does(origins, status, method, body):
     first, _ = origins
     first.redirects["post"] = (status, "/target")
 
@@ -141,9 +139,7 @@ def redirect_to_localhost(origins):
 
 
 def _allow_hosts(monkeypatch, hosts):
-    monkeypatch.setattr(
-        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False)
 
 
 @pytest.mark.asyncio
@@ -159,16 +155,13 @@ async def test_a_redirect_to_a_host_not_listed_is_not_followed(
 
     assert target.received == []
     assert any(
-        "localhost" in r.getMessage() and r.levelno == logging.WARNING
-        for r in caplog.records
+        "localhost" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hosts", [["127.0.0.1", "LOCALHOST"], []])
-async def test_a_redirect_to_a_listed_host_is_followed(
-    redirect_to_localhost, monkeypatch, hosts
-):
+async def test_a_redirect_to_a_listed_host_is_followed(redirect_to_localhost, monkeypatch, hosts):
     url, target = redirect_to_localhost
     _allow_hosts(monkeypatch, hosts)
 

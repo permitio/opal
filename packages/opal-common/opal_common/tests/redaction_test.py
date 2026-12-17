@@ -106,9 +106,7 @@ def test_nested_container_models_redact_transitively():
     assert SECRET_TOKEN not in str(update)
     assert SECRET_TOKEN not in f"{update}"
     # wire format still carries the real value
-    assert update.model_dump()["entries"][0]["config"]["headers"]["Authorization"] == (
-        SECRET_TOKEN
-    )
+    assert update.model_dump()["entries"][0]["config"]["headers"]["Authorization"] == (SECRET_TOKEN)
 
 
 def test_loguru_serialize_does_not_leak():
@@ -241,9 +239,7 @@ def test_redact_url_in_text_scrubs_creds_not_in_known_url():
     """The regex scrub must catch a credentialed URL even when it differs from
     the URL we passed (e.g. git injected creds / normalized the string)."""
     # self.url has no creds, but git prints a credentialed variant
-    text = (
-        "fatal: could not read from 'https://x-access-token:LEAKED@github.com/o/r.git/'"
-    )
+    text = "fatal: could not read from 'https://x-access-token:LEAKED@github.com/o/r.git/'"
     scrubbed = redact_url_in_text(text, "https://github.com/o/r.git")
     assert "LEAKED" not in scrubbed
     assert "https://***@github.com/o/r.git/" in scrubbed

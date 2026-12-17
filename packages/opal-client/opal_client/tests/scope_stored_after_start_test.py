@@ -113,9 +113,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
         self._modules: Dict[str, str] = {}
         self._policy_errors: List[str] = []
 
-    async def set_policies(
-        self, bundle: PolicyBundle, transaction_id: Optional[str] = None
-    ):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
         if bundle.old_hash is None:
             self._modules = {}
         elif bundle.deleted_files is not None:
@@ -130,10 +128,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
 
     async def log_transaction(self, transaction: StoreTransaction):
         self._state.process_transaction(transaction)
-        if (
-            transaction.transaction_type == TransactionType.policy
-            and not transaction.success
-        ):
+        if transaction.transaction_type == TransactionType.policy and not transaction.success:
             self._policy_errors.append(transaction.error)
 
     async def is_ready(self) -> bool:
@@ -169,9 +164,7 @@ def _run_server(settings: Dict[str, object], port: int) -> None:
     _end_with_the_test()
     for name, value in settings.items():
         setattr(opal_server_config, name, value)
-    server = OpalServer(
-        init_policy_watcher=True, broadcaster_uri=None, enable_jwks_endpoint=False
-    )
+    server = OpalServer(init_policy_watcher=True, broadcaster_uri=None, enable_jwks_endpoint=False)
     uvicorn.run(server.app, host="127.0.0.1", port=port)
 
 
@@ -185,9 +178,7 @@ def _run_client(scope_id: str, server_port: int, port: int) -> None:
     # One attempt per policy fetch: with the default five, a retry of the
     # first fetch could run after the PUT and load the scope's policy without
     # the message the PUT's sync publishes, which is what is tested.
-    opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(
-        attempts=1, wait_time=0
-    )
+    opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(attempts=1, wait_time=0)
     store = _PolicyKeepingStore()
     client = OpalClient(policy_store_type=PolicyStoreTypes.MOCK, policy_store=store)
 
@@ -205,9 +196,7 @@ class _Processes:
         self._started: Dict[str, multiprocessing.Process] = {}
 
     def start(self, name: str, target: Callable[..., None], *args: object) -> None:
-        process = multiprocessing.Process(
-            target=target, args=args, name=name, daemon=True
-        )
+        process = multiprocessing.Process(target=target, args=args, name=name, daemon=True)
         process.start()
         self._started[name] = process
 
@@ -308,9 +297,7 @@ def _db_without_scopes() -> int:
                     return db
             except redis.ResponseError:
                 continue  # the Redis has fewer databases
-    pytest.skip(
-        f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes"
-    )
+    pytest.skip(f"every database of the Redis on {REDIS_HOST}:{REDIS_PORT} holds scopes")
 
 
 def _answers(url: str, status: int) -> Callable[[], bool]:
@@ -330,16 +317,12 @@ class _Stack:
         self.processes.wait_for(what, check, LOAD_SECONDS)
 
     def held(self) -> dict:
-        response = requests.get(
-            f"{self.client_url}{HELD_POLICY_ROUTE}", timeout=REQUEST_SECONDS
-        )
+        response = requests.get(f"{self.client_url}{HELD_POLICY_ROUTE}", timeout=REQUEST_SECONDS)
         response.raise_for_status()
         return response.json()
 
     def ready_status(self) -> int:
-        return requests.get(
-            f"{self.client_url}/ready", timeout=REQUEST_SECONDS
-        ).status_code
+        return requests.get(f"{self.client_url}/ready", timeout=REQUEST_SECONDS).status_code
 
     def holds(self, repo: _Repo) -> Callable[[], bool]:
         return lambda: self.held()["hash"] == repo.head
@@ -454,9 +437,7 @@ def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack)
 def test_default_client_moves_to_its_scope_once_stored(start_stack):
     stack = start_stack("default")
 
-    stack.wait_for(
-        "the client loads the default scope's policy", stack.holds(stack.default)
-    )
+    stack.wait_for("the client loads the default scope's policy", stack.holds(stack.default))
     assert stack.held()["modules"] == {stack.default.module: stack.default.rego}
     stack.wait_for("/ready answers 200", stack.ready_answers(200))
 

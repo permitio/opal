@@ -71,9 +71,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 
 def _allow(monkeypatch, hosts=(), methods=(), local=False):
-    monkeypatch.setattr(
-        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", list(hosts), raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", list(hosts), raising=False)
     monkeypatch.setattr(
         opal_common_config, "DATA_UPDATE_ALLOWED_METHODS", list(methods), raising=False
     )
@@ -140,9 +138,7 @@ async def _apply(updater: DataUpdater, *entries):
 
 
 def _entry(url, dst_path="/x", config=None, data=None):
-    return DataSourceEntry(
-        url=url, topics=[TOPIC], dst_path=dst_path, config=config, data=data
-    )
+    return DataSourceEntry(url=url, topics=[TOPIC], dst_path=dst_path, config=config, data=data)
 
 
 @pytest.mark.asyncio
@@ -218,9 +214,7 @@ def test_a_message_callback_on_a_host_not_listed_is_dropped(monkeypatch):
             EntryFetchGuard("http://localhost:8181"),
         )
 
-    assert [url for url, _ in callbacks.publishers] == [
-        "https://callbacks.example/report"
-    ]
+    assert [url for url, _ in callbacks.publishers] == ["https://callbacks.example/report"]
     assert any(
         "Refused callback" in line and "OPAL_DATA_UPDATE_ALLOWED_HOSTS" in line
         for line in logs.text
@@ -454,9 +448,7 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
     )
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
-    async with DataFetcher(
-        entry_guard=EntryFetchGuard("http://localhost:8181")
-    ) as fetcher:
+    async with DataFetcher(entry_guard=EntryFetchGuard("http://localhost:8181")) as fetcher:
         with capture_logs() as logs, caplog.at_level(logging.DEBUG, "opal.fetcher"):
             with pytest.raises(FetchTargetRefusedError) as refusal:
                 async with asyncio.timeout(30):
@@ -809,9 +801,7 @@ async def test_a_message_callback_is_held_to_the_entries_rules(
 
 
 def _allow_providers(monkeypatch, *providers):
-    monkeypatch.setattr(
-        opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", list(providers)
-    )
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", list(providers))
 
 
 def test_the_default_allows_any_provider():

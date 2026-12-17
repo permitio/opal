@@ -100,9 +100,7 @@ class BranchTracker:
         self._remote_name = remote_name
         self._ssh_key = ssh_key
         self._repo_url = repo_url
-        self._retry_config = (
-            retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        )
+        self._retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
 
         self.checkout()
         self._save_latest_commit_as_prev_commit()
@@ -204,8 +202,7 @@ class BranchTracker:
             remote.set_url(url)
         except GitCommandError as e:
             logger.warning(
-                "Could not take the credentials out of the policy repo clone's "
-                "remote URL: {error}",
+                "Could not take the credentials out of the policy repo clone's remote URL: {error}",
                 error=redact_url_in_text(str(e), self._repo_url),
             )
 
@@ -235,9 +232,7 @@ class BranchTracker:
         try:
             return attempt_checkout()
         except GitCommandError as e:
-            branches = [
-                {"name": head.name, "path": head.path} for head in self._repo.heads
-            ]
+            branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
             logger.error(
                 "did not find main branch: {branch_name}, instead found: {branches_found}, got error: {error}",
                 branch_name=self._branch_name,
@@ -269,9 +264,7 @@ class BranchTracker:
                     reason = f"git reads it as the branch {normalized!r}"
         if reason is not None:
             error = ValueError(f"{name!r} is not a branch name: {reason}")
-            logger.error(
-                "Not checking out the policy branch: {error}", error=str(error)
-            )
+            logger.error("Not checking out the policy branch: {error}", error=str(error))
             raise GitFailed(error) from error
 
     def _save_latest_commit_as_prev_commit(self):
@@ -304,9 +297,7 @@ class BranchTracker:
         try:
             return self._repo.heads[self._branch_name]
         except IndexError as e:
-            branches = [
-                {"name": head.name, "path": head.path} for head in self._repo.heads
-            ]
+            branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
             logger.exception(
                 "did not find main branch: {error}, instead found: {branches_found}",
                 error=e,

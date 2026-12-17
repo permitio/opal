@@ -28,9 +28,7 @@ HUGE_ERROR_BODY_GZIP = gzip.compress(HUGE_ERROR_BODY)
 
 
 async def _html_bad_gateway(request: web.Request) -> web.Response:
-    return web.Response(
-        status=502, text="<html>502 Bad Gateway</html>", content_type="text/html"
-    )
+    return web.Response(status=502, text="<html>502 Bad Gateway</html>", content_type="text/html")
 
 
 async def _json_error(request: web.Request) -> web.Response:
@@ -54,9 +52,7 @@ def _gzip_error(compressed: bytes):
 
 def _text_error(body: bytes, content_type: str = "text/plain; charset=utf-8"):
     async def handler(request: web.Request) -> web.Response:
-        return web.Response(
-            status=500, body=body, headers={"Content-Type": content_type}
-        )
+        return web.Response(status=500, body=body, headers={"Content-Type": content_type})
 
     return handler
 
@@ -84,9 +80,7 @@ async def _log_bad_status(server: TestServer) -> List[str]:
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs:
                 with pytest.raises(ValueError, match="unexpected response code"):
-                    await throw_if_bad_status_code(
-                        response, expected=[200], logger=logger
-                    )
+                    await throw_if_bad_status_code(response, expected=[200], logger=logger)
     return logs.text
 
 
@@ -96,9 +90,7 @@ async def test_bad_status_with_html_body_raises_value_error():
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs:
                 with pytest.raises(ValueError, match="unexpected response code"):
-                    await throw_if_bad_status_code(
-                        response, expected=[200], logger=logger
-                    )
+                    await throw_if_bad_status_code(response, expected=[200], logger=logger)
 
     assert "Unexpected response code 502: <html>502 Bad Gateway</html>" in logs.text[0]
 
@@ -109,9 +101,7 @@ async def test_bad_status_with_json_body_logs_the_parsed_details():
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs:
                 with pytest.raises(ValueError, match="500"):
-                    await throw_if_bad_status_code(
-                        response, expected=[200], logger=logger
-                    )
+                    await throw_if_bad_status_code(response, expected=[200], logger=logger)
 
     assert "Unexpected response code 500: {'error': 'no such bundle'}" in logs.text[0]
 
@@ -134,9 +124,7 @@ async def test_bad_status_with_a_huge_body_reads_and_logs_at_most_64_kib(
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs, _peak_memory() as peak:
                 with pytest.raises(ValueError, match="unexpected response code"):
-                    await throw_if_bad_status_code(
-                        response, expected=[200], logger=logger
-                    )
+                    await throw_if_bad_status_code(response, expected=[200], logger=logger)
 
     # a whole read holds the 2 MiB body at least twice: as bytes and as text
     assert peak[0] < len(HUGE_ERROR_BODY) // 4
@@ -150,9 +138,7 @@ async def test_bad_status_with_a_huge_body_reads_and_logs_at_most_64_kib(
 async def test_bad_status_body_up_to_a_smaller_response_limit_is_logged_whole(
     monkeypatch,
 ):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False)
     async with _server(_text_error(b"y" * 100)) as server:
         [warning] = await _log_bad_status(server)
 
@@ -163,9 +149,7 @@ async def test_bad_status_body_up_to_a_smaller_response_limit_is_logged_whole(
 async def test_bad_status_body_over_a_smaller_response_limit_is_not_logged(
     monkeypatch,
 ):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False)
     async with _server(_text_error(b"y" * 101)) as server:
         [warning] = await _log_bad_status(server)
 
@@ -220,13 +204,9 @@ async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
-    tmp_path, monkeypatch
-):
+async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(tmp_path, monkeypatch):
     limit = 2000
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", limit, raising=False
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", limit, raising=False)
     inflated = b"z" * (50 * limit)
     async with _server(_gzip_error(gzip.compress(inflated))) as server:
         source = _bundle_source(server, tmp_path)

@@ -100,8 +100,7 @@ def test_churn_releases_caches(opal, repo_count):
     # the loaded peak — without false-failing on allocator slack once PR2 lands.
     rss_budget = rss_loaded + max(100_000, rss_loaded // 2)
     assert stats["rss_kb"] <= rss_budget, (
-        f"RSS ballooned across churn: {rss_loaded} -> {stats['rss_kb']} kb "
-        f"(budget {rss_budget})"
+        f"RSS ballooned across churn: {rss_loaded} -> {stats['rss_kb']} kb (budget {rss_budget})"
     )
 
 
@@ -168,9 +167,7 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
 
     # sanity: the survivor serves *before* the sibling delete, so a failure
     # after it can only be caused by the delete
-    served = _wait_until(
-        lambda: opal.get_scope_policy("shared-b").status_code == 200, timeout=120
-    )
+    served = _wait_until(lambda: opal.get_scope_policy("shared-b").status_code == 200, timeout=120)
     assert served, "shared-b never served before the sibling delete"
 
     # A delete has two purges, the serving worker's and the leader's, and each logs
@@ -238,9 +235,7 @@ def test_scope_repoint_releases_old_repo_cache(opal, repo_count):
     fetched = _wait_until(lambda: opal.stats()["repos"] >= 1, timeout=600)
     assert fetched, f"refresh never populated the initial repo: {opal.stats()}"
 
-    served = _wait_until(
-        lambda: opal.get_scope_policy("repoint").status_code == 200, timeout=120
-    )
+    served = _wait_until(lambda: opal.get_scope_policy("repoint").status_code == 200, timeout=120)
     assert served, "repo_a never served before the repoint"
 
     # NON-VACUITY: the final assertion is "old_sid is absent from the key

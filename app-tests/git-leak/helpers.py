@@ -43,10 +43,7 @@ class OpalServerClient:
         last = None
         while time.time() < deadline:
             try:
-                if (
-                    requests.get(f"{self.base_url}/healthcheck", timeout=5).status_code
-                    == 200
-                ):
+                if requests.get(f"{self.base_url}/healthcheck", timeout=5).status_code == 200:
                     return
             except requests.RequestException as exc:
                 last = exc
@@ -74,9 +71,7 @@ class OpalServerClient:
         """
         merged: Dict[str, Any] = {}
         for i in range(max(1, samples)):
-            resp = requests.get(
-                f"{self.base_url}/internal/git-fetcher-cache-stats", timeout=10
-            )
+            resp = requests.get(f"{self.base_url}/internal/git-fetcher-cache-stats", timeout=10)
             resp.raise_for_status()
             for key, value in resp.json().items():
                 if key != "pid" and isinstance(value, (int, float)):
@@ -199,9 +194,7 @@ class OpalServerClient:
         def _every_worker_drained() -> bool:
             pids = worker_pids()
             snaps = stats_by_pid(self, min_pids=len(pids))
-            return pids <= set(snaps) and all(
-                s["repo_locks"] == 0 for s in snaps.values()
-            )
+            return pids <= set(snaps) and all(s["repo_locks"] == 0 for s in snaps.values())
 
         wait_until(_every_worker_drained, timeout=drain_timeout, interval=0.5)
 
@@ -331,10 +324,7 @@ class RepoMutator:
     def __init__(self, name: str, workdir: Path):
         import git as gitpython
 
-        self._url = (
-            f"http://{GITEA_USER}:{GITEA_PASSWORD}@localhost:13000/"
-            f"{GITEA_USER}/{name}.git"
-        )
+        self._url = f"http://{GITEA_USER}:{GITEA_PASSWORD}@localhost:13000/{GITEA_USER}/{name}.git"
         self._clone = gitpython.Repo.clone_from(self._url, str(workdir / name))
         with self._clone.config_writer() as cw:
             cw.set_value("user", "name", "bed-mutator")

@@ -172,9 +172,7 @@ async def _ended(task: asyncio.Task) -> None:
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_reloads_after_the_time_drawn(
-    make_updater, policy_server, draws
-):
+async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_server, draws):
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     assert await requests() == 1
@@ -189,9 +187,7 @@ async def test_a_reconnect_reloads_after_the_time_drawn(
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_does_not_reload_during_the_wait(
-    make_updater, policy_server, draws
-):
+async def test_a_reconnect_does_not_reload_during_the_wait(make_updater, policy_server, draws):
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
 
@@ -208,9 +204,7 @@ async def test_a_reconnect_does_not_reload_during_the_wait(
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_the_first_connect_after_a_reset_reloads_at_once(
-    make_updater, policy_server, draws
-):
+async def test_the_first_connect_after_a_reset_reloads_at_once(make_updater, policy_server, draws):
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
 
@@ -240,9 +234,7 @@ def test_the_default_wait_is_at_most_five_seconds():
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_stop_ends_the_wait_and_skips_the_reload(
-    make_updater, policy_server, draws
-):
+async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_server, draws):
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     reconnect = asyncio.create_task(on_connect(MagicMock(), _channel()))
@@ -316,9 +308,7 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
             return await connections.get()
 
     async with PubSubServer() as server:
-        updater, _, _ = make_updater(
-            policy_server, pubsub_url=server.url, on_connect=[on_connect]
-        )
+        updater, _, _ = make_updater(policy_server, pubsub_url=server.url, on_connect=[on_connect])
         await updater.start()
         try:
             first = await next_connection()

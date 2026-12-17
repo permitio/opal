@@ -41,9 +41,7 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
     async def get_policy_module_ids(self) -> List[str]:
         pass
 
-    async def set_policies(
-        self, bundle: PolicyBundle, transaction_id: Optional[str] = None
-    ):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
         pass
 
     async def get_policy_version(self) -> Optional[str]:
@@ -67,9 +65,7 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
         for i, _ in enumerate(policy_data):
             if not path == "/":
                 policy_data[i].path = path + policy_data[i].path
-        patch = jsonpatch.JsonPatch.from_string(
-            json.dumps(exclude_none_fields(policy_data))
-        )
+        patch = jsonpatch.JsonPatch.from_string(json.dumps(exclude_none_fields(policy_data)))
         patch.apply(self._data, in_place=True)
         self.has_data_event.set()
 
@@ -82,9 +78,7 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
     async def get_data_with_input(self, path: str, input: BaseModel) -> Dict:
         return {}
 
-    async def delete_policy_data(
-        self, path: str = "", transaction_id: Optional[str] = None
-    ):
+    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
         if not path:
             self._data = {}
         else:

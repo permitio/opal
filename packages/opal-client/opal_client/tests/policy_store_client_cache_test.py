@@ -69,9 +69,7 @@ async def opa():
 def empty_cache_and_no_configured_credentials(monkeypatch):
     monkeypatch.setattr(PolicyStoreClientFactory, "CACHE", {})
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TYPE", OPA)
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_AUTH_TYPE", PolicyStoreAuth.NONE
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", PolicyStoreAuth.NONE)
     for setting in CONFIGURED_CREDENTIALS:
         monkeypatch.setattr(opal_client_config, setting, None)
 
@@ -79,9 +77,7 @@ def empty_cache_and_no_configured_credentials(monkeypatch):
 @pytest.mark.asyncio
 async def test_two_tokens_for_one_store_give_two_clients_each_sending_its_own(opa):
     first = PolicyStoreClientFactory.get(OPA, opa.url, token="token-a", auth_type=TOKEN)
-    second = PolicyStoreClientFactory.get(
-        OPA, opa.url, token="token-b", auth_type=TOKEN
-    )
+    second = PolicyStoreClientFactory.get(OPA, opa.url, token="token-b", auth_type=TOKEN)
 
     assert first is not second
     await first.get_data("/x")
@@ -168,9 +164,7 @@ def test_save_to_cache_false_stores_nothing():
 
 
 def test_no_cache_key_holds_a_url_or_credential_as_written(monkeypatch):
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_TLS_CLIENT_CERT", "/cert-text"
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CLIENT_CERT", "/cert-text")
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CLIENT_KEY", "/key-text")
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CA", "/ca-text")
     arguments: dict[str, Any] = dict(

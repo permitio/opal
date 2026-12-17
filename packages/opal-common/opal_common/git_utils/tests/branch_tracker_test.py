@@ -24,9 +24,7 @@ _NO_RETRY = {"stop": stop_after_attempt(1), "reraise": True}
 def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
     """The metrics the test increments."""
     calls: List[Tuple[str, Optional[dict]]] = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda name, tags=None: calls.append((name, tags))
-    )
+    monkeypatch.setattr(metrics, "increment", lambda name, tags=None: calls.append((name, tags)))
     return calls
 
 
@@ -81,22 +79,16 @@ def test_pull_with_new_commits(
     The pull dates the fetch record, and new commits on top of the
     clone's are not reported as a rewritten history.
     """
-    remote_repo: Repo = (
-        local_repo  # local repo, the 'origin' remote of 'local_repo_clone'
-    )
+    remote_repo: Repo = local_repo  # local repo, the 'origin' remote of 'local_repo_clone'
     repo: Repo = local_repo_clone  # local repo, cloned from 'local_repo'
 
     tracker = BranchTracker(repo=repo)
     most_recent_commit_before_pull: Commit = repo.head.commit
 
-    assert (
-        most_recent_commit_before_pull == tracker.latest_commit == tracker.prev_commit
-    )
+    assert most_recent_commit_before_pull == tracker.latest_commit == tracker.prev_commit
 
     # create new file commit on the remote repo
-    helpers.create_new_file_commit(
-        remote_repo, Path(remote_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_tree_dir) / "2.txt")
 
     # now the remote repo head is different
     assert remote_repo.head.commit != repo.head.commit
@@ -111,9 +103,7 @@ def test_pull_with_new_commits(
     assert has_changes == True
     assert prev != latest
     assert most_recent_commit_before_pull == prev
-    assert (
-        remote_repo.head.commit == repo.head.commit == latest == tracker.latest_commit
-    )
+    assert remote_repo.head.commit == repo.head.commit == latest == tracker.latest_commit
     assert last_fetch_time(repo.git_dir) >= before
     assert _rewritten_lines(captured) == []
     assert counted == []
@@ -184,9 +174,7 @@ def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
     assert last_fetch_time(local_repo_clone.git_dir) == hour_ago
 
 
-@pytest.mark.parametrize(
-    "branch", ["--orphan=x", "-b", "-", "x~1", "x..y", "@{-1}", "HEAD", ""]
-)
+@pytest.mark.parametrize("branch", ["--orphan=x", "-b", "-", "x~1", "x..y", "@{-1}", "HEAD", ""])
 def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
     local_repo_clone: Repo, branch
 ):
@@ -229,9 +217,7 @@ def _clone_on_branch(local_repo: Repo, branch: str) -> Repo:
     return local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone")
 
 
-@pytest.mark.parametrize(
-    "branch", ["index", "count", "__class__", "main", "feature/policies"]
-)
+@pytest.mark.parametrize("branch", ["index", "count", "__class__", "main", "feature/policies"])
 def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
     local_repo: Repo, helpers, branch
 ):
@@ -243,9 +229,7 @@ def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
 
     assert tracker.tracked_branch.name == branch
     assert tracker.latest_commit == clone.head.commit == local_repo.head.commit
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
     has_changes, _, latest = tracker.pull()
     assert has_changes is True
     assert latest == local_repo.head.commit == clone.head.commit
@@ -255,13 +239,9 @@ def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
 def test_a_remote_named_like_a_list_attribute_is_fetched_as_the_remote(
     local_repo: Repo, helpers, remote
 ):
-    clone = local_repo.clone(
-        Path(local_repo.working_tree_dir).parent / "clone", origin=remote
-    )
+    clone = local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone", origin=remote)
     tracker = BranchTracker(clone, remote_name=remote, retry_config=_NO_RETRY)
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
 
     has_changes, _, latest = tracker.pull()
 
@@ -291,14 +271,10 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     not run."""
     from opal_common.config import opal_common_config
 
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key"))
     tracker = BranchTracker(repo=local_repo_clone, ssh_key="fake key a")
     local_repo_clone.remotes.origin.set_url("git@git.example.test:org/policy.git")
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     fetched = []
     monkeypatch.setattr(
         type(local_repo_clone.remotes.origin),
@@ -332,9 +308,7 @@ def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
     tracker = BranchTracker(clone, retry_config=_NO_RETRY, **given_url)
 
     for name in ("2.txt", "3.txt"):
-        helpers.create_new_file_commit(
-            local_repo, Path(local_repo.working_tree_dir) / name
-        )
+        helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / name)
         has_changes, _, latest = tracker.pull()
 
         assert has_changes is True
@@ -357,9 +331,7 @@ def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
     lock = git_dir / "config.lock"
     lock.touch()
     tracker = BranchTracker(clone, retry_config=_NO_RETRY)
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
 
     with capture_records() as captured:
         has_changes, _, latest = tracker.pull()
@@ -372,9 +344,7 @@ def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
     assert helpers.files_holding(git_dir, server.password) == ["config"]
 
     lock.unlink()
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "3.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "3.txt")
     has_changes, _, latest = tracker.pull()
 
     assert has_changes is True
@@ -416,9 +386,7 @@ def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
     the same."""
     tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
     _record(local_repo_clone).symlink_to(tmp_path / "no-such-dir" / "record")
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
 
     with capture_records() as captured:
         has_changes, _, latest = tracker.pull()

@@ -130,17 +130,14 @@ class DataUpdater:
 
         if self._scope_id == "default":
             data_sources_config_url: str = (
-                data_sources_config_url
-                or opal_client_config.DEFAULT_DATA_SOURCES_CONFIG_URL
+                data_sources_config_url or opal_client_config.DEFAULT_DATA_SOURCES_CONFIG_URL
             )
         else:
             data_sources_config_url = (
                 f"{opal_client_config.SERVER_URL}/scopes/{self._scope_id}/data"
             )
             # Namespacing the data topics for the specific scope
-            self._data_topics = [
-                f"{self._scope_id}:data:{topic}" for topic in self._data_topics
-            ]
+            self._data_topics = [f"{self._scope_id}:data:{topic}" for topic in self._data_topics]
 
         # Should the client fetch data when it first connects (or reconnects)
         self._fetch_on_connect = fetch_on_connect
@@ -201,9 +198,7 @@ class DataUpdater:
         # stack an unbounded number of in-flight datasets in memory. 0 or less turns
         # the gate off: asyncio.Semaphore(0) would hold every update for good.
         if max_concurrent_data_updates is None:
-            max_concurrent_data_updates = (
-                opal_client_config.DATA_UPDATER_MAX_CONCURRENT_UPDATES
-            )
+            max_concurrent_data_updates = opal_client_config.DATA_UPDATER_MAX_CONCURRENT_UPDATES
         self._update_slot: AbstractAsyncContextManager = (
             asyncio.Semaphore(max_concurrent_data_updates)
             if max_concurrent_data_updates > 0
@@ -295,9 +290,7 @@ class DataUpdater:
 
         limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
         try:
-            async with ClientSession(
-                headers=self._extra_headers, trust_env=True
-            ) as session:
+            async with ClientSession(headers=self._extra_headers, trust_env=True) as session:
                 response = await session.get(url, **self._ssl_context_kwargs)
                 body = await read_limited_json(response, url, limit)
                 if response.status == 200:
@@ -313,9 +306,7 @@ class DataUpdater:
             logger.exception("Failed to load data sources config")
             raise
 
-    async def get_base_policy_data(
-        self, config_url: str = None, data_fetch_reason="Initial load"
-    ):
+    async def get_base_policy_data(self, config_url: str = None, data_fetch_reason="Initial load"):
         """Fetches an initial (or base) set of data from the configuration URL
         and stores it in the policy store.
 
@@ -334,9 +325,7 @@ class DataUpdater:
             await self._load_base_policy_data(config_url, data_fetch_reason)
 
     async def _load_base_policy_data(self, config_url: str, data_fetch_reason: str):
-        logger.info(
-            "Performing data configuration, reason: {reason}", reason=data_fetch_reason
-        )
+        logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
 
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
@@ -359,9 +348,7 @@ class DataUpdater:
 
         # Schedule repeated processing (polling) of periodic entries
         async def _trigger_update_with_entry(entry: DataSourceEntry):
-            await self.trigger_data_update(
-                DataUpdate(reason="Periodic Update", entries=[entry])
-            )
+            await self.trigger_data_update(DataUpdate(reason="Periodic Update", entries=[entry]))
 
         for entry in periodic_entries:
             repeat_process_entry = repeated_call(
@@ -387,9 +374,7 @@ class DataUpdater:
         return self._config_entries_saved
 
     def _wait_for_config_entries(self, entries: List[DataSourceEntry]):
-        self._unsaved_config_entries = [
-            entry for entry in entries if self._subscribed_to(entry)
-        ]
+        self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
@@ -417,18 +402,14 @@ class DataUpdater:
         if not saved:
             if opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES:
                 refetch = (
-                    not refused
-                    and entry.periodic_update_interval is None
-                    and not self._stopping
+                    not refused and entry.periodic_update_interval is None and not self._stopping
                 )
                 logger.warning(
                     "Data source entry for url {url} was not saved: /ready answers 503 "
                     "until it is (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES){refetch}",
                     url=redact_url(entry.url),
                     refetch=(
-                        f"; fetching it again in {REFETCH_WAIT_SECONDS} seconds"
-                        if refetch
-                        else ""
+                        f"; fetching it again in {REFETCH_WAIT_SECONDS} seconds" if refetch else ""
                     ),
                 )
                 if refetch:
@@ -445,9 +426,7 @@ class DataUpdater:
         saved, a reload replaced the configuration, or the updater stops
         meanwhile."""
         try:
-            await asyncio.wait_for(
-                self._stop_requested.wait(), timeout=REFETCH_WAIT_SECONDS
-            )
+            await asyncio.wait_for(self._stop_requested.wait(), timeout=REFETCH_WAIT_SECONDS)
         except TimeoutError:
             pass
         if self._stopping or not self._is_unsaved_config_entry(entry):
@@ -572,9 +551,7 @@ class DataUpdater:
             try:
                 await asyncio.wait_for(self._client.disconnect(), timeout=3)
             except asyncio.TimeoutError:
-                logger.debug(
-                    "Timeout waiting for DataUpdater pubsub client to disconnect"
-                )
+                logger.debug("Timeout waiting for DataUpdater pubsub client to disconnect")
 
         await self._stop_polling_update_tasks()
 
@@ -683,9 +660,7 @@ class DataUpdater:
                 self._dst_lock.lock(self._lock_path(entry)),
                 self._update_slot,
             ):
-                report, refused = await self._fetch_and_save_data(
-                    entry, store_transaction
-                )
+                report, refused = await self._fetch_and_save_data(entry, store_transaction)
 
             reports.append(report)
             self._record_config_entry(entry, report.saved, refused)
@@ -789,8 +764,7 @@ class DataUpdater:
             store_transaction._update_remote_status(
                 url=redact_url(entry.url),
                 status=False,
-                error=f"Failed to save data to policy store: "
-                f"{describe_error(e, entry.url)}",
+                error=f"Failed to save data to policy store: {describe_error(e, entry.url)}",
             )
             return (
                 DataEntryReport(
@@ -803,9 +777,7 @@ class DataUpdater:
                 url=redact_url(entry.url), status=True, error=""
             )
             return (
-                DataEntryReport(
-                    entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
-                ),
+                DataEntryReport(entry=entry, hash=self.calc_hash(result), fetched=True, saved=True),
                 False,
             )
 
@@ -827,10 +799,7 @@ class DataUpdater:
         if entry.data is None:
             provider = refused_fetch_provider(entry.config)
             if provider is not None:
-                return (
-                    f"fetch provider {provider!r} is not in "
-                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
-                )
+                return f"fetch provider {provider!r} is not in OPAL_DATA_UPDATE_FETCH_PROVIDERS"
             method = (entry.config or {}).get("method")
             return (
                 refused_host(entry.url)
@@ -874,9 +843,7 @@ class DataUpdater:
         if result is None:
             raise Exception(f"Fetched data is empty for entry {redact_url(entry.url)}")
 
-        if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(
-            result
-        ):
+        if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(result):
             error_content = await result.text()
             logger.error(
                 "Failed to decode response from url: '{url}', got response code {status} with response: {error}",

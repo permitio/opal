@@ -3,9 +3,7 @@ from typing import Optional
 
 # A rego module's package declaration: its first statement, which may be
 # indented and followed by a comment.
-REGO_PACKAGE_DECLARATION = re.compile(
-    r"^\s*package\s+([a-zA-Z0-9_\.\"\[\]\-]+)\s*(?:#.*)?$"
-)
+REGO_PACKAGE_DECLARATION = re.compile(r"^\s*package\s+([a-zA-Z0-9_\.\"\[\]\-]+)\s*(?:#.*)?$")
 # What may come before it: blank lines and comments.
 _BLANK_OR_COMMENT = re.compile(r"^\s*(?:#.*)?$")
 

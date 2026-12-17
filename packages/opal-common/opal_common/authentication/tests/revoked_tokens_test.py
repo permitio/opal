@@ -45,9 +45,7 @@ def test_a_token_whose_id_is_revoked_is_refused(claim):
     assert refused.value.detail["error"] == "Access token is revoked"
 
 
-@pytest.mark.parametrize(
-    "claims", [{}, {"jti": "another-id"}], ids=["no jti", "another jti"]
-)
+@pytest.mark.parametrize("claims", [{}, {"jti": "another-id"}], ids=["no jti", "another jti"])
 def test_other_tokens_are_accepted(claims):
     assert _verifier(revoked=["revoked-id"]).verify(_token(**claims))
 

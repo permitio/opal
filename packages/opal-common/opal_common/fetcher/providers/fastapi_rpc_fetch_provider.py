@@ -29,9 +29,7 @@ class _GuardedConnection(ClientConnection):
     _check_target did. A connection to a proxy is not checked: the proxy
     resolves the entry's host."""
 
-    def __init__(
-        self, protocol: ClientProtocol, *, guard: EntryFetchGuard, **kwargs: Any
-    ) -> None:
+    def __init__(self, protocol: ClientProtocol, *, guard: EntryFetchGuard, **kwargs: Any) -> None:
         super().__init__(protocol, **kwargs)
         self._guard = guard
 
@@ -70,9 +68,7 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
         super().__init__(event)
 
     def parse_event(self, event: FetchEvent) -> FastApiRpcFetchEvent:
-        return FastApiRpcFetchEvent(
-            **event.model_dump(exclude={"config"}), config=event.config
-        )
+        return FastApiRpcFetchEvent(**event.model_dump(exclude={"config"}), config=event.config)
 
     async def _fetch_(self):
         assert self._event is not None, (

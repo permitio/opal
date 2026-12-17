@@ -60,9 +60,7 @@ def check_invariants(opal, exempt=frozenset()) -> None:
         cached_dirs = {k.rsplit("/", 1)[-1] for k in stats.get("repos_keys", [])}
         stray = cached_dirs - disk
         if stray:
-            failures.append(
-                f"I2: cached repo handle(s) with no dir on disk: {sorted(stray)[:3]}"
-            )
+            failures.append(f"I2: cached repo handle(s) with no dir on disk: {sorted(stray)[:3]}")
     if "I3" not in exempt:
         stray = set(stats.get("repos_last_fetched_keys", [])) - live
         if stray:
@@ -72,9 +70,7 @@ def check_invariants(opal, exempt=frozenset()) -> None:
     if "I4" not in exempt:
         stray = set(stats.get("repo_locks_keys", [])) - live
         if stray:
-            failures.append(
-                f"I4: repo_locks key(s) with no live scope: {sorted(stray)[:3]}"
-            )
+            failures.append(f"I4: repo_locks key(s) with no live scope: {sorted(stray)[:3]}")
     if "I6" not in exempt:
         if requests.get(f"{opal.base_url}/scopes", timeout=10).status_code != 200:
             failures.append("I6: scopes API not answering 200")

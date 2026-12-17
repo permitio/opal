@@ -46,9 +46,7 @@ class RepoClonePathFinder:
     find the current clone by globing the base dir.
     """
 
-    def __init__(
-        self, base_clone_path: str, clone_subdirectory_prefix: str, use_fixed_path: bool
-    ):
+    def __init__(self, base_clone_path: str, clone_subdirectory_prefix: str, use_fixed_path: bool):
         if not base_clone_path:
             raise ValueError("base_clone_path cannot be empty!")
 

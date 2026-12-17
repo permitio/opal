@@ -119,12 +119,8 @@ async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
 
 
 @pytest.mark.asyncio
-async def test_a_message_over_the_limit_is_logged_with_the_setting(
-    pubsub_server, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_client_config, "PUBSUB_MAX_MESSAGE_BYTES", 100_000, raising=False
-    )
+async def test_a_message_over_the_limit_is_logged_with_the_setting(pubsub_server, monkeypatch):
+    monkeypatch.setattr(opal_client_config, "PUBSUB_MAX_MESSAGE_BYTES", 100_000, raising=False)
     counter = ConnectionCounter()
     with capture_logs() as logs:
         updater = await _connected_updater(pubsub_server.url, counter)
@@ -135,9 +131,7 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
             await asyncio.wait_for(updater.stop(), timeout=30)
 
     warnings = [
-        line
-        for line in logs.text
-        if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
+        line for line in logs.text if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
     ]
     assert len(warnings) == 1
     assert "100000" in warnings[0]

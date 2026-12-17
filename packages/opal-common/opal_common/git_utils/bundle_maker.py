@@ -73,21 +73,15 @@ class BundleMaker:
         """
         self._repo = repo
         self._has_extension = partial(has_extension, extensions=extensions)
-        self._is_under_directories = partial(
-            is_under_directories, directories=in_directories
-        )
-        self._diffed_file_has_extension = partial(
-            diffed_file_has_extension, extensions=extensions
-        )
+        self._is_under_directories = partial(is_under_directories, directories=in_directories)
+        self._diffed_file_has_extension = partial(diffed_file_has_extension, extensions=extensions)
         self._diffed_file_is_under_directories = partial(
             diffed_file_is_under_directories, directories=in_directories
         )
         self._root_manifest_path = Path(root_manifest_path)
 
         self._bundle_ignore = bundle_ignore
-        self._find_ignore_match = partial(
-            find_ignore_match, bundle_ignore=bundle_ignore
-        )
+        self._find_ignore_match = partial(find_ignore_match, bundle_ignore=bundle_ignore)
         self._diffed_file_find_ignore_match = lambda diff: find_ignore_match(
             diff.b_path, bundle_ignore
         )
@@ -128,9 +122,7 @@ class BundleMaker:
             try:
                 manifest_file = viewer.get_file(dir.path / manifest_file_name)
                 if manifest_file is None:
-                    logger.info(
-                        f"Manifest file {manifest_file_path} not found, assuming empty"
-                    )
+                    logger.info(f"Manifest file {manifest_file_path} not found, assuming empty")
                 else:
                     manifest_text = manifest_file.read()
                     if _is_opa_bundle_manifest(manifest_text):
@@ -157,9 +149,7 @@ class BundleMaker:
                             logger.warning(f"  Path '{path_entry}' does not exist")
                             continue
 
-                        ignore_path_match = find_ignore_match(
-                            Path(path_entry), self._bundle_ignore
-                        )
+                        ignore_path_match = find_ignore_match(Path(path_entry), self._bundle_ignore)
                         if ignore_path_match != None:
                             logger.warning(
                                 f"  Path'{path_entry} is ignored by ignore glob '{ignore_path_match}'"
@@ -167,9 +157,7 @@ class BundleMaker:
                             continue
 
                         if path_entry in visited_paths:
-                            logger.warning(
-                                f"  Path '{path_entry}' has redundant references"
-                            )
+                            logger.warning(f"  Path '{path_entry}' has redundant references")
                             continue
 
                         visited_paths.append(path_entry)
@@ -184,14 +172,10 @@ class BundleMaker:
 
                         # This is an existing file
                         explicit_manifest.append(str(path_entry))
-                        logger.debug(
-                            f"  Path '{path_entry}' was added to explicit manifest"
-                        )
+                        logger.debug(f"  Path '{path_entry}' was added to explicit manifest")
 
             except Exception:
-                logger.exception(
-                    f"   Failed to compile manifest file '{manifest_file_path}'"
-                )
+                logger.exception(f"   Failed to compile manifest file '{manifest_file_path}'")
                 return []
 
             return explicit_manifest
@@ -199,9 +183,7 @@ class BundleMaker:
         root_manifest = viewer.get_node(self._root_manifest_path)
         if isinstance(root_manifest, VersionedFile):
             # Root manifest is supplied in old-fashioned way (as file path) - support for backward compatibility
-            logger.info(
-                f"Using root manifest file path (old-fashioned): '{root_manifest.path}'"
-            )
+            logger.info(f"Using root manifest file path (old-fashioned): '{root_manifest.path}'")
             return _compile_manifest_file(
                 viewer.get_directory(root_manifest.path.parent),
                 manifest_file_name=root_manifest.path.name,
@@ -209,9 +191,7 @@ class BundleMaker:
 
         elif isinstance(root_manifest, VersionedDirectory):
             # Root manifest is supplied in new-fashioned way (as a directory path containing ".manifest" file)
-            logger.info(
-                f"Using root manifest dir path (new-fashioned): '{root_manifest.path}'"
-            )
+            logger.info(f"Using root manifest dir path (new-fashioned): '{root_manifest.path}'")
             return _compile_manifest_file(root_manifest)
 
         else:
@@ -239,9 +219,7 @@ class BundleMaker:
         sorting = [Path(path) for path in explicit_sorting]
 
         # sorting the list
-        sorted_paths = PathUtils.sort_paths_according_to_explicit_sorting(
-            unsorted_paths, sorting
-        )
+        sorted_paths = PathUtils.sort_paths_according_to_explicit_sorting(unsorted_paths, sorting)
 
         # cast back to string paths
         return [str(path) for path in sorted_paths]
@@ -270,16 +248,12 @@ class BundleMaker:
             logger.debug(f"Explicit manifest to be used: {explicit_manifest}")
 
             for source_file in viewer.files(filter):
-                with tracer.trace(
-                    "bundle_maker.git_file_read", resource=str(source_file.path)
-                ):
+                with tracer.trace("bundle_maker.git_file_read", resource=str(source_file.path)):
                     contents = source_file.read()
                 path = source_file.path
 
                 if is_data_module(path):
-                    data_modules.append(
-                        DataModule(path=str(path.parent), data=contents)
-                    )
+                    data_modules.append(DataModule(path=str(path.parent), data=contents))
                     manifest.append(str(path))
                 elif is_policy_module(path):
                     policy_modules.append(
@@ -365,9 +339,7 @@ class BundleMaker:
                     deleted_policy_modules.append(path)
 
             if deleted_data_modules or deleted_policy_modules:
-                deleted_policies = self._sort_manifest(
-                    deleted_policy_modules, explicit_manifest
-                )
+                deleted_policies = self._sort_manifest(deleted_policy_modules, explicit_manifest)
                 deleted_policies.reverse()  # when removed, dependent policies should be removed first
 
                 deleted_files = DeletedFiles(

@@ -51,9 +51,7 @@ def test_the_configured_token_passes():
     ids=["same-length", "case", "longer", "shorter", "not-bearer", "no-token", "empty"],
 )
 def test_any_other_token_is_rejected(authorization):
-    response = _client(MASTER_TOKEN).get(
-        "/protected", headers={"Authorization": authorization}
-    )
+    response = _client(MASTER_TOKEN).get("/protected", headers={"Authorization": authorization})
 
     assert response.status_code == 401
 

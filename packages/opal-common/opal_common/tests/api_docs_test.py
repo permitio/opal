@@ -47,9 +47,7 @@ def _scripts(page: str) -> list[str | None]:
 
 def _stylesheets(page: str) -> list[str | None]:
     return [
-        a.get("href")
-        for tag, a in _tags(page)
-        if tag == "link" and a.get("rel") == "stylesheet"
+        a.get("href") for tag, a in _tags(page) if tag == "link" and a.get("rel") == "stylesheet"
     ]
 
 
@@ -113,8 +111,7 @@ def test_the_pages_take_images_only_from_their_own_host(path):
     policies = [
         attrs.get("content") or ""
         for tag, attrs in _tags(_page(path))
-        if tag == "meta"
-        and (attrs.get("http-equiv") or "").lower() == "content-security-policy"
+        if tag == "meta" and (attrs.get("http-equiv") or "").lower() == "content-security-policy"
     ]
     directives = [d.split() for policy in policies for d in policy.split(";")]
     assert ["img-src", "'self'", "data:"] in directives

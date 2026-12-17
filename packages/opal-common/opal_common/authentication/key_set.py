@@ -25,9 +25,7 @@ VERIFICATION_KEYS_SETTING = "OPAL_AUTH_VERIFICATION_KEYS"
 #: The algorithms a further key may name: the asymmetric ones
 #: OPAL_AUTH_JWT_ALGORITHM accepts. Never HMAC, never ``none``.
 ASYMMETRIC_ALGORITHMS = frozenset(
-    algorithm.value
-    for algorithm in JWTAlgorithm
-    if algorithm.value in requires_cryptography
+    algorithm.value for algorithm in JWTAlgorithm if algorithm.value in requires_cryptography
 )
 
 #: The ``kid`` tag of a count for a token without a kid.
@@ -139,8 +137,7 @@ def build_key_set(
     further_keys: Tuple[VerificationKey, ...] = ()
     if verification_keys:
         further_keys = tuple(
-            _further_key(jwk, index)
-            for index, jwk in enumerate(_jwks_keys(verification_keys))
+            _further_key(jwk, index) for index, jwk in enumerate(_jwks_keys(verification_keys))
         )
     return KeySet(signing_key, further_keys)
 

@@ -45,8 +45,7 @@ def _requests(
     shared (GET /callbacks serves them, and DEFAULT_UPDATE_CALLBACK_CONFIG
     backs every url-only callback)."""
     return [
-        (url, config.model_copy(update={"data": report_data}), None)
-        for url, config in callbacks
+        (url, config.model_copy(update={"data": report_data}), None) for url, config in callbacks
     ]
 
 
@@ -121,20 +120,14 @@ class CallbacksReporter:
 
             # the register's configs should not be None
             registered = [
-                (entry.url, entry.config or HttpFetcherConfig())
-                for entry in self._register.all()
+                (entry.url, entry.config or HttpFetcherConfig()) for entry in self._register.all()
             ]
-            operator_requests = _requests(
-                registered + (operator_callbacks or []), report_data
-            )
+            operator_requests = _requests(registered + (operator_callbacks or []), report_data)
             publisher_requests = _requests(extra_callbacks or [], report_data)
 
             # log only the URLs — FetcherConfig may carry Authorization headers and the full report payload.
             # Callback URLs are user-supplied and can embed credentials, so redact them too.
-            urls = [
-                redact_url(request[0])
-                for request in operator_requests + publisher_requests
-            ]
+            urls = [redact_url(request[0]) for request in operator_requests + publisher_requests]
             logger.info("Reporting the update to requested callbacks", urls=urls)
             sends = []
             if operator_requests:
@@ -151,9 +144,9 @@ class CallbacksReporter:
                         url=redact_url(url),
                         exc_info=describe_error(result),
                     )
-                if isinstance(
-                    result, aiohttp.ClientResponse
-                ) and is_http_error_response(result):  # error responses
+                if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(
+                    result
+                ):  # error responses
                     # Not necessarily JSON (e.g. an HTML page from a proxy), and
                     # result.json() would raise ContentTypeError for it.
                     body = await result.text(errors="replace")

@@ -51,9 +51,7 @@ class FetcherRegister:
                         )
                     fetchers.extend(providers_to_register)
                 except:
-                    logger.exception(
-                        f"Failed to load FetchingProvider module: {module_path}"
-                    )
+                    logger.exception(f"Failed to load FetchingProvider module: {module_path}")
             self._config = {name: fetcher for name, fetcher in fetchers}
         logger.info("Fetcher Register loaded", extra={"config": self._config})
 
@@ -72,9 +70,7 @@ class FetcherRegister:
         """
         provider_class = self._config.get(name, None)
         if provider_class is None:
-            raise NoMatchingFetchProviderException(
-                f"Couldn't find a match for - {name} , {event}"
-            )
+            raise NoMatchingFetchProviderException(f"Couldn't find a match for - {name} , {event}")
         fetcher = provider_class(event)
         if event.retry is not None:
             fetcher.set_retry_config(event.retry)

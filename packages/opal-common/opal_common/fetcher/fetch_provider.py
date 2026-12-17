@@ -38,9 +38,7 @@ class BaseFetchProvider:
         # convert the event as needed and save it
         self._event = self.parse_event(event)
         self._url = event.url
-        self._retry_config = (
-            retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        )
+        self._retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         self._entry_guard: Optional[EntryFetchGuard] = None
 
     def parse_event(self, event: FetchEvent) -> FetchEvent:

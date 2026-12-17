@@ -25,16 +25,12 @@ def logging_level_from_string(level: str) -> int:
     return logging.INFO
 
 
-async def log_engine_output_opa(
-    line: bytes, logs_format: EngineLogFormat = EngineLogFormat.NONE
-):
+async def log_engine_output_opa(line: bytes, logs_format: EngineLogFormat = EngineLogFormat.NONE):
     if logs_format == EngineLogFormat.NONE:
         return
     try:
         log_line = json.loads(line)
-        level = logging.getLevelName(
-            logging_level_from_string(log_line.pop("level", "info"))
-        )
+        level = logging.getLevelName(logging_level_from_string(log_line.pop("level", "info")))
         msg = log_line.pop("msg", None)
 
         logged = False
@@ -70,9 +66,7 @@ def log_formatted_http_details(level: str, msg: Optional[str], log_line: dict) -
         logger.opt(colors=True).log(level, format, msg=msg, method=method, path=path)
     else:
         format = "{msg: <20} <fg #999>{method} {path} -> {status}</>"
-        logger.opt(colors=True).log(
-            level, format, msg=msg, method=method, path=path, status=status
-        )
+        logger.opt(colors=True).log(level, format, msg=msg, method=method, path=path, status=status)
 
     return True
 

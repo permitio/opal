@@ -26,9 +26,7 @@ class OpalCommonConfig(Confi):
         "LOG_FORMAT",
         confi.delay(
             lambda LOG_FORMAT_INCLUDE_PID=False: (
-                _LOG_FORMAT_WITH_PID
-                if LOG_FORMAT_INCLUDE_PID
-                else _LOG_FORMAT_WITHOUT_PID
+                _LOG_FORMAT_WITH_PID if LOG_FORMAT_INCLUDE_PID else _LOG_FORMAT_WITHOUT_PID
             )
         ),
         description="The format of the log messages",
@@ -47,9 +45,7 @@ class OpalCommonConfig(Confi):
         "host disclosure to logs.",
     )
     LOG_COLORIZE = confi.bool("LOG_COLORIZE", True, description="Colorize log messages")
-    LOG_SERIALIZE = confi.bool(
-        "LOG_SERIALIZE", False, description="Serialize log messages"
-    )
+    LOG_SERIALIZE = confi.bool("LOG_SERIALIZE", False, description="Serialize log messages")
     LOG_PIPE_TO_STDERR = confi.bool(
         "LOG_PIPE_TO_STDERR",
         True,
@@ -88,9 +84,7 @@ class OpalCommonConfig(Confi):
         description="Should we takeover UVICORN's logs so they appear in the main logger",
     )
     # - Log to file as well ( @see https://github.com/Delgan/loguru#easier-file-logging-with-rotation--retention--compression)
-    LOG_TO_FILE = confi.bool(
-        "LOG_TO_FILE", False, description="Should we log to a file"
-    )
+    LOG_TO_FILE = confi.bool("LOG_TO_FILE", False, description="Should we log to a file")
 
     LOG_FILE_PATH = confi.str(
         "LOG_FILE_PATH",
@@ -263,9 +257,7 @@ class OpalCommonConfig(Confi):
         description="List of extensions to serve as policy modules",
     )
 
-    ENABLE_METRICS = confi.bool(
-        "ENABLE_METRICS", False, description="Enable metrics collection"
-    )
+    ENABLE_METRICS = confi.bool("ENABLE_METRICS", False, description="Enable metrics collection")
 
     # optional APM tracing with datadog
     ENABLE_DATADOG_APM = confi.bool(

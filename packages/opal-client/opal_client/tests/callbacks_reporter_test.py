@@ -148,9 +148,7 @@ async def test_callback_payload_omits_entry_config_and_data():
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     fetcher = _recording_fetcher()
 
-    await CallbacksReporter(register, data_fetcher=fetcher).report_update_results(
-        _report()
-    )
+    await CallbacksReporter(register, data_fetcher=fetcher).report_update_results(_report())
 
     (payload,) = _sent_payloads(fetcher)
     assert FAKE_KEY not in payload
@@ -188,9 +186,7 @@ async def test_callback_payload_parses_on_the_receiving_side():
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     fetcher = _recording_fetcher()
 
-    await CallbacksReporter(register, data_fetcher=fetcher).report_update_results(
-        _report()
-    )
+    await CallbacksReporter(register, data_fetcher=fetcher).report_update_results(_report())
 
     (payload,) = _sent_payloads(fetcher)
     parsed = DataUpdateReport.model_validate_json(payload)
@@ -206,13 +202,9 @@ async def test_reporting_leaves_registered_configs_unchanged(monkeypatch):
     DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback - neither may
     pick up the report."""
     default_config = HttpFetcherConfig(method="post")
-    monkeypatch.setattr(
-        opal_client_config, "DEFAULT_UPDATE_CALLBACK_CONFIG", default_config
-    )
+    monkeypatch.setattr(opal_client_config, "DEFAULT_UPDATE_CALLBACK_CONFIG", default_config)
     register = CallbacksRegister(initial_callbacks=[EXTRA_CALLBACK_URL])
-    key = register.put(
-        CALLBACK_URL, config=HttpFetcherConfig(headers={"Authorization": "x"})
-    )
+    key = register.put(CALLBACK_URL, config=HttpFetcherConfig(headers={"Authorization": "x"}))
     one_time_config = HttpFetcherConfig()
     fetcher = _recording_fetcher()
     message_fetcher = _recording_fetcher()
@@ -277,9 +269,7 @@ def test_payload_without_entries_matches_model_dump_json():
 
 
 async def _html_error(request: web.Request) -> web.Response:
-    return web.Response(
-        status=500, text="<html>internal error</html>", content_type="text/html"
-    )
+    return web.Response(status=500, text="<html>internal error</html>", content_type="text/html")
 
 
 async def _json_error(request: web.Request) -> web.Response:
@@ -301,23 +291,16 @@ async def test_every_callback_error_response_is_logged():
         for path in ("/html", "/json"):
             response = await session.post(server.make_url(path))
             await response.read()
-            responses.append(
-                (str(server.make_url(path)), HttpFetcherConfig(), response)
-            )
+            responses.append((str(server.make_url(path)), HttpFetcherConfig(), response))
         fetcher = _recording_fetcher(results=responses)
 
         with capture_logs() as logs:
-            await CallbacksReporter(
-                register, data_fetcher=fetcher
-            ).report_update_results(DataUpdateReport(reports=[]))
+            await CallbacksReporter(register, data_fetcher=fetcher).report_update_results(
+                DataUpdateReport(reports=[])
+            )
 
-    assert (
-        "got response code 500 with error: <html>internal error</html>" in logs.combined
-    )
-    assert (
-        "got response code 500 with error: {'error': 'callback failed'}"
-        in logs.combined
-    )
+    assert "got response code 500 with error: <html>internal error</html>" in logs.combined
+    assert "got response code 500 with error: {'error': 'callback failed'}" in logs.combined
     assert "Failed to execute report_update_results" not in logs.combined
 
 
@@ -396,9 +379,7 @@ async def store():
 
 @pytest.fixture(params=["aiohttp", "httpx"])
 def client(request, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
-    )
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param)
     for variable in ("HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(variable, raising=False)
     return request.param
@@ -416,9 +397,7 @@ POST = HttpFetcherConfig(method="post", process_data=False)
 async def _send(reporter: CallbacksReporter, *args, **kwargs):
     await reporter.start()
     try:
-        await reporter.report_update_results(
-            DataUpdateReport(reports=[]), *args, **kwargs
-        )
+        await reporter.report_update_results(DataUpdateReport(reports=[]), *args, **kwargs)
     finally:
         await reporter.stop()
 
@@ -464,9 +443,7 @@ async def test_a_message_callbacks_redirect(
     httpx follows no redirect."""
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
     _allow_local(monkeypatch, allowed)
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_URL", f"http://localhost:{store.port}"
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://localhost:{store.port}")
     to = {
         "hooks": f"http://localhost:{hooks.port}/hook",
         "store": f"http://localhost:{store.port}/v1/policies/p",
@@ -475,16 +452,12 @@ async def test_a_message_callbacks_redirect(
 
     await _send(CallbacksReporter(CallbacksRegister()), [(url, POST)])
 
-    assert (hooks.hits, store.hits) == (
-        (reached, {}) if target == "hooks" else ({}, reached)
-    )
+    assert (hooks.hits, store.hits) == ((reached, {}) if target == "hooks" else ({}, reached))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [False, True])
-async def test_the_clients_own_callbacks_are_sent_wherever_they_point(
-    hooks, monkeypatch, allowed
-):
+async def test_the_clients_own_callbacks_are_sent_wherever_they_point(hooks, monkeypatch, allowed):
     """OPAL_DEFAULT_UPDATE_CALLBACKS, one registered through the callbacks API,
     and a default url a message names, on localhost and on the policy store
     (the receiver stands for it too)."""

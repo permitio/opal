@@ -94,9 +94,7 @@ CREDENTIALED_URL = f"https://user:{FAKE_KEY}@host/path?token={FAKE_KEY}"
         FetchEvent(fetcher="HttpFetchProvider", url=CREDENTIALED_URL),
         CallbackEntry(url=CREDENTIALED_URL),
         UpdateCallback(callbacks=[CREDENTIALED_URL]),
-        UpdateCallback(
-            callbacks=[(CREDENTIALED_URL, HttpFetcherConfig(**AUTH_CONFIG))]
-        ),
+        UpdateCallback(callbacks=[(CREDENTIALED_URL, HttpFetcherConfig(**AUTH_CONFIG))]),
         ServerDataSourceConfig(external_source_url=CREDENTIALED_URL),
         DataUpdate(
             entries=[],

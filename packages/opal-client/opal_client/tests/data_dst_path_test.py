@@ -90,9 +90,7 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
             _entry("/users", "https://data.example/users"),
         )
 
-    fetched_urls = [
-        call.kwargs["url"] for call in updater._data_fetcher.handle_url.await_args_list
-    ]
+    fetched_urls = [call.kwargs["url"] for call in updater._data_fetcher.handle_url.await_args_list]
     assert fetched_urls == ["https://data.example/users"]
     assert store._data == {"/users": {"value": 1}}
     warnings = [line for line in logs.text if "Refused data entry" in line]

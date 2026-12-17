@@ -149,9 +149,7 @@ GIT_FOLDERS = [".git", "./.git", "sub/.git", "a/b/.git", ".GIT", "sub/.Git"]
 
 
 @pytest.mark.parametrize("folder", GIT_FOLDERS)
-def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(
-    tmp_path, clone, markers, folder
-):
+def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, markers, folder):
     bundle = _write_bundle(
         tmp_path / "bundle.tar.gz",
         _policy(V1) + _git_folder_members(folder, markers),
@@ -165,9 +163,7 @@ def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(
 
 
 @pytest.mark.parametrize("folder", GIT_FOLDERS)
-def test_an_update_gets_no_git_folder_content_of_the_bundle(
-    tmp_path, clone, markers, folder
-):
+def test_an_update_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, markers, folder):
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     extractor.tmp_bundle_path = _write_bundle(
@@ -194,9 +190,7 @@ def test_an_update_gets_no_git_folder_content_of_the_bundle(
 def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links):
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
-    extractor.tmp_bundle_path = _write_bundle(
-        tmp_path / "v2.tar.gz", _policy(V2) + links
-    )
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2) + links)
 
     extractor.extract_bundle_to_local_git("new version")
 
@@ -205,9 +199,7 @@ def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links):
     assert not any(os.path.islink(clone / name) for name in link_names)
 
 
-def test_a_restart_never_writes_through_a_link_left_in_the_repo(
-    tmp_path, clone, markers
-):
+def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone, markers):
     """A link to the .git folder that an earlier version left in the clone's
     files is replaced, not written through, when the server starts again."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
@@ -231,9 +223,7 @@ def test_a_restart_never_writes_through_a_link_left_in_the_repo(
     assert Repo(clone).head.commit == restart_head
 
 
-def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(
-    tmp_path, clone, markers
-):
+def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(tmp_path, clone, markers):
     """Hooks and fsmonitor set in the local repo's own config do not run."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
@@ -262,19 +252,13 @@ def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(
 
 @pytest.mark.parametrize("pattern", ["*", "."])
 def test_an_update_commits_the_bundle_and_replaces_the_files(tmp_path, clone, pattern):
-    extractor = _extractor(
-        clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)), pattern
-    )
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)), pattern)
     extractor.create_local_git()
     v1 = Repo(clone).head.commit.hexsha
     new_files = {"policy.rego": "package v3\n", "sub/dir/extra.rego": "package x\n"}
-    extractor.tmp_bundle_path = _write_bundle(
-        tmp_path / "v3.tar.gz", _policy(new_files)
-    )
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v3.tar.gz", _policy(new_files))
 
-    local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
-        "new version"
-    )
+    local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git("new version")
 
     assert prev_commit.hexsha == v1
     assert new_commit.hexsha == Repo(clone).head.commit.hexsha != v1
@@ -317,9 +301,7 @@ def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
     extractor.create_local_git()
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(v2))
 
-    _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
-        "new version"
-    )
+    _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git("new version")
 
     assert _committed_files(clone) == set(v2)
     assert _files_on_disk(clone) == set(v2)
@@ -345,9 +327,7 @@ def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
     """A wildcard matches a name that starts with a dot, such as the .manifest
     at an OPA bundle's root."""
     files = {**V1, **DOT_NAMES}
-    extractor = _extractor(
-        clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern
-    )
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern)
 
     extractor.create_local_git()
 
@@ -370,9 +350,7 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
     """The bundle is committed from a folder whose .git links to the local
     repo's own: a pattern that matches .git leaves it out."""
     files = {**V1, **DOT_NAMES}
-    extractor = _extractor(
-        clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern
-    )
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern)
 
     extractor.create_local_git()
 
@@ -399,9 +377,7 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
         "an-empty-folder",
     ],
 )
-def test_a_pattern_that_selects_no_file_refuses_the_bundle(
-    tmp_path, clone, pattern, bundle
-):
+def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, pattern, bundle):
     """No empty commit replaces the policy: the last policy stays served. A
     pattern that matches only empty folders selects no file either."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
@@ -459,9 +435,7 @@ def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone):
     head = Repo(clone).head.commit.hexsha
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v1b.tar.gz", _policy(V1))
 
-    local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
-        "new version v1b"
-    )
+    local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git("new version v1b")
 
     assert new_commit is None
     assert prev_commit.hexsha == local_git.head.commit.hexsha == head
@@ -495,9 +469,7 @@ def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clon
 
     assert local_git.head.commit.hexsha == head
     assert _committed_files(clone) == set(V1)
-    assert _leftovers(clone) == sorted(
-        kept + [f".{clone.name}.file", f".{clone.name}.link"]
-    )
+    assert _leftovers(clone) == sorted(kept + [f".{clone.name}.file", f".{clone.name}.link"])
     assert (tmp_path / "elsewhere").is_dir()
 
 
@@ -565,13 +537,11 @@ REFUSED_BUNDLES = {
         TarSafeException,
     ),
     "hard-link-to-a-link-into-git": (
-        _policy(V2)
-        + [_symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
+        _policy(V2) + [_symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
         TarSafeException,
     ),
     "hard-link-to-a-left-out-file": (
-        _policy(V2)
-        + [_file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
+        _policy(V2) + [_file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
         TarSafeException,
     ),
     "hard-link-to-a-later-file": (
@@ -640,9 +610,7 @@ def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
     assert "new.rego" in _committed_files(clone)
 
 
-def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(
-    tmp_path, clone
-):
+def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(tmp_path, clone):
     """The policy is served from the commit: once it is made, the update is
     applied, and only a WARNING says the repo's index file is stale."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
@@ -652,9 +620,7 @@ def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
 
     with capture_logs() as logs:
-        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
-            "new version"
-        )
+        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git("new version")
 
     assert prev_commit.hexsha == head
     assert Repo(clone).head.commit.hexsha == new_commit.hexsha != head
@@ -685,23 +651,17 @@ def temp_folder(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
-def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(
-    tmp_path, clone, temp_folder
-):
+def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(tmp_path, clone, temp_folder):
     """As with a volume mounted at the clone path under a read-only root file
     system: the bundle is extracted in the system temp folder instead."""
     clone.mkdir(parents=True)
     clone.parent.chmod(0o555)
     try:
-        extractor = _extractor(
-            clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1))
-        )
+        extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
         extractor.create_local_git()
         head = Repo(clone).head.commit.hexsha
         extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
-        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
-            "new version"
-        )
+        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git("new version")
     finally:
         clone.parent.chmod(0o755)
 

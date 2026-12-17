@@ -28,9 +28,7 @@ def apply_filter(
                 yield diff
 
 
-def diffed_file_has_extension(
-    diff: Diff, extensions: Optional[List[str]] = None
-) -> bool:
+def diffed_file_has_extension(diff: Diff, extensions: Optional[List[str]] = None) -> bool:
     """Filter on git diffs, filters only diffs on files that has a certain
     extension/type.
 
@@ -54,9 +52,7 @@ def diffed_file_is_under_directories(diff: Diff, directories: Set[Path]) -> bool
     versions was located in one of the required directories.
     """
     for path in [diff.a_path, diff.b_path]:
-        if path is not None and PathUtils.is_child_of_directories(
-            Path(path), directories
-        ):
+        if path is not None and PathUtils.is_child_of_directories(Path(path), directories):
             return True
     return False
 
@@ -87,9 +83,7 @@ class DiffViewer:
     def __exit__(self, exc_type, exc, tb):
         pass
 
-    def changes(
-        self, filter: Optional[DiffFilter] = None
-    ) -> Generator[Diff, None, None]:
+    def changes(self, filter: Optional[DiffFilter] = None) -> Generator[Diff, None, None]:
         """A generator yielding all the diffs between the old commit and the
         new commit, after applying the filter.
 
@@ -126,9 +120,7 @@ class DiffViewer:
         diff_generator = self._diffs.iter_change_type("A")
         yield from apply_filter(diff_generator, filter)
 
-    def deleted(
-        self, filter: Optional[DiffFilter] = None
-    ) -> Generator[Diff, None, None]:
+    def deleted(self, filter: Optional[DiffFilter] = None) -> Generator[Diff, None, None]:
         """A generator yielding all the diffs between the old commit and the
         new commit, that are of type "deleted", after applying the filter.
 
@@ -137,9 +129,7 @@ class DiffViewer:
         diff_generator = self._diffs.iter_change_type("D")
         yield from apply_filter(diff_generator, filter)
 
-    def renamed(
-        self, filter: Optional[DiffFilter] = None
-    ) -> Generator[Diff, None, None]:
+    def renamed(self, filter: Optional[DiffFilter] = None) -> Generator[Diff, None, None]:
         """A generator yielding all the diffs between the old commit and the
         new commit, that are of type "renamed", after applying the filter.
 
@@ -148,9 +138,7 @@ class DiffViewer:
         diff_generator = self._diffs.iter_change_type("R")
         yield from apply_filter(diff_generator, filter)
 
-    def modified(
-        self, filter: Optional[DiffFilter] = None
-    ) -> Generator[Diff, None, None]:
+    def modified(self, filter: Optional[DiffFilter] = None) -> Generator[Diff, None, None]:
         """A generator yielding all the diffs between the old commit and the
         new commit, that are of type "modified", after applying the filter.
 

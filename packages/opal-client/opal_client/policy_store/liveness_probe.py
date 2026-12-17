@@ -93,9 +93,7 @@ class LivenessProbeMixin:
             initial_reachable = await self._sample_reachable(session)
             self._set_engine_reachable(initial_reachable)
 
-            task = asyncio.create_task(
-                self._liveness_probe_loop(session, interval_seconds)
-            )
+            task = asyncio.create_task(self._liveness_probe_loop(session, interval_seconds))
             task.add_done_callback(self._on_probe_task_done)
 
             self._liveness_probe_session = session

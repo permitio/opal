@@ -79,9 +79,7 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
 
 def _ensure_repo(base_url: str, token: str, user: str, name: str) -> None:
     headers = {"Authorization": f"token {token}"}
-    exists = requests.get(
-        f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=10
-    )
+    exists = requests.get(f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=10)
     if exists.status_code == 200:
         return
     created = requests.post(
@@ -109,9 +107,7 @@ def _data_json_for(name: str) -> str:
     return DATA_JSON.replace("}}", '}, "repo": "%s"}' % name)
 
 
-def _push_policy(
-    base_url: str, token: str, user: str, name: str, workdir: Path
-) -> None:
+def _push_policy(base_url: str, token: str, user: str, name: str, workdir: Path) -> None:
     repo_dir = workdir / name
     repo_dir.mkdir(parents=True, exist_ok=True)
     (repo_dir / "example.rego").write_text(POLICY_REGO)

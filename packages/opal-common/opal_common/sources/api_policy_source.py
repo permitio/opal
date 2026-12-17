@@ -145,9 +145,7 @@ class ApiPolicySource(BasePolicySource):
                 await asyncio.sleep(too_large_wait)
             except Exception:
                 self.etag, self.bundle_hash = applied_versions
-                logger.exception(
-                    "Failed to load initial policy from remote API bundle server"
-                )
+                logger.exception("Failed to load initial policy from remote API bundle server")
                 await asyncio.sleep(_INITIAL_RETRY_SECONDS)
 
     async def api_update_policy(
@@ -182,9 +180,7 @@ class ApiPolicySource(BasePolicySource):
                     logger.error("{error}", error=str(error))
                     raise
                 except Exception:
-                    logger.exception(
-                        "Failed to fetch policy from remote API bundle server"
-                    )
+                    logger.exception("Failed to fetch policy from remote API bundle server")
                     raise
         if not tmp_bundle_path:
             return False, None, current_hash, None, None
@@ -222,9 +218,7 @@ class ApiPolicySource(BasePolicySource):
             host = split_url.netloc
             path = split_url.path + "/" + path
 
-            return build_aws_rest_auth_headers(
-                self.token_id, token, host, path, self.region
-            )
+            return build_aws_rest_auth_headers(self.token_id, token, host, path, self.region)
         else:
             return {}
 
@@ -249,9 +243,7 @@ class ApiPolicySource(BasePolicySource):
         path = "bundle.tar.gz"
 
         auth_headers = self.build_auth_headers(token=token, path=path)
-        etag_headers = (
-            {"ETag": self.etag, "If-None-Match": self.etag} if self.etag else {}
-        )
+        etag_headers = {"ETag": self.etag, "If-None-Match": self.etag} if self.etag else {}
 
         full_url = f"{url}/{path}"
 
@@ -318,9 +310,7 @@ class ApiPolicySource(BasePolicySource):
                                 current_bundle_hash,
                             )
                     else:
-                        if (
-                            self.etag == current_etag
-                        ):  # validate against bad etag implementation
+                        if self.etag == current_etag:  # validate against bad etag implementation
                             logger.info(
                                 "No new bundle, hash is: {hash}",
                                 hash=current_etag,
@@ -338,9 +328,7 @@ class ApiPolicySource(BasePolicySource):
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise
             except Exception as e:
-                logger.error(
-                    "unexpected server connection error: {err}", err=describe_error(e)
-                )
+                logger.error("unexpected server connection error: {err}", err=describe_error(e))
                 raise
 
     async def _download(self, response: aiohttp.ClientResponse, path: Path):

@@ -5,9 +5,7 @@ from opal_common.schemas.data import DataUpdate
 from opal_common.schemas.security import PeerType
 
 
-def require_peer_type(
-    authenticator: JWTAuthenticator, claims: JWTClaims, required_type: PeerType
-):
+def require_peer_type(authenticator: JWTAuthenticator, claims: JWTClaims, required_type: PeerType):
     if not authenticator.enabled:
         return
 
@@ -17,9 +15,7 @@ def require_peer_type(
     try:
         type = PeerType(peer_type)
     except ValueError:
-        raise Unauthorized(
-            description=f"Invalid 'peer_type' claim for OPAL jwt token: {peer_type}"
-        )
+        raise Unauthorized(description=f"Invalid 'peer_type' claim for OPAL jwt token: {peer_type}")
 
     if type != required_type:
         raise Unauthorized(
@@ -31,10 +27,7 @@ def is_unscoped_datasource(claims: JWTClaims) -> bool:
     """Whether ``claims`` are a ``datasource`` token's without an
     ``allowed_scopes`` claim: the only token not held to some scopes or to a
     client's rights."""
-    return (
-        claims.get("peer_type") == PeerType.datasource
-        and "allowed_scopes" not in claims
-    )
+    return claims.get("peer_type") == PeerType.datasource and "allowed_scopes" not in claims
 
 
 def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClaims):
@@ -71,6 +64,4 @@ def restrict_optional_topics_to_publish(
     for entry in update.entries:
         unauthorized_topics = set(entry.topics).difference(claims["permitted_topics"])
         if unauthorized_topics:
-            raise Unauthorized(
-                description=f"Invalid 'topics' to publish {unauthorized_topics}"
-            )
+            raise Unauthorized(description=f"Invalid 'topics' to publish {unauthorized_topics}")

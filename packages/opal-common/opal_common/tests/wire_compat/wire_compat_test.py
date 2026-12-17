@@ -194,22 +194,22 @@ for _case, _path, _v1, _v2 in _PYTHON_MODE_ONLY:
         )
 
 for _assertion in ("dict", "dict_by_alias"):
-    ACCEPTED_DELTAS[
-        ("server_data_source_config_redirect", _assertion, "external_source_url")
-    ] = Accepted(
-        v1="https://backend.example.com/opal/data-sources",
-        v2={
-            "__object__": "AnyHttpUrl",
-            "repr": "AnyHttpUrl('https://backend.example.com/opal/data-sources')",
-        },
-        reason=(
-            "AnyHttpUrl is a str subclass in v1 and a pydantic_core.Url object in "
-            "v2, so a python-mode dump holds an object rather than a str. The JSON "
-            "form is identical and is still asserted. Both in-tree consumers "
-            "already call str() on it - opal_server/data/api.py:91 and "
-            "scopes/api.py:810 - and those calls are PRE-EXISTING on master, not "
-            "added by this migration."
-        ),
+    ACCEPTED_DELTAS[("server_data_source_config_redirect", _assertion, "external_source_url")] = (
+        Accepted(
+            v1="https://backend.example.com/opal/data-sources",
+            v2={
+                "__object__": "AnyHttpUrl",
+                "repr": "AnyHttpUrl('https://backend.example.com/opal/data-sources')",
+            },
+            reason=(
+                "AnyHttpUrl is a str subclass in v1 and a pydantic_core.Url object in "
+                "v2, so a python-mode dump holds an object rather than a str. The JSON "
+                "form is identical and is still asserted. Both in-tree consumers "
+                "already call str() on it - opal_server/data/api.py:91 and "
+                "scopes/api.py:810 - and those calls are PRE-EXISTING on master, not "
+                "added by this migration."
+            ),
+        )
     )
 
 
@@ -397,9 +397,7 @@ def test_parses_what_pydantic_v1_emitted(case: Case):
     # comparison instead of demanding a round trip neither version performs.
     reserialized = json.loads(instance.model_dump_json(by_alias=True))
     expected = golden.get("json_reparsed", golden["json_by_alias"])
-    diffs = _filter_accepted(
-        case.name, "json_by_alias", _diff(expected, reserialized, "")
-    )
+    diffs = _filter_accepted(case.name, "json_by_alias", _diff(expected, reserialized, ""))
     assert not diffs, (
         f"\n{case.name}: v2 parsed the v1 document but re-serialized it "
         f"differently from how pydantic {golden['pydantic']} re-serialized the "
@@ -478,8 +476,7 @@ def test_corpus_covers_every_golden():
     in_corpus = {c.name for c in CASES}
 
     assert not (on_disk - in_corpus), (
-        f"goldens with no corpus case (they are no longer asserted): "
-        f"{sorted(on_disk - in_corpus)}"
+        f"goldens with no corpus case (they are no longer asserted): {sorted(on_disk - in_corpus)}"
     )
     assert not (in_corpus - on_disk), (
         f"corpus cases with no golden (run generate_golden.py under v1): "

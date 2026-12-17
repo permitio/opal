@@ -49,18 +49,12 @@ def server(monkeypatch) -> Iterator[_Server]:
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            recorded.bodies.append(
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            )
+            recorded.bodies.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             recorded.authorizations.append(self.headers.get("Authorization"))
             if self.path in recorded.replies:
                 status, content_type, payload = recorded.replies[self.path]
             else:
-                body = (
-                    {"token": ISSUED_TOKEN}
-                    if self.path == "/token"
-                    else {"status": "ok"}
-                )
+                body = {"token": ISSUED_TOKEN} if self.path == "/token" else {"status": "ok"}
                 status, content_type = 200, "application/json"
                 payload = json.dumps(body).encode()
             self.send_response(status)
@@ -102,9 +96,7 @@ def unreachable_url(monkeypatch) -> str:
 def _invoke(args: List[str], env: Dict[str, str] = None, input: str = None):
     # Wide enough that the help's columns do not cut the env var names short.
     unset = {"OPAL_MASTER_TOKEN": None, "OPAL_CLIENT_TOKEN": None, "COLUMNS": "200"}
-    return CliRunner().invoke(
-        get_typer_app(), args, env={**unset, **(env or {})}, input=input
-    )
+    return CliRunner().invoke(get_typer_app(), args, env={**unset, **(env or {})}, input=input)
 
 
 def _help(command: str) -> str:
@@ -358,9 +350,7 @@ def _masked(url: str) -> str:
 def test_obtain_token_refuses_a_server_url_with_credentials(server, userinfo):
     url = server.url.replace("http://", f"http://{userinfo}@")
 
-    result = _invoke(
-        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
-    )
+    result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
 
     _assert_failed_without_traceback(
         result,
@@ -380,9 +370,7 @@ def test_obtain_token_refuses_a_server_url_with_credentials_before_the_prompt(
 
     result = _invoke(["obtain-token", "--server-url", url], input=f"{MASTER_TOKEN}\n")
 
-    _assert_failed_without_traceback(
-        result, "--server-url holds a user name or a password"
-    )
+    _assert_failed_without_traceback(result, "--server-url holds a user name or a password")
     assert "Master token" not in result.output
     assert server.bodies == []
 
@@ -395,9 +383,7 @@ def test_obtain_token_refuses_a_server_url_with_credentials_before_the_prompt(
 def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
-    result = _invoke(
-        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
-    )
+    result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
 
     _assert_failed_without_traceback(
         result, "not a valid http or https URL", "--server-url", f"{url}/token"
@@ -426,14 +412,10 @@ def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
     ],
     ids=["unclosed-bracket", "slash-in-password", "no-scheme", "token-in-query"],
 )
-def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(
-    monkeypatch, url, shown
-):
+def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(monkeypatch, url, shown):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
-    result = _invoke(
-        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
-    )
+    result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
 
     _assert_failed_without_traceback(result, shown)
     assert "FAKE" not in result.output
@@ -446,17 +428,13 @@ def test_obtain_token_reports_netrc_credentials_it_cannot_send(server, tmp_path)
 
     result = _obtain(server, "--master-token", MASTER_TOKEN, env={"NETRC": str(netrc)})
 
-    _assert_failed_without_traceback(
-        result, f"Could not obtain a token from {server.url}/token"
-    )
+    _assert_failed_without_traceback(result, f"Could not obtain a token from {server.url}/token")
     assert "FAKE-NETRC-PASSWORD" not in result.output
     assert server.bodies == []
 
 
 def test_obtain_token_sends_the_claims_given_as_json(server):
-    result = _obtain(
-        server, "--master-token", MASTER_TOKEN, "--claims", '{"tenant": "t1"}'
-    )
+    result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", '{"tenant": "t1"}')
 
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{ISSUED_TOKEN}\n"
@@ -580,9 +558,7 @@ def test_publish_sends_the_entries_given_as_json(server):
 
 def _publish_single_entry(server: _Server, *topic_args: str):
     source = ["--src-url", "https://data.example.com/users"]
-    return _invoke(
-        ["publish-data-update", "--server-url", server.url, *source, *topic_args]
-    )
+    return _invoke(["publish-data-update", "--server-url", server.url, *source, *topic_args])
 
 
 def _sent_entry(server: _Server) -> dict:
@@ -640,8 +616,7 @@ UPDATE_REFUSALS = {
     "invalid-update": (
         422,
         *_json({"detail": [{"loc": ["body", "entries"], "msg": "invalid"}]}),
-        'HTTP 422 Unprocessable Content: [{"loc": ["body", "entries"], '
-        '"msg": "invalid"}]',
+        'HTTP 422 Unprocessable Content: [{"loc": ["body", "entries"], "msg": "invalid"}]',
     ),
 }
 
@@ -783,9 +758,7 @@ def test_publish_reports_an_option_nested_too_deeply(server, args, option):
                     [
                         {
                             "topics": ["users"],
-                            "config": {
-                                "headers": {"Authorization": "FAKE-SOURCE-SECRET"}
-                            },
+                            "config": {"headers": {"Authorization": "FAKE-SOURCE-SECRET"}},
                         }
                     ]
                 ),

@@ -51,9 +51,7 @@ def test_a_signed_token_is_issued_now_and_expires_after_its_lifetime(
     token = signer.sign(sub=uuid4(), token_lifetime=timedelta(minutes=5))
     after = int(time.time())
 
-    claims = jwt.decode(
-        token, KEY.public_key(), algorithms=["RS256"], audience=AUDIENCE
-    )
+    claims = jwt.decode(token, KEY.public_key(), algorithms=["RS256"], audience=AUDIENCE)
 
     assert before <= claims["iat"] <= after
     assert claims["exp"] == claims["iat"] + 300
@@ -66,8 +64,6 @@ def test_the_s3_request_signature_is_dated_now(local_time_off_utc):
     )
     after = datetime.now(timezone.utc)
 
-    dated = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(
-        tzinfo=timezone.utc
-    )
+    dated = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
     assert before <= dated <= after
     assert f"/{dated:%Y%m%d}/us-east-1/s3/aws4_request" in headers["Authorization"]

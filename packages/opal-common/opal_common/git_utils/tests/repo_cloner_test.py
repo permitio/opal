@@ -97,9 +97,7 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_timeout_does_not_change_the_retry_config_given(
-    tmp_path, class_retry_config
-):
+async def test_a_clone_timeout_does_not_change_the_retry_config_given(tmp_path, class_retry_config):
     """The timeout applies to the cloner it was given to; the retry config
     passed in is not changed, so a cloner made with it later keeps its own
     stop."""
@@ -134,9 +132,7 @@ async def test_a_clone_timeout_does_not_change_the_retry_config_given(
     assert attempts == [1, 2]
 
 
-@pytest.mark.parametrize(
-    "basic_auth_git_server", ["user-password", "user-alone"], indirect=True
-)
+@pytest.mark.parametrize("basic_auth_git_server", ["user-password", "user-alone"], indirect=True)
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers
@@ -157,9 +153,7 @@ async def test_a_clone_keeps_no_credential_of_its_url(
     assert helpers.files_holding(git_dir, server.secret) == []
     assert result.repo.remotes.origin.url == server.url("myrepo")
 
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "new.rego"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "new.rego")
     tracker = BranchTracker(Repo(target), repo_url=url)
     has_changes, _, latest = tracker.pull()
 
@@ -277,9 +271,7 @@ async def test_a_clone_and_its_pulls_leave_the_helpers_of_git_config_alone(
     await RepoCloner(url, str(target), clone_timeout=30).clone()
 
     assert store.read_text() == stored
-    helpers.create_new_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "new.rego"
-    )
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "new.rego")
     has_changes, _, latest = BranchTracker(Repo(target), repo_url=url).pull()
     assert has_changes
     assert latest == local_repo.head.commit

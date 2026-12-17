@@ -165,12 +165,8 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
 ):
     for name, value in {**KEPT, **PROXIES_KEPT, **DROPPED}.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(
-        opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False
-    )
-    monkeypatch.setattr(
-        opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path))
-    )
+    monkeypatch.setattr(opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False)
+    monkeypatch.setattr(opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path)))
 
     await _run_engine_once(runner_factory())
 
@@ -212,9 +208,7 @@ async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
     assert engine_env["OPAL_FOR_THE_ENGINE"] == "opal-value"
     assert "PDP_API_KEY" not in engine_env
     assert "SECRET_KEY_BASE" not in engine_env
-    withheld = [
-        line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line
-    ]
+    withheld = [line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line]
     assert len(withheld) == 1
     assert "PDP_API_KEY" in withheld[0]
     assert "SECRET_KEY_BASE" in withheld[0]
@@ -236,11 +230,7 @@ def _client_config(monkeypatch, **env: str) -> OpalClientConfig:
 
 
 def _opa_addr_arguments(options: OpaServerOptions) -> list:
-    return [
-        arg
-        for arg in OpaRunner(options=options).get_arguments()
-        if arg.startswith("--addr")
-    ]
+    return [arg for arg in OpaRunner(options=options).get_arguments() if arg.startswith("--addr")]
 
 
 def test_inline_opa_listens_on_loopback_by_default(monkeypatch):
@@ -278,9 +268,7 @@ def test_inline_opa_listens_on_the_configured_address(monkeypatch, addr):
     ],
 )
 def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host, port):
-    config = _client_config(
-        monkeypatch, OPAL_INLINE_CEDAR_CONFIG=f'{{"addr": "{addr}"}}'
-    )
+    config = _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG=f'{{"addr": "{addr}"}}')
 
     arguments = CedarRunner(options=config.INLINE_CEDAR_CONFIG).get_arguments()
 
@@ -413,9 +401,7 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
         ]
 
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_URL", f"http://localhost:{port}"
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://localhost:{port}")
 
     with _real_opa(OpaServerOptions.model_validate({}), port):
         with pytest.raises(OSError):

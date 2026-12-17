@@ -84,9 +84,7 @@ def scrub_handler_error_reports():
         from loguru._error_interceptor import ErrorInterceptor
     except ImportError:
         ErrorInterceptor = None
-    if ErrorInterceptor is None or not callable(
-        getattr(ErrorInterceptor, "print", None)
-    ):
+    if ErrorInterceptor is None or not callable(getattr(ErrorInterceptor, "print", None)):
         if not _warned_about_the_error_report:
             _warned_about_the_error_report = True
             logger.warning(

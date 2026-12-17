@@ -35,9 +35,7 @@ def test_no_package_name_in_file():
         assert get_rego_package(contents) is None
 
     # package line with invalid contents
-    source_rego = os.path.join(
-        os.path.dirname(__file__), "fixtures/invalid-package.rego"
-    )
+    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/invalid-package.rego")
     with open(source_rego, "r") as f:
         contents = f.read()
         assert get_rego_package(contents) is None

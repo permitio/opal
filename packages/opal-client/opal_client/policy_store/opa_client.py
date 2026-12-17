@@ -105,9 +105,7 @@ async def proxy_response_unless_invalid(
     if raw_response.status not in accepted_status_codes:
         error = _error_reply_detail(await raw_response.text(errors="replace"))
         raise ValueError(
-            "Policy store: unexpected status code: {}, error: {}".format(
-                raw_response.status, error
-            )
+            "Policy store: unexpected status code: {}, error: {}".format(raw_response.status, error)
         )
     return await proxy_response(raw_response)
 
@@ -165,12 +163,10 @@ class OpaTransactionLogState:
     @property
     def healthy(self) -> bool:
         policy_updater_is_healthy: bool = (
-            self._last_policy_transaction is not None
-            and self._last_policy_transaction.success
+            self._last_policy_transaction is not None and self._last_policy_transaction.success
         )
         data_updater_is_healthy: bool = (
-            self._last_data_transaction is not None
-            and self._last_data_transaction.success
+            self._last_data_transaction is not None and self._last_data_transaction.success
         )
         if opal_client_config.HEALTH_REFLECTS_LAST_UPDATE:
             policy_updater_is_healthy = (
@@ -306,9 +302,7 @@ class OpaTransactionLogPolicyWriter:
             transaction_data_statistics=state.transaction_data_statistics,
             transaction_policy_statistics=state.transaction_policy_statistics,
         )
-        return await self._store.set_policy(
-            policy_id=self._policy_id, policy_code=policy_code
-        )
+        return await self._store.set_policy(policy_id=self._policy_id, policy_code=policy_code)
 
 
 def _list_index(document: list, segment: str, allow_append: bool) -> int:
@@ -363,9 +357,7 @@ class OpaStaticDataCache:
     def set(self, path, data):
         segments = [segment for segment in (path or "").split("/") if segment]
         if not segments:
-            assert isinstance(data, dict), ValueError(
-                "Setting root document must be a dict"
-            )
+            assert isinstance(data, dict), ValueError("Setting root document must be a dict")
             self._root_data = data.copy()
             return
         try:
@@ -470,9 +462,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         # custom SSL context
         self._custom_ssl_context = self._get_custom_ssl_context()
         self._ssl_context_kwargs = (
-            {"ssl": self._custom_ssl_context}
-            if self._custom_ssl_context is not None
-            else {}
+            {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
         self._transaction_state = OpaTransactionLogState(
@@ -520,17 +510,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         "accept": "application/json",
                         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
                     },
-                    data=urlencode({"grant_type": "client_credentials"}).encode(
-                        "utf-8"
-                    ),
-                    auth=aiohttp.BasicAuth(
-                        self._oauth_client_id, self._oauth_client_secret
-                    ),
+                    data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
+                    auth=aiohttp.BasicAuth(self._oauth_client_id, self._oauth_client_secret),
                 ) as oauth_response:
                     response = await oauth_response.json()
-                    logger.info(
-                        f"got access_token, expires in {response['expires_in']} seconds"
-                    )
+                    logger.info(f"got access_token, expires in {response['expires_in']} seconds")
 
                     return {
                         # refresh token before it expires, lets subtract 10 seconds
@@ -538,9 +522,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         "token": response["access_token"],
                     }
             except aiohttp.ClientError as e:
-                logger.warning(
-                    "OAuth server connection error: {err}", err=describe_error(e)
-                )
+                logger.warning("OAuth server connection error: {err}", err=describe_error(e))
                 raise
 
     async def _get_auth_headers(self) -> {}:
@@ -556,9 +538,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             ):
                 self._oauth_token_cache = await self._get_oauth_token()
 
-            headers.update(
-                {"Authorization": f"Bearer {self._oauth_token_cache['token']}"}
-            )
+            headers.update({"Authorization": f"Bearer {self._oauth_token_cache['token']}"})
 
         return headers
 
@@ -571,9 +551,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         transaction_id: Optional[str] = None,
     ):
         # ignore explicitly configured paths
-        if should_ignore_path(
-            policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE
-        ):
+        if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
                 f"Ignoring setting policy - {policy_id}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE."
             )
@@ -646,9 +624,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**RETRY_CONFIG)
     async def delete_policy(self, policy_id: str, transaction_id: Optional[str] = None):
         # ignore explicitly configured paths
-        if should_ignore_path(
-            policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE
-        ):
+        if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
                 f"Ignoring deleting policy - {policy_id}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE."
             )
@@ -710,9 +686,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         return modules
 
     @affects_transaction
-    async def set_policies(
-        self, bundle: PolicyBundle, transaction_id: Optional[str] = None
-    ):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
         if bundle.old_hash is None:
             return await self._set_policies_from_complete_bundle(bundle)
         else:
@@ -757,19 +731,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     async def _set_policies_from_complete_bundle(self, bundle: PolicyBundle):
         module_ids_in_store: Set[str] = set(await self.get_policy_module_ids())
-        module_ids_in_bundle: Set[str] = {
-            module.path for module in bundle.policy_modules
-        }
-        module_ids_to_delete: Set[str] = module_ids_in_store.difference(
-            module_ids_in_bundle
-        )
+        module_ids_in_bundle: Set[str] = {module.path for module in bundle.policy_modules}
+        module_ids_to_delete: Set[str] = module_ids_in_store.difference(module_ids_in_bundle)
 
         async with self._lock:
             # save bundled policy *static* data into store
             for module in BundleUtils.sorted_data_modules_to_load(bundle):
-                await self._set_policy_data_from_bundle_data_module(
-                    module, hash=bundle.hash
-                )
+                await self._set_policy_data_from_bundle_data_module(module, hash=bundle.hash)
 
             # save bundled policies into store
             await OpaClient._attempt_operations_with_postponed_failure_retry(
@@ -794,15 +762,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         async with self._lock:
             # save bundled policy *static* data into store
             for module in BundleUtils.sorted_data_modules_to_load(bundle):
-                await self._set_policy_data_from_bundle_data_module(
-                    module, hash=bundle.hash
-                )
+                await self._set_policy_data_from_bundle_data_module(module, hash=bundle.hash)
 
             # remove static policy data from store
             for module_id in BundleUtils.sorted_data_modules_to_delete(bundle):
-                await self.delete_policy_data(
-                    path=self._safe_data_module_path(str(module_id))
-                )
+                await self.delete_policy_data(path=self._safe_data_module_path(str(module_id)))
 
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
@@ -942,9 +906,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @affects_transaction
     @retry(**RETRY_CONFIG)
-    async def delete_policy_data(
-        self, path: str = "", transaction_id: Optional[str] = None
-    ):
+    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
         path = self._safe_data_module_path(path)
         if not path:
             return await self.set_policy_data({})
@@ -1055,15 +1017,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         if self._transaction_state_writer:
             try:
-                return await self._transaction_state_writer.persist(
-                    self._transaction_state
-                )
+                return await self._transaction_state_writer.persist(self._transaction_state)
             except Exception as e:
                 # The writes to transaction log in OPA cache are not done a protected
                 # transaction context. If they fail, we do nothing special.
-                transaction_data = json.dumps(
-                    transaction, indent=4, sort_keys=True, default=str
-                )
+                transaction_data = json.dumps(transaction, indent=4, sort_keys=True, default=str)
                 logger.error(
                     "Cannot write to OPAL transaction log, transaction id={id}, error={err} with data={data}",
                     id=transaction.id,
@@ -1112,9 +1070,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
         policies = await self.get_policies()
         data = self._policy_data_cache.get_data()
-        await writer.write(
-            json.dumps({"policies": policies, "data": data}, default=str)
-        )
+        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
         import_data = json.loads(await reader.read())

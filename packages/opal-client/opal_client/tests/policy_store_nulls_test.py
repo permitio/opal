@@ -53,9 +53,7 @@ def _client(opa: OpaStandIn, cache: bool = True) -> OpaClient:
 
 
 def _keep_nulls(monkeypatch, value: bool):
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_KEEP_NULLS", value, raising=False
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_KEEP_NULLS", value, raising=False)
 
 
 def test_nulls_are_dropped_by_default():
@@ -88,9 +86,7 @@ async def test_patch_writes_the_values(opa, monkeypatch, keep, expected_value):
         path="/users",
     )
 
-    assert opa.bodies == [
-        ("PATCH", [{"op": "add", "path": "/alice", "value": expected_value}])
-    ]
+    assert opa.bodies == [("PATCH", [{"op": "add", "path": "/alice", "value": expected_value}])]
 
 
 @pytest.mark.parametrize("keep, logged", [(False, True), (True, False)])

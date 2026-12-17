@@ -51,9 +51,7 @@ def test_no_engine_type_starts_uvicorn(monkeypatch):
     """uvicorn.run and run_gunicorn are replaced: they would start the
     client."""
     uvicorn_apps, gunicorn_starts = [], []
-    monkeypatch.setattr(
-        uvicorn, "run", lambda app_path, **options: uvicorn_apps.append(app_path)
-    )
+    monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: uvicorn_apps.append(app_path))
     monkeypatch.setattr(
         corn_utils, "run_gunicorn", lambda *args, **kwargs: gunicorn_starts.append(args)
     )

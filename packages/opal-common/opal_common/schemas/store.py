@@ -10,13 +10,9 @@ class TransactionType(str, Enum):
 
 
 class RemoteStatus(BaseModel):
-    remote_url: Optional[str] = Field(
-        None, description="Url of remote data/policy source"
-    )
+    remote_url: Optional[str] = Field(None, description="Url of remote data/policy source")
     succeed: bool = Field(True, description="Is request succeed")
-    error: Optional[str] = Field(
-        None, description="If failed contains the type of exception"
-    )
+    error: Optional[str] = Field(None, description="If failed contains the type of exception")
 
 
 class StoreTransaction(BaseModel):
@@ -29,18 +25,12 @@ class StoreTransaction(BaseModel):
     transaction_type: Optional[TransactionType] = Field(
         None, description="Type of transaction,is it data/policy transaction"
     )
-    success: bool = Field(
-        False, description="Whether or not the transaction was successful"
-    )
-    error: str = Field(
-        "", description="Error message in case of failure, defaults to empty string"
-    )
+    success: bool = Field(False, description="Whether or not the transaction was successful")
+    error: str = Field("", description="Error message in case of failure, defaults to empty string")
     creation_time: Optional[str] = Field(
         None, description="Creation time for this store transaction"
     )
-    end_time: Optional[str] = Field(
-        None, description="Finish time for this store transaction"
-    )
+    end_time: Optional[str] = Field(None, description="Finish time for this store transaction")
     remotes_status: Optional[List[RemoteStatus]] = Field(
         None,
         description="List of the remote sources for this transaction and their status",
@@ -52,12 +42,8 @@ class JSONPatchAction(BaseModel):
 
     op: str = Field(..., description="patch action to perform")
     path: str = Field(..., description="target location in modified json")
-    value: Optional[Any] = Field(
-        None, description="json document, the operand of the action"
-    )
-    from_field: Optional[str] = Field(
-        None, description="source location in json", alias="from"
-    )
+    value: Optional[Any] = Field(None, description="json document, the operand of the action")
+    from_field: Optional[str] = Field(None, description="source location in json", alias="from")
 
     @model_validator(mode="after")
     def value_must_be_present(self):

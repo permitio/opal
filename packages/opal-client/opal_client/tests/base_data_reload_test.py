@@ -105,10 +105,6 @@ async def test_concurrent_reloads_leave_one_poller_per_entry():
     assert len(updater._polling_update_tasks) == 2
     assert len(_running(updater._polling_update_tasks)) == 2
     # nor does a poller run that the updater no longer knows of
-    pollers = {
-        task
-        for task in asyncio.all_tasks()
-        if task.get_coro().__name__ == "repeated_call"
-    }
+    pollers = {task for task in asyncio.all_tasks() if task.get_coro().__name__ == "repeated_call"}
     assert pollers == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()

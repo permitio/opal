@@ -92,9 +92,7 @@ def test_data_source_config_accepts_base_entries():
 
 
 def test_data_source_config_preserves_polling_entries():
-    entry = DataSourceEntryWithPollingInterval(
-        url="http://x", periodic_update_interval=42.0
-    )
+    entry = DataSourceEntryWithPollingInterval(url="http://x", periodic_update_interval=42.0)
 
     config = DataSourceConfig(entries=[entry])
 
@@ -136,9 +134,7 @@ def test_subclass_config_keeps_its_extra_fields():
 def test_alias_only_config_is_not_blanked():
     """``dict(model)`` yields field names, which an alias-only model cannot read
     back - so re-validating would silently drop these to their defaults."""
-    config = _AliasedConfig(
-        connectionParams={"dsn": "postgres://host/db"}, apiKey="SECRET-KEY"
-    )
+    config = _AliasedConfig(connectionParams={"dsn": "postgres://host/db"}, apiKey="SECRET-KEY")
 
     event = _AliasedEvent(url="postgres://host/db", config=config)
 

@@ -15,9 +15,7 @@ def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path):
     gitea_admin.create_repo("mutation-force-push")
     try:
         opal.put_scope("fp", gitea_repo_url("mutation-force-push"))
-        assert wait_until(
-            lambda: opal.get_scope_policy("fp").status_code == 200, timeout=300
-        )
+        assert wait_until(lambda: opal.get_scope_policy("fp").status_code == 200, timeout=300)
         old_bundle = opal.get_scope_policy("fp").json()
 
         RepoMutator("mutation-force-push", tmp_path).force_push_rewrite()
@@ -26,8 +24,7 @@ def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path):
         assert wait_until(
             lambda: (
                 opal.get_scope_policy("fp").status_code == 200
-                and opal.get_scope_policy("fp").json().get("hash")
-                != old_bundle.get("hash")
+                and opal.get_scope_policy("fp").json().get("hash") != old_bundle.get("hash")
             ),
             timeout=300,
         ), "rewritten head never served after refresh"
@@ -46,9 +43,7 @@ def test_deleted_branch_keeps_serving_last_head(opal, gitea_admin, tmp_path):
     mut.push_new_branch("extra")
     try:
         opal.put_scope("bd", gitea_repo_url("mutation-branch-del"), branch="extra")
-        assert wait_until(
-            lambda: opal.get_scope_policy("bd").status_code == 200, timeout=300
-        )
+        assert wait_until(lambda: opal.get_scope_policy("bd").status_code == 200, timeout=300)
 
         mut.delete_remote_branch("extra")
         opal.refresh_all_and_wait()

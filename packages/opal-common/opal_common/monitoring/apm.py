@@ -63,8 +63,7 @@ def configure_apm(enable_apm: bool, service_name: str):
     # registers. FastAPI's middleware reads config.fastapi, Starlette's config.starlette, plain
     # ASGI apps config.asgi.
     operator_chose = any(
-        os.environ.get(name) is not None
-        for name in (WEBSOCKET_MESSAGES_ENV, LEGACY_WEBSOCKET_ENV)
+        os.environ.get(name) is not None for name in (WEBSOCKET_MESSAGES_ENV, LEGACY_WEBSOCKET_ENV)
     )
 
     patch(
