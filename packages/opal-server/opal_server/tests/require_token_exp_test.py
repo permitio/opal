@@ -8,6 +8,7 @@ and the server logs a WARNING at startup saying so.
 """
 
 import time
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 import jwt
@@ -27,10 +28,14 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 
+if TYPE_CHECKING:
+    import httpx
+    from opal_common.authentication.signer import JWTSigner
+
 _WARNING = "Tokens without an exp claim are accepted"
 
 
-def _token(with_exp: bool) -> str:
+def _token(*, with_exp: bool) -> str:
     now = int(time.time())
     claims = {
         "sub": uuid4().hex,
@@ -45,8 +50,9 @@ def _token(with_exp: bool) -> str:
 
 
 def _require_exp(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None:
-    """Sets ``OPAL_AUTH_REQUIRE_EXP`` as the environment gives it, ``None``
-    for unset, and has the server read it.
+    """Sets ``OPAL_AUTH_REQUIRE_EXP`` as the environment gives it, and has the server read it.
+
+    ``None`` stands for unset.
     """
     if written is None:
         monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
@@ -59,8 +65,11 @@ def _require_exp(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None:
     )
 
 
-def _server(signer=None) -> OpalServer:
-    """The real server app; with no ``signer``, the server builds its own from the configured keys."""
+def _server(signer: JWTSigner | None = None) -> OpalServer:
+    """The real server app.
+
+    With no ``signer``, the server builds its own from the configured keys.
+    """
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -86,15 +95,18 @@ def server_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _get_pubsub_info(server: OpalServer, token: str) -> int:
     client = TestClient(server.app)
-    return client.get(
-        "/pubsub_client_info", headers=dict([get_authorization_header(token)])
-    ).status_code
+    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
+    response = cast(
+        "httpx.Response",
+        client.get("/pubsub_client_info", headers=dict([get_authorization_header(token)])),
+    )
+    return response.status_code
 
 
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.usefixtures("server_keys")
 def test_a_token_without_exp_is_refused_by_default_and_with_true(
-    monkeypatch: pytest.MonkeyPatch, written
+    monkeypatch: pytest.MonkeyPatch, written: str | None
 ) -> None:
     _require_exp(monkeypatch, written)
     with capture_logs() as logs:
@@ -108,7 +120,7 @@ def test_a_token_without_exp_is_refused_by_default_and_with_true(
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.usefixtures("server_keys")
 async def test_ws_refuses_a_token_without_exp_by_default_and_with_true(
-    monkeypatch: pytest.MonkeyPatch, written
+    monkeypatch: pytest.MonkeyPatch, written: str | None
 ) -> None:
     _require_exp(monkeypatch, written)
     server = _server()

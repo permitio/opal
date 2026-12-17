@@ -2,12 +2,14 @@ import hashlib
 import hmac
 import json
 import os
+from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
+from typing import TYPE_CHECKING
 
 import pytest
 import uvicorn
 from aiohttp import ClientSession
-from fastapi import Depends
+from fastapi import Depends, FastAPI
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_common.tests.test_utils import wait_for_server
 from opal_server.config import PolicySourceTypes, opal_server_config
@@ -16,6 +18,10 @@ from opal_server.policy.webhook.deps import (
     extracted_git_changes,
     validate_git_secret_or_throw_factory,
 )
+
+if TYPE_CHECKING:
+    import multiprocessing.synchronize
+    from collections.abc import AsyncGenerator, Iterator
 
 PORT = int(os.environ.get("PORT") or "9125")
 
@@ -232,23 +238,32 @@ BITBUCKET_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
 )
 
 
-def setup_server(event, webhook_config) -> None:
-    """Runs in the server's own process (webhook_server), so the setting it
+def setup_server(
+    event: multiprocessing.synchronize.Event, webhook_config: GitWebhookRequestParams
+) -> None:
+    """Run the webhook server, reading webhooks with ``webhook_config``.
+
+    Runs in the server's own process (webhook_server), so the setting it
     changes does not reach the other tests.
 
     Args:
         event: the event to indicate server readiness
-        webhook_config: the configuration of the server for handling webhooks (e.g. github or gitlab)
+        webhook_config: the configuration of the server for handling webhooks
+            (e.g. github or gitlab)
     """
-    from fastapi import FastAPI
-
     opal_server_config.POLICY_REPO_URL = REPO_URL
 
-    server_app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        # signal the server is ready
+        event.set()
+        yield
 
-    events = []
+    server_app = FastAPI(lifespan=lifespan)
 
-    async def publish(event) -> None:
+    events: list[object] = []
+
+    async def publish(event: object) -> None:
         events.append(event)
 
     validate_git_secret_or_throw = validate_git_secret_or_throw_factory(SECRET, webhook_config)
@@ -262,22 +277,21 @@ def setup_server(event, webhook_config) -> None:
     )
     server_app.include_router(webhook_router)
 
-    @server_app.on_event("startup")
-    async def startup_event() -> None:
-        # signal the server is ready
-        event.set()
-
-    @server_app.get(PUBLISHED_EVENTS_ROUTE)
-    async def get_published_events():
+    @server_app.get(PUBLISHED_EVENTS_ROUTE, response_model=None)
+    async def get_published_events() -> list[object]:
         return events
 
     uvicorn.run(server_app, port=PORT)
 
 
 @pytest.fixture
-def webhook_server(request: pytest.FixtureRequest):
-    """A webhook server, in its own process, reading webhooks with the
-    GitWebhookRequestParams the test passes (indirect parametrization).
+def webhook_server(
+    request: pytest.FixtureRequest,
+) -> Iterator[multiprocessing.synchronize.Event]:
+    """A webhook server, in its own process.
+
+    It reads webhooks with the GitWebhookRequestParams the test passes
+    (indirect parametrization).
     """
     event = Event()
     # Run the server as a separate process
@@ -320,10 +334,17 @@ def webhook_server(request: pytest.FixtureRequest):
     indirect=["webhook_server"],
 )
 @pytest.mark.asyncio
-async def test_webhook_mock(webhook_server, body, headers) -> None:
-    """The webhook route publishes a provider's push webhook (GitHub's with
+async def test_webhook_mock(
+    webhook_server: multiprocessing.synchronize.Event,
+    body: dict[str, object],
+    headers: dict[str, str],
+) -> None:
+    """The webhook route publishes a provider's push webhook.
+
+    The webhook route publishes a provider's push webhook (GitHub's with
     the server's default webhook settings).
     """
+    del webhook_server  # requested for the server it starts
     # simulate a webhook
     async with (
         ClientSession() as session,

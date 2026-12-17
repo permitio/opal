@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import opal_server.policy.bundles.api as bundles_api
 import pygit2
@@ -46,9 +46,11 @@ from opal_server.tests.token_route_master_token_test import _signer
 from tenacity import stop_after_attempt
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fastapi_websocket_pubsub.event_notifier import Subscription
     from httpx import Response
     from opal_server.tests.conftest import GitOrigin
-    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -57,7 +59,9 @@ OTHER_FILE = "other_branch_plan.rego"
 
 @dataclass
 class Clone:
-    """The tracked branch (master) has ``root``, ``first`` and ``head``; the
+    """The clone of the policy repo, a client of it, and the commits of its two branches.
+
+    The tracked branch (master) has ``root``, ``first`` and ``head``; the
     branch ``other`` grew from ``root`` and has ``other_first`` and
     ``other_head``, with ``other.rego`` and OTHER_FILE, which master does not
     have.
@@ -84,8 +88,10 @@ def _clone_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(bundles_api, "_first_held_at", OrderedDict())
 
 
-async def _clone_as_the_watcher_does(origin, base_clone_path: Path) -> str:
-    """Clone ``origin``'s tracked branch under ``base_clone_path`` and check it
+async def _clone_as_the_watcher_does(origin: GitOrigin, base_clone_path: Path) -> str:
+    """Clone ``origin``'s tracked branch as the repo watcher does; the clone's path.
+
+    Clone ``origin``'s tracked branch under ``base_clone_path`` and check it
     out, as the repo watcher does; the clone's path.
     """
     path = RepoClonePathFinder(
@@ -105,8 +111,10 @@ async def _clone_as_the_watcher_does(origin, base_clone_path: Path) -> str:
     return path
 
 
-async def _clone(make_origin, tmp_path: Path) -> Clone:
-    """The policy repo, cloned and checked out as the repo watcher does it, and
+async def _clone(make_origin: Callable[[Path], GitOrigin], tmp_path: Path) -> Clone:
+    """The policy repo, cloned as the repo watcher does it, and a client of the bundle route.
+
+    The policy repo, cloned and checked out as the repo watcher does it, and
     a client of the bundle route.
 
     The origin also has the branches ``dev`` and ``feature/x`` (see
@@ -152,7 +160,8 @@ async def _clone(make_origin, tmp_path: Path) -> Clone:
 
 
 def _policy(clone: Clone, base_hash: str) -> Response:
-    return clone.client.get("/policy", params={"base_hash": base_hash})
+    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
+    return cast("Response", clone.client.get("/policy", params={"base_hash": base_hash}))
 
 
 def _assert_full(response: Response, clone: Clone) -> None:
@@ -185,24 +194,24 @@ _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
     ("other head's tree, full hash", lambda c: c.other_tree),
     ("other head's file, full hash", lambda c: c.other_blob),
     ("tag object on other head", lambda c: c.tag_on_other),
-    ("tag name on-other", lambda c: "on-other"),
-    ("origin/other", lambda c: "origin/other"),
-    ("refs/remotes/origin/other", lambda c: "refs/remotes/origin/other"),
-    ("local branch other", lambda c: "other"),
-    ("refs/heads/other", lambda c: "refs/heads/other"),
-    ("FETCH_HEAD", lambda c: "FETCH_HEAD"),
-    ("HEAD", lambda c: "HEAD"),
-    ("@", lambda c: "@"),
-    (":/<text>", lambda c: ":/commit on other"),
-    ("no such ref", lambda c: "origin/nope"),
+    ("tag name on-other", lambda _c: "on-other"),
+    ("origin/other", lambda _c: "origin/other"),
+    ("refs/remotes/origin/other", lambda _c: "refs/remotes/origin/other"),
+    ("local branch other", lambda _c: "other"),
+    ("refs/heads/other", lambda _c: "refs/heads/other"),
+    ("FETCH_HEAD", lambda _c: "FETCH_HEAD"),
+    ("HEAD", lambda _c: "HEAD"),
+    ("@", lambda _c: "@"),
+    (":/<text>", lambda _c: ":/commit on other"),
+    ("no such ref", lambda _c: "origin/nope"),
     ("own first commit, 7 hex", lambda c: c.first[:7]),
     ("own head~1", lambda c: c.head + "~1"),
     ("tag object on own first commit", lambda c: c.tag_on_first),
-    ("tag name on-first", lambda c: "on-first"),
-    ("option --all", lambda c: "--all"),
-    ("option -n", lambda c: "-n"),
-    ("empty", lambda c: ""),
-    ("10000 characters", lambda c: "x" * 10_000),
+    ("tag name on-first", lambda _c: "on-first"),
+    ("option --all", lambda _c: "--all"),
+    ("option -n", lambda _c: "-n"),
+    ("empty", lambda _c: ""),
+    ("10000 characters", lambda _c: "x" * 10_000),
 ]
 
 
@@ -213,7 +222,7 @@ _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
     ids=[label for label, _ in _FULL_BUNDLE_FORMS],
 )
 async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_the_full_bundle(
-    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash: Callable[[Clone], str]
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
 
@@ -227,7 +236,7 @@ async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_th
     ids=["own first commit", "root commit every branch shares"],
 )
 async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
-    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash: Callable[[Clone], str]
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
     base = base_hash(clone)
@@ -298,20 +307,22 @@ class _Watchers:
 
 @dataclass
 class _Replica:
-    """A replica whose clone of ``origin`` last fetched an hour ago, at ``h1``;
+    """A replica whose clone fetched ``h1`` an hour ago; the origin has since moved to ``h2``.
+
+    A replica whose clone of ``origin`` last fetched an hour ago, at ``h1``;
     the origin's tracked branch has since moved to ``h2``, a child of ``h1``.
     ``path`` is the replica's POLICY_REPO_CLONE_PATH, ``clone`` the clone's
     own path.
     """
 
-    origin: Any
+    origin: GitOrigin
     path: Path
     clone: str
     h1: str
     h2: str
 
 
-async def _behind(make_origin, tmp_path: Path) -> _Replica:
+async def _behind(make_origin: Callable[[Path], GitOrigin], tmp_path: Path) -> _Replica:
     origin = make_origin(tmp_path / "origin.git")
     h1 = str(origin.repo.references["refs/heads/master"].target)
     path = tmp_path / "replica-1"
@@ -321,13 +332,15 @@ async def _behind(make_origin, tmp_path: Path) -> _Replica:
     return _Replica(origin=origin, path=path, clone=clone, h1=h1, h2=h2)
 
 
-def _history(origin, commit: str) -> set[str]:
+def _history(origin: GitOrigin, commit: str) -> set[str]:
     """The commits in the history of ``commit`` in the origin, without it."""
     return {str(c.id) for c in origin.repo.walk(pygit2.Oid(hex=commit))} - {commit}
 
 
 def _fetched_an_hour_ago(replica: Path) -> None:
-    """Date everything under the replica's clone path an hour back: the clone,
+    """Date everything under the replica's clone path an hour back.
+
+    Date everything under the replica's clone path an hour back: the clone,
     and what its tracker keeps of its last fetch.
     """
     dated = time.time() - 3600
@@ -338,7 +351,9 @@ def _fetched_an_hour_ago(replica: Path) -> None:
 def _ask(
     replica: Path, monkeypatch: pytest.MonkeyPatch, watchers: _Watchers | None = None, **params: Any
 ) -> Response:
-    """GET /policy of the replica whose clone is under ``replica``, which asks
+    """GET /policy of the replica whose clone is under ``replica``.
+
+    GET /policy of the replica whose clone is under ``replica``, which asks
     ``watchers`` for a pull (none: the app has no way to ask).
     """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(replica))
@@ -347,7 +362,8 @@ def _ask(
     if watchers is not None:
         app.state.policy_pull = watchers.asker
     client = TestClient(app, raise_server_exceptions=False)
-    return client.get("/policy", params=params)
+    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
+    return cast("Response", client.get("/policy", params=params))
 
 
 def _pull(clone: str) -> None:
@@ -371,9 +387,11 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fetched,
+    fetched: str,
 ) -> None:
-    """The replica cloned, or pulled, moments ago, at H1; the origin has
+    """A fetch that ended before the client asked does not show its commit gone.
+
+    The replica cloned, or pulled, moments ago, at H1; the origin has
     moved to H2 since, and a replica fetched later served H2 to a client,
     which asks this one next (after this replica's own notification of H1,
     say). That fetch ended before any request with H2: it does not show
@@ -430,7 +448,7 @@ async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     assert watchers.asked == 1
 
 
-def _unknown(make_origin, tmp_path: Path, name: str) -> str:
+def _unknown(make_origin: Callable[[Path], GitOrigin], tmp_path: Path, name: str) -> str:
     """A commit of another repository: one no fetch of the replica brings."""
     elsewhere = make_origin(tmp_path / f"{name}.git")
     return elsewhere.commit("master", {f"{name}.rego": f"package {name}\n"})
@@ -440,7 +458,9 @@ def _unknown(make_origin, tmp_path: Path, name: str) -> str:
 async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_minute(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A commit a force push took off the branch can be pushed again: a
+    """A request that first sent a commit counts for no longer than a minute.
+
+    A commit a force push took off the branch can be pushed again: a
     request that sent it more than 60 seconds before no longer dates when a
     client held it, and a pull since shows nothing.
 
@@ -463,7 +483,9 @@ async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_mi
 async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The oldest goes first: a request with it afterwards counts as the
+    """A worker keeps the first requests of so many commits; the oldest goes first.
+
+    The oldest goes first: a request with it afterwards counts as the
     first one, and a pull before it shows nothing.
 
     Mutation: keeping every commit lets the first one's pull serve the
@@ -488,7 +510,9 @@ async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
 async def test_a_commit_the_clone_has_past_its_head_is_not_answered_with_the_head(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The clone holds every branch: a commit of another branch that the
+    """A commit the clone has past its head is not answered with the head.
+
+    The clone holds every branch: a commit of another branch that the
     tracked branch has since moved to is in the clone, and its history holds
     the clone's head. A client that holds it holds a newer commit.
 
@@ -522,7 +546,9 @@ def _on_an_event_loop() -> bool:
 async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loop(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The check starts git processes (cat-file, merge-base) and reads the
+    """The check for a commit the clone has not reached runs off the event loop.
+
+    The check starts git processes (cat-file, merge-base) and reads the
     fetch record: on the event loop, every other request of the worker
     would wait for them.
 
@@ -530,13 +556,16 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
     """
     replica = await _behind(make_origin, tmp_path)
     on_the_loop: list[bool] = []
-    for name in ("base_hash_not_reached", "last_fetch_time"):
 
-        def spy(*args: Any, _real=getattr(bundles_api, name), **kwargs: Any):
+    def spying_on(real: Callable[..., object]) -> Callable[..., object]:
+        def spy(*args: Any, **kwargs: Any) -> object:
             on_the_loop.append(_on_an_event_loop())
-            return _real(*args, **kwargs)
+            return real(*args, **kwargs)
 
-        monkeypatch.setattr(bundles_api, name, spy)
+        return spy
+
+    for name in ("base_hash_not_reached", "last_fetch_time"):
+        monkeypatch.setattr(bundles_api, name, spying_on(getattr(bundles_api, name)))
 
     r = _ask(replica.path, monkeypatch, _Watchers(), base_hash=replica.h2)
 
@@ -548,7 +577,9 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
 async def test_an_api_bundle_source_is_answered_as_before(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each replica makes the commits of an API bundle source itself, so they
+    """An API bundle source gets the full bundle of this replica's head, as before.
+
+    Each replica makes the commits of an API bundle source itself, so they
     differ on every replica by design: a base_hash from another replica gets
     the full bundle of this one's head, whatever the clone's fetch record
     says, and no pull is asked.
@@ -578,7 +609,9 @@ async def test_no_base_hash_is_answered_as_before(
 async def test_a_clone_with_no_fetch_record_is_answered_as_before(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clone with no fetch record (one an earlier release made, or one no
+    """A clone with no fetch record is answered as before: the full bundle, no pull.
+
+    A clone with no fetch record (one an earlier release made, or one no
     repo watcher of this server keeps) cannot tell how old it is: a
     base_hash it has not reached gets the full bundle, as before, and no
     pull is asked. The record comes with the clone's next pull.
@@ -597,7 +630,9 @@ async def test_a_clone_with_no_fetch_record_is_answered_as_before(
 async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A record dated ahead of the clock (the clock was set back since it was
+    """A fetch record dated after now is no recent fetch: the replica asks for a pull.
+
+    A record dated ahead of the clock (the clock was set back since it was
     written) shows no fetch the replica can date: it asks for a pull, which
     dates the record anew.
     """
@@ -616,7 +651,9 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 async def test_a_worker_asks_for_one_pull_per_retry_after(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The requests that come while the pull asked for is on its way ask for
+    """A worker asks for one pull per Retry-After.
+
+    The requests that come while the pull asked for is on its way ask for
     no other, and get the 503 all the same; once a client told to retry has
     had the time to, the next request asks again.
     """
@@ -657,7 +694,9 @@ async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
 async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_after(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A broadcaster that holds the ask does not hold the request: it gets the
+    """An ask that does not end holds the request no longer than its Retry-After.
+
+    A broadcaster that holds the ask does not hold the request: it gets the
     503 once its Retry-After has passed.
 
     Mutation: awaiting the ask itself holds the request until the test's
@@ -689,7 +728,9 @@ async def test_an_app_that_cannot_ask_for_a_pull_still_keeps_the_clients_policy(
 async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The server's GET /policy asks for the pull on POLICY_REPO_WEBHOOK_TOPIC,
+    """The server's GET /policy asks its repo watchers on POLICY_REPO_WEBHOOK_TOPIC.
+
+    The server's GET /policy asks for the pull on POLICY_REPO_WEBHOOK_TOPIC,
     where the leader's repo watcher listens for push webhooks (and, through
     the broadcaster, every server's).
     """
@@ -707,7 +748,7 @@ async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     heard: list[str] = []
 
-    async def on_webhook(subscription, data) -> None:
+    async def on_webhook(subscription: Subscription, _data: object) -> None:
         heard.append(subscription.topic)
 
     await server.pubsub.endpoint.subscribe([topic], on_webhook)
