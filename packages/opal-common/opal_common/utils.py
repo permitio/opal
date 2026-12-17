@@ -4,8 +4,9 @@ import hmac
 import json
 import os
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-import aiohttp
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
@@ -13,20 +14,28 @@ from opal_common.http_utils import (
     read_limited_body,
 )
 
+if TYPE_CHECKING:
+    import aiohttp
+    from _typeshed import SupportsRichComparison
+    from loguru import Logger
+
 #: The most of an error reply's body read and logged, in bytes.
 ERROR_BODY_MAX_BYTES = 64 * 1024
 
 
-def get_filepaths_with_glob(root_path: str, file_regex: str):
-    return glob.glob(os.path.join(root_path, file_regex))
+def get_filepaths_with_glob(root_path: str, file_regex: str) -> list[str]:
+    """The paths that the glob pattern ``file_regex`` matches under ``root_path``."""
+    # glob.glob, unlike Path.glob, skips hidden names and takes an absolute pattern.
+    return glob.glob(os.path.join(root_path, file_regex))  # noqa: PTH207, PTH118  # see above
 
 
-def hash_file(tmp_file_path):
-    BUF_SIZE = 65536  # lets read stuff in 64kb chunks!
+def hash_file(tmp_file_path: str | os.PathLike[str]) -> str:
+    """The SHA-256 hex digest of the file at ``tmp_file_path``."""
+    buf_size = 65536  # lets read stuff in 64kb chunks!
     sha256_hash = hashlib.sha256()
-    with open(tmp_file_path, "rb") as file:
+    with Path(tmp_file_path).open("rb") as file:
         while True:
-            data = file.read(BUF_SIZE)
+            data = file.read(buf_size)
             if not data:
                 break
             sha256_hash.update(data)
@@ -41,10 +50,9 @@ def _error_body_cap() -> int:
 
 
 async def throw_if_bad_status_code(
-    response: aiohttp.ClientResponse, expected: list[int], logger=None
+    response: aiohttp.ClientResponse, expected: list[int], logger: Logger | None = None
 ) -> aiohttp.ClientResponse:
-    """Returns the response if its status is expected, else logs it and
-    raises.
+    """Returns the response if its status is expected, else logs it and raises.
 
     The body of an unexpected reply is read up to 64 KiB, or up to
     OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES when that is smaller, counted after
@@ -86,37 +94,44 @@ async def throw_if_bad_status_code(
 
 
 def tuple_to_dict(tup: tuple[str, str]) -> dict[str, str]:
+    """A dict of the one ``(key, value)`` pair ``tup``."""
     return dict([tup])
 
 
 def get_authorization_header(token: str) -> tuple[str, str]:
+    """The ``(name, value)`` of the Authorization header that carries ``token`` as a bearer."""
     return "Authorization", f"Bearer {token}"
 
 
-def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: str, region: str):
-    """Use the AWS signature algorithm (https://docs.aws.amazon.com/AmazonS3/la
-    test/userguide/RESTAuthentication.html) to generate the hTTP headers.
+def build_aws_rest_auth_headers(
+    key_id: str, secret_key: str, host: str, path: str, region: str
+) -> dict[str, str]:
+    """Use the AWS signature algorithm to generate the HTTP headers.
+
+    See https://docs.aws.amazon.com/AmazonS3/latest/userguide/RESTAuthentication.html.
 
     Args:
         key_id (str): Access key (aka user ID) of an account in the S3 service.
         secret_key (str): Secret key (aka password) of an account in the S3 service.
         host (str): S3 storage host
         path (str): path to bundle file in s3 storage (including bucket)
+        region (str): region of the S3 storage
 
-    Returns: http headers
+    Returns:
+        http headers
     """
 
-    def sign(key, msg):
+    def sign(key: bytes, msg: str) -> bytes:
         return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
-    def getSignatureKey(key, dateStamp, regionName, serviceName):
-        kDate = sign(("AWS4" + key).encode("utf-8"), dateStamp)
-        kRegion = sign(kDate, regionName)
-        kService = sign(kRegion, serviceName)
-        return sign(kService, "aws4_request")
+    def get_signature_key(key: str, date_stamp: str, region_name: str, service_name: str) -> bytes:
+        k_date = sign(("AWS4" + key).encode("utf-8"), date_stamp)
+        k_region = sign(k_date, region_name)
+        k_service = sign(k_region, service_name)
+        return sign(k_service, "aws4_request")
 
     # SHA256 of empty string.  This is needed when S3 request payload is empty.
-    SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    sha256_empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
     t = datetime.now(UTC)
     amzdate = t.strftime("%Y%m%dT%H%M%SZ")
@@ -144,7 +159,7 @@ def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: s
         + "\n"
         + hashlib.sha256(canonical_request.encode("utf-8")).hexdigest()
     )
-    signing_key = getSignatureKey(secret_key, datestamp, region, "s3")
+    signing_key = get_signature_key(secret_key, datestamp, region, "s3")
     signature = hmac.new(signing_key, (string_to_sign).encode("utf-8"), hashlib.sha256).hexdigest()
 
     authorization_header = (
@@ -164,12 +179,13 @@ def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: s
 
     return {
         "x-amz-date": amzdate,
-        "x-amz-content-sha256": SHA256_EMPTY,
+        "x-amz-content-sha256": sha256_empty,
         "Authorization": authorization_header,
     }
 
 
-def sorted_list_from_set(s: set) -> list:
-    l = list(s)
-    l.sort()
-    return l
+def sorted_list_from_set[T: SupportsRichComparison](s: set[T]) -> list[T]:
+    """The items of ``s``, sorted."""
+    items = list(s)
+    items.sort()
+    return items

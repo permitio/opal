@@ -1,34 +1,62 @@
 """Utilities to run UVICORN / GUNICORN."""
 
 import multiprocessing
+from typing import TYPE_CHECKING, Any, cast, override
 
 import gunicorn.app.base
 
+if TYPE_CHECKING:
+    from gunicorn.config import Config
 
-def calc_default_number_of_workers():
+
+def calc_default_number_of_workers() -> int:
+    """The default number of workers: two per CPU, and one more."""
     return (multiprocessing.cpu_count() * 2) + 1
 
 
 class GunicornApp(gunicorn.app.base.BaseApplication):
-    def __init__(self, app, options: dict[str, str] | None = None) -> None:
+    """A gunicorn application that serves ``app`` with the given gunicorn settings."""
+
+    def __init__(self, app: object, options: dict[str, object] | None = None) -> None:
         self.options = options or {}
         self.application = app
         super().__init__()
 
+    @override
     def load_config(self) -> None:
+        """Set each of the options gunicorn has a setting for and that is not None."""
+        # BaseApplication.do_load_config sets cfg before it calls load_config.
+        cfg = cast("Config", self.cfg)
         config = {
             key: value
             for key, value in self.options.items()
-            if key in self.cfg.settings and value is not None
+            if key in cfg.settings and value is not None
         }
         for key, value in config.items():
-            self.cfg.set(key.lower(), value)
+            cfg.set(key.lower(), value)
 
-    def load(self):
+    @override
+    def load(self) -> object:
+        """The application gunicorn serves."""
         return self.application
 
 
-def run_gunicorn(app, number_of_workers=None, host=None, port=None, **kwargs) -> None:
+def run_gunicorn(
+    app: object,
+    number_of_workers: int | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    **kwargs: Any,
+) -> None:
+    """Serve ``app`` with gunicorn and uvicorn workers.
+
+    Args:
+        app: The ASGI application.
+        number_of_workers: The number of workers; by default two per CPU, and one more.
+        host: The address to bind to; 127.0.0.1 by default.
+        port: The port to bind to; 8080 by default.
+        **kwargs: Other gunicorn settings.
+    """
     options = {
         "bind": "{}:{}".format(host or "127.0.0.1", port or "8080"),
         "workers": number_of_workers or calc_default_number_of_workers(),
@@ -39,15 +67,32 @@ def run_gunicorn(app, number_of_workers=None, host=None, port=None, **kwargs) ->
 
 
 def run_uvicorn(
-    app_path, number_of_workers=None, host=None, port=None, reload=False, **kwargs
+    app_path: str,
+    number_of_workers: int | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    *,
+    reload: bool = False,
+    **kwargs: Any,
 ) -> None:
-    options = {
+    """Serve the application at ``app_path`` with uvicorn.
+
+    Args:
+        app_path: The application's import string, ``module:attribute``.
+        number_of_workers: The number of workers; by default two per CPU, and one more.
+        host: The address to bind to; 127.0.0.1 by default.
+        port: The port to bind to; 8080 by default.
+        reload: Whether to restart the server when the code changes.
+        **kwargs: Other uvicorn settings.
+    """
+    options: dict[str, Any] = {
         "host": host or "127.0.0.1",
         "port": port or "8080",
         "reload": reload,
         "workers": number_of_workers or calc_default_number_of_workers(),
     }
     options.update(kwargs)
-    import uvicorn
+    # uvicorn is not an opal-common requirement: imported only when it serves.
+    import uvicorn  # noqa: PLC0415  # optional dependency
 
     uvicorn.run(app_path, **options)

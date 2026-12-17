@@ -1,50 +1,68 @@
 """From https://github.com/orweis/emport."""
 
-import glob
 import inspect
-import os
+from pathlib import Path
+from typing import TypeGuard, TypeIs
 
 __author__ = "orw"
 
 
 class ObjectUtils:
+    """Helpers that find the members of a module by kind."""
+
     @staticmethod
-    def is_derived_of(obj, possible_parent_class):
+    def is_derived_of(obj: type, possible_parent_class: type) -> bool:
+        """Whether ``obj`` is a class with ``possible_parent_class`` in its MRO."""
         if hasattr(obj, "__bases__"):
             return possible_parent_class in inspect.getmro(obj)
         return False
 
     @staticmethod
-    def get_members_who_are_instance_of(obj, class_type):
-        def filter(x):
+    def get_members_who_are_instance_of[T](obj: object, class_type: type[T]) -> list[tuple[str, T]]:
+        """The ``(name, value)`` members of ``obj`` that are instances of ``class_type``."""
+
+        def is_instance(x: object) -> TypeIs[T]:
             return isinstance(x, class_type)
 
-        return inspect.getmembers(obj, filter)
+        return inspect.getmembers(obj, is_instance)
 
     @classmethod
-    def get_class_members_who_derive_of(cls, obj, parent_class):
-        def filter(x):
+    def get_class_members_who_derive_of(
+        cls, obj: object, parent_class: type
+    ) -> list[tuple[str, type]]:
+        """The ``(name, class)`` members of ``obj`` that are subclasses of ``parent_class``.
+
+        ``parent_class`` itself is left out.
+        """
+
+        def derives(x: object) -> TypeGuard[type]:
             return (
                 inspect.isclass(x)
                 and cls.is_derived_of(x, parent_class)
                 and list(inspect.getmro(x)).index(parent_class) != 0
             )
 
-        return inspect.getmembers(obj, filter)
+        return inspect.getmembers(obj, derives)
 
 
-def emport_objects_by_class(from_path, cls, import_items=None):
-    """Wrap __import__ to import modules and filter only classes deriving from
-    the given cls Return a flat list of objects without the modules themselves.
+def emport_objects_by_class(
+    from_path: str, cls: type, import_items: list[str] | None = None
+) -> list[tuple[str, type]]:
+    """Wrap __import__ to import modules and filter only classes deriving from the given cls.
 
-    :param from_path: dot separated package path
-    :param cls: class to filter import contents by
-    :param import_items: the items to import form the package path (can
-        also be ['*'])
-    :return: a flat list of (name, class) pairs, filtered according to the
+    Return a flat list of objects without the modules themselves.
+
+    Args:
+        from_path: dot separated package path
+        cls: class to filter import contents by
+        import_items: the items to import form the package path (can
+            also be ['*'])
+
+    Returns:
+        a flat list of (name, class) pairs, filtered according to the
         given cls
     """
-    results = []
+    results: list[tuple[str, type]] = []
     import_items = import_items or ["*"]
     module_obj = __import__(from_path, globals(), locals(), import_items, 0)
     # direct objects
@@ -59,15 +77,19 @@ def emport_objects_by_class(from_path, cls, import_items=None):
     return results
 
 
-def dynamic_all(init_file_path):
-    """Return a list of all the py files in a dir usage (in __init__.py file) :
+def dynamic_all(init_file_path: str) -> list[str]:
+    """Return a list of all the py files in a dir.
 
-    from emport import dynamic_all __all__ = dynamic_all(__file__)
+    Usage (in __init__.py file)::
+
+        from emport import dynamic_all
+
+        __all__ = dynamic_all(__file__)
     """
-    modules = glob.glob(os.path.join(os.path.dirname(init_file_path), "*.py*"))
     target_modules = set()
-    for module in modules:
-        name = os.path.splitext(os.path.basename(module))[0]
-        if os.path.isfile(module) and not name.startswith("_"):
+    for module in Path(init_file_path).parent.glob("*.py*"):
+        name = module.stem
+        # A hidden file is no module of the package.
+        if module.is_file() and not name.startswith(("_", ".")):
             target_modules.add(name)
     return list(target_modules)

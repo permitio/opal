@@ -84,10 +84,12 @@ def is_local_host(host: str) -> bool:
 
 
 def _carried_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """The IPv4 address ``address`` carries: an IPv4-mapped one's, a 6to4
-    one's (2002::/16), or the last 32 bits of one in NAT64's well-known prefix
-    or among the IPv4-compatible addresses (which turns ::1 into 0.0.0.1, and
-    :: into 0.0.0.0, both still local); None for any other.
+    """The IPv4 address ``address`` carries, or None.
+
+    It is an IPv4-mapped one's, a 6to4 one's (2002::/16), or the last 32 bits
+    of one in NAT64's well-known prefix or among the IPv4-compatible addresses
+    (which turns ::1 into 0.0.0.1, and :: into 0.0.0.0, both still local);
+    None for any other.
     """
     if address.ipv4_mapped is not None:
         return address.ipv4_mapped
@@ -99,8 +101,10 @@ def _carried_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | Non
 
 
 def is_own_address(address: str) -> bool:
-    """Whether ``address`` is one of this machine's own addresses: one a
-    socket here can bind to, such as a container's or a pod's own address.
+    """Whether ``address`` is one of this machine's own addresses.
+
+    That is one a socket here can bind to, such as a container's or a pod's
+    own address.
 
     A UDP socket is bound to the address and closed: nothing is sent, and no
     name is resolved. The kernel answers for the network namespace OPAL runs

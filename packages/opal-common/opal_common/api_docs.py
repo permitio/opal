@@ -14,13 +14,19 @@ npm package's own file, which must agree:
 import html
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request  # noqa: TC002  # FastAPI reads the docs routes' annotations
 from fastapi.responses import HTMLResponse
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 @dataclass(frozen=True)
 class PinnedAsset:
+    """A file on the CDN, at an exact version, with its SHA-384 ``integrity`` value."""
+
     url: str
     integrity: str
 
@@ -124,8 +130,7 @@ def redoc_page(title: str, openapi_url: str) -> str:
 
 
 def add_api_docs_pages(app: FastAPI) -> None:
-    """Serve /docs (Swagger UI) and /redoc (ReDoc) for the app's OpenAPI
-    document.
+    """Serve /docs (Swagger UI) and /redoc (ReDoc) for the app's OpenAPI document.
 
     The app must be created with FastAPI's own ``docs_url`` and
     ``redoc_url`` off. Adds nothing when the app serves no OpenAPI document,
@@ -137,7 +142,9 @@ def add_api_docs_pages(app: FastAPI) -> None:
         return
 
     def openapi_url(request: Request) -> str:
-        return request.scope.get("root_path", "").rstrip("/") + spec_path
+        # The ASGI specification makes root_path a str.
+        root_path = cast("str", request.scope.get("root_path", ""))
+        return root_path.rstrip("/") + spec_path
 
     @app.get("/docs", include_in_schema=False)
     async def swagger_ui_html(request: Request) -> HTMLResponse:
