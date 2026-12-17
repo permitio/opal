@@ -33,6 +33,9 @@ ignore = [
     # keyword-only parameters too, which is the shape PLR0917 steers towards.
     "PLR0913",
 ]
+# OPAL logs through loguru's logger, re-exported by opal_common.logger. Naming it lets ruff
+# see `logger.exception(...)` in a broad `except` as handling the error (BLE001).
+logger-objects = ["opal_common.logger.logger"]
 
 [tool.ruff.lint.flake8-annotations]
 # `*args: Any` and `**kwargs: Any` pass arguments through to FastAPI, pydantic and the
