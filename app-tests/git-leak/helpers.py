@@ -5,7 +5,7 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import requests
 
@@ -50,7 +50,7 @@ class OpalServerClient:
             time.sleep(2)
         raise RuntimeError(f"opal-server not healthy in {timeout}s (last: {last})")
 
-    def stats(self, samples: int = 3, interval: float = 0.1) -> Dict[str, Any]:
+    def stats(self, samples: int = 3, interval: float = 0.1) -> dict[str, Any]:
         """Read the git-fetcher cache stats, merged across a few reads.
 
         The stack runs a single uvicorn worker (see docker-compose.yml), so the
@@ -69,7 +69,7 @@ class OpalServerClient:
         ``len(stats["repos_keys"]) == stats["repos"]`` on a multi-sample
         merge.
         """
-        merged: Dict[str, Any] = {}
+        merged: dict[str, Any] = {}
         for i in range(max(1, samples)):
             resp = requests.get(f"{self.base_url}/internal/git-fetcher-cache-stats", timeout=10)
             resp.raise_for_status()
@@ -110,7 +110,7 @@ class OpalServerClient:
             resp.raise_for_status()
         self._created_scopes.discard(scope_id)
 
-    def list_scope_ids(self) -> List[str]:
+    def list_scope_ids(self) -> list[str]:
         """All scope ids the server currently knows (GET /scopes)."""
         resp = requests.get(f"{self.base_url}/scopes", timeout=30)
         resp.raise_for_status()
@@ -270,8 +270,8 @@ class GiteaAdmin:
         )
         return resp.status_code == 200
 
-    def list_repos(self) -> List[str]:
-        names: List[str] = []
+    def list_repos(self) -> list[str]:
+        names: list[str] = []
         page = 1
         while True:
             resp = requests.get(
@@ -345,7 +345,8 @@ class RepoMutator:
 
     def push_file(self, filename: str, content: str, branch: str = "main") -> str:
         """Commit ``content`` as ``filename`` on ``branch``, push it, and
-        return the new commit's sha."""
+        return the new commit's sha.
+        """
         self._clone.git.checkout(branch)
         (Path(self._clone.working_tree_dir) / filename).write_text(content)
         self._clone.git.add(filename)
@@ -477,7 +478,8 @@ def server_log_count(text: str) -> int:
 
 def worker_log_counts(*texts: str) -> Counter[int]:
     """How many lines with any of ``texts`` each process of opal_server logged,
-    by pid."""
+    by pid.
+    """
     counts: Counter[int] = Counter()
     for line in _server_logs().splitlines():
         match = _LOG_PID.match(line)
@@ -561,7 +563,7 @@ def stats_by_pid(opal, min_pids: int = 2, attempts: int = 200, interval: float =
     return seen
 
 
-def list_seeded_repos(count: int) -> List[str]:
+def list_seeded_repos(count: int) -> list[str]:
     return [f"policy-repo-{i:04d}" for i in range(count)]
 
 

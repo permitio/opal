@@ -9,7 +9,6 @@ per fetch that brought something, forever.
 import os
 import re
 import time
-from typing import Dict, List
 
 import pytest
 from helpers import RepoMutator, compose, gitea_repo_url, wait_until
@@ -38,7 +37,7 @@ _REPACK_LOG = re.compile(
 )
 
 
-def _pack_dir_names(sid: str) -> List[str]:
+def _pack_dir_names(sid: str) -> list[str]:
     """The names in the clone's pack dir.
 
     A missing dir FAILS the gate (compose raises): read as "no packs", a
@@ -66,7 +65,7 @@ def _pack_count_within_the_limit(sid: str) -> int:
     the new pack next to the old ones (limit + 1) until the repack is
     over. Without the repack it grows by one per fetch, and stays.
     """
-    counts: List[int] = []
+    counts: list[int] = []
 
     def _within_the_limit() -> bool:
         packs = [n for n in _pack_dir_names(sid) if re.fullmatch(r"pack-.*\.pack", n)]
@@ -80,7 +79,7 @@ def _pack_count_within_the_limit(sid: str) -> int:
     return counts[-1]
 
 
-def _repack_log_entries(sid: str) -> List[Dict[str, str]]:
+def _repack_log_entries(sid: str) -> list[dict[str, str]]:
     logs = compose("logs", "--no-log-prefix", "opal_server").stdout
     return [m.groupdict() for m in _REPACK_LOG.finditer(logs) if sid in m.group("path")]
 

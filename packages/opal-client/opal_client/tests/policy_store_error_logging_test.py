@@ -1,6 +1,7 @@
 """Policy store (OPA / Cedar) connection errors are logged without the auth
 header the client sent: aiohttp's ``repr()`` of a response error renders the
-request headers."""
+request headers.
+"""
 
 import asyncio
 import base64
@@ -33,7 +34,8 @@ class _FailingRequest:
 
 class _FailingSession:
     """Stands in for ``aiohttp.ClientSession``: every request fails with the
-    response error aiohttp would raise, carrying the headers that were sent."""
+    response error aiohttp would raise, carrying the headers that were sent.
+    """
 
     def __init__(self, *args, **kwargs):
         pass
@@ -159,17 +161,17 @@ async def test_opa_transaction_log_write_error_omits_auth_header():
 @pytest.mark.asyncio
 async def test_failed_transaction_error_omits_auth_header():
     """An error raised inside a store transaction becomes the transaction's
-    ``error``, which is logged and persisted into OPA's health-check policy."""
+    ``error``, which is logged and persisted into OPA's health-check policy.
+    """
     client = _opa_with_token()
     error = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
-    with capture_logs() as logs:
-        with pytest.raises(aiohttp.ClientResponseError):
-            async with client.transaction_context(
-                "t1", transaction_type=TransactionType.policy
-            ) as store_transaction:
-                # a transaction with no recorded action is not logged at all
-                await _call(store_transaction.set_policy("p", "package p"))
-                raise error
+    with capture_logs() as logs, pytest.raises(aiohttp.ClientResponseError):
+        async with client.transaction_context(
+            "t1", transaction_type=TransactionType.policy
+        ) as store_transaction:
+            # a transaction with no recorded action is not logged at all
+            await _call(store_transaction.set_policy("p", "package p"))
+            raise error
 
     assert (
         "OPA transaction failed, transaction id=t1, actions=['set_policy'], "

@@ -84,7 +84,8 @@ def configure_apm(enable_apm: bool, service_name: str):
 
 def fix_ddtrace_logging():
     """Reduce ddtrace logger verbosity and remove its handlers so our logging
-    setup controls output."""
+    setup controls output.
+    """
     logging.getLogger("ddtrace").setLevel(logging.WARNING)
     ddtrace_logger = logging.getLogger("ddtrace")
     for handler in list(ddtrace_logger.handlers):

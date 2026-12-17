@@ -52,9 +52,8 @@ async def _fetch(status: int, detail: str):
             backend_url=str(policy_server.server.make_url("")).rstrip("/"),
             token="client-token",
         )
-        with capture_logs() as logs:
-            with pytest.raises(Exception) as raised:
-                await fetcher.fetch_policy_bundle()
+        with capture_logs() as logs, pytest.raises(Exception) as raised:
+            await fetcher.fetch_policy_bundle()
     finally:
         await policy_server.server.close()
     return policy_server.requests, raised.value, logs

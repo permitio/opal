@@ -1,5 +1,4 @@
 import hmac
-from typing import Optional
 from uuid import UUID
 
 from fastapi import Header, status
@@ -10,7 +9,7 @@ from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.logger import logger
 
 
-def get_token_from_header(authorization_header: str) -> Optional[str]:
+def get_token_from_header(authorization_header: str) -> str | None:
     """Extracts a bearer token from an HTTP Authorization header.
 
     when provided bearer token via websocket, we cannot use the fastapi
@@ -26,7 +25,7 @@ def get_token_from_header(authorization_header: str) -> Optional[str]:
     return token
 
 
-def verify_logged_in(verifier: JWTVerifier, token: Optional[str]) -> JWTClaims:
+def verify_logged_in(verifier: JWTVerifier, token: str | None) -> JWTClaims:
     """Forces bearer token authentication with valid JWT or throws 401."""
     try:
         if not verifier.enabled:
@@ -82,7 +81,7 @@ class JWTAuthenticator(_JWTAuthenticator):
     throws 401 if a valid jwt is not provided.
     """
 
-    def __call__(self, authorization: Optional[str] = Header(None)) -> JWTClaims:
+    def __call__(self, authorization: str | None = Header(None)) -> JWTClaims:
         token = get_token_from_header(authorization)
         return verify_logged_in(self._verifier, token)
 
@@ -106,7 +105,7 @@ class WebsocketJWTAuthenticator(_JWTAuthenticator):
     thus we return a the claims or None and the endpoint can use it to potentially call websocket.close()
     """
 
-    def __call__(self, authorization: Optional[str] = Header(None)) -> bool:
+    def __call__(self, authorization: str | None = Header(None)) -> bool:
         token = get_token_from_header(authorization)
         try:
             return verify_logged_in(self._verifier, token)
@@ -121,10 +120,10 @@ class StaticBearerAuthenticator:
     for every request when no token is configured (None or empty).
     """
 
-    def __init__(self, preconfigured_token: Optional[str]):
+    def __init__(self, preconfigured_token: str | None):
         self._preconfigured_token = preconfigured_token
 
-    def __call__(self, authorization: Optional[str] = Header(None)):
+    def __call__(self, authorization: str | None = Header(None)):
         if not self._preconfigured_token:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

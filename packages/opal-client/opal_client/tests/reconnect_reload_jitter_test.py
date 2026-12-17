@@ -78,7 +78,8 @@ async def policy_server(monkeypatch):
 
 def _data_updater(_policy_server=None, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
     """A data updater, its on_connect, and the count of its requests for the
-    data sources configuration."""
+    data sources configuration.
+    """
     updater = DataUpdater(
         token="client-token",
         pubsub_url=pubsub_url,
@@ -99,7 +100,8 @@ def _data_updater(_policy_server=None, pubsub_url="ws://127.0.0.1:1/ws", **kwarg
 
 def _policy_updater(policy_server, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
     """A policy updater, its on_connect, and the count of its requests for a
-    policy bundle, once every fetch it has queued ran."""
+    policy bundle, once every fetch it has queued ran.
+    """
     updater = PolicyUpdater(
         token="client-token",
         pubsub_url=pubsub_url,
@@ -267,7 +269,8 @@ async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
 
 class PubSubServer:
     """A pub/sub server that can close its clients' connections, as a worker
-    of the OPAL server does after a gap of its broadcast channel."""
+    of the OPAL server does after a gap of its broadcast channel.
+    """
 
     def __init__(self):
         self._endpoint = PubSubEndpoint()
@@ -297,7 +300,8 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
     make_updater, policy_server, draws
 ):
     """The servers of a fleet resync their clients one after the other, so a
-    client that just connected again can lose that connection too."""
+    client that just connected again can lose that connection too.
+    """
     connections = asyncio.Queue()
 
     async def on_connect(client, channel):

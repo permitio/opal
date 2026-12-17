@@ -1,7 +1,8 @@
 """Fixtures of the E2E suite: one compose stack for the whole run, with its
 policy repo on the stack's Gitea, or on github.com over SSH in the GitHub
 lane, and the servers' broadcast channel on Postgres, or on Redis in the Redis
-lane."""
+lane.
+"""
 
 import os
 from collections.abc import Iterator
@@ -148,7 +149,8 @@ def policy_repo(
 @pytest.fixture(scope="session")
 def fleet(compose: Compose, auth: OpalAuth, broadcaster: str, policy_repo: PolicyRepo) -> Fleet:
     """The whole stack, up once each client has connected to a server and
-    loaded the policy and the static data."""
+    loaded the policy and the static data.
+    """
     compose("up", "--detach", "--wait", "--wait-timeout", "300")
     running = compose("ps", "--status", "running", "--format", "{{.Service}}")
     for service in ("opal_server", "opal_client"):

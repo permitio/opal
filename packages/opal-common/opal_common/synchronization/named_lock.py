@@ -2,7 +2,6 @@ import asyncio
 import fcntl
 import os
 import time
-from typing import Optional
 
 from opal_common.logger import logger
 
@@ -11,7 +10,8 @@ DEFAULT_LOCK_ATTEMPT_INTERVAL = 5.0
 
 class NamedLock:
     """Creates a a file-lock (can be a normal file or a named pipe / fifo), and
-    exposes a context manager to try to acquire the lock asynchronously."""
+    exposes a context manager to try to acquire the lock asynchronously.
+    """
 
     def __init__(self, path: str, attempt_interval: float = DEFAULT_LOCK_ATTEMPT_INTERVAL):
         self._lock_file: str = path
@@ -20,7 +20,8 @@ class NamedLock:
 
     async def __aenter__(self):
         """Using the lock as a context manager will try to acquire the lock
-        until successful (without timeout)"""
+        until successful (without timeout)
+        """
         await self.acquire()
         return self
 
@@ -28,7 +29,7 @@ class NamedLock:
         """Releases the lock when exiting the lock context."""
         await self.release()
 
-    async def acquire(self, timeout: Optional[int] = None):
+    async def acquire(self, timeout: int | None = None):
         """Tries to acquire the lock.
 
         if unsuccessful, will sleep and then try again after the attempt
@@ -83,7 +84,7 @@ class NamedLock:
         # try to acquire the lock, returns immediately
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except IOError, OSError:
+        except OSError:
             os.close(fd)
         else:
             self._lock_file_fd = fd

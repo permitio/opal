@@ -1,5 +1,3 @@
-from typing import List
-
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.config import opal_client_config
@@ -18,7 +16,8 @@ MASKED_HEADER_VALUE = "***"
 
 def _default_config_has_credential_headers() -> bool:
     """Whether DEFAULT_UPDATE_CALLBACK_CONFIG has a header besides Content-
-    Type."""
+    Type.
+    """
     default_config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
     if isinstance(default_config, dict):
         headers = default_config.get("headers") or {}
@@ -30,14 +29,15 @@ def _default_config_has_credential_headers() -> bool:
 def _for_response(entry: CallbackEntry) -> CallbackEntry:
     """The callback as the API returns it: with OPAL_EXCLUDE_POLICY_STORE_SECRETS
     on, its URL's credentials (userinfo, token-like query values), its header
-    values and its body are masked (the register keeps them)."""
+    values and its body are masked (the register keeps them).
+    """
     if not opal_client_config.EXCLUDE_POLICY_STORE_SECRETS:
         return entry
     masked_config = entry.config
     if masked_config is not None:
         update = {}
         if masked_config.headers:
-            update["headers"] = {name: MASKED_HEADER_VALUE for name in masked_config.headers}
+            update["headers"] = dict.fromkeys(masked_config.headers, MASKED_HEADER_VALUE)
         if masked_config.data is not None:
             update["data"] = MASKED_HEADER_VALUE
         masked_config = masked_config.model_copy(update=update)
@@ -49,13 +49,13 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {repr(e)}")
+            logger.error(f"Unauthorized to publish update: {e!r}")
             raise
 
     # all the methods in this router requires a valid JWT token with peer_type == listener
     router = APIRouter(prefix="/callbacks", dependencies=[Depends(require_listener_token)])
 
-    @router.get("", response_model=List[CallbackEntry])
+    @router.get("", response_model=list[CallbackEntry])
     async def list_callbacks():
         """List all the callbacks currently registered by OPAL client."""
         return [_for_response(entry) for entry in register.all()]
@@ -63,7 +63,8 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
     @router.get("/{key}", response_model=CallbackEntry)
     async def get_callback_by_key(key: str):
         """Get a callback by its key (if such callback is indeed
-        registered)."""
+        registered).
+        """
         callback = register.get(key)
         if callback is None:
             raise HTTPException(
@@ -75,7 +76,8 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
     @router.post("", response_model=CallbackEntry)
     async def register_callback(entry: CallbackEntry):
         """Register a new callback by OPAL client, to be called on OPA state
-        updates."""
+        updates.
+        """
         if (
             entry.config is None
             and not authenticator.enabled
@@ -108,7 +110,8 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
     @router.delete("/{key}", status_code=status.HTTP_204_NO_CONTENT)
     async def unregister_callback(key: str):
         """Unregisters a callback identified by its key (if such callback is
-        indeed registered)."""
+        indeed registered).
+        """
         callback = register.get(key)
         if callback is None:
             raise HTTPException(

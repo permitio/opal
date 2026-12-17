@@ -1,5 +1,6 @@
 import hashlib
-from typing import Dict, Generator, List, NamedTuple, Optional, Set, Tuple, Union, cast
+from collections.abc import Generator
+from typing import NamedTuple, cast
 
 from opal_client.config import opal_client_config
 from opal_client.data.fetch_providers import refused_fetch_provider
@@ -9,7 +10,7 @@ from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
 
-CallbackConfig = Tuple[str, HttpFetcherConfig]
+CallbackConfig = tuple[str, HttpFetcherConfig]
 
 
 class MessageCallbacks(NamedTuple):
@@ -23,16 +24,17 @@ class MessageCallbacks(NamedTuple):
             fetcher with the entry guard (CallbacksReporter).
     """
 
-    operators: List[CallbackConfig]
-    publishers: List[CallbackConfig]
+    operators: list[CallbackConfig]
+    publishers: list[CallbackConfig]
 
 
 def _refused_message_callback(
-    url: str, config: HttpFetcherConfig, guard: Optional[EntryFetchGuard]
-) -> Optional[str]:
+    url: str, config: HttpFetcherConfig, guard: EntryFetchGuard | None
+) -> str | None:
     """Why a message's callback is dropped, or None: a fetch provider or a host
     the allow-lists do not allow, or, with ``guard``, a host and port it
-    refuses as written."""
+    refuses as written.
+    """
     provider = refused_fetch_provider(config)
     if provider is not None:
         return f"fetch provider {provider!r} is not in OPAL_DATA_UPDATE_FETCH_PROVIDERS"
@@ -49,17 +51,15 @@ class CallbacksRegister:
     OPA state, all the callbacks in this register will be called.
     """
 
-    def __init__(
-        self, initial_callbacks: Optional[List[Union[str, CallbackConfig]]] = None
-    ) -> None:
-        self._callbacks: Dict[str, CallbackConfig] = {}
+    def __init__(self, initial_callbacks: list[str | CallbackConfig] | None = None) -> None:
+        self._callbacks: dict[str, CallbackConfig] = {}
         # url-only initial callbacks: the urls DEFAULT_UPDATE_CALLBACK_CONFIG is for
-        self._default_config_urls: Set[str] = set()
+        self._default_config_urls: set[str] = set()
         if initial_callbacks is not None:
             self._load_initial_callbacks(initial_callbacks)
         logger.info("Callbacks register loaded")
 
-    def _load_initial_callbacks(self, initial_callbacks: List[Union[str, CallbackConfig]]) -> None:
+    def _load_initial_callbacks(self, initial_callbacks: list[str | CallbackConfig]) -> None:
         self._default_config_urls = {
             callback for callback in initial_callbacks if isinstance(callback, str)
         }
@@ -69,17 +69,17 @@ class CallbacksRegister:
             key = self.calc_hash(url, config)
             self._register(key, url, config)
 
-    def normalize_callbacks(
-        self, callbacks: List[Union[str, CallbackConfig]]
-    ) -> List[CallbackConfig]:
+    def normalize_callbacks(self, callbacks: list[str | CallbackConfig]) -> list[CallbackConfig]:
         normalized_callbacks = []
         for callback in callbacks:
             if isinstance(callback, str):
                 url = callback
-                config = cast(HttpFetcherConfig, opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG)
+                config = cast(
+                    "HttpFetcherConfig", opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+                )
                 normalized_callbacks.append((url, config))
                 continue
-            elif isinstance(callback, tuple):
+            if isinstance(callback, tuple):
                 normalized_callbacks.append(callback)
                 continue
             logger.warning(f"Unsupported type for callback config: {type(callback).__name__}")
@@ -87,7 +87,7 @@ class CallbacksRegister:
         return normalized_callbacks
 
     def normalize_message_callbacks(
-        self, callbacks: List[Union[str, CallbackConfig]], guard: EntryFetchGuard
+        self, callbacks: list[str | CallbackConfig], guard: EntryFetchGuard
     ) -> MessageCallbacks:
         """Normalizes the callbacks a data update message names, and tells the
         operator's from the publisher's.
@@ -157,9 +157,10 @@ class CallbacksRegister:
         m.update(config.model_dump_json().encode())
         return m.hexdigest()
 
-    def get(self, key: str) -> Optional[CallbackEntry]:
+    def get(self, key: str) -> CallbackEntry | None:
         """Gets a registered callback by its key, or None if no such key found
-        in register."""
+        in register.
+        """
         callback = self._callbacks.get(key, None)
         if callback is None:
             return None
@@ -169,8 +170,8 @@ class CallbacksRegister:
     def put(
         self,
         url: str,
-        config: Optional[HttpFetcherConfig] = None,
-        key: Optional[str] = None,
+        config: HttpFetcherConfig | None = None,
+        key: str | None = None,
     ) -> str:
         """Puts a callback in the register.
 
@@ -197,7 +198,7 @@ class CallbacksRegister:
         if key in self._callbacks:
             del self._callbacks[key]
 
-    def all(self) -> Generator[CallbackEntry, None, None]:
+    def all(self) -> Generator[CallbackEntry]:
         """A generator yielding all the callback configs currently registered.
 
         Yields:

@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,28 +22,28 @@ class RegoModule(BaseSchema):
 
 
 class DeletedFiles(BaseSchema):
-    data_modules: List[Path] = []
-    policy_modules: List[Path] = []
+    data_modules: list[Path] = []
+    policy_modules: list[Path] = []
 
 
 class PolicyBundle(BaseSchema):
     # Keep policy and data contents out of ValidationError text.
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    manifest: List[str]
+    manifest: list[str]
     hash: str = Field(..., description="commit hash (debug version)")
-    old_hash: Optional[str] = Field(None, description="old commit hash (in diff bundles)")
-    data_modules: List[DataModule]
-    policy_modules: List[RegoModule]
-    deleted_files: Optional[DeletedFiles] = None
+    old_hash: str | None = Field(None, description="old commit hash (in diff bundles)")
+    data_modules: list[DataModule]
+    policy_modules: list[RegoModule]
+    deleted_files: DeletedFiles | None = None
 
 
 class PolicyUpdateMessage(BaseSchema):
     old_policy_hash: str
     new_policy_hash: str
-    changed_directories: List[str]
+    changed_directories: list[str]
 
 
 class PolicyUpdateMessageNotification(BaseSchema):
     update: PolicyUpdateMessage
-    topics: List[str]
+    topics: list[str]

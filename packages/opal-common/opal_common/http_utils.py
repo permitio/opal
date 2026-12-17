@@ -2,7 +2,8 @@ import codecs
 import json
 import re
 import ssl
-from typing import Any, AsyncIterator, Optional, Tuple, Union
+from collections.abc import AsyncIterator
+from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import aiohttp
@@ -144,19 +145,19 @@ _AUTH_SCHEME_RE = re.compile(
 _CREDENTIAL_WORD_MIN_LEN = 16
 
 
-def _mask_sensitive_param(match: "re.Match[str]") -> str:
+def _mask_sensitive_param(match: re.Match[str]) -> str:
     if is_sensitive_name(match.group("name")):
         return f"{match.group('prefix')}***"
     return match.group(0)
 
 
-def _mask_sensitive_pair(match: "re.Match[str]") -> str:
+def _mask_sensitive_pair(match: re.Match[str]) -> str:
     if is_sensitive_name(match.group("name")):
         return f"{match.group('prefix')}***{match.group('vq')}"
     return match.group(0)
 
 
-def _mask_auth_scheme_token(match: "re.Match[str]") -> str:
+def _mask_auth_scheme_token(match: re.Match[str]) -> str:
     token = match.group("token")
     # A short lowercase word is prose ("Bearer token is not valid"), not a credential.
     is_word = token.isalpha() and token.islower()
@@ -165,7 +166,7 @@ def _mask_auth_scheme_token(match: "re.Match[str]") -> str:
     return f"{match.group('prefix')}***"
 
 
-def _mask_semicolon_params(text: str) -> Tuple[str, bool]:
+def _mask_semicolon_params(text: str) -> tuple[str, bool]:
     """Mask the value of the first credential-named ``;name=value`` in
     ``text``, a URL's path or one ``&``-separated query parameter.
 
@@ -179,7 +180,7 @@ def _mask_semicolon_params(text: str) -> Tuple[str, bool]:
     return text, False
 
 
-def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
+def _mask_sensitive_params(component: str) -> tuple[str, bool]:
     """Mask values of known sensitive params in a raw query/fragment component.
 
     Operates directly on the raw ``key=value&...`` text (rather than
@@ -347,7 +348,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
 
 
 def is_http_error_response(
-    response: Union[aiohttp.ClientResponse, httpx.Response],
+    response: aiohttp.ClientResponse | httpx.Response,
 ) -> bool:
     """HTTP 400 and above are considered error responses."""
     status: int = (
@@ -375,12 +376,13 @@ class FetchCertificateError(Exception):
 
 def _failed_verification(
     error: BaseException,
-) -> Optional[Tuple[ssl.SSLCertVerificationError, Optional[str]]]:
+) -> tuple[ssl.SSLCertVerificationError, str | None] | None:
     """The certificate verification failure ``error`` is, or was raised from
     or while handling, and the host:port whose certificate failed, when the
     error names it: aiohttp keeps the failure as ``certificate_error``, beside
     the host it connected to, and httpx raises its ConnectError from
-    httpcore's, raised while handling the failure."""
+    httpcore's, raised while handling the failure.
+    """
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
@@ -392,9 +394,10 @@ def _failed_verification(
     return None
 
 
-def _trusted_ca_file() -> Optional[str]:
+def _trusted_ca_file() -> str | None:
     """OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE when fetches trust the CAs in it
-    (get_custom_ssl_context), and with them no other; else None."""
+    (get_custom_ssl_context), and with them no other; else None.
+    """
     # imported here: opal_common.config imports this module, through confi
     from opal_common.config import opal_common_config
     from opal_common.security.sslcontext import get_custom_ssl_context
@@ -419,7 +422,7 @@ def _trust_advice(whose: str) -> str:
     )
 
 
-def certificate_failure(error: BaseException, url: str) -> Optional[FetchCertificateError]:
+def certificate_failure(error: BaseException, url: str) -> FetchCertificateError | None:
     """The FetchCertificateError to raise for a fetch from ``url`` that failed
     with ``error``, when ``error`` is a TLS certificate that did not verify.
 
@@ -458,7 +461,7 @@ def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
 
 
 async def read_limited_body(
-    response: Union[aiohttp.ClientResponse, httpx.Response], url: str, limit: int
+    response: aiohttp.ClientResponse | httpx.Response, url: str, limit: int
 ) -> bytes:
     """Reads a response body, decompressed, up to ``limit`` bytes.
 
@@ -502,7 +505,8 @@ async def read_limited_body(
 
 def aiohttp_body_encoding(response: aiohttp.ClientResponse) -> str:
     """The encoding ClientResponse.get_encoding gives a body: the charset if
-    known, else utf-8."""
+    known, else utf-8.
+    """
     if response.charset:
         try:
             return codecs.lookup(response.charset).name
@@ -533,5 +537,6 @@ def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
 
 async def read_limited_json(response: aiohttp.ClientResponse, url: str, limit: int) -> Any:
     """ClientResponse.json(), reading at most ``limit`` bytes (see
-    read_limited_body)."""
+    read_limited_body).
+    """
     return decode_aiohttp_json(response, await read_limited_body(response, url, limit))

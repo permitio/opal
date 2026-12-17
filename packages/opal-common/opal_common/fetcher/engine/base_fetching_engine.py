@@ -1,4 +1,4 @@
-from typing import Coroutine, Optional
+from collections.abc import Coroutine
 
 from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
@@ -7,25 +7,27 @@ from opal_common.fetcher.fetcher_register import FetcherRegister
 
 class BaseFetchingEngine:
     """An interface base class for a task queue manager used for fetching
-    events."""
+    events.
+    """
 
     @property
     def register(self) -> FetcherRegister:
         """Access to the underlying fetcher providers register."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     @property
-    def fetch_timeout(self) -> Optional[float]:
+    def fetch_timeout(self) -> float | None:
         """Seconds a worker gives one fetch before it stops it (None: no
-        limit)."""
+        limit).
+        """
         return None
 
     async def __aenter__(self):
         """Async Context manager to cancel tasks on exit."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def __aexit__(self, exc_type, exc, tb):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def queue_url(
         self,
@@ -41,10 +43,11 @@ class BaseFetchingEngine:
             callback (Coroutine): a callback to call with the fetched result
             config (FetcherConfig, optional): Configuration to be used by the fetcher. Defaults to None.
             fetcher (str, optional): Which fetcher class to use. Defaults to "HttpFetchProvider".
+
         Returns:
             the queued event (which will be mutated to at least have an Id)
         """
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def queue_fetch_event(self, event: FetchEvent, callback: Coroutine) -> FetchEvent:
         """Basic handler to queue a fetch event for a fetcher class. Waits if
@@ -56,7 +59,7 @@ class BaseFetchingEngine:
         Returns:
             the queued event (which will be mutated to at least have an Id)
         """
-        raise NotImplementedError()
+        raise NotImplementedError
 
     def register_failure_handler(self, callback: OnFetchFailureCallback):
         """Register a callback to be called with exception and original event
@@ -65,7 +68,7 @@ class BaseFetchingEngine:
         Args:
             callback (OnFetchFailureCallback): callback to register
         """
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def _on_failure(self, error: Exception, event: FetchEvent):
         """Call event failure subscribers.
@@ -74,4 +77,4 @@ class BaseFetchingEngine:
             error (Exception): thrown exception
             event (FetchEvent): event which was being handled
         """
-        raise NotImplementedError()
+        raise NotImplementedError

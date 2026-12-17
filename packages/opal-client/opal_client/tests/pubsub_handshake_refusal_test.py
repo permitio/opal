@@ -12,7 +12,6 @@ import asyncio
 import http
 import re
 from types import SimpleNamespace
-from typing import List
 
 import pytest
 import pytest_asyncio
@@ -28,7 +27,7 @@ class RefusingServer:
     def __init__(self, status: http.HTTPStatus):
         self.status = status
         # when each came, on the event loop's clock
-        self.handshakes: List[float] = []
+        self.handshakes: list[float] = []
         self.url = ""
 
     def refuse(self, connection, request):
@@ -69,7 +68,7 @@ def _policy_updater(url: str) -> PolicyUpdater:
     )
 
 
-def _refusal_warnings(lines: List[str]) -> List[str]:
+def _refusal_warnings(lines: list[str]) -> list[str]:
     return [
         line for line in lines if "WARNING" in line and "refused the pub/sub connection" in line
     ]
@@ -82,7 +81,8 @@ async def test_a_refused_handshake_is_retried_with_backoff(
 ):
     """Attempt n waits a random time of up to 2**(n-1) seconds (120 at most)
     before the next one: here always the longest. The test moves the loop's
-    clock past each wait, and each handshake comes no sooner."""
+    clock past each wait, and each handshake comes no sooner.
+    """
     monkeypatch.setattr("tenacity.wait.random", SimpleNamespace(uniform=lambda low, high: high))
     clock = LoopClock()
     updater = make_updater(refusing_server.url)

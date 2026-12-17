@@ -19,14 +19,15 @@ def require_peer_type(authenticator: JWTAuthenticator, claims: JWTClaims, requir
 
     if type != required_type:
         raise Unauthorized(
-            description=f"Incorrect 'peer_type' claim for OPAL jwt token: {str(type)}, expected: {str(required_type)}"
+            description=f"Incorrect 'peer_type' claim for OPAL jwt token: {type!s}, expected: {required_type!s}"
         )
 
 
 def is_unscoped_datasource(claims: JWTClaims) -> bool:
     """Whether ``claims`` are a ``datasource`` token's without an
     ``allowed_scopes`` claim: the only token not held to some scopes or to a
-    client's rights."""
+    client's rights.
+    """
     return claims.get("peer_type") == PeerType.datasource and "allowed_scopes" not in claims
 
 

@@ -1,4 +1,4 @@
-from typing import Iterable, Optional, Tuple
+from collections.abc import Iterable
 from uuid import UUID
 
 import jwt
@@ -35,7 +35,7 @@ class Unauthorized(HTTPException):
 
 def _to_jwk(public_key: PublicKey, algorithm: str) -> str:
     """``public_key`` as JWK json, for tokens signed with ``algorithm``."""
-    jwt_algorithm: Optional[Algorithm] = get_default_algorithms().get(algorithm)
+    jwt_algorithm: Algorithm | None = get_default_algorithms().get(algorithm)
     if jwt_algorithm is None:
         raise ValueError(f"invalid jwt algorithm: {algorithm}")
     return jwt_algorithm.to_jwk(public_key)
@@ -58,10 +58,11 @@ def _public_jwk(public_key: PublicKey, algorithm: str) -> PyJWK:
         ) from err
 
 
-def public_key_problem(public_key: Optional[PublicKey], algorithm: JWTAlgorithm) -> Optional[str]:
+def public_key_problem(public_key: PublicKey | None, algorithm: JWTAlgorithm) -> str | None:
     """Why ``public_key`` cannot verify tokens signed with ``algorithm``, as
     ``JWTVerifier`` refuses it, without its ERROR; None without a key, which
-    turns verification off, or when it can."""
+    turns verification off, or when it can.
+    """
     if public_key is None:
         return None
     try:
@@ -72,11 +73,11 @@ def public_key_problem(public_key: Optional[PublicKey], algorithm: JWTAlgorithm)
 
 
 def _key_set(
-    public_key: Optional[PublicKey],
+    public_key: PublicKey | None,
     algorithm: str,
-    signing_kid: Optional[str],
-    verification_keys: Optional[str],
-) -> Optional[KeySet]:
+    signing_kid: str | None,
+    verification_keys: str | None,
+) -> KeySet | None:
     """The key set that picks a token's key by its kid; None without
     ``public_key``, which turns verification off.
 
@@ -96,14 +97,15 @@ def _key_set(
 
 
 def key_set_problem(
-    public_key: Optional[PublicKey],
+    public_key: PublicKey | None,
     algorithm: JWTAlgorithm,
-    signing_kid: Optional[str],
-    verification_keys: Optional[str],
-) -> Optional[str]:
+    signing_kid: str | None,
+    verification_keys: str | None,
+) -> str | None:
     """Why ``signing_kid`` (OPAL_AUTH_SIGNING_KID) or ``verification_keys``
     (OPAL_AUTH_VERIFICATION_KEYS) cannot start a verifier, as ``JWTVerifier``
-    refuses them, without its ERROR; None when they can."""
+    refuses them, without its ERROR; None when they can.
+    """
     try:
         _key_set(public_key, algorithm.value, signing_kid, verification_keys)
     except ValueError as err:
@@ -115,9 +117,10 @@ class _UnknownKeyId(Exception):
     """The token's kid is not one of the configured key ids."""
 
 
-def _refusal(err: Exception) -> Tuple[str, str]:
+def _refusal(err: Exception) -> tuple[str, str]:
     """The count's result and the 401's description for a token ``err``
-    refused. The description never repeats the token: clients log it."""
+    refused. The description never repeats the token: clients log it.
+    """
     if isinstance(err, jwt.ExpiredSignatureError):
         return "expired", "Access token is expired"
     if isinstance(err, _UnknownKeyId):
@@ -136,7 +139,8 @@ def _refusal(err: Exception) -> Tuple[str, str]:
 def _token_id(value: str) -> str:
     """``value`` as revoked token ids are compared: a UUID as its 32 lower-case
     hex digits, however it is written (``POST /token`` writes ``sub`` that way
-    and reports the id hyphenated), anything else as it is."""
+    and reports the id hyphenated), anything else as it is.
+    """
     try:
         return UUID(value).hex
     except ValueError:
@@ -148,15 +152,15 @@ class JWTVerifier:
 
     def __init__(
         self,
-        public_key: Optional[PublicKey],
+        public_key: PublicKey | None,
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
         require_exp: bool = False,
         revoked_token_ids: Iterable[str] = (),
         *,
-        signing_kid: Optional[str] = None,
-        verification_keys: Optional[str] = None,
+        signing_kid: str | None = None,
+        verification_keys: str | None = None,
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -201,7 +205,7 @@ class JWTVerifier:
         self._require_exp = require_exp
         self._revoked_token_ids = frozenset(_token_id(token_id) for token_id in revoked_token_ids)
         self._enabled = True
-        self._key_set: Optional[KeySet] = None
+        self._key_set: KeySet | None = None
         self._verify_public_key()
         self._build_key_set(signing_kid, verification_keys)
 
@@ -233,7 +237,7 @@ class JWTVerifier:
                 too_short=too_short,
             )
 
-    def _build_key_set(self, signing_kid: Optional[str], verification_keys: Optional[str]) -> None:
+    def _build_key_set(self, signing_kid: str | None, verification_keys: str | None) -> None:
         """Builds the key set that picks a token's key by its kid.
 
         Raises:
@@ -251,13 +255,14 @@ class JWTVerifier:
         """The JSON Web Key Set of every public key that verifies tokens:
         OPAL_AUTH_PUBLIC_KEY first, with its kid and alg when
         OPAL_AUTH_SIGNING_KID is set, then each further key with its kid and
-        alg. No keys with verification off."""
+        alg. No keys with verification off.
+        """
         if self._key_set is None:
             return {"keys": []}
         return self._key_set.jwks()
 
     @property
-    def signing_kid(self) -> Optional[str]:
+    def signing_kid(self) -> str | None:
         """The key id signed tokens carry (OPAL_AUTH_SIGNING_KID), if any."""
         if self._key_set is None:
             return None
@@ -290,7 +295,7 @@ class JWTVerifier:
             kid_tag = self._key_set.kid_tag(kid)
             key = self._key_set.key_for(kid)
             if key is None:
-                raise _UnknownKeyId()
+                raise _UnknownKeyId
             claims = jwt.decode(
                 token,
                 key.key,

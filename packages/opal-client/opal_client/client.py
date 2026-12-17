@@ -3,7 +3,8 @@ import logging
 import os
 import signal
 import uuid
-from typing import Awaitable, Callable, List, Literal, Optional, Union
+from collections.abc import Awaitable, Callable
+from typing import Literal
 
 import aiofiles
 import aiofiles.os
@@ -71,30 +72,29 @@ class OpalClient:
         policy_store_type: PolicyStoreTypes = None,
         policy_store: BasePolicyStoreClient = None,
         data_updater: DataUpdater = None,
-        data_topics: List[str] = None,
+        data_topics: list[str] = None,
         policy_updater: PolicyUpdater = None,
         inline_opa_enabled: bool = None,
         inline_opa_options: OpaServerOptions = None,
         inline_cedar_enabled: bool = None,
         inline_cedar_options: CedarServerOptions = None,
-        verifier: Optional[JWTVerifier] = None,
-        store_backup_path: Optional[str] = None,
-        store_backup_interval: Optional[int] = None,
+        verifier: JWTVerifier | None = None,
+        store_backup_path: str | None = None,
+        store_backup_interval: int | None = None,
         offline_mode_enabled: bool = False,
-        shard_id: Optional[str] = None,
-        on_data_updater_connect: List[PubSubOnConnectCallback] = None,
-        on_data_updater_disconnect: List[OnDisconnectCallback] = None,
-        on_policy_updater_connect: List[PubSubOnConnectCallback] = None,
-        on_policy_updater_disconnect: List[OnDisconnectCallback] = None,
+        shard_id: str | None = None,
+        on_data_updater_connect: list[PubSubOnConnectCallback] = None,
+        on_data_updater_disconnect: list[OnDisconnectCallback] = None,
+        on_policy_updater_connect: list[PubSubOnConnectCallback] = None,
+        on_policy_updater_disconnect: list[OnDisconnectCallback] = None,
     ) -> None:
-        """
-        Args:
-            policy_store_type (PolicyStoreTypes, optional): [description]. Defaults to POLICY_STORE_TYPE.
+        """Args:
+        policy_store_type (PolicyStoreTypes, optional): [description]. Defaults to POLICY_STORE_TYPE.
 
-            Internal components (for each pass None for default init, or False to disable):
-                policy_store (BasePolicyStoreClient, optional): The policy store client. Defaults to None.
-                data_updater (DataUpdater, optional): Defaults to None.
-                policy_updater (PolicyUpdater, optional): Defaults to None.
+        Internal components (for each pass None for default init, or False to disable):
+            policy_store (BasePolicyStoreClient, optional): The policy store client. Defaults to None.
+            data_updater (DataUpdater, optional): Defaults to None.
+            policy_updater (PolicyUpdater, optional): Defaults to None.
         """
         self._shard_id = shard_id
         # defaults
@@ -124,8 +124,8 @@ class OpalClient:
             self.offline_mode_enabled
             and opal_client_config.DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED
         )
-        self._updater_tasks: List[asyncio.Task] = []
-        self._enable_task: Optional[asyncio.Task] = None
+        self._updater_tasks: list[asyncio.Task] = []
+        self._enable_task: asyncio.Task | None = None
         self._backup_lock = asyncio.Lock()
         self._connectivity_lock = asyncio.Lock()
 
@@ -240,9 +240,9 @@ class OpalClient:
         self,
         inline_opa_enabled: bool,
         inline_cedar_enabled: bool,
-        inline_opa_options: Optional[OpaServerOptions] = None,
-        inline_cedar_options: Optional[CedarServerOptions] = None,
-    ) -> Union[OpaRunner, CedarRunner, Literal[False]]:
+        inline_opa_options: OpaServerOptions | None = None,
+        inline_cedar_options: CedarServerOptions | None = None,
+    ) -> OpaRunner | CedarRunner | Literal[False]:
         if inline_opa_enabled and self.policy_store_type == PolicyStoreTypes.OPA:
             inline_opa_options = inline_opa_options or opal_client_config.INLINE_OPA_CONFIG
             rehydration_callbacks = []
@@ -278,7 +278,7 @@ class OpalClient:
                 rehydration_callbacks=rehydration_callbacks,
             )
 
-        elif inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
+        if inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
             inline_cedar_options = inline_cedar_options or opal_client_config.INLINE_CEDAR_CONFIG
             return CedarRunner.setup_cedar_runner(
                 options=inline_cedar_options,
@@ -297,9 +297,9 @@ class OpalClient:
         app = FastAPI(
             title="OPAL Client",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
-            + " to both policy and data and pushing live updates to your agents. The opal client is"
-            + " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
-            + " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
+            " to both policy and data and pushing live updates to your agents. The opal client is"
+            " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
+            " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
             version="0.1.0",
             docs_url=None,
             redoc_url=None,
@@ -335,7 +335,6 @@ class OpalClient:
 
     def _configure_api_routes(self, app: FastAPI):
         """Mounts the api routes on the app object."""
-
         authenticator = JWTAuthenticator(self.verifier)
 
         async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
@@ -374,7 +373,8 @@ class OpalClient:
         async def healthy():
             """Returns 200 if updates keep being successfully fetched from the
             server and applied to the policy store, AND the policy store is
-            reachable (when the background liveness probe is enabled)."""
+            reachable (when the background liveness probe is enabled).
+            """
             healthy = await self.policy_store.is_healthy()
 
             if healthy:
@@ -382,29 +382,27 @@ class OpalClient:
                     status_code=status.HTTP_200_OK,
                     content={"status": "ok", "online": True},
                 )
-            elif self.offline_mode_enabled and await self._is_ready():
+            if self.offline_mode_enabled and await self._is_ready():
                 # Offline Mode is active. That is enabled, client is "ready" (data loaded) but not "healthy" (latest updates failed).
                 # TODO: Maybe if updates were fetched from server, but storing them to OPA wasn't successful, we should return 503 even with offline mode enabled
                 return JSONResponse(
                     status_code=status.HTTP_200_OK,
                     content={"status": "ok", "online": False},
                 )
-            else:
-                return JSONResponse(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    content={"status": "unavailable"},
-                )
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"status": "unavailable"},
+            )
 
         @app.get("/ready", include_in_schema=False)
         async def ready():
             """Returns 200 if the policy store is ready to serve requests."""
             if await self._answers_ready():
                 return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ok"})
-            else:
-                return JSONResponse(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    content={"status": "unavailable"},
-                )
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"status": "unavailable"},
+            )
 
         return app
 
@@ -489,7 +487,7 @@ class OpalClient:
         """Imports the backup file, if exists, to the policy store."""
         try:
             if os.path.isfile(self.store_backup_path):
-                async with aiofiles.open(self.store_backup_path, "r") as backup_file:
+                async with aiofiles.open(self.store_backup_path) as backup_file:
                     logger.info("importing policy store from backup file...")
                     await self.policy_store.full_import(backup_file)
                     logger.debug("import completed")
@@ -693,9 +691,9 @@ class OpalClient:
             raise ValueError("OPA health check policy not found!")
 
         try:
-            with open(healthcheck_policy_path, "r") as file:
+            with open(healthcheck_policy_path) as file:
                 healthcheck_policy_code = file.read()
-        except IOError as err:
+        except OSError as err:
             logger.error("Critical: Cannot read healthcheck policy: {err}", err=repr(err))
             raise
 

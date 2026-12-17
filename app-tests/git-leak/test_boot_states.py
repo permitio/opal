@@ -63,7 +63,8 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
     server holds a warm cached handle must be detected as invalid (gutted
     object store: refs intact, head object unreadable) and recover through
     the invalid-repo branch with exactly one re-clone — no serve-500s-
-    forever wedge and no re-clone loop."""
+    forever wedge and no re-clone loop.
+    """
     repo = list_seeded_repos(3)[2]
     opal.put_scope("dirty", gitea_repo_url(repo))
     assert wait_until(lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300)
@@ -106,13 +107,15 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
 
 def _orphan_sweeps(outcome: str) -> int:
     """How many looks of the orphan sweep the server logged with
-    ``outcome``."""
+    ``outcome``.
+    """
     return compose("logs", "--no-log-prefix", "opal_server").stdout.count(f"outcome {outcome} (")
 
 
 def _give_clones_to_the_server() -> None:
     """``compose cp`` writes what it copies in as root; the server (uid 1000)
-    could not remove a clone owned by root."""
+    could not remove a clone owned by root.
+    """
     compose(
         "exec",
         "-T",
@@ -201,7 +204,8 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
     """After a scope-store wipe the store lists no scope, which looks the same
     as a store pointed at the wrong database: the orphan sweep refuses (clones
     kept, outcome refused on every look) until a person raises
-    OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE to 1.0; then the clones go."""
+    OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE to 1.0; then the clones go.
+    """
     url = gitea_repo_url(list_seeded_repos(1)[0])
     try:
         with _server_with(opal, **_SWEEP_ON):

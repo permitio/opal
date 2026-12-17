@@ -1,5 +1,6 @@
 """capture_logs records what a call site emits even after ``configure_logs``
-has installed its masking patcher."""
+has installed its masking patcher.
+"""
 
 import pytest
 from loguru import logger

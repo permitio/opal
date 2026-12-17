@@ -2,7 +2,6 @@ import asyncio
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import Dict, Optional
 
 import pytest
 from git import Repo
@@ -47,14 +46,15 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     helpers,
 ):
     """Test watcher can detect new commits on a manual trigger to check for
-    changes, and it calls the add_on_new_policy_callback() callback."""
+    changes, and it calls the add_on_new_policy_callback() callback.
+    """
     # start with preconfigured repos
     remote_repo: Repo = local_repo  # the 'origin' repo (also a local test repo)
 
     detected_new_commits = asyncio.Event()
-    detected_commits: Dict[str, Optional[Commit]] = dict(old=None, new=None)
+    detected_commits: dict[str, Commit | None] = dict(old=None, new=None)
 
-    async def new_commits_callback(commits: Dict[str, Optional[Commit]], old: Commit, new: Commit):
+    async def new_commits_callback(commits: dict[str, Commit | None], old: Commit, new: Commit):
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -112,14 +112,15 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     helpers,
 ):
     """Test watcher can detect new commits on a manual trigger to check for
-    changes, and it calls the add_on_new_policy_callback() callback."""
+    changes, and it calls the add_on_new_policy_callback() callback.
+    """
     # start with preconfigured repos
     remote_repo: Repo = local_repo  # the 'origin' repo (also a local test repo)
 
     detected_new_commits = asyncio.Event()
-    detected_commits: Dict[str, Optional[Commit]] = dict(old=None, new=None)
+    detected_commits: dict[str, Commit | None] = dict(old=None, new=None)
 
-    async def new_commits_callback(commits: Dict[str, Optional[Commit]], old: Commit, new: Commit):
+    async def new_commits_callback(commits: dict[str, Commit | None], old: Commit, new: Commit):
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -179,7 +180,8 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     local_repo: Repo, tmp_path, helpers, branch
 ):
     """A policy branch named like a method of Python's list (``index``) is
-    cloned, tracked and pulled as that branch."""
+    cloned, tracked and pulled as that branch.
+    """
     local_repo.git.switch("-c", branch)
     helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "on-branch.txt")
     local_repo.git.switch("master")
@@ -217,7 +219,8 @@ async def _restart_and_pull(url: str, target: str, local_repo: Repo, helpers):
     """Start a watcher of ``url`` on the clone at ``target``, as a restarted
     server does, then commit to ``local_repo`` and check for changes: the
     failures and the policy updates the watcher reported, and the commit it
-    started at."""
+    started at.
+    """
     failures, updates = [], []
 
     async def on_failure(e: Exception):
@@ -247,7 +250,8 @@ async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
     one it made, whose remote keeps the URL without them, or one an earlier
     release made, whose remote keeps the URL with them. The clone is the
     URL's, the watcher pulls through it with them, and after the pull no file
-    of the clone's .git holds them."""
+    of the clone's .git holds them.
+    """
     server = basic_auth_git_server
     url = server.url("myrepo", f"{server.user}:{server.password}")
     target = str(tmp_path / "target")
@@ -275,7 +279,8 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     token rotated, say, at the upgrade): the clone it made, whose remote
     keeps neither password, or the one an earlier release made, whose remote
     keeps the old one, is the new URL's. The watcher pulls through it with
-    the new password, and no file of the clone's .git holds either."""
+    the new password, and no file of the clone's .git holds either.
+    """
     server = basic_auth_git_server
     target = str(tmp_path / "target")
     old_url = server.url("myrepo", f"{server.user}:{server.password}")
@@ -303,7 +308,8 @@ async def test_a_started_watcher_takes_the_credentials_out_of_an_earlier_release
     """A watcher started on the clone an earlier release made of a URL with a
     user and password, polling off: no file of the clone's .git holds the
     password once the watcher runs, before any fetch (which, with webhooks
-    only, may be days away)."""
+    only, may be days away).
+    """
     server = basic_auth_git_server
     target = str(tmp_path / "target")
     old_password = server.password

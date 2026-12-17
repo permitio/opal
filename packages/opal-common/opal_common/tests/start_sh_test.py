@@ -25,8 +25,8 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, Optional
 
 import pytest
 from decouple import UndefinedValueError
@@ -78,7 +78,8 @@ def _executable(path: Path, text: str) -> None:
 
 def _start(tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str) -> subprocess.Popen:
     """Runs start.sh with the stand-ins for gunicorn and ddtrace-run on PATH, and
-    without the variables ``unset`` names."""
+    without the variables ``unset`` names.
+    """
     fake = tmp_path / "bin" / "gunicorn"
     fake.parent.mkdir()
     _executable(
@@ -89,7 +90,7 @@ def _start(tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str) ->
         fake.parent / "ddtrace-run",
         _FAKE_DDTRACE_RUN.format(python=sys.executable, folder=str(tmp_path)),
     )
-    base: Dict[str, str] = {k: v for k, v in os.environ.items() if not k.startswith("GUNICORN_")}
+    base: dict[str, str] = {k: v for k, v in os.environ.items() if not k.startswith("GUNICORN_")}
     base.pop("OPAL_ENABLE_DATADOG_APM", None)
     for name in unset:
         base.pop(name, None)
@@ -131,7 +132,7 @@ def _gunicorn_config(tmp_path: Path, **env: str) -> Config:
     return cfg
 
 
-def _home(tmp_path: Path, unset: Iterable[str] = (), **env: str) -> Optional[str]:
+def _home(tmp_path: Path, unset: Iterable[str] = (), **env: str) -> str | None:
     """The HOME start.sh starts gunicorn with, None when it is unset."""
     process = _start(tmp_path, wait=False, unset=unset, **env)
     _stdout, stderr = process.communicate(timeout=60)
@@ -141,7 +142,8 @@ def _home(tmp_path: Path, unset: Iterable[str] = (), **env: str) -> Optional[str
 
 def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path):
     """A container's stop signals its main process, which is the one start.sh
-    runs as: gunicorn replaces the shell, so it gets the signal."""
+    runs as: gunicorn replaces the shell, so it gets the signal.
+    """
     process = _start(tmp_path, wait=True)
     try:
         _wait_for(tmp_path / "args.json")
@@ -178,7 +180,8 @@ def test_the_other_gunicorn_settings_are_kept(tmp_path):
 
 def _opal_reads(value: str) -> bool:
     """What OPAL's settings make of the variable: an empty value is unset,
-    which leaves APM at its default, off."""
+    which leaves APM at its default, off.
+    """
     try:
         return cast_boolean(value)
     except UndefinedValueError:
@@ -250,7 +253,8 @@ _ROOT_HAS_OPAL_PATHS = Path("/.local").exists() or Path("/.ssh").exists()
 )
 def test_a_uid_with_no_home_gets_the_image_user_s(tmp_path, unset, env):
     """A uid with no passwd entry, as OpenShift runs the images, has HOME /
-    (or none), where OPAL could not keep OPAL_BASE_DIR or the SSH key."""
+    (or none), where OPAL could not keep OPAL_BASE_DIR or the SSH key.
+    """
     if env.get("HOME") == "/" and _ROOT_HAS_OPAL_PATHS:
         pytest.skip("this machine has /.local or /.ssh, which keep HOME=/")
 
@@ -260,5 +264,6 @@ def test_a_uid_with_no_home_gets_the_image_user_s(tmp_path, unset, env):
 @pytest.mark.parametrize("home", ["/root", "/opal", "/home/someone"])
 def test_a_uid_with_a_home_keeps_it(tmp_path, home):
     """Root and the image's own user keep their HOME, and with it the default
-    OPAL_BASE_DIR and SSH key file they had."""
+    OPAL_BASE_DIR and SSH key file they had.
+    """
     assert _home(tmp_path, HOME=home) == home

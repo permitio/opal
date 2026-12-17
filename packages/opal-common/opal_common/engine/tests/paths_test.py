@@ -17,7 +17,7 @@ def test_is_data_module():
     assert is_data_module(Path("data.txt")) == False
 
     # directories are not data modules
-    assert is_data_module(Path(".")) == False
+    assert is_data_module(Path()) == False
     assert is_data_module(Path("some/dir/to")) == False
 
 
@@ -31,5 +31,5 @@ def test_is_policy_module():
     assert is_policy_module(Path("rbac.json")) == False
 
     # directories are not data modules
-    assert is_policy_module(Path(".")) == False
+    assert is_policy_module(Path()) == False
     assert is_policy_module(Path("some/dir/to")) == False

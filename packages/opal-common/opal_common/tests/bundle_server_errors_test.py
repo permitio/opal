@@ -9,8 +9,8 @@ whole in memory.
 
 import gzip
 import tracemalloc
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator, List
 
 import aiohttp
 import pytest
@@ -64,9 +64,9 @@ def _server(handler) -> TestServer:
 
 
 @contextmanager
-def _peak_memory() -> Iterator[List[int]]:
+def _peak_memory() -> Iterator[list[int]]:
     """Yields a list that holds, on exit, the peak traced memory in bytes."""
-    peak: List[int] = []
+    peak: list[int] = []
     tracemalloc.start()
     try:
         yield peak
@@ -75,7 +75,7 @@ def _peak_memory() -> Iterator[List[int]]:
         tracemalloc.stop()
 
 
-async def _log_bad_status(server: TestServer) -> List[str]:
+async def _log_bad_status(server: TestServer) -> list[str]:
     async with aiohttp.ClientSession() as session:
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs:
@@ -99,9 +99,8 @@ async def test_bad_status_with_html_body_raises_value_error():
 async def test_bad_status_with_json_body_logs_the_parsed_details():
     async with _server(_json_error) as server, aiohttp.ClientSession() as session:
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
-            with capture_logs() as logs:
-                with pytest.raises(ValueError, match="500"):
-                    await throw_if_bad_status_code(response, expected=[200], logger=logger)
+            with capture_logs() as logs, pytest.raises(ValueError, match="500"):
+                await throw_if_bad_status_code(response, expected=[200], logger=logger)
 
     assert "Unexpected response code 500: {'error': 'no such bundle'}" in logs.text[0]
 
@@ -189,14 +188,14 @@ def _bundle_source(server: TestServer, tmp_path):
 @pytest.mark.asyncio
 async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path):
     """A redirect loop fails with TooManyRedirects carrying the first request,
-    whose repr renders the Authorization header sent to the bundle server."""
+    whose repr renders the Authorization header sent to the bundle server.
+    """
     async with _server(_redirect_loop) as server:
         source = _bundle_source(server, tmp_path)
-        with capture_logs() as logs:
-            with pytest.raises(aiohttp.TooManyRedirects) as exc_info:
-                await source.fetch_policy_bundle_from_api_source(
-                    str(server.make_url("")).rstrip("/"), FAKE_KEY
-                )
+        with capture_logs() as logs, pytest.raises(aiohttp.TooManyRedirects) as exc_info:
+            await source.fetch_policy_bundle_from_api_source(
+                str(server.make_url("")).rstrip("/"), FAKE_KEY
+            )
 
     assert FAKE_KEY in repr(exc_info.value)  # what the log line must not render
     assert "server connection error: TooManyRedirects" in logs.combined

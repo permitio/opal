@@ -33,7 +33,7 @@ async def test_retry_failure():
         # Use an event on an invalid port - and only to attempts
         retry_config = HttpFetchProvider.DEFAULT_RETRY_CONFIG.copy()
         retry_config["stop"] = tenacity.stop.stop_after_attempt(2)
-        event = HttpFetchEvent(url=f"http://localhost:25", retry=retry_config)
+        event = HttpFetchEvent(url="http://localhost:25", retry=retry_config)
         # queue the event
         await engine.queue_fetch_event(event, callback)
         # wait for the failure callback

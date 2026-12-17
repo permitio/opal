@@ -66,7 +66,7 @@ def stack(request, repo_count):
         compose("down", "-v")
 
 
-@pytest.fixture()
+@pytest.fixture
 def opal(stack, request) -> OpalServerClient:
     # The compose stack is session-scoped (one server for the whole run), but
     # scopes must not leak between tests: clone paths are keyed by repo URL, so
@@ -98,7 +98,7 @@ def opal(stack, request) -> OpalServerClient:
     check_invariants(stack, exempt=exempt)
 
 
-@pytest.fixture()
+@pytest.fixture
 def opal_multiworker(stack, request) -> OpalServerClient:
     """opal_server reconfigured to 2 gunicorn workers, for the broadcaster
     test.

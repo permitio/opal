@@ -49,7 +49,8 @@ def test_run_help_exits_zero_without_a_traceback():
 
 def test_no_engine_type_starts_uvicorn(monkeypatch):
     """uvicorn.run and run_gunicorn are replaced: they would start the
-    client."""
+    client.
+    """
     uvicorn_apps, gunicorn_starts = [], []
     monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: uvicorn_apps.append(app_path))
     monkeypatch.setattr(
@@ -76,8 +77,9 @@ def test_a_removed_setting_is_no_option(variable):
 
 def test_settings_load_with_the_removed_variables_still_set():
     """A deployment that still sets them is not stopped: the values are
-    ignored."""
-    result = _cli("print-config", **{name: "left-over" for name in REMOVED})
+    ignored.
+    """
+    result = _cli("print-config", **dict.fromkeys(REMOVED, "left-over"))
 
     assert result.returncode == 0, result.stderr
     printed = set()

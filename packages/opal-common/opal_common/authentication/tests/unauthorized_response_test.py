@@ -1,5 +1,6 @@
 """A rejected bearer token is never echoed back in the 401 body (which clients
-log) nor written to the server's logs."""
+log) nor written to the server's logs.
+"""
 
 import time
 from uuid import uuid4

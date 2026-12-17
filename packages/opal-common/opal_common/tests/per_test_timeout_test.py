@@ -1,6 +1,7 @@
 """Every test runs under a per-test timeout, so a hung test fails the run
 with the stack of every thread instead of hanging it until the CI job's own
-timeout."""
+timeout.
+"""
 
 import subprocess
 import sys

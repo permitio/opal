@@ -82,7 +82,8 @@ def _allow(monkeypatch, hosts=(), methods=(), local=False):
 
 def _reporting_updater(data_fetcher=None) -> DataUpdater:
     """An updater, with the client's own fetcher by default, that reports its
-    update to a stand-in for the callbacks reporter: see ``_entry_reports``."""
+    update to a stand-in for the callbacks reporter: see ``_entry_reports``.
+    """
     updater = DataUpdater(
         token="client-token",
         pubsub_url="ws://localhost:1/ws",
@@ -99,7 +100,8 @@ def _reporting_updater(data_fetcher=None) -> DataUpdater:
 def _updater(fetched=None) -> DataUpdater:
     """An updater with a stub fetcher: as DataFetcher.handle_url does, it
     returns an entry's inline data as it is; any other entry gets ``fetched``,
-    or by default a document that names its url."""
+    or by default a document that names its url.
+    """
 
     async def handle_url(url, config, data):
         if data is not None:
@@ -113,7 +115,8 @@ def _updater(fetched=None) -> DataUpdater:
 
 async def _update(updater: DataUpdater, *entries):
     """Applies ``entries`` as the updater's one update, and waits for the task
-    that reports it."""
+    that reports it.
+    """
     await updater._update_policy_data(DataUpdate(entries=list(entries)))
     await updater._tasks.shutdown()
 
@@ -370,7 +373,8 @@ async def data_source():
 
 async def _reports_of_real_fetches(*entries):
     """Applies ``entries`` with the client's own fetcher, and returns its
-    reports."""
+    reports.
+    """
     updater = _reporting_updater()
     await updater._data_fetcher.start()
     try:
@@ -382,7 +386,8 @@ async def _reports_of_real_fetches(*entries):
 
 async def _fetch_for_real(*entries):
     """Applies ``entries`` with the client's own fetcher, and returns each
-    one's dst_path and whether it was fetched."""
+    one's dst_path and whether it was fetched.
+    """
     reports = await _reports_of_real_fetches(*entries)
     return [(r.entry.dst_path, r.fetched) for r in reports]
 
@@ -423,7 +428,8 @@ async def test_an_entry_on_a_name_that_resolves_to_loopback(
     data_source, loopback_name, monkeypatch, local
 ):
     """The client's own fetcher checks the address it connects to: a name the
-    URL check cannot see through."""
+    URL check cannot see through.
+    """
     _allow(monkeypatch, local=local)
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
@@ -440,7 +446,8 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
     """A fetch the HTTP fetch provider refuses ends the client fetcher's wait
     at once, with the refusal, and is logged once, as a WARNING: no ERROR from
     the fetch worker, nor a timeout from the client's fetcher. The wait for a
-    fetch, and the one before a second attempt, take an hour here."""
+    fetch, and the one before a second attempt, take an hour here.
+    """
     _allow(monkeypatch)
     monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 3600)
     monkeypatch.setattr(
@@ -469,7 +476,8 @@ async def test_a_refused_fetch_logs_no_error_of_the_updaters_own(
     """The data updater reports an entry whose fetch the HTTP fetch provider
     refuses as not fetched, without an ERROR and a traceback of its own for the
     refusal: the policy store's transaction log still records the failed entry,
-    as it does any failed entry."""
+    as it does any failed entry.
+    """
     _allow(monkeypatch)
     url = f"http://{loopback_name}:9/data"
 
@@ -547,7 +555,8 @@ async def test_an_rpc_entry_on_a_name_that_resolves_to_loopback(
     rpc_source, loopback_name, monkeypatch, caplog, local
 ):
     """The RPC fetch provider checks the addresses a name resolves to, as the
-    HTTP one does: no connection is opened to a refused one."""
+    HTTP one does: no connection is opened to a refused one.
+    """
     _allow(monkeypatch, local=local)
     url = f"ws://{loopback_name}:{rpc_source.port}/rpc"
 
@@ -572,7 +581,8 @@ async def test_an_rpc_entry_whose_name_resolves_to_loopback_only_to_connect(
     rpc_source, monkeypatch, caplog
 ):
     """The connection looks the name up again: the address it connected to
-    is checked too, before the opening handshake is sent."""
+    is checked too, before the opening handshake is sent.
+    """
     _allow(monkeypatch)
     lookups = []
 
@@ -621,7 +631,8 @@ async def policy_store():
 def origin_not_local(monkeypatch):
     """127.0.0.1, where the test servers listen, counts as not local, so that
     it stands for an allowed private address; every other local host,
-    localhost included, still counts."""
+    localhost included, still counts.
+    """
     is_local = fetch_targets.is_local_host
     monkeypatch.setattr(
         fetch_targets,
@@ -634,7 +645,8 @@ def origin_not_local(monkeypatch):
 def stand_in(origin_not_local, monkeypatch):
     """127.0.0.1 stands for a private address: 10.0.0.5, which the policy
     store's name opa and another name for it, alias, resolve to, or the
-    client's own address."""
+    client's own address.
+    """
 
     def getaddrinfo(host, port, *args, **kwargs):
         name = host.decode() if isinstance(host, bytes) else host
@@ -683,7 +695,8 @@ async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_
 ):
     """The policy store is the inline engine, on localhost; the bind check
     reports 127.0.0.1 as this machine's own, as it would the client's own
-    address, which reaches an engine that listens on every interface."""
+    address, which reaches an engine that listens on every interface.
+    """
     _allow(monkeypatch, local=local)
     store_port = policy_store.server.port
     _policy_store_at(monkeypatch, f"http://localhost:{store_port}")

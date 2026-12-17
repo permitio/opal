@@ -2,7 +2,6 @@
 
 import asyncio
 import random
-from typing import Optional
 
 import websockets
 from fastapi_websocket_pubsub import PubSubClient
@@ -18,7 +17,7 @@ HANDSHAKE_REFUSED_STATUSES = (401, 403)
 CLOSE_MESSAGE_TOO_BIG = 1009
 
 
-def handshake_refused_status(error: BaseException) -> Optional[int]:
+def handshake_refused_status(error: BaseException) -> int | None:
     """The HTTP status of a refused websocket handshake (401 or 403), or None.
 
     websockets >= 14 raises ``InvalidStatus`` with the status on its
@@ -75,7 +74,8 @@ def pubsub_retry_config(server_url: str) -> dict:
 
 class _PubSubWebSocketHandler(WebSocketsClientHandler):
     """The RPC library's websocket handler, logging a message it drops for
-    size."""
+    size.
+    """
 
     async def recv(self):
         try:

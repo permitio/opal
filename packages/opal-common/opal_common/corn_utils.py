@@ -1,7 +1,6 @@
 """Utilities to run UVICORN / GUNICORN."""
 
 import multiprocessing
-from typing import Dict
 
 import gunicorn.app.base
 
@@ -11,7 +10,7 @@ def calc_default_number_of_workers():
 
 
 class GunicornApp(gunicorn.app.base.BaseApplication):
-    def __init__(self, app, options: Dict[str, str] = None):
+    def __init__(self, app, options: dict[str, str] = None):
         self.options = options or {}
         self.application = app
         super().__init__()

@@ -1,7 +1,6 @@
 import json
 from functools import partial
 from pathlib import Path
-from typing import List, Optional, Set
 
 from ddtrace import tracer
 from git import Repo
@@ -32,7 +31,8 @@ from opal_common.schemas.policy import (
 
 def _is_opa_bundle_manifest(text: str) -> bool:
     """An OPA bundle's .manifest is a JSON object; OPAL's lists paths, one per
-    line."""
+    line.
+    """
     try:
         return isinstance(json.loads(text), dict)
     except ValueError:
@@ -53,10 +53,10 @@ class BundleMaker:
     def __init__(
         self,
         repo: Repo,
-        in_directories: Set[Path],
-        extensions: Optional[List[str]] = None,
+        in_directories: set[Path],
+        extensions: list[str] | None = None,
         root_manifest_path: str = ".manifest",
-        bundle_ignore: Optional[List[str]] = None,
+        bundle_ignore: list[str] | None = None,
     ):
         """[summary]
 
@@ -86,7 +86,7 @@ class BundleMaker:
             diff.b_path, bundle_ignore
         )
 
-    def _get_explicit_manifest(self, viewer: CommitViewer) -> Optional[List[str]]:
+    def _get_explicit_manifest(self, viewer: CommitViewer) -> list[str] | None:
         """Rego policies often have dependencies (import statements) between
         policies. Since the OPAL client is limited by the OPA REST api and this
         api currently does not allow to load bundles (multiple policies
@@ -112,9 +112,9 @@ class BundleMaker:
         def _compile_manifest_file(
             dir: VersionedDirectory,
             manifest_file_name: str = ".manifest",
-            _branch: List[str] = [],
-        ) -> List[str]:
-            explicit_manifest: List[Path] = []
+            _branch: list[str] = [],
+        ) -> list[str]:
+            explicit_manifest: list[Path] = []
             manifest_file_path = dir.path / manifest_file_name
             _branch.append(str(manifest_file_path))
 
@@ -189,20 +189,19 @@ class BundleMaker:
                 manifest_file_name=root_manifest.path.name,
             )
 
-        elif isinstance(root_manifest, VersionedDirectory):
+        if isinstance(root_manifest, VersionedDirectory):
             # Root manifest is supplied in new-fashioned way (as a directory path containing ".manifest" file)
             logger.info(f"Using root manifest dir path (new-fashioned): '{root_manifest.path}'")
             return _compile_manifest_file(root_manifest)
 
-        else:
-            logger.info(
-                f"Root manifest path doesn't exist, no explicit order would be imposed on policy bundle"
-            )
-            return list()
+        logger.info(
+            "Root manifest path doesn't exist, no explicit order would be imposed on policy bundle"
+        )
+        return list()
 
     def _sort_manifest(
-        self, unsorted_manifest: List[str], explicit_sorting: Optional[List[str]]
-    ) -> List[str]:
+        self, unsorted_manifest: list[str], explicit_sorting: list[str] | None
+    ) -> list[str]:
         """The way this sorting works, is assuming that explicit_sorting does
         NOT necessarily contains all the policies found in the manifest, or
         that even "policies" mentioned in it actually exists in the actual

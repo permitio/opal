@@ -6,7 +6,6 @@ import shutil
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import List, Optional, Tuple
 
 import git
 from git.objects import Commit
@@ -35,7 +34,7 @@ def _in_git_folder(member: tarfile.TarInfo) -> bool:
     return (member.issym() or member.islnk()) and _names_git_folder(member.linkname)
 
 
-def _paths_to_add(work_tree: str, pattern: str) -> List[str]:
+def _paths_to_add(work_tree: str, pattern: str) -> list[str]:
     """The paths in ``work_tree`` that the add pattern matches, names that
     start with a dot included, but for ``.git``.
 
@@ -82,7 +81,8 @@ def _temp_folder_prefix(clone_path: str) -> str:
 
 def _make_staging_folder(clone_path: str) -> str:
     """A new folder to extract a bundle into: next to the clone or, when the
-    clone's parent cannot be written, in the system temp folder."""
+    clone's parent cannot be written, in the system temp folder.
+    """
     parent = os.path.dirname(clone_path)
     try:
         return tempfile.mkdtemp(prefix=_update_folder_prefix(clone_path), dir=parent)
@@ -101,7 +101,8 @@ def _make_staging_folder(clone_path: str) -> str:
 
 def _remove_unfinished_update_folders(clone_path: str):
     """Removes the folders that updates of the clone left, next to it or in the
-    system temp folder, when the process stopped before they finished."""
+    system temp folder, when the process stopped before they finished.
+    """
     places = [
         (os.path.dirname(clone_path), _update_folder_prefix(clone_path)),
         (tempfile.gettempdir(), _temp_folder_prefix(clone_path)),
@@ -131,7 +132,8 @@ def _remove_unfinished_update_folders(clone_path: str):
 
 def _remove_stale_index_lock(clone_path: str):
     """Removes the index lock a git process left in the clone when it was
-    killed while it wrote the index; run at startup, before any update."""
+    killed while it wrote the index; run at startup, before any update.
+    """
     lock = os.path.join(clone_path, GIT_FOLDER, "index.lock")
     if os.path.lexists(lock):
         logger.warning(
@@ -195,7 +197,7 @@ class TarFileToLocalGitExtractor:
 
     def extract_bundle_to_local_git(
         self, commit_msg: str
-    ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
+    ) -> tuple[git.Repo, Commit | None, Commit | None]:
         """Commits the bundle to the local repo, unless its files are those of
         the repo's last commit, and replaces the repo's files with the
         bundle's.
@@ -217,7 +219,7 @@ class TarFileToLocalGitExtractor:
         """
         return self._apply_bundle(commit_msg)
 
-    def _apply_bundle(self, commit_msg: str) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
+    def _apply_bundle(self, commit_msg: str) -> tuple[git.Repo, Commit | None, Commit | None]:
         """Extracts the bundle into a new folder next to the local repo (or in
         the system temp folder, when the repo's parent cannot be written),
         commits it to the repo from there, and then moves its files in place of
@@ -246,7 +248,7 @@ class TarFileToLocalGitExtractor:
 
     def _commit_from(
         self, work_tree: str, git_dir: str, commit_msg: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """Commits the files in ``work_tree`` that the add pattern matches,
         names that start with a dot included, to the repo of ``git_dir``, with
         no hook run; ``.git`` is never committed.
@@ -366,9 +368,8 @@ class TarFileToLocalGitExtractor:
             tar_file.extractall(path=path, members=kept)
 
     @staticmethod
-    def is_git_repo(path) -> Optional[git.Repo]:
-        """
-        Checks is this path is a git repo if it is return Repo obj
+    def is_git_repo(path) -> git.Repo | None:
+        """Checks is this path is a git repo if it is return Repo obj
         Return:
             Repo obj if it is a git repo if not returns None
         """

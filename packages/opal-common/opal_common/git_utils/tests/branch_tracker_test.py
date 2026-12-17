@@ -2,7 +2,6 @@ import math
 import os
 import time
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import pytest
 from git import GitCommandError, Repo
@@ -21,14 +20,14 @@ _NO_RETRY = {"stop": stop_after_attempt(1), "reraise": True}
 
 
 @pytest.fixture
-def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+def counted(monkeypatch) -> list[tuple[str, dict | None]]:
     """The metrics the test increments."""
-    calls: List[Tuple[str, Optional[dict]]] = []
+    calls: list[tuple[str, dict | None]] = []
     monkeypatch.setattr(metrics, "increment", lambda name, tags=None: calls.append((name, tags)))
     return calls
 
 
-def _rewritten_lines(captured) -> List[str]:
+def _rewritten_lines(captured) -> list[str]:
     return [
         r["message"]
         for r in captured.deployed
@@ -131,7 +130,8 @@ def test_pull_follows_a_branch_whose_history_was_rewritten(
 ):
     """A force push that replaces the branch's last commit, or drops it: the
     clone takes the remote's history, the change is reported, one WARNING names
-    the old and the new head, and the rewrite is counted."""
+    the old and the new head, and the rewrite is counted.
+    """
     remote_repo: Repo = local_repo
     repo: Repo = local_repo_clone
     tracker = BranchTracker(repo=repo, retry_config=_NO_RETRY)
@@ -199,7 +199,8 @@ def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
 
 def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Repo):
     """``git checkout rbac.rego`` alone could restore the file rbac.rego; the
-    branch of that name is checked out instead."""
+    branch of that name is checked out instead.
+    """
     local_repo.create_head("rbac.rego")
     clone = local_repo.clone(Path(local_repo.working_tree_dir).parent / "c2")
     clone.create_head("rbac.rego", clone.remotes.origin.refs["rbac.rego"])
@@ -212,7 +213,8 @@ def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Rep
 
 def _clone_on_branch(local_repo: Repo, branch: str) -> Repo:
     """Put ``local_repo`` on a new branch ``branch`` (from master), then clone
-    it: the clone's local branch is ``branch``."""
+    it: the clone's local branch is ``branch``.
+    """
     local_repo.git.switch("-c", branch)
     return local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone")
 
@@ -222,7 +224,8 @@ def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
     local_repo: Repo, helpers, branch
 ):
     """The clone's branches are a list: a branch named like one of the list's
-    attributes (``index``, ``count``) is the branch, not the attribute."""
+    attributes (``index``, ``count``) is the branch, not the attribute.
+    """
     clone = _clone_on_branch(local_repo, branch)
 
     tracker = BranchTracker(clone, branch_name=branch, retry_config=_NO_RETRY)
@@ -268,7 +271,8 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
 ):
     """The setting went bad after the clone (the file was removed): the pull
     fails as any git failure, with an ERROR that names the setting, and git is
-    not run."""
+    not run.
+    """
     from opal_common.config import opal_common_config
 
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key"))
@@ -298,7 +302,8 @@ def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
     earlier release made does): the pull fetches with them, and the clone's
     remote keeps the URL without them; later pulls still authenticate. The
     URL comes from the caller, or, when none is given, from the clone's own
-    remote."""
+    remote.
+    """
     server = basic_auth_git_server
     url = server.url("myrepo", f"{server.user}:{server.password}")
     clone = Repo.clone_from(url, tmp_path / "earlier")
@@ -323,7 +328,8 @@ def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
     """A clone whose remote keeps the user and password of its URL, and whose
     config git cannot write at the first pull (its lock is held): that pull
     still brings the new commit, with a WARNING that holds no password; the
-    next pull, once the config can be written, takes the credential out."""
+    next pull, once the config can be written, takes the credential out.
+    """
     server = basic_auth_git_server
     url = server.url("myrepo", f"{server.user}:{server.password}")
     clone = Repo.clone_from(url, tmp_path / "earlier")
@@ -357,7 +363,8 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
 ):
     """A password with a newline, which git's credential helpers cannot
     carry: the pull fails as any git failure, with an ERROR that says why,
-    git is not run, and the pull leaves the clone's remote as it was."""
+    git is not run, and the pull leaves the clone's remote as it was.
+    """
     url = "http://alice:a%0Ab@git.example.test/r.git"
     local_repo_clone.remotes.origin.set_url(url)
     tracker = BranchTracker(local_repo_clone, repo_url=url, retry_config=_NO_RETRY)
@@ -383,7 +390,8 @@ def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
 ):
     """A record git's directory cannot hold (here a link into a directory that
     is not there): one WARNING, and the pull brings the remote's commits all
-    the same."""
+    the same.
+    """
     tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
     _record(local_repo_clone).symlink_to(tmp_path / "no-such-dir" / "record")
     helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")

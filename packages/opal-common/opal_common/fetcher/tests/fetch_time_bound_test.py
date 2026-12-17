@@ -79,7 +79,8 @@ _QUICK_URL = "https://quick.example/data"
 
 class _HeldFetch:
     """A fetch that starts, then ends when the test releases it: with a result,
-    or, when it ``fails``, with an error the fetch worker logs as an ERROR."""
+    or, when it ``fails``, with an error the fetch worker logs as an ERROR.
+    """
 
     def __init__(self, fails: bool):
         self.started = asyncio.Event()
@@ -154,7 +155,8 @@ async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog):
 async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fails):
     """The wait times out and takes its waiter with it. The fetch's late result
     is dropped, its late error goes to the failure handlers only, and the
-    worker takes the next event."""
+    worker takes the next event.
+    """
     clock = LoopClock()
     held = _HeldFetch(fails)
     async with _held_engine(held) as engine:
@@ -188,7 +190,8 @@ async def test_a_cancelled_wait_leaves_no_waiter(caplog, fails, first):
     fetch's outcome after the cancel, before the cancelled call has cleaned up
     ("cancel"), or settles the outcome before the cancel ("fetch-end"). Either
     way the outcome is dropped, the fetch's own error is the only ERROR, the
-    waiter goes, and the worker takes the next event."""
+    waiter goes, and the worker takes the next event.
+    """
     held = _HeldFetch(fails)
     async with _held_engine(held) as engine:
         with caplog.at_level(logging.WARNING):

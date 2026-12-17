@@ -4,7 +4,7 @@ import json
 import uuid
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import aiohttp
 from aiohttp.client import ClientError, ClientSession
@@ -88,16 +88,16 @@ class DataUpdater:
         pubsub_url: str = None,
         data_sources_config_url: str = None,
         fetch_on_connect: bool = True,
-        data_topics: List[str] = None,
+        data_topics: list[str] = None,
         policy_store: BasePolicyStoreClient = None,
-        should_send_reports: Optional[bool] = None,
-        data_fetcher: Optional[DataFetcher] = None,
-        callbacks_register: Optional[CallbacksRegister] = None,
+        should_send_reports: bool | None = None,
+        data_fetcher: DataFetcher | None = None,
+        callbacks_register: CallbacksRegister | None = None,
         opal_client_id: str = None,
-        shard_id: Optional[str] = None,
-        on_connect: List[PubSubOnConnectCallback] = None,
-        on_disconnect: List[OnDisconnectCallback] = None,
-        max_concurrent_data_updates: Optional[int] = None,
+        shard_id: str | None = None,
+        on_connect: list[PubSubOnConnectCallback] = None,
+        on_disconnect: list[OnDisconnectCallback] = None,
+        max_concurrent_data_updates: int | None = None,
     ):
         """Initializes the DataUpdater with the necessary configuration and
         clients.
@@ -151,8 +151,8 @@ class DataUpdater:
         )
 
         # Will be set once we subscribe and connect
-        self._client: Optional[PubSubClient] = None
-        self._subscriber_task: Optional[asyncio.Task] = None
+        self._client: PubSubClient | None = None
+        self._subscriber_task: asyncio.Task | None = None
 
         # Where data source entries, and the callbacks a message names, may not
         # make this client send requests
@@ -211,7 +211,7 @@ class DataUpdater:
         self._base_data_lock = asyncio.Lock()
         # The entries of the loaded data sources configuration not saved yet (None
         # before one is loaded), and whether they all were: see data_sources_loaded
-        self._unsaved_config_entries: Optional[List[DataSourceEntry]] = None
+        self._unsaved_config_entries: list[DataSourceEntry] | None = None
         self._config_entries_saved = False
 
         # Optional user-defined hooks for connection lifecycle
@@ -230,7 +230,7 @@ class DataUpdater:
         if not self._stopping:
             await self.stop()
 
-    async def _update_policy_data_callback(self, data: Optional[dict] = None, topic=""):
+    async def _update_policy_data_callback(self, data: dict | None = None, topic=""):
         """Callback invoked by the Pub/Sub client whenever a data update is
         published on one of our subscribed topics.
 
@@ -295,10 +295,9 @@ class DataUpdater:
                 body = await read_limited_json(response, url, limit)
                 if response.status == 200:
                     return DataSourceConfig.model_validate(body)
-                else:
-                    raise ClientError(
-                        f"Fetch data sources failed with status code {response.status}, error: {body}"
-                    )
+                raise ClientError(
+                    f"Fetch data sources failed with status code {response.status}, error: {body}"
+                )
         except FetchedResponseTooLargeError as e:
             logger.warning("{error}", error=str(e))
             raise
@@ -373,7 +372,7 @@ class DataUpdater:
         """
         return self._config_entries_saved
 
-    def _wait_for_config_entries(self, entries: List[DataSourceEntry]):
+    def _wait_for_config_entries(self, entries: list[DataSourceEntry]):
         self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
@@ -424,7 +423,8 @@ class DataUpdater:
     async def _refetch_config_entry(self, entry: DataSourceEntry):
         """Fetches ``entry`` again after REFETCH_WAIT_SECONDS, unless it was
         saved, a reload replaced the configuration, or the updater stops
-        meanwhile."""
+        meanwhile.
+        """
         try:
             await asyncio.wait_for(self._stop_requested.wait(), timeout=REFETCH_WAIT_SECONDS)
         except TimeoutError:
@@ -479,7 +479,8 @@ class DataUpdater:
 
     def reset(self):
         """Resets internal state so the updater can be started again after
-        being stopped."""
+        being stopped.
+        """
         self._stopping = False
         self._has_connected = False
         self._stop_requested.clear()
@@ -536,12 +537,11 @@ class DataUpdater:
             self._polling_update_tasks = []
 
     async def stop(self):
-        """
-        Cleanly shuts down the DataUpdater:
-          - Disconnects the Pub/Sub client.
-          - Stops polling tasks.
-          - Cancels the subscriber background task.
-          - Stops the data fetcher and callback reporter.
+        """Cleanly shuts down the DataUpdater:
+        - Disconnects the Pub/Sub client.
+        - Stops polling tasks.
+        - Cancels the subscriber background task.
+        - Stops the data fetcher and callback reporter.
         """
         self._stopping = True
         self._stop_requested.set()
@@ -550,7 +550,7 @@ class DataUpdater:
         if self._client is not None:
             try:
                 await asyncio.wait_for(self._client.disconnect(), timeout=3)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.debug("Timeout waiting for DataUpdater pubsub client to disconnect")
 
         await self._stop_polling_update_tasks()
@@ -672,7 +672,8 @@ class DataUpdater:
         """The path an entry's update locks: the policy store path it writes,
         so that two spellings of one path (``users``, ``/users/``) wait for
         each other. An entry whose dst_path is refused writes nothing and
-        locks the dst_path as written."""
+        locks the dst_path as written.
+        """
         try:
             return normalize_data_path(entry.dst_path)
         except ValueError:
@@ -680,7 +681,8 @@ class DataUpdater:
 
     def _subscribed_to(self, entry: DataSourceEntry) -> bool:
         """Whether one of the entry's topics is one of this client's data
-        topics: the client applies no other entry."""
+        topics: the client applies no other entry.
+        """
         return not set(entry.topics).isdisjoint(self._data_topics)
 
     async def _send_reports(self, reports: list[DataEntryReport], update: DataUpdate):
@@ -781,7 +783,7 @@ class DataUpdater:
                 False,
             )
 
-    def _refusal_reason(self, entry: DataSourceEntry) -> Optional[str]:
+    def _refusal_reason(self, entry: DataSourceEntry) -> str | None:
         """Why the client will not apply a data entry, or None.
 
         Its dst_path must stay under the policy store's data API, and an
@@ -904,7 +906,7 @@ class DataUpdater:
         tx: PolicyStoreTransactionContextManager,
         url: str,
         save_method: str,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ):
         """Splits data writes for root path ("/") so we don't overwrite
         existing keys.

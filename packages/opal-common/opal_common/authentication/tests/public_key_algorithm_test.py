@@ -72,9 +72,8 @@ def _verifier(public_key, algorithm: JWTAlgorithm) -> JWTVerifier:
 
 @pytest.mark.parametrize("public_key, algorithm", UNUSABLE, ids=UNUSABLE_IDS)
 def test_a_key_that_cannot_verify_the_algorithm_stops_startup(public_key, algorithm):
-    with capture_logs() as logs:
-        with pytest.raises(ValueError) as raised:
-            _verifier(public_key, algorithm)
+    with capture_logs() as logs, pytest.raises(ValueError) as raised:
+        _verifier(public_key, algorithm)
 
     message = str(raised.value)
     assert "OPAL_AUTH_PUBLIC_KEY" in message

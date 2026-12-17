@@ -1,5 +1,6 @@
 """Credential-bearing models keep sensitive values out of ValidationError text
-and out of repr/str, without changing their wire form."""
+and out of repr/str, without changing their wire form.
+"""
 
 import json
 from types import SimpleNamespace
@@ -75,7 +76,8 @@ def test_validation_error_from_json_omits_the_input(model, payload):
 
 def test_hiding_input_keeps_existing_model_config():
     """``PolicyBundle`` still validates from attributes (its base config), and
-    a subclass's own config merges with the inherited setting."""
+    a subclass's own config merges with the inherited setting.
+    """
     bundle = PolicyBundle.model_validate(
         SimpleNamespace(manifest=[], hash="h", data_modules=[], policy_modules=[]),
     )

@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from typing import Coroutine, Dict, List, Optional, Union
+from collections.abc import Coroutine
 
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine
 from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
@@ -34,25 +34,25 @@ class FetchingEngine(BaseFetchingEngine):
 
     def __init__(
         self,
-        register_config: Dict[str, BaseFetchProvider] = None,
+        register_config: dict[str, BaseFetchProvider] = None,
         worker_count: int = DEFAULT_WORKER_COUNT,
         callback_timeout: int = DEFAULT_CALLBACK_TIMEOUT,
         enqueue_timeout: int = DEFAULT_ENQUEUE_TIMEOUT,
         retry_config=None,
-        entry_guard: Optional[EntryFetchGuard] = None,
+        entry_guard: EntryFetchGuard | None = None,
     ) -> None:
         # The internal task queue (created at start_workers)
         self._queue: asyncio.Queue = None
         # Worker working the queue
-        self._tasks: List[asyncio.Task] = []
+        self._tasks: list[asyncio.Task] = []
         # register of the fetch providers workers can use; with entry_guard,
         # the engine fetches data source entries or a message's callbacks, and
         # its fetchers refuse what the guard refuses
         self._fetcher_register = FetcherRegister(register_config, entry_guard=entry_guard)
         # core event callback registers
-        self._failure_handlers: List[OnFetchFailureCallback] = []
+        self._failure_handlers: list[OnFetchFailureCallback] = []
         # the outcome each handle_url call waits on, by the id of its event
-        self._waiters: Dict[str, asyncio.Future] = {}
+        self._waiters: dict[str, asyncio.Future] = {}
         # how many workers to run
         self._worker_count: int = worker_count
         # time in seconds before timeout on a fetch callback
@@ -73,9 +73,10 @@ class FetchingEngine(BaseFetchingEngine):
         return self._fetcher_register
 
     @property
-    def fetch_timeout(self) -> Optional[float]:
+    def fetch_timeout(self) -> float | None:
         """A worker stops a fetch after the callback timeout: by then
-        handle_url has given up on it."""
+        handle_url has given up on it.
+        """
         return self._callback_timeout
 
     async def __aenter__(self):
@@ -105,8 +106,7 @@ class FetchingEngine(BaseFetchingEngine):
         self._queue = None
 
     async def handle_url(self, url: str, timeout: float = None, **kwargs):
-        """
-        Same as self.queue_url but instead of using a callback, you can wait on this coroutine for the result as a return value
+        """Same as self.queue_url but instead of using a callback, you can wait on this coroutine for the result as a return value
         Args:
             url (str):
             timeout (float, optional): time in seconds to wait on the queued fetch task. Defaults to self._callback_timeout.
@@ -139,7 +139,7 @@ class FetchingEngine(BaseFetchingEngine):
         self,
         url: str,
         callback: Coroutine,
-        config: Union[FetcherConfig, dict, None] = None,
+        config: FetcherConfig | dict | None = None,
         fetcher="HttpFetchProvider",
     ) -> FetchEvent:
         """Simplified default fetching handler for queuing a fetch task.
@@ -149,6 +149,7 @@ class FetchingEngine(BaseFetchingEngine):
             callback (Coroutine): a callback to call with the fetched result
             config (FetcherConfig, optional): Configuration to be used by the fetcher. Defaults to None.
             fetcher (str, optional): Which fetcher class to use. Defaults to "HttpFetchProvider".
+
         Returns:
             the queued event (which will be mutated to at least have an Id)
 
@@ -198,7 +199,8 @@ class FetchingEngine(BaseFetchingEngine):
 
     def create_worker(self) -> asyncio.Task:
         """Create an asyncio worker to work the engine's queue Engine init
-        starts several workers according to given configuration."""
+        starts several workers according to given configuration.
+        """
         task = asyncio.create_task(fetch_worker(self._queue, self))
         self._tasks.append(task)
         return task
@@ -212,9 +214,8 @@ class FetchingEngine(BaseFetchingEngine):
         """
         self._failure_handlers.append(callback)
 
-    async def _management_event_handler(self, handlers: List[Coroutine], *args, **kwargs):
-        """
-        Generic management event subscriber caller
+    async def _management_event_handler(self, handlers: list[Coroutine], *args, **kwargs):
+        """Generic management event subscriber caller
         Args:
             handlers (List[Coroutine]): callback coroutines
         """

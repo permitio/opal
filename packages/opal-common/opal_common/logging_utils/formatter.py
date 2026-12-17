@@ -23,7 +23,8 @@ class Formatter:
     @staticmethod
     def shorten(content: str, length: int = MAX_FIELD_LEN) -> str:
         """``content`` cut to ``length`` characters: a dotted name keeps its
-        first and last parts, and what is still too long ends in ``...``."""
+        first and last parts, and what is still too long ends in ``...``.
+        """
         if len(content) > length:
             parts = content.split(".")
             if len(parts) > 2:

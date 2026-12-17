@@ -15,7 +15,7 @@ before they read theirs.
 """
 
 import sys
-from typing import NoReturn, Union
+from typing import NoReturn
 
 from loguru import logger
 from opal_common.confi.confi import UnreadableSettingError
@@ -26,7 +26,8 @@ START_REFUSED_EXIT_CODE = 3
 
 class StartRefused(ValueError):
     """A setting stops the start; the check that raised it logged it at
-    ERROR."""
+    ERROR.
+    """
 
 
 def refuse_to_start(refusal: str) -> NoReturn:
@@ -39,7 +40,7 @@ def refuse_to_start(refusal: str) -> NoReturn:
     raise StartRefused(refusal)
 
 
-def exit_refused(error: Union[ValueError, UnreadableSettingError]) -> NoReturn:
+def exit_refused(error: ValueError | UnreadableSettingError) -> NoReturn:
     """End the process on ``error``, which stopped the app's import or
     creation, with ``START_REFUSED_EXIT_CODE``.
 

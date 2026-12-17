@@ -12,7 +12,6 @@ import errno
 import ipaddress
 import re
 import socket
-from typing import Optional
 
 # Names that resolve to this machine whatever DNS says: localhost and its
 # subdomains (RFC 6761), and the names Debian's /etc/hosts gives ::1.
@@ -84,11 +83,12 @@ def is_local_host(host: str) -> bool:
     return address.is_loopback or address.is_link_local or address.is_unspecified
 
 
-def _carried_ipv4(address: ipaddress.IPv6Address) -> Optional[ipaddress.IPv4Address]:
+def _carried_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     """The IPv4 address ``address`` carries: an IPv4-mapped one's, a 6to4
     one's (2002::/16), or the last 32 bits of one in NAT64's well-known prefix
     or among the IPv4-compatible addresses (which turns ::1 into 0.0.0.1, and
-    :: into 0.0.0.0, both still local); None for any other."""
+    :: into 0.0.0.0, both still local); None for any other.
+    """
     if address.ipv4_mapped is not None:
         return address.ipv4_mapped
     if address.sixtofour is not None:

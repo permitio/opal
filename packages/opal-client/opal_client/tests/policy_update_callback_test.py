@@ -11,7 +11,6 @@ full bundle holds every subscribed directory.
 """
 
 import asyncio
-from typing import List, Optional
 
 import pytest
 import pytest_asyncio
@@ -30,10 +29,11 @@ LAST = "last-fetch"
 
 class PolicyServer:
     """Answers GET /policy with an empty bundle and records the ``path``
-    values of each request."""
+    values of each request.
+    """
 
     def __init__(self):
-        self.asked: List[List[str]] = []
+        self.asked: list[list[str]] = []
         self.asked_last = asyncio.Event()
         app = web.Application()
         app.router.add_get("/policy", self._policy)
@@ -80,9 +80,7 @@ def _update(*changed_directories: str) -> dict:
     }
 
 
-async def _receive(
-    updater: PolicyUpdater, data: Optional[dict], policy_server: PolicyServer
-) -> None:
+async def _receive(updater: PolicyUpdater, data: dict | None, policy_server: PolicyServer) -> None:
     """Hands ``updater`` the update ``data`` and runs every fetch it queues."""
     await updater._update_policy_callback(data=data, topic="policy:.")
     await updater.trigger_update_policy([LAST])

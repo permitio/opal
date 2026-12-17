@@ -1,6 +1,7 @@
 import re
+from collections.abc import Iterable
 from enum import Enum
-from typing import ClassVar, Dict, Iterable, List, Optional, Set
+from typing import ClassVar
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -60,19 +61,19 @@ class OpaServerOptions(BaseModel):
     authorization: AuthorizationScheme = Field(
         AuthorizationScheme.off, description="opa authorization scheme (default off)"
     )
-    config_file: Optional[str] = Field(
+    config_file: str | None = Field(
         None,
         description="path of opa configuration file (format defined here: https://www.openpolicyagent.org/docs/latest/configuration/)",
     )
-    tls_ca_cert_file: Optional[str] = Field(None, description="path of TLS CA cert file")
-    tls_cert_file: Optional[str] = Field(None, description="path of TLS certificate file")
-    tls_private_key_file: Optional[str] = Field(None, description="path of TLS private key file")
-    tls_cert_refresh_period: Optional[str] = Field(
+    tls_ca_cert_file: str | None = Field(None, description="path of TLS CA cert file")
+    tls_cert_file: str | None = Field(None, description="path of TLS certificate file")
+    tls_private_key_file: str | None = Field(None, description="path of TLS private key file")
+    tls_cert_refresh_period: str | None = Field(
         None,
         description="how often OPA should check the TLS certificate and private key file for changes",
     )
     log_level: LogLevel = Field(LogLevel.info, description="log level for opa logs")
-    files: Optional[List[str]] = Field(
+    files: list[str] | None = Field(
         None,
         description="list of built-in rego policies and data.json files that must be loaded into OPA on startup. e.g: system.authz policy when using --authorization=basic, see: https://www.openpolicyagent.org/docs/latest/security/#authentication-and-authorization",
     )
@@ -110,10 +111,11 @@ class OpaServerOptions(BaseModel):
 
 class CedarServerOptions(RedactedReprMixin, BaseModel):
     """Options to configure the Cedar agent (apply when choosing to run Cedar
-    inline)."""
+    inline).
+    """
 
     # printed by print-config as part of INLINE_CEDAR_CONFIG
-    _redacted_repr_fields: ClassVar[Set[str]] = {"authentication_token"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"authentication_token"}
 
     addr: str = Field(
         "127.0.0.1:8180",
@@ -125,11 +127,11 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
         AuthenticationScheme.off,
         description="Cedar agent authentication scheme (default off)",
     )
-    authentication_token: Optional[str] = Field(
+    authentication_token: str | None = Field(
         None,
         description="If authentication is 'token', this specifies the token to use.",
     )
-    files: Optional[List[str]] = Field(
+    files: list[str] | None = Field(
         None,
         description="list of built-in policies files that must be loaded on startup.",
     )
@@ -150,12 +152,12 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
 
     @field_validator("authentication_token")
     @classmethod
-    def validate_authentication_token(cls, v: Optional[str], info: ValidationInfo):
+    def validate_authentication_token(cls, v: str | None, info: ValidationInfo):
         if info.data.get("authentication") == AuthenticationScheme.token and v is None:
             raise ValueError("A token must be specified for AuthenticationScheme.token.")
         return v
 
-    def get_env(self) -> Dict[str, str]:
+    def get_env(self) -> dict[str, str]:
         """Environment variables for cedar-agent.
 
         The token goes in ``CEDAR_AGENT_AUTHENTICATION``, not in argv,

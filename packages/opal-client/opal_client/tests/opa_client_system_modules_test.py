@@ -1,6 +1,7 @@
 """A full policy bundle leaves OPA's ``system.*`` modules in place and removes
 every other module the bundle no longer has: which is which follows each
-module's package declaration only."""
+module's package declaration only.
+"""
 
 from opal_client.policy_store.opa_client import OpaClient
 

@@ -1,7 +1,8 @@
 """The client derives its websocket URLs from OPAL_SERVER_URL by changing the
 scheme only: http:// becomes ws:// and https:// becomes wss://, in any case.
 The host, port, path and query are kept byte for byte, even where they contain
-"http", and a URL with any other scheme is kept as given."""
+"http", and a URL with any other scheme is kept as given.
+"""
 
 import os
 
@@ -46,8 +47,8 @@ def _load(monkeypatch, **env: str) -> OpalClientConfig:
 def test_the_websocket_url_changes_only_the_scheme(monkeypatch, server_url, ws_url):
     config = _load(monkeypatch, SERVER_URL=server_url)
 
-    assert config.SERVER_WS_URL == ws_url
-    assert config.SERVER_PUBSUB_URL == f"{ws_url}/ws"
+    assert ws_url == config.SERVER_WS_URL
+    assert f"{ws_url}/ws" == config.SERVER_PUBSUB_URL
 
 
 @pytest.mark.parametrize(
@@ -62,8 +63,8 @@ def test_the_websocket_url_changes_only_the_scheme(monkeypatch, server_url, ws_u
 def test_a_server_url_without_an_http_scheme_is_kept_as_given(monkeypatch, server_url):
     config = _load(monkeypatch, SERVER_URL=server_url)
 
-    assert config.SERVER_WS_URL == server_url
-    assert config.SERVER_PUBSUB_URL == f"{server_url}/ws"
+    assert server_url == config.SERVER_WS_URL
+    assert f"{server_url}/ws" == config.SERVER_PUBSUB_URL
 
 
 def test_the_default_server_url_gives_the_default_websocket_urls(monkeypatch):

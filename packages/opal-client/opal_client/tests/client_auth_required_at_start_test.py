@@ -30,7 +30,6 @@ import base64
 import json
 import time
 from pathlib import Path
-from typing import Dict, Optional
 
 import jwt
 import pytest
@@ -157,9 +156,7 @@ def test_a_verifier_passed_in_is_not_checked(monkeypatch):
     assert not _client(verifier=verifier).verifier.enabled
 
 
-def _key_set_settings(
-    monkeypatch, signing_kid: Optional[str], verification_keys: Optional[str]
-) -> None:
+def _key_set_settings(monkeypatch, signing_kid: str | None, verification_keys: str | None) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
     monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
 
@@ -189,7 +186,8 @@ def test_the_client_verifies_with_its_key_settings(monkeypatch):
 def test_further_keys_it_cannot_use_stop_the_client_with_one_error(monkeypatch):
     """The start check refuses, with one ERROR, before the verifier is built:
     the verifier's own refusal would be logged a second time where an engine
-    starts the client (opal_client.main)."""
+    starts the client (opal_client.main).
+    """
     _settings(monkeypatch, with_key=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, _SYMMETRIC_KEYS)
 
@@ -218,10 +216,11 @@ def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     assert "Traceback" not in result.stderr
 
 
-def _rsa_public_key(directory: Path, algorithm: str) -> Dict[str, str]:
+def _rsa_public_key(directory: Path, algorithm: str) -> dict[str, str]:
     """RSA_KEY's public key, written to a file in ``directory`` in the
     setting's default format (OpenSSH), for tokens signed with
-    ``algorithm``."""
+    ``algorithm``.
+    """
     path = directory / "opal-auth-key.pub"
     path.write_bytes(
         RSA_KEY.public_key().public_bytes(
@@ -304,7 +303,8 @@ def test_under_uvicorn_the_error_is_in_the_log_on_stderr(tmp_path):
 
     Mutation: without the exit in opal_client.main, uvicorn ends with a
     Traceback and exit code 1; logging the refusal there again puts it in the
-    log twice."""
+    log twice.
+    """
     uvicorn = ["-m", "uvicorn", "opal_client.main:app", "--port", str(free_port())]
 
     result = run(uvicorn, keyless_env(**_STANDALONE), tmp_path)
@@ -355,7 +355,8 @@ def test_other_commands_work_without_keys(command, tmp_path):
 
 def _cedar_store(monkeypatch, auth_type: PolicyStoreAuth) -> None:
     """Cedar as the policy store, with the inline agent on (the default), a
-    store token, and the TLS files an OPA setup would have."""
+    store token, and the TLS files an OPA setup would have.
+    """
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TYPE", PolicyStoreTypes.CEDAR)
     monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_ENABLED", True)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", auth_type)

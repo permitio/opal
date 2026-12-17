@@ -80,7 +80,8 @@ def test_without_a_configured_token_every_request_is_refused(configured, authori
 
 def test_non_ascii_tokens_compare_without_error():
     """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
-    values in constant time raises ``TypeError``."""
+    values in constant time raises ``TypeError``.
+    """
     authenticator = StaticBearerAuthenticator("tökén-ü")
 
     assert authenticator(authorization="Bearer tökén-ü") is None

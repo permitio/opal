@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from typing import List, Tuple
 
 import pytest
 from git import Repo
@@ -22,7 +21,7 @@ def test_bundle_maker_only_includes_opa_files(local_repo: Repo, helpers):
     """Test bundle maker on a repo with non-opa files."""
     repo: Repo = local_repo
 
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     commit: Commit = repo.head.commit
     bundle: PolicyBundle = maker.make_bundle(commit)
     # assert the bundle is a complete bundle (no old hash, etc)
@@ -45,7 +44,7 @@ def test_bundle_maker_only_includes_opa_files(local_repo: Repo, helpers):
 
     # assert on the contents of policy modules
     assert len(bundle.policy_modules) == 3
-    policy_modules: List[RegoModule] = bundle.policy_modules
+    policy_modules: list[RegoModule] = bundle.policy_modules
     policy_modules.sort(key=lambda el: el.path)
 
     assert policy_modules[0].path == "other/abac.rego"
@@ -63,7 +62,8 @@ def test_bundle_maker_only_includes_opa_files(local_repo: Repo, helpers):
 
 def test_bundle_maker_can_filter_on_directories(local_repo: Repo, helpers):
     """Test bundle maker filtered on directory only returns opa files from that
-    directory."""
+    directory.
+    """
     repo: Repo = local_repo
     commit: Commit = repo.head.commit
 
@@ -117,11 +117,11 @@ def test_bundle_maker_can_filter_on_directories(local_repo: Repo, helpers):
 
 
 def test_bundle_maker_detects_changes_in_source_files(
-    repo_with_diffs: Tuple[Repo, Commit, Commit],
+    repo_with_diffs: tuple[Repo, Commit, Commit],
 ):
     """See that making changes to the repo results in different bundles."""
     repo, previous_head, new_head = repo_with_diffs
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_bundle(previous_head)
     assert_is_complete_bundle(bundle)
     # assert the commit hash is correct
@@ -156,10 +156,10 @@ def test_bundle_maker_detects_changes_in_source_files(
     assert len(bundle.policy_modules) == 4
 
 
-def test_bundle_maker_diff_bundle(repo_with_diffs: Tuple[Repo, Commit, Commit]):
+def test_bundle_maker_diff_bundle(repo_with_diffs: tuple[Repo, Commit, Commit]):
     """See that only changes to the repo are returned in a diff bundle."""
     repo, previous_head, new_head = repo_with_diffs
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_diff_bundle(previous_head, new_head)
     # assert both hashes are included
     assert bundle.hash == new_head.hexsha
@@ -186,7 +186,8 @@ def test_bundle_maker_diff_bundle(repo_with_diffs: Tuple[Repo, Commit, Commit]):
 
 def test_bundle_maker_sorts_according_to_explicit_manifest(local_repo: Repo, helpers):
     """Test bundle maker filtered on directory only returns opa files from that
-    directory."""
+    directory.
+    """
     repo: Repo = local_repo
     root = Path(repo.working_tree_dir)
     manifest_path = root / ".manifest"
@@ -200,7 +201,7 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(local_repo: Repo, hel
 
     commit: Commit = repo.head.commit
 
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_bundle(commit)
     # assert the bundle is a complete bundle (no old hash, etc)
     assert_is_complete_bundle(bundle)
@@ -209,8 +210,8 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(local_repo: Repo, hel
 
     # assert only filter directory files are in the manifest
     assert len(bundle.manifest) == 4
-    assert "other/abac.rego" == bundle.manifest[0]
-    assert "rbac.rego" == bundle.manifest[1]
+    assert bundle.manifest[0] == "other/abac.rego"
+    assert bundle.manifest[1] == "rbac.rego"
     assert "other/data.json" in bundle.manifest
     assert "some/dir/to/file.rego" in bundle.manifest
 
@@ -232,8 +233,8 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(local_repo: Repo, hel
 
     # assert only filter directory files are in the manifest
     assert len(bundle.manifest) == 4
-    assert "some/dir/to/file.rego" == bundle.manifest[0]
-    assert "other/abac.rego" == bundle.manifest[1]
+    assert bundle.manifest[0] == "some/dir/to/file.rego"
+    assert bundle.manifest[1] == "other/abac.rego"
     assert "rbac.rego" in bundle.manifest
     assert "other/data.json" in bundle.manifest
 
@@ -241,9 +242,10 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(local_repo: Repo, hel
 @pytest.mark.parametrize("indent", [None, 2], ids=["one-line", "pretty"])
 def test_an_opa_bundle_manifest_is_skipped_without_warnings(local_repo: Repo, helpers, indent):
     """An OPA-built bundle (an API bundle source) carries a JSON .manifest of
-    its own; it orders nothing and is not read line by line as OPAL's."""
+    its own; it orders nothing and is not read line by line as OPAL's.
+    """
     repo: Repo = local_repo
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     without_manifest = maker.make_bundle(repo.head.commit).manifest
     helpers.create_new_file_commit(
         repo,
@@ -261,14 +263,15 @@ def test_an_opa_bundle_manifest_is_skipped_without_warnings(local_repo: Repo, he
 @pytest.mark.parametrize("text", ['["rbac.rego"]', "123", '"rbac.rego"'])
 def test_a_manifest_of_json_that_is_not_an_object_is_read_as_paths(local_repo: Repo, helpers, text):
     """Only a JSON object is an OPA manifest; other text is OPAL's list of
-    paths, line by line."""
+    paths, line by line.
+    """
     repo: Repo = local_repo
     helpers.create_new_file_commit(
         repo,
         Path(repo.working_tree_dir) / ".manifest",
         contents=f"{text}\nrbac.rego",
     )
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
 
     with capture_records() as records:
         bundle = maker.make_bundle(repo.head.commit)
@@ -280,7 +283,8 @@ def test_a_manifest_of_json_that_is_not_an_object_is_read_as_paths(local_repo: R
 
 def test_bundle_maker_sorts_according_to_explicit_manifest_nested(local_repo: Repo, helpers):
     """Test bundle maker filtered on directory only returns opa files from that
-    directory."""
+    directory.
+    """
     repo: Repo = local_repo
     root = Path(repo.working_tree_dir)
 
@@ -302,7 +306,7 @@ def test_bundle_maker_sorts_according_to_explicit_manifest_nested(local_repo: Re
 
     commit: Commit = repo.head.commit
 
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_bundle(commit)
     # assert the bundle is a complete bundle (no old hash, etc)
     assert_is_complete_bundle(bundle)
@@ -358,7 +362,7 @@ def test_bundle_maker_nested_manifest_cycle(local_repo: Repo, helpers):
 
     commit: Commit = repo.head.commit
 
-    maker = BundleMaker(repo, in_directories=set([Path(".")]), extensions=OPA_FILE_EXTENSIONS)
+    maker = BundleMaker(repo, in_directories=set([Path()]), extensions=OPA_FILE_EXTENSIONS)
     # Here we check the explicit manifest directly, rather than checking the final result is sorted
     # Make sure:
     #   1. we don't have '../' in list, or getting infinite recursion error
@@ -370,13 +374,14 @@ def test_bundle_maker_nested_manifest_cycle(local_repo: Repo, helpers):
 
 def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpers):
     """Test bundle maker with ignore glob does not include files matching the
-    provided glob."""
+    provided glob.
+    """
     repo: Repo = local_repo
     commit: Commit = repo.head.commit
 
     maker = BundleMaker(
         repo,
-        in_directories=set([Path(".")]),
+        in_directories=set([Path()]),
         extensions=OPA_FILE_EXTENSIONS,
         bundle_ignore=["other/**"],
     )
@@ -396,7 +401,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpe
 
     # assert on the contents of policy modules
     assert len(bundle.policy_modules) == 2
-    policy_modules: List[RegoModule] = bundle.policy_modules
+    policy_modules: list[RegoModule] = bundle.policy_modules
     policy_modules.sort(key=lambda el: el.path)
 
     assert policy_modules[0].path == "rbac.rego"
@@ -407,7 +412,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpe
 
     maker = BundleMaker(
         repo,
-        in_directories=set([Path(".")]),
+        in_directories=set([Path()]),
         extensions=OPA_FILE_EXTENSIONS,
         bundle_ignore=["some/*/*/file.rego"],
     )
@@ -430,7 +435,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpe
 
     # assert on the contents of policy modules
     assert len(bundle.policy_modules) == 2
-    policy_modules: List[RegoModule] = bundle.policy_modules
+    policy_modules: list[RegoModule] = bundle.policy_modules
     policy_modules.sort(key=lambda el: el.path)
 
     assert policy_modules[0].path == "other/abac.rego"
@@ -441,7 +446,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpe
 
     maker = BundleMaker(
         repo,
-        in_directories=set([Path(".")]),
+        in_directories=set([Path()]),
         extensions=OPA_FILE_EXTENSIONS,
         bundle_ignore=["*bac*"],
     )
@@ -463,7 +468,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(local_repo: Repo, helpe
 
     # assert on the contents of policy modules
     assert len(bundle.policy_modules) == 1
-    policy_modules: List[RegoModule] = bundle.policy_modules
+    policy_modules: list[RegoModule] = bundle.policy_modules
     policy_modules.sort(key=lambda el: el.path)
 
     assert policy_modules[0].path == "some/dir/to/file.rego"

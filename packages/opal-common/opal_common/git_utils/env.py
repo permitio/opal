@@ -1,7 +1,6 @@
 import os
 import shlex
 from pathlib import Path
-from typing import List, Optional
 
 from opal_common.config import opal_common_config
 
@@ -50,7 +49,8 @@ def is_ssh_repo_url(repo_url: str):
 
 def known_hosts_record() -> Path:
     """Where ssh records the host keys of the policy repository trusted on
-    first use: a file beside GIT_SSH_KEY_FILE."""
+    first use: a file beside GIT_SSH_KEY_FILE.
+    """
     key_path = os.path.abspath(os.path.expanduser(opal_common_config.GIT_SSH_KEY_FILE))
     return Path(key_path).parent / _KNOWN_HOSTS_RECORD
 
@@ -58,7 +58,8 @@ def known_hosts_record() -> Path:
 def _ssh_path_problem(path: str) -> str:
     """What keeps ssh from reading ``path`` as one known_hosts file, or "": it
     reads whitespace as a list of files, expands % and $, and takes quotes and
-    backslashes as quoting."""
+    backslashes as quoting.
+    """
     if any(c.isspace() for c in path):
         return "holds whitespace, which ssh would read as more than one file"
     if "%" in path or "$" in path:
@@ -68,7 +69,7 @@ def _ssh_path_problem(path: str) -> str:
     return ""
 
 
-def _host_key_options() -> List[str]:
+def _host_key_options() -> list[str]:
     """Ssh's host-key options for the policy repository.
 
     With GIT_SSH_KNOWN_HOSTS set, only the hosts and keys in that file are
@@ -154,7 +155,7 @@ def _refuse_to_replace_the_environment_s_ssh() -> None:
             )
 
 
-def _checked_host_key_options(url: str, ssh_key: Optional[str]) -> Optional[List[str]]:
+def _checked_host_key_options(url: str, ssh_key: str | None) -> list[str] | None:
     """Ssh's host-key options for the policy repository at ``url``, checked
     (see _host_key_options); None when ssh gets no options from the server.
 
@@ -179,7 +180,7 @@ def _checked_host_key_options(url: str, ssh_key: Optional[str]) -> Optional[List
     return host_key_options
 
 
-def validate_git_ssh_settings(url: str, ssh_key: Optional[str]) -> None:
+def validate_git_ssh_settings(url: str, ssh_key: str | None) -> None:
     """Check, at start, that ssh can use the host-key settings of the policy
     repository at ``url``: GIT_SSH_KNOWN_HOSTS, or the record beside
     GIT_SSH_KEY_FILE (with a key). Nothing to check for a URL that is not SSH,
@@ -192,7 +193,7 @@ def validate_git_ssh_settings(url: str, ssh_key: Optional[str]) -> None:
     _checked_host_key_options(url or "", ssh_key)
 
 
-def provide_git_ssh_environment(url: str, ssh_key: Optional[str]):
+def provide_git_ssh_environment(url: str, ssh_key: str | None):
     """Provides git SSH configuration via GIT_SSH_COMMAND, for an SSH url.
 
     With a key, ssh gets the host-key options and that key alone as its

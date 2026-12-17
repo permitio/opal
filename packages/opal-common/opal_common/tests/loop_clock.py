@@ -59,6 +59,7 @@ class _PolledTimer:
 
 async def loop_turns(count: int = 50) -> None:
     """Let the loop run what is ready, and what that makes ready, ``count``
-    times over."""
+    times over.
+    """
     for _ in range(count):
         await asyncio.sleep(0)

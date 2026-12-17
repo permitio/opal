@@ -1,5 +1,3 @@
-from typing import Optional
-
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.logger import get_logger
@@ -30,16 +28,15 @@ class BaseFetchProvider:
     }
 
     def __init__(self, event: FetchEvent, retry_config=None) -> None:
-        """
-        Args:
-            event (FetchEvent): the event desciring what we should fetch
-            retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api) for retrying fetching
+        """Args:
+        event (FetchEvent): the event desciring what we should fetch
+        retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api) for retrying fetching
         """
         # convert the event as needed and save it
         self._event = self.parse_event(event)
         self._url = event.url
         self._retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        self._entry_guard: Optional[EntryFetchGuard] = None
+        self._entry_guard: EntryFetchGuard | None = None
 
     def parse_event(self, event: FetchEvent) -> FetchEvent:
         """Parse the event (And config within it) into the right object type.
@@ -82,13 +79,13 @@ class BaseFetchProvider:
 
     async def _fetch_(self):
         """Internal fetch operation called by self.fetch() Override this method
-        to implement a new fetch provider."""
-        pass
+        to implement a new fetch provider.
+        """
 
     async def _process_(self, data):
         return data
 
-    def set_entry_guard(self, guard: Optional[EntryFetchGuard]):
+    def set_entry_guard(self, guard: EntryFetchGuard | None):
         """Fetch a data source entry, or a callback a data update message
         names: refuse the targets ``guard`` refuses.
 

@@ -1,7 +1,8 @@
 """Credentials that log masking used to miss: signed-URL and OAuth parameters,
 names for a passphrase, a private key or an SSH key, passwords holding ``/``,
 ``?`` or ``#``, credential-named keys in dict reprs, and loguru's report of a
-failing sink."""
+failing sink.
+"""
 
 import sys
 import time
@@ -116,7 +117,8 @@ def test_an_at_sign_in_the_path_is_not_taken_for_userinfo():
 def test_with_a_password_userinfo_runs_to_the_last_at_sign():
     """A password may hold ``@``: the last ``@`` before a host ends it, which
     in a URL with an ``@`` in its path takes the host too, rather than leave
-    part of the password."""
+    part of the password.
+    """
     url = f"https://user:{SECRET}@registry.example.com/@scope/pkg"
 
     assert redact_url(url) == "https://***@scope/pkg"
@@ -161,7 +163,8 @@ def test_other_keys_in_a_dict_repr_are_kept():
 def test_the_report_of_a_failing_sink_masks_credentials(capsys):
     """Loguru writes a failing sink's record to stderr: its extra values and
     the exception were not masked by the patcher. The masked report is written
-    once, however many times it is installed."""
+    once, however many times it is installed.
+    """
     scrubbing.scrub_handler_error_reports()
     scrubbing.scrub_handler_error_reports()
 
@@ -183,7 +186,8 @@ def test_the_report_of_a_failing_sink_masks_credentials(capsys):
 def test_a_long_word_is_scanned_in_linear_time():
     """A scheme is at most 32 characters: a long run of letters with no
     ``://`` used to be scanned once from each of its positions. Sixteen times
-    the letters take about 16 times the CPU time, and took about 250 times."""
+    the letters take about 16 times the CPU time, and took about 250 times.
+    """
 
     def cpu_seconds(letters: int) -> float:
         text = "'n': '" + "a" * letters
@@ -204,7 +208,8 @@ def test_a_loguru_without_the_private_error_report_still_starts(monkeypatch, int
     """The replacement of loguru's failing-sink report reaches into a private
     module; a loguru release that moves it must not stop OPAL (or an app built
     on it) from starting: the report is then left as loguru writes it, and a
-    WARNING says so, once."""
+    WARNING says so, once.
+    """
     monkeypatch.setitem(sys.modules, "loguru._error_interceptor", interceptor_module)
     monkeypatch.setattr(scrubbing, "_warned_about_the_error_report", False)
     warnings = []
@@ -236,7 +241,8 @@ def test_a_report_without_a_handler_id_is_still_written(capsys):
 def test_file_logging_without_loguru_file_sink_names_the_fix(monkeypatch, tmp_path):
     """The masked log file is built on loguru's private FileSink; without it,
     file logging stops with an error that says what to change, rather than an
-    ImportError from inside loguru, and no file is written unmasked."""
+    ImportError from inside loguru, and no file is written unmasked.
+    """
     monkeypatch.setitem(sys.modules, "loguru._file_sink", None)
 
     with pytest.raises(RuntimeError, match="OPAL_LOG_TO_FILE") as refused:

@@ -168,7 +168,8 @@ def server():
 @pytest.fixture(scope="module")
 def client_store_url(server):
     """Runs a full OpalClient app as a separate process, and yields the url of
-    its store route once its store holds data."""
+    its store route once its store holds data.
+    """
     port = free_port()
     event = Event()
     proc = Process(target=setup_client, args=(event, port), daemon=True)
@@ -185,7 +186,8 @@ def client_store_url(server):
 
 async def _wait_until_subscribed(updater: DataUpdater):
     """Waits until the updater's pub/sub client has subscribed, so that an
-    update published next reaches it."""
+    update published next reaches it.
+    """
     while updater._client is None:
         await asyncio.sleep(0.05)
     await asyncio.wait_for(updater._client.wait_until_ready(), 10)
@@ -193,7 +195,8 @@ async def _wait_until_subscribed(updater: DataUpdater):
 
 async def _wait_for_data(policy_store, timeout: float):
     """Waits for the next write to the mock store, then clears its event so
-    that the following wait waits for the following write."""
+    that the following wait waits for the following write.
+    """
     await asyncio.wait_for(policy_store.wait_for_data(), timeout)
     policy_store.has_data_event.clear()
 
@@ -206,7 +209,8 @@ async def _callback_count() -> int:
 
 async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
     """Polls the server's callback count until it reaches ``expected`` or the
-    timeout passes, and returns the last count."""
+    timeout passes, and returns the last count.
+    """
     deadline = asyncio.get_running_loop().time() + timeout
     count = await _callback_count()
     while count < expected and asyncio.get_running_loop().time() < deadline:
@@ -217,7 +221,8 @@ async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
 
 def trigger_update(entries):
     """Publishes a data update of ``entries`` whose callback is the server's
-    report route."""
+    report route.
+    """
 
     async def run():
         callback = UpdateCallback(callbacks=[DATA_UPDATE_CALLBACK_URL])
@@ -238,7 +243,8 @@ def trigger_update(entries):
 @pytest.mark.asyncio
 async def test_data_updater(server):
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
-    server trigger a Data-update and check our policy store gets the update."""
+    server trigger a Data-update and check our policy store gets the update.
+    """
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
     updater = DataUpdater(
@@ -314,7 +320,8 @@ async def test_data_updater(server):
 @pytest.mark.asyncio
 async def test_data_updater_with_report_callback(server):
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
-    server trigger a Data-update and check our policy store gets the update."""
+    server trigger a Data-update and check our policy store gets the update.
+    """
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
     updater = DataUpdater(
@@ -371,7 +378,8 @@ async def test_client_get_initial_data(server):
 @pytest.mark.asyncio
 async def test_client_connect_to_server_data_updates(client_store_url):
     """A full OpalClient app starts its data updater in its startup event: it
-    connects to a real OPAL-server and loads the server's data sources."""
+    connects to a real OPAL-server and loads the server's data sources.
+    """
     async with ClientSession() as session:
         res = await session.get(client_store_url)
         data = await res.json()

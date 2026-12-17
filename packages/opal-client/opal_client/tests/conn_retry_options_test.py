@@ -1,5 +1,6 @@
 """ConnRetryOptions.max_wait caps each wait between two attempts, not their
-total, and its description and the configuration reference say so."""
+total, and its description and the configuration reference say so.
+"""
 
 from pathlib import Path
 

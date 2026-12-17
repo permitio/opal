@@ -5,14 +5,15 @@ request, a reply with no token, an unreachable server and options it cannot
 use, a --server-url with credentials among them, on stderr and exits with 1,
 with no traceback; publish-data-update does the same for a refused update, a
 server it cannot reach and input it cannot publish, and publishes a single
-entry given without --topic on policy_data."""
+entry given without --topic on policy_data.
+"""
 
 import json
 import re
 import socket
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from opal_common.cli.typer_app import get_typer_app
@@ -32,19 +33,20 @@ COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 class _Server:
     def __init__(self):
         #: The Authorization header of each request, None when absent.
-        self.authorizations: List[str] = []
+        self.authorizations: list[str] = []
         #: The body of each request.
-        self.bodies: List[bytes] = []
+        self.bodies: list[bytes] = []
         self.url = ""
         #: By path, the status, Content-Type (None for none) and body a POST
         #: answers with, in place of an issued token or an accepted update.
-        self.replies: Dict[str, Tuple[int, Optional[str], bytes]] = {}
+        self.replies: dict[str, tuple[int, str | None, bytes]] = {}
 
 
 @pytest.fixture
 def server(monkeypatch) -> Iterator[_Server]:
     """A local OPAL server stand-in that records each request's Authorization
-    header and body, and answers as POST /token and POST /data/config do."""
+    header and body, and answers as POST /token and POST /data/config do.
+    """
     recorded = _Server()
 
     class Handler(BaseHTTPRequestHandler):
@@ -93,7 +95,7 @@ def unreachable_url(monkeypatch) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _invoke(args: List[str], env: Dict[str, str] = None, input: str = None):
+def _invoke(args: list[str], env: dict[str, str] = None, input: str = None):
     # Wide enough that the help's columns do not cut the env var names short.
     unset = {"OPAL_MASTER_TOKEN": None, "OPAL_CLIENT_TOKEN": None, "COLUMNS": "200"}
     return CliRunner().invoke(get_typer_app(), args, env={**unset, **(env or {})}, input=input)
@@ -178,7 +180,7 @@ def test_obtain_token_help_documents_the_option_not_the_positional():
 # --- obtain-token: refused requests and bad replies ---------------------------
 
 
-def _json(body) -> Tuple[Optional[str], bytes]:
+def _json(body) -> tuple[str | None, bytes]:
     return "application/json", json.dumps(body).encode()
 
 
@@ -231,7 +233,8 @@ REFUSALS = {
 
 def _assert_failed_without_traceback(result, *expected: str):
     """obtain-token exited with 1 and one line on stderr that holds each of
-    ``expected``, with nothing on stdout, no traceback and no master token."""
+    ``expected``, with nothing on stdout, no traceback and no master token.
+    """
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), result.exception
     assert result.stdout == ""
@@ -623,7 +626,8 @@ UPDATE_REFUSALS = {
 
 def _assert_publish_failed(result, *expected: str):
     """publish-data-update exited with 1 and one line on stderr that holds
-    each of ``expected``, with no traceback and no client token."""
+    each of ``expected``, with no traceback and no client token.
+    """
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), result.exception
     assert "Traceback" not in result.output

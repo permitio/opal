@@ -1,11 +1,10 @@
 import os
 import ssl
-from typing import Optional
 
 from opal_common.config import opal_common_config
 
 
-def get_custom_ssl_context() -> Optional[ssl.SSLContext]:
+def get_custom_ssl_context() -> ssl.SSLContext | None:
     """Potentially (if enabled), returns a custom ssl context that respect
     self-signed certificates.
 
@@ -15,7 +14,7 @@ def get_custom_ssl_context() -> Optional[ssl.SSLContext]:
     if not opal_common_config.CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED:
         return None
 
-    ca_file: Optional[str] = opal_common_config.CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
+    ca_file: str | None = opal_common_config.CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
 
     if ca_file is None:
         return None

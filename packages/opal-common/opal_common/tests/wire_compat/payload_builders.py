@@ -20,7 +20,8 @@ v2 - the builder returns an instance, and the caller serializes it with whicheve
 API that version provides.
 """
 
-from typing import Any, Callable, Dict
+from collections.abc import Callable
+from typing import Any
 
 
 def data_update_report_with_polling_entry() -> Any:
@@ -73,7 +74,7 @@ def data_update_with_polling_entry() -> Any:
     )
 
 
-BUILDERS: Dict[str, Callable[[], Any]] = {
+BUILDERS: dict[str, Callable[[], Any]] = {
     "data_update_report_with_polling_entry": data_update_report_with_polling_entry,
     "data_update_with_polling_entry": data_update_with_polling_entry,
 }

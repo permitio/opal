@@ -5,7 +5,8 @@ import requests
 
 def wait_for_server(port: int, timeout: int = 2):
     """Waits for the http server (of either the server or the client) to be
-    available."""
+    available.
+    """
     start = time.time()
     while time.time() - start < timeout:
         try:

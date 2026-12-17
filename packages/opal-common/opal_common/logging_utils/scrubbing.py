@@ -11,7 +11,7 @@ _CONTROL_CHARACTER_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r"}
 
 
-def _escape(match: "re.Match[str]") -> str:
+def _escape(match: re.Match[str]) -> str:
     char = match.group(0)
     if char in _SHORT_ESCAPES:
         return _SHORT_ESCAPES[char]
@@ -32,7 +32,8 @@ def escape_control_characters(text: str) -> str:
 
 def _report_handler_error(interceptor, record=None, *, exception=None):
     """Loguru's report of an error in a handler (a sink that raised), as loguru
-    writes it, with credentials masked and written in one piece."""
+    writes it, with credentials masked and written in one piece.
+    """
     stream = sys.stderr
     if not stream:
         return

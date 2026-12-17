@@ -132,7 +132,8 @@ def test_an_address_of_no_interface_here_is_not_this_machines_own(address):
 
 def test_the_address_this_machine_sends_from_is_its_own():
     """A UDP connect only picks the route and source address; nothing is
-    sent."""
+    sent.
+    """
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.0.2.1", 9))
@@ -260,7 +261,8 @@ def test_a_policy_store_url_without_a_port_has_its_schemes(monkeypatch):
 @pytest.mark.parametrize("allow_local", [False, True])
 def test_an_entry_on_an_ipv6_address_opal_cannot_read_is_refused(monkeypatch, allow_local):
     """Refused whatever the address such a host might reach (local, private
-    or the policy store's), as which one it is cannot be checked."""
+    or the policy store's), as which one it is cannot be checked.
+    """
     _allow_local(monkeypatch, allow_local)
     guard = EntryFetchGuard("http://opa:8181")
 
@@ -310,7 +312,8 @@ async def test_an_address_opal_cannot_read_is_refused(monkeypatch, allow_local):
 class Names(dict):
     """Host names answered with the addresses the test gives them, or, for a
     name given a function, with what it returns at each lookup; a name given
-    none does not resolve. ``asked`` lists every name looked up."""
+    none does not resolve. ``asked`` lists every name looked up.
+    """
 
     def __init__(self):
         super().__init__()
@@ -357,7 +360,8 @@ def _lookups(*answers):
 @pytest.fixture
 def own(monkeypatch):
     """The addresses the test adds are this machine's own, as the bind check
-    would report them; no other address is."""
+    would report them; no other address is.
+    """
     addresses = set()
     monkeypatch.setattr(fetch_targets, "is_own_address", lambda address: address in addresses)
     return addresses
@@ -585,10 +589,11 @@ async def test_a_name_that_resolves_to_the_metadata_address_is_refused(client, n
 async def test_httpx_checks_the_address_it_connects_to(
     served, names, no_proxies, monkeypatch, first
 ):
-    """httpx's connection looks the name up again after the check before it,
+    """Httpx's connection looks the name up again after the check before it,
     and may get another answer: the address it connects to is checked too,
     in the same attempt. Here the first lookup answers a public address, or
-    none, which leaves the name to the connection, and the second loopback."""
+    none, which leaves the name to the connection, and the second loopback.
+    """
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "httpx")
     _allow_local(monkeypatch, False)
     names["rebind.example"] = _lookups(first, ["127.0.0.1"])
@@ -637,9 +642,10 @@ async def test_an_ipv6_address_opal_cannot_read_is_refused_before_it_is_reached(
 async def test_the_address_check_alone_refuses_an_ipv6_address_opal_cannot_read(
     served, monkeypatch
 ):
-    """aiohttp connects to a host with a colon as to an IP address, without
+    """Aiohttp connects to a host with a colon as to an IP address, without
     its resolver. The check of that address refuses it, here with the check
-    of the URL as written left out."""
+    of the URL as written left out.
+    """
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
     monkeypatch.setattr(EntryFetchGuard, "refused_url", lambda self, url: None)
     _allow_local(monkeypatch, False)
@@ -679,7 +685,8 @@ async def test_a_fetch_without_an_entry_guard_is_not_checked(client, served, nam
 @pytest.mark.asyncio
 async def test_a_request_through_a_proxy_is_checked_as_written(client, served, names, monkeypatch):
     """The proxy is on a name that resolves to loopback: it is not refused,
-    as the address connected to is the proxy's, not the entry's."""
+    as the address connected to is the proxy's, not the entry's.
+    """
     _allow_local(monkeypatch, False)
     names["proxy.example"] = ["127.0.0.1"]
     monkeypatch.setenv("HTTP_PROXY", f"http://proxy.example:{served.port}")
@@ -699,7 +706,8 @@ async def test_a_redirect_through_a_proxy_is_checked_as_written(
 ):
     """Through a proxy no address is checked, as the proxy resolves each
     hop's host: the check of each redirect's target as written is the only
-    one. The proxy here also serves the redirect."""
+    one. The proxy here also serves the redirect.
+    """
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
     _allow_local(monkeypatch, False)
     names["proxy.example"] = ["127.0.0.1"]
@@ -721,7 +729,8 @@ async def test_a_redirect_through_a_proxy_is_checked_as_written(
 def origin_not_local(monkeypatch):
     """127.0.0.1, which the test server is on, counts as not local, so that a
     fetch can start there and be redirected; every other local host still
-    counts."""
+    counts.
+    """
     is_local = fetch_targets.is_local_host
     monkeypatch.setattr(
         fetch_targets,
@@ -866,7 +875,8 @@ async def test_a_policy_store_on_this_machine_is_refused_on_the_machines_own_add
     client, served, store, names, origin_not_local, monkeypatch, allow_local
 ):
     """The bind check reports 127.0.0.1 as this machine's own, as it would a
-    container's own address."""
+    container's own address.
+    """
     _allow_local(monkeypatch, allow_local)
     names["client.example"] = ["127.0.0.1"]
     guard = EntryFetchGuard(f"http://localhost:{store.port}")

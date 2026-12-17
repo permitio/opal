@@ -1,5 +1,6 @@
 """Credential values are masked in the command line logged for the inline
-engine, and left out of its options' validation errors."""
+engine, and left out of its options' validation errors.
+"""
 
 import pytest
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions

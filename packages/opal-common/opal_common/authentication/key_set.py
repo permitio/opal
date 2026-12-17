@@ -10,9 +10,10 @@ with ``OPAL_AUTH_PUBLIC_KEY`` and a kid in it is ignored.
 """
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Mapping, Optional, Tuple, get_args
+from typing import Any, get_args
 
 from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from jwt.algorithms import get_default_algorithms, requires_cryptography
@@ -34,7 +35,7 @@ KID_TAG_NONE = "none"
 #: a token cannot make new tag values.
 KID_TAG_UNKNOWN = "unknown"
 
-_PRIVATE_KEY_TYPES: Tuple[type, ...] = get_args(PrivateKeyTypes)
+_PRIVATE_KEY_TYPES: tuple[type, ...] = get_args(PrivateKeyTypes)
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class VerificationKey:
 
     key: PublicKey
     algorithm: str
-    kid: Optional[str]
+    kid: str | None
 
     def to_jwk(self) -> dict:
         """The key as a public JWK, with ``kid`` and ``alg`` when it has a kid."""
@@ -60,10 +61,9 @@ class KeySet:
     def __init__(
         self,
         public_key: VerificationKey,
-        further_keys: Tuple[VerificationKey, ...] = (),
+        further_keys: tuple[VerificationKey, ...] = (),
     ):
-        """
-        Args:
+        """Args:
             public_key: OPAL_AUTH_PUBLIC_KEY, with OPAL_AUTH_SIGNING_KID as its
                 kid when that is set.
             further_keys: the keys of OPAL_AUTH_VERIFICATION_KEYS, each with
@@ -89,13 +89,14 @@ class KeySet:
         return bool(self._by_kid)
 
     @property
-    def signing_kid(self) -> Optional[str]:
+    def signing_kid(self) -> str | None:
         """The kid of OPAL_AUTH_PUBLIC_KEY, which signed tokens carry."""
         return self._public_key.kid
 
-    def key_for(self, kid: Any) -> Optional[VerificationKey]:
+    def key_for(self, kid: Any) -> VerificationKey | None:
         """The key that checks a token whose header has ``kid`` (None when it
-        has none); None when no key may check it."""
+        has none); None when no key may check it.
+        """
         if not self.by_kid or kid is None:
             return self._public_key
         if isinstance(kid, str):
@@ -104,7 +105,8 @@ class KeySet:
 
     def kid_tag(self, kid: Any) -> str:
         """``kid`` as a count's tag: a configured kid as it is, otherwise
-        ``none`` or ``unknown``."""
+        ``none`` or ``unknown``.
+        """
         if kid is None:
             return KID_TAG_NONE
         if isinstance(kid, str) and kid in self._by_kid:
@@ -119,8 +121,8 @@ class KeySet:
 def build_key_set(
     public_key: PublicKey,
     algorithm: str,
-    signing_kid: Optional[str],
-    verification_keys: Optional[str],
+    signing_kid: str | None,
+    verification_keys: str | None,
 ) -> KeySet:
     """The key set of the settings; an empty setting is an unset one.
 
@@ -134,7 +136,7 @@ def build_key_set(
         ValueError: a refusal that names the setting at fault.
     """
     signing_key = VerificationKey(public_key, algorithm, signing_kid or None)
-    further_keys: Tuple[VerificationKey, ...] = ()
+    further_keys: tuple[VerificationKey, ...] = ()
     if verification_keys:
         further_keys = tuple(
             _further_key(jwk, index) for index, jwk in enumerate(_jwks_keys(verification_keys))
@@ -222,7 +224,7 @@ def _allowed() -> str:
     return ", ".join(sorted(ASYMMETRIC_ALGORITHMS))
 
 
-def _repeated_kid_refusal(kid: str, signing_kid: Optional[str]) -> str:
+def _repeated_kid_refusal(kid: str, signing_kid: str | None) -> str:
     if kid == signing_kid:
         return (
             f"{VERIFICATION_KEYS_SETTING} has a key with kid {kid!r}, the kid "

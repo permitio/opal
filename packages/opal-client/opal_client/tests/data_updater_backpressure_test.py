@@ -19,7 +19,6 @@ cancelled.
 """
 
 import asyncio
-from typing import List
 
 import pytest
 from opal_client.data.updater import DataUpdater
@@ -34,7 +33,8 @@ DATA_TOPICS = ["policy_data"]
 
 class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
     """A slow policy store that records the peak number of concurrent
-    writes."""
+    writes.
+    """
 
     def __init__(self, write_delay: float = 0.2):
         super().__init__()
@@ -115,7 +115,8 @@ def _make_updater(store, cap: int) -> DataUpdater:
 @pytest.mark.asyncio
 async def test_concurrent_data_updates_are_bounded_by_cap():
     """A burst of N updates must never exceed `cap` concurrent writes, and all
-    N must still be applied (no silent dropping)."""
+    N must still be applied (no silent dropping).
+    """
     cap = 3
     burst = 30
     store = _SlowConcurrencyTrackingStore(write_delay=0.2)
@@ -149,7 +150,8 @@ async def test_concurrent_data_updates_are_bounded_by_cap():
 
 class _PathGatedStore(_SlowConcurrencyTrackingStore):
     """A policy store that holds every write to `held_path` until `release`
-    is set, and writes any other path at once."""
+    is set, and writes any other path at once.
+    """
 
     def __init__(self, held_path: str):
         super().__init__(write_delay=0)
@@ -185,7 +187,8 @@ def _data_update(update_id: str, *dst_paths: str) -> DataUpdate:
 @pytest.mark.asyncio
 async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
     """Updates that wait for one path's lock hold no slot, so with more of
-    them queued than the cap, an update to another path is still written."""
+    them queued than the cap, an update to another path is still written.
+    """
     cap = 10
     store = _PathGatedStore(held_path="/shared")
     updater = _make_updater(store, cap=cap)
@@ -209,7 +212,8 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
 @pytest.mark.parametrize("cap", [0, -1])
 async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap):
     """A cap of 0 or less turns the cap off: every update of a burst is
-    written at once, and none waits for a slot that never comes."""
+    written at once, and none waits for a slot that never comes.
+    """
     burst = 12
     store = _SlowConcurrencyTrackingStore(write_delay=0.2)
     updater = _make_updater(store, cap=cap)
@@ -228,13 +232,14 @@ async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap):
 
 class _FirstWriteGatedStore(_SlowConcurrencyTrackingStore):
     """A policy store that holds its first write until `release` is set and
-    records the data of every write in the order it was saved."""
+    records the data of every write in the order it was saved.
+    """
 
     def __init__(self):
         super().__init__(write_delay=0)
         self.release = asyncio.Event()
         self.first_write_started = asyncio.Event()
-        self.saved: List[JsonableValue] = []
+        self.saved: list[JsonableValue] = []
 
     async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
         if not self.first_write_started.is_set():
@@ -264,7 +269,8 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(ca
     writes and two more in the loop turn its write ends: the three are saved
     in the order they arrived, so the last to arrive is the value kept. This
     holds with no cap, with one update slot, and with slots to spare, and
-    for dst_paths that spell /shared differently."""
+    for dst_paths that spell /shared differently.
+    """
     slow, first, second, third = spellings
     store = _FirstWriteGatedStore()
     updater = _make_updater(store, cap=cap)
@@ -291,7 +297,8 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths():
     """With one update slot, updates whose entries write a parent path and its
     children, in different orders, all finish: each update holds one path at a
     time and takes the slot after it, so waiting for a path in turn closes no
-    cycle with the slot."""
+    cycle with the slot.
+    """
     path_orders = [
         ["/users", "/users/alice", "/groups"],
         ["/users/alice", "/users"],
@@ -327,13 +334,14 @@ class _FailingFetcher:
 
 class _RecordingStore(_SlowConcurrencyTrackingStore):
     """A policy store that refuses every write to /bad, holds every write to
-    /slow until `release` is set, and records the paths it saved."""
+    /slow until `release` is set, and records the paths it saved.
+    """
 
     def __init__(self):
         super().__init__(write_delay=0)
         self.release = asyncio.Event()
         self.slow_write_started = asyncio.Event()
-        self.saved_paths: List[str] = []
+        self.saved_paths: list[str] = []
 
     async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
         if path == "/bad":
@@ -347,7 +355,8 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
 @pytest.mark.asyncio
 async def test_a_failed_fetch_or_save_gives_its_slot_back():
     """With one update slot, an entry whose fetch fails and one whose save
-    fails each give the slot back: an update after them is saved."""
+    fails each give the slot back: an update after them is saved.
+    """
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
     updater._data_fetcher = _FailingFetcher()
@@ -365,7 +374,8 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back():
 @pytest.mark.asyncio
 async def test_cancelled_updates_give_their_slot_back():
     """With one update slot, an update that holds it in a slow write and one
-    that waits for it are both cancelled: a later update is saved."""
+    that waits for it are both cancelled: a later update is saved.
+    """
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
 

@@ -1,8 +1,8 @@
 import asyncio
 from collections import deque
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Iterable, Set
 
 from loguru import logger
 
@@ -28,9 +28,9 @@ class HierarchicalLock:
 
     def __init__(self):
         # locked_paths: set of currently locked string paths
-        self._locked_paths: Set[str] = set()
+        self._locked_paths: set[str] = set()
         # Map of tasks to their acquired locks for re-entrant protection
-        self._task_locks: dict[asyncio.Task, Set[str]] = {}
+        self._task_locks: dict[asyncio.Task, set[str]] = {}
         # Tasks waiting for a path, in the order they asked
         self._waiters: deque[_Waiter] = deque()
 
@@ -39,7 +39,8 @@ class HierarchicalLock:
         """Whether two /-separated paths are the same path, or one is an
         ancestor of the other: compared by whole segments, so /user and
         /users do not conflict. The data root, "/" or "", conflicts with
-        every path."""
+        every path.
+        """
         a, b = p1.rstrip("/"), p2.rstrip("/")
         if not a or not b or a == b:
             return True
@@ -67,7 +68,8 @@ class HierarchicalLock:
 
     def _grant_waiters(self):
         """Grant each waiter, in the order they asked, whose path is free and
-        conflicts with no earlier waiter still waiting."""
+        conflicts with no earlier waiter still waiting.
+        """
         still_waiting: list[str] = []
         for waiter in list(self._waiters):
             if waiter.granted.done():
@@ -127,7 +129,7 @@ class HierarchicalLock:
         self._drop(path, task)
 
     @asynccontextmanager
-    async def lock(self, path: str) -> "HierarchicalLock":
+    async def lock(self, path: str) -> HierarchicalLock:
         """Acquire the lock for the given path and return a context manager."""
         await self.acquire(path)
         try:

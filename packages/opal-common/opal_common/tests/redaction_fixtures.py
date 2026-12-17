@@ -1,9 +1,10 @@
 """Shared helpers for tests asserting that sensitive values stay out of logs,
-wire payloads and error text."""
+wire payloads and error text.
+"""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Type
 
 import aiohttp
 from loguru import logger
@@ -14,12 +15,12 @@ from yarl import URL
 @dataclass
 class CapturedLogs:
     #: Records rendered with loguru's default format (traceback included).
-    text: List[str] = field(default_factory=list)
+    text: list[str] = field(default_factory=list)
     #: Records as a ``serialize=True`` sink writes them - ``extra`` included,
     #: so a keyword argument the message does not reference still shows up.
-    serialized: List[str] = field(default_factory=list)
+    serialized: list[str] = field(default_factory=list)
     #: The two sinks' loguru handler ids.
-    sink_ids: List[int] = field(default_factory=list)
+    sink_ids: list[int] = field(default_factory=list)
 
     @property
     def combined(self) -> str:
@@ -72,9 +73,9 @@ def capture_logs() -> Iterator[CapturedLogs]:
 
 
 def response_error(
-    headers: Dict[str, str],
+    headers: dict[str, str],
     url: str = "http://example.com/v1/data",
-    error_type: Type[aiohttp.ClientResponseError] = aiohttp.ClientResponseError,
+    error_type: type[aiohttp.ClientResponseError] = aiohttp.ClientResponseError,
     status: int = 502,
 ) -> aiohttp.ClientResponseError:
     """An aiohttp response error for a request sent with ``headers``.

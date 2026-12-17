@@ -1,7 +1,6 @@
 import hashlib
 import json
 from dataclasses import astuple, dataclass
-from typing import Dict, Optional
 
 from opal_client.config import opal_client_config
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
@@ -21,27 +20,27 @@ class _Credentials:
     """
 
     auth_type: PolicyStoreAuth
-    token: Optional[str]
-    oauth_client_id: Optional[str]
-    oauth_client_secret: Optional[str]
-    oauth_server: Optional[str]
-    tls_client_cert: Optional[str]
-    tls_client_key: Optional[str]
-    tls_ca: Optional[str]
+    token: str | None
+    oauth_client_id: str | None
+    oauth_client_secret: str | None
+    oauth_server: str | None
+    tls_client_cert: str | None
+    tls_client_key: str | None
+    tls_ca: str | None
 
     @classmethod
     def resolve(
         cls,
         *,
-        auth_type: Optional[PolicyStoreAuth] = None,
-        token: Optional[str] = None,
-        oauth_client_id: Optional[str] = None,
-        oauth_client_secret: Optional[str] = None,
-        oauth_server: Optional[str] = None,
-        tls_client_cert: Optional[str] = None,
-        tls_client_key: Optional[str] = None,
-        tls_ca: Optional[str] = None,
-    ) -> "_Credentials":
+        auth_type: PolicyStoreAuth | None = None,
+        token: str | None = None,
+        oauth_client_id: str | None = None,
+        oauth_client_secret: str | None = None,
+        oauth_server: str | None = None,
+        tls_client_cert: str | None = None,
+        tls_client_key: str | None = None,
+        tls_ca: str | None = None,
+    ) -> _Credentials:
         config = opal_client_config
         return cls(
             auth_type=auth_type or config.POLICY_STORE_AUTH_TYPE,
@@ -58,19 +57,19 @@ class _Credentials:
 
 
 class PolicyStoreClientFactory:
-    CACHE: Dict[str, BasePolicyStoreClient] = {}
+    CACHE: dict[str, BasePolicyStoreClient] = {}
 
     @classmethod
     def get(
         cls,
-        store_type: Optional[PolicyStoreTypes] = None,
-        url: Optional[str] = None,
+        store_type: PolicyStoreTypes | None = None,
+        url: str | None = None,
         save_to_cache=True,
-        token: Optional[str] = None,
-        auth_type: Optional[PolicyStoreAuth] = None,
-        oauth_client_id: Optional[str] = None,
-        oauth_client_secret: Optional[str] = None,
-        oauth_server: Optional[str] = None,
+        token: str | None = None,
+        auth_type: PolicyStoreAuth | None = None,
+        oauth_client_id: str | None = None,
+        oauth_client_secret: str | None = None,
+        oauth_server: str | None = None,
     ) -> BasePolicyStoreClient:
         """Same as self.create() but with caching.
 
@@ -113,29 +112,27 @@ class PolicyStoreClientFactory:
                 oauth_client_secret=oauth_client_secret,
                 oauth_server=oauth_server,
             )
-        else:
-            return value
+        return value
 
     @classmethod
     def create(
         cls,
-        store_type: Optional[PolicyStoreTypes] = None,
-        url: Optional[str] = None,
+        store_type: PolicyStoreTypes | None = None,
+        url: str | None = None,
         save_to_cache=True,
-        token: Optional[str] = None,
-        auth_type: Optional[PolicyStoreAuth] = None,
-        oauth_client_id: Optional[str] = None,
-        oauth_client_secret: Optional[str] = None,
-        oauth_server: Optional[str] = None,
-        data_updater_enabled: Optional[bool] = None,
-        policy_updater_enabled: Optional[bool] = None,
+        token: str | None = None,
+        auth_type: PolicyStoreAuth | None = None,
+        oauth_client_id: str | None = None,
+        oauth_client_secret: str | None = None,
+        oauth_server: str | None = None,
+        data_updater_enabled: bool | None = None,
+        policy_updater_enabled: bool | None = None,
         offline_mode_enabled: bool = False,
-        tls_client_cert: Optional[str] = None,
-        tls_client_key: Optional[str] = None,
-        tls_ca: Optional[str] = None,
+        tls_client_cert: str | None = None,
+        tls_client_key: str | None = None,
+        tls_ca: str | None = None,
     ) -> BasePolicyStoreClient:
-        """
-        Factory method - create a new policy store by type.
+        """Factory method - create a new policy store by type.
 
         Args:
             store_type (PolicyStoreTypes, optional): The type of policy-store to use. Defaults to opal_client_config.POLICY_STORE_TYPE.
@@ -172,10 +169,10 @@ class PolicyStoreClientFactory:
             else opal_client_config.POLICY_UPDATER_ENABLED
         )
 
-        res: Optional[BasePolicyStoreClient] = None
+        res: BasePolicyStoreClient | None = None
 
         # OPA
-        if PolicyStoreTypes.OPA == store_type:
+        if store_type == PolicyStoreTypes.OPA:
             from opal_client.policy_store.opa_client import OpaClient
 
             res = OpaClient(
@@ -192,7 +189,7 @@ class PolicyStoreClientFactory:
                 tls_client_key=credentials.tls_client_key,
                 tls_ca=credentials.tls_ca,
             )
-        elif PolicyStoreTypes.CEDAR == store_type:
+        elif store_type == PolicyStoreTypes.CEDAR:
             from opal_client.policy_store.cedar_client import CedarClient
 
             res = CedarClient(
@@ -203,7 +200,7 @@ class PolicyStoreClientFactory:
                 policy_updater_enabled=policy_updater_enabled,
             )
         # MOCK
-        elif PolicyStoreTypes.MOCK == store_type:
+        elif store_type == PolicyStoreTypes.MOCK:
             from opal_client.policy_store.mock_policy_store_client import (
                 MockPolicyStoreClient,
             )

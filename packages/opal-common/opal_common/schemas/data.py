@@ -1,4 +1,4 @@
-from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, ClassVar, Union
 
 from opal_common.fetcher.events import coerce_config_model_to_dict
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-JsonableValue = Union[List[JSONPatchAction], List[Any], Dict[str, Any]]
+JsonableValue = Union[list[JSONPatchAction], list[Any], dict[str, Any]]
 
 
 DEFAULT_DATA_TOPIC = "policy_data"
@@ -27,17 +27,15 @@ MIN_PERIODIC_UPDATE_INTERVAL = 1.0
 
 
 class DataSourceEntry(RedactedReprMixin, BaseModel):
-    """
-    Data source configuration - where client's should retrieve data from and how they should store it
-    """
+    """Data source configuration - where client's should retrieve data from and how they should store it"""
 
     # ``config`` may carry fetcher auth (e.g. Authorization headers) and
     # ``data`` an inline payload - mask both in repr/str so they never leak into
     # logs (entries are frequently interpolated into log messages).
-    _redacted_repr_fields: ClassVar[Set[str]] = {"config", "data"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"config", "data"}
     # ``url`` can embed credentials (``user:token@host`` / ``?token=``); strip
     # them via redact_url while keeping host/path visible for debugging.
-    _redacted_url_fields: ClassVar[Set[str]] = {"url"}
+    _redacted_url_fields: ClassVar[set[str]] = {"url"}
     # pydantic v2 renders the rejected input into a ValidationError's text
     # (``input_value=...``) - for these models, a config with its auth headers.
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -70,12 +68,12 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
 
     # How to obtain the data
     url: str = Field(..., description="Url source to query for data")
-    config: Optional[dict] = Field(
+    config: dict | None = Field(
         None,
         description="Suggested fetcher configuration (e.g. auth or method) to fetch data with",
     )
     # How to catalog data
-    topics: List[str] = Field([DEFAULT_DATA_TOPIC], description="topics the data applies to")
+    topics: list[str] = Field([DEFAULT_DATA_TOPIC], description="topics the data applies to")
     # How to save the data
     # see https://www.openpolicyagent.org/docs/latest/rest-api/#data-api path is the path nested under <OPA_SERVER>/<version>/data
     dst_path: str = Field("", description="OPA data api path to store the document at")
@@ -83,7 +81,7 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
         "PUT",
         description="Method used to write into OPA - PUT/PATCH, when using the PATCH method the data field should conform to the JSON patch schema defined in RFC 6902(https://datatracker.ietf.org/doc/html/rfc6902#section-3)",
     )
-    data: Optional[JsonableValue] = Field(
+    data: JsonableValue | None = Field(
         None,
         # ``JsonableValue`` is an ordered union: a JSON-patch list must win over
         # the catch-all ``List[Any]``. pydantic v2 defaults to "smart" union
@@ -100,7 +98,7 @@ class DataSourceEntryWithPollingInterval(DataSourceEntry):
     # Periodic Update Interval
     # If set, tells OPAL server how frequently to send message to clients that they need to refresh their data store from a data source
     # Time in Seconds
-    periodic_update_interval: Optional[float] = Field(
+    periodic_update_interval: float | None = Field(
         None,
         description="Polling interval to refresh data from data source, in seconds "
         f"(at least {MIN_PERIODIC_UPDATE_INTERVAL:g})",
@@ -108,7 +106,7 @@ class DataSourceEntryWithPollingInterval(DataSourceEntry):
 
     @field_validator("periodic_update_interval")
     @classmethod
-    def _at_least_the_minimum(cls, value: Optional[float]) -> Optional[float]:
+    def _at_least_the_minimum(cls, value: float | None) -> float | None:
         """Raise an interval below ``MIN_PERIODIC_UPDATE_INTERVAL`` (or not a
         number) to the minimum, with a warning.
 
@@ -138,7 +136,7 @@ class DataSourceConfig(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    entries: List[DataSourceEntryWithPollingInterval] = Field(
+    entries: list[DataSourceEntryWithPollingInterval] = Field(
         [], description="list of data sources and how to fetch from them"
     )
 
@@ -191,17 +189,17 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     before returning the data sources relevant to said client.
     """
 
-    _redacted_url_fields: ClassVar[Set[str]] = {"external_source_url"}
+    _redacted_url_fields: ClassVar[set[str]] = {"external_source_url"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    config: Optional[DataSourceConfig] = Field(
+    config: DataSourceConfig | None = Field(
         None, description="static list of data sources and how to fetch from them"
     )
-    external_source_url: Optional[AnyHttpUrl] = Field(
+    external_source_url: AnyHttpUrl | None = Field(
         None,
         description="external url to serve data sources dynamically."
-        + " if set, the server gets each client's data sources from this url"
-        + " (or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, redirects the client to it).",
+        " if set, the server gets each client's data sources from this url"
+        " (or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, redirects the client to it).",
     )
 
     @model_validator(mode="after")
@@ -222,12 +220,12 @@ class CallbackEntry(RedactedReprMixin, BaseModel):
     this schema is used by the callbacks api
     """
 
-    _redacted_url_fields: ClassVar[Set[str]] = {"url"}
+    _redacted_url_fields: ClassVar[set[str]] = {"url"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    key: Optional[str] = Field(None, description="unique id to identify this callback (optional)")
+    key: str | None = Field(None, description="unique id to identify this callback (optional)")
     url: str = Field(..., description="http/https url to call back on update")
-    config: Optional[HttpFetcherConfig] = Field(
+    config: HttpFetcherConfig | None = Field(
         None,
         description="optional http config for the target url (i.e: http method, headers, etc)",
     )
@@ -243,7 +241,7 @@ class UpdateCallback(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    callbacks: List[Union[str, Tuple[str, HttpFetcherConfig]]]
+    callbacks: list[str | tuple[str, HttpFetcherConfig]]
 
     def __repr_args__(self):
         # Callback urls can embed credentials; the configs mask their own fields.
@@ -262,21 +260,22 @@ class UpdateCallback(BaseModel):
 
 class DataUpdate(BaseModel):
     """DataSources used as OPAL-server configuration Data update sent to
-    clients."""
+    clients.
+    """
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # a UUID to identify this update (used as part of an updates completion callback)
-    id: Optional[str] = None
+    id: str | None = None
     # ``SerializeAsAny`` because pydantic v2 serializes a nested model with the
     # DECLARED type's serializer, so a ``DataSourceEntryWithPollingInterval``
     # assigned here would silently lose ``periodic_update_interval``. v1
     # serialized the runtime instance and kept it. Do not drop the wrapper
     # without checking the wire form against a v1 peer.
-    entries: SerializeAsAny[List[DataSourceEntry]] = Field(
+    entries: SerializeAsAny[list[DataSourceEntry]] = Field(
         ..., description="list of related updates the OPAL client should perform"
     )
-    reason: Optional[str] = Field(None, description="Reason for triggering the update")
+    reason: str | None = Field(None, description="Reason for triggering the update")
     # Configuration for how to notify other services on the status of Update
     callback: UpdateCallback = UpdateCallback(callbacks=[])
 
@@ -291,20 +290,20 @@ class DataEntryReport(BaseModel):
     # the callback URL by ``CallbacksReporter``.
     entry: SerializeAsAny[DataSourceEntry] = Field(..., description="The entry that was processed")
     # Was the entry successfully fetched
-    fetched: Optional[bool] = False
+    fetched: bool | None = False
     # Was the entry successfully saved into the policy-data-store
-    saved: Optional[bool] = False
+    saved: bool | None = False
     # Hash of the returned data
-    hash: Optional[str] = None
+    hash: str | None = None
 
 
 class DataUpdateReport(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # the UUID of the update this report is for
-    update_id: Optional[str] = None
+    update_id: str | None = None
     # Each DataSourceEntry and how it was processed
-    reports: List[DataEntryReport]
+    reports: list[DataEntryReport]
     # in case this is a policy update, the new hash committed the policy store.
-    policy_hash: Optional[str] = None
-    user_data: Dict[str, Any] = {}
+    policy_hash: str | None = None
+    user_data: dict[str, Any] = {}

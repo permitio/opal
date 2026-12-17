@@ -219,7 +219,7 @@ class OpalCommonConfig(Confi):
     AUTH_JWT_ALGORITHM = confi.enum(
         "AUTH_JWT_ALGORITHM",
         JWTAlgorithm,
-        getattr(JWTAlgorithm, "RS256"),
+        JWTAlgorithm.RS256,
         description="jwt algorithm, possible values: see: https://pyjwt.readthedocs.io/en/stable/algorithms.html",
     )
     AUTH_JWT_AUDIENCE = confi.str(
@@ -229,7 +229,7 @@ class OpalCommonConfig(Confi):
     )
     AUTH_JWT_ISSUER = confi.str(
         "AUTH_JWT_ISSUER",
-        f"https://opal.ac/",
+        "https://opal.ac/",
         description="Issuer for JWT authentication",
     )
     AUTH_SIGNING_KID = confi.str(

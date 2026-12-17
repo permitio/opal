@@ -14,7 +14,6 @@ setting off, nothing changes: an entry is fetched once per load.
 
 import asyncio
 from collections import Counter
-from typing import List, Set
 from unittest.mock import AsyncMock
 
 import pytest
@@ -37,9 +36,10 @@ WAIT = 0.01
 
 class _Sources:
     """Answers every fetch, but those of the urls in ``failing``, and those
-    in ``refusing``, which the fetch provider refuses."""
+    in ``refusing``, which the fetch provider refuses.
+    """
 
-    def __init__(self, failing: Set[str], refusing: Set[str] = frozenset()):
+    def __init__(self, failing: set[str], refusing: set[str] = frozenset()):
         self.failing = set(failing)
         self.refusing = set(refusing)
         self.asked: Counter = Counter()
@@ -65,7 +65,7 @@ def _entry(url: str, **fields) -> DataSourceEntryWithPollingInterval:
     return DataSourceEntryWithPollingInterval(url=url, topics=[TOPIC], **fields)
 
 
-def _updater(sources: _Sources, entries: List[DataSourceEntryWithPollingInterval]) -> DataUpdater:
+def _updater(sources: _Sources, entries: list[DataSourceEntryWithPollingInterval]) -> DataUpdater:
     updater = DataUpdater(
         token="client-token",
         pubsub_url="ws://127.0.0.1:1/ws",

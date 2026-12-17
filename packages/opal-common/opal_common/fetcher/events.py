@@ -1,4 +1,4 @@
-from typing import Any, ClassVar, Optional, Set, get_args
+from typing import Any, ClassVar, get_args
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -63,7 +63,7 @@ class FetcherConfig(RedactedReprMixin, BaseModel):
     # subclasses inherit this.
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    fetcher: Optional[str] = Field(
+    fetcher: str | None = Field(
         None,
         description="indicates to OPAL client that it should use a custom FetcherProvider to fetch the data",
     )
@@ -76,24 +76,24 @@ class FetchEvent(RedactedReprMixin, BaseModel):
     """
 
     # ``config`` may carry a FetcherConfig with credentials - mask it in repr/str.
-    _redacted_repr_fields: ClassVar[Set[str]] = {"config"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"config"}
     # ``url`` can embed credentials (``user:token@host`` / ``?token=``); strip
     # them via redact_url while keeping host/path visible for debugging.
-    _redacted_url_fields: ClassVar[Set[str]] = {"url"}
+    _redacted_url_fields: ClassVar[set[str]] = {"url"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # Event id to be filled by the engine
-    id: Optional[str] = None
+    id: str | None = None
     # optional name of the specific event
-    name: Optional[str] = None
+    name: str | None = None
     # A string identifying the fetcher class to use (as registered in the fetcher register)
     fetcher: str
     # The url the event targets for fetching
     url: str
     # Specific fetcher configuration (overridden by deriving event classes (FetcherConfig)
-    config: Optional[dict] = None
+    config: dict | None = None
     # Tenacity.retry - Override default retry configuration for this event
-    retry: Optional[dict] = None
+    retry: dict | None = None
 
     @field_validator("config", mode="before")
     @classmethod

@@ -59,7 +59,7 @@ def _assert_absent(rendered: str):
 def test_scope_repr_and_str_mask_auth_and_url(auth_name):
     scope = _scope(AUTHS[auth_name])
 
-    for rendered in (repr(scope), str(scope), f"{scope}", "{}".format(scope)):
+    for rendered in (repr(scope), str(scope), f"{scope}", f"{scope}"):
         _assert_absent(rendered)
         assert "<redacted>" in rendered
         # The URL stays useful for debugging: host and path are kept.

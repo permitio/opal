@@ -1,6 +1,5 @@
 from functools import partial
 from pathlib import Path
-from typing import List, Tuple
 
 import pytest
 from git import Diff, Repo
@@ -12,7 +11,7 @@ from opal_common.git_utils.diff_viewer import (
 )
 
 
-def diff_paths(diffs: List[Diff]) -> List[Path]:
+def diff_paths(diffs: list[Diff]) -> list[Path]:
     paths = set()
     for diff in diffs:
         for path in [diff.a_path, diff.b_path]:
@@ -21,11 +20,11 @@ def diff_paths(diffs: List[Diff]) -> List[Path]:
     return list(paths)
 
 
-def file_paths(files: List[VersionedFile]) -> List[Path]:
+def file_paths(files: list[VersionedFile]) -> list[Path]:
     return [file.path for file in files]
 
 
-def test_diff_viewer_filter_changes(repo_with_diffs: Tuple[Repo, Commit, Commit]):
+def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]):
     """Test returning changes() only in a certain directory."""
     repo, previous_head, new_head = repo_with_diffs
 
@@ -60,10 +59,11 @@ def test_diff_viewer_filter_changes(repo_with_diffs: Tuple[Repo, Commit, Commit]
 
 
 def test_diff_viewer_filter_by_change_type(
-    repo_with_diffs: Tuple[Repo, Commit, Commit],
+    repo_with_diffs: tuple[Repo, Commit, Commit],
 ):
     """Test added(), deleted(), renamed(), modified() return only appropriate
-    diffs."""
+    diffs.
+    """
     repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
         # we added 1 file, we expect the added() generator to return only 1 diff
@@ -93,7 +93,7 @@ def test_diff_viewer_filter_by_change_type(
         assert Path("ignored2.json") in paths
 
 
-def test_diff_viewer_affected_paths(repo_with_diffs: Tuple[Repo, Commit, Commit]):
+def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]):
     """Test affected_path() returns only file paths of changed files."""
     repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
@@ -117,13 +117,14 @@ def test_diff_viewer_affected_paths(repo_with_diffs: Tuple[Repo, Commit, Commit]
     ],
 )
 def test_diff_viewer_returns_the_files_of_each_change_type(
-    repo_with_diffs: Tuple[Repo, Commit, Commit], method, expected
+    repo_with_diffs: tuple[Repo, Commit, Commit], method, expected
 ):
     """added_files() and modified_files() return the new version of the files,
     deleted_files() the old one; a renamed file is in both the added and the
-    deleted ones."""
+    deleted ones.
+    """
     repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
-        files: List[VersionedFile] = list(getattr(viewer, method)())
+        files: list[VersionedFile] = list(getattr(viewer, method)())
 
     assert sorted(file_paths(files)) == [Path(path) for path in expected]

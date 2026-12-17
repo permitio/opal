@@ -1,4 +1,3 @@
-import typing
 from enum import Enum
 
 from opal_common.schemas.policy import BaseSchema
@@ -7,7 +6,8 @@ from pydantic import Field
 
 class SecretTypeEnum(str, Enum):
     """Is the passed secret in the webhook a token or a signature on the
-    request body."""
+    request body.
+    """
 
     token = "token"
     signature = "signature"
@@ -26,11 +26,11 @@ class GitWebhookRequestParams(BaseSchema):
         ...,
         description="The regex used to parse out the actual signature from the header. Use '(.*)' for the entire value",
     )
-    event_header_name: typing.Optional[str] = Field(
+    event_header_name: str | None = Field(
         default=None,
         description="The HTTP header holding the event information (used instead of event_request_key)",
     )
-    event_request_key: typing.Optional[str] = Field(
+    event_request_key: str | None = Field(
         default=None,
         description="The JSON object key holding the event information (used instead of event_header_name)",
     )

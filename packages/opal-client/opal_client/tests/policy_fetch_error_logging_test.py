@@ -1,8 +1,8 @@
 """Policy bundle fetch failures are logged - and recorded in the policy
-transaction - without the client token or the bundle contents."""
+transaction - without the client token or the bundle contents.
+"""
 
 import json
-from typing import List
 
 import pytest
 from aiohttp import web
@@ -60,9 +60,8 @@ def _fetcher(server: TestServer) -> PolicyFetcher:
 
 
 def test_invalid_bundle_log_omits_bundle_contents():
-    with capture_logs() as logs:
-        with pytest.raises(ValidationError) as exc_info:
-            force_valid_bundle(INVALID_BUNDLE)
+    with capture_logs() as logs, pytest.raises(ValidationError) as exc_info:
+        force_valid_bundle(INVALID_BUNDLE)
 
     assert FAKE_KEY not in logs.combined
     assert FAKE_KEY not in str(exc_info.value)
@@ -75,9 +74,8 @@ def test_invalid_bundle_log_omits_bundle_contents():
 @pytest.mark.asyncio
 async def test_invalid_bundle_fetch_logs_omit_bundle_contents():
     async with _server(_invalid_bundle) as server:
-        with capture_logs() as logs:
-            with pytest.raises(ValidationError):
-                await _fetcher(server).fetch_policy_bundle()
+        with capture_logs() as logs, pytest.raises(ValidationError):
+            await _fetcher(server).fetch_policy_bundle()
 
     assert "Failed all attempts to fetch bundle" in logs.combined
     assert FAKE_KEY not in logs.combined
@@ -87,11 +85,11 @@ async def test_invalid_bundle_fetch_logs_omit_bundle_contents():
 @pytest.mark.asyncio
 async def test_connection_error_logs_omit_client_token():
     """A redirect loop fails with TooManyRedirects carrying the first request,
-    whose repr renders the client's Authorization header."""
+    whose repr renders the client's Authorization header.
+    """
     async with _server(_redirect_loop) as server:
-        with capture_logs() as logs:
-            with pytest.raises(Exception) as exc_info:
-                await _fetcher(server).fetch_policy_bundle()
+        with capture_logs() as logs, pytest.raises(Exception) as exc_info:
+            await _fetcher(server).fetch_policy_bundle()
 
     assert CLIENT_TOKEN in repr(exc_info.value)  # what the log lines must not render
     assert "server connection error: TooManyRedirects" in logs.combined
@@ -113,7 +111,7 @@ async def test_html_error_page_fails_with_bad_status_error():
 class _RecordingStore(MockPolicyStoreClient):
     def __init__(self):
         super().__init__()
-        self.transactions: List[StoreTransaction] = []
+        self.transactions: list[StoreTransaction] = []
 
     async def log_transaction(self, transaction: StoreTransaction):
         self.transactions.append(transaction)
@@ -122,7 +120,8 @@ class _RecordingStore(MockPolicyStoreClient):
 @pytest.mark.asyncio
 async def test_failed_update_records_error_without_client_token(monkeypatch):
     """The fetch error lands in the policy transaction (persisted into OPA's
-    health-check policy) and in its ERROR log line."""
+    health-check policy) and in its ERROR log line.
+    """
     store = _RecordingStore()
     async with _server(_redirect_loop) as server:
         monkeypatch.setattr(opal_client_config, "SERVER_URL", str(server.make_url("")).rstrip("/"))

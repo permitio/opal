@@ -5,9 +5,9 @@ import secrets
 import shutil
 import subprocess
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Iterator, List, Tuple, Union
 
 import pytest
 from git import Actor, Repo
@@ -35,7 +35,7 @@ class Helpers:
     @staticmethod
     def create_new_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
+        filename: str | Path,
         contents: str = "bla bla\n",
         commit_msg: str = "add file",
     ):
@@ -48,7 +48,7 @@ class Helpers:
     @staticmethod
     def create_modify_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
+        filename: str | Path,
         contents: str = "more\ncontent\n",
         commit_msg: str = "change file",
     ):
@@ -60,7 +60,7 @@ class Helpers:
 
     @staticmethod
     def create_delete_file_commit(
-        repo: Repo, filename: Union[str, Path], commit_msg: str = "delete file"
+        repo: Repo, filename: str | Path, commit_msg: str = "delete file"
     ):
         filename = str(filename)
         author = Actor("John doe", "john@doe.com")
@@ -70,8 +70,8 @@ class Helpers:
     @staticmethod
     def create_rename_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
-        new_filename: Union[str, Path],
+        filename: str | Path,
+        new_filename: str | Path,
         commit_msg: str = "rename file",
     ):
         filename = str(filename)
@@ -81,9 +81,10 @@ class Helpers:
         repo.index.commit(commit_msg, author=author)
 
     @staticmethod
-    def files_holding(git_dir: Path, secret: str) -> List[str]:
+    def files_holding(git_dir: Path, secret: str) -> list[str]:
         """The files under ``git_dir`` whose bytes hold ``secret``, relative
-        to it."""
+        to it.
+        """
         return sorted(
             str(path.relative_to(git_dir))
             for path in Path(git_dir).rglob("*")
@@ -98,7 +99,7 @@ def helpers() -> Helpers:
 
 @pytest.fixture
 def local_repo(tmp_path, helpers: Helpers) -> Repo:
-    """creates a dummy repo with the following file structure:
+    """Creates a dummy repo with the following file structure:
 
     # .
     # ├── other
@@ -159,7 +160,7 @@ def local_repo_clone(local_repo: Repo) -> Repo:
 
 
 @pytest.fixture
-def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> Tuple[Repo, Commit, Commit]:
+def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> tuple[Repo, Commit, Commit]:
     repo: Repo = local_repo
     root = Path(repo.working_tree_dir)
 
@@ -185,7 +186,8 @@ class BasicAuthGitServer(ThreadingHTTPServer):
     under ``root``, for a request with the basic credentials of ``user`` and
     ``password`` only (as they are when the request comes: a test can change
     them): any other request is answered 401. The headers of every request
-    are kept in ``requests``."""
+    are kept in ``requests``.
+    """
 
     daemon_threads = True
 
@@ -194,7 +196,7 @@ class BasicAuthGitServer(ThreadingHTTPServer):
         self.root = root
         self.user = user
         self.password = password
-        self.requests: List[Dict[str, str]] = []
+        self.requests: list[dict[str, str]] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -206,7 +208,8 @@ class BasicAuthGitServer(ThreadingHTTPServer):
     @property
     def userinfo(self) -> str:
         """The user and password as a URL gives them: the user alone when the
-        password is empty."""
+        password is empty.
+        """
         return f"{self.user}:{self.password}" if self.password else self.user
 
     @property

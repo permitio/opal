@@ -20,7 +20,6 @@ import importlib
 import importlib.util
 import pkgutil
 import typing
-from typing import Dict, Set, Tuple
 
 import pytest
 from pydantic import BaseModel
@@ -54,7 +53,7 @@ SWEPT_PACKAGES = (
 
 # Enum-bearing models that deliberately never reach a wire. A reason is
 # mandatory - "it looked fine" is how the OPA regression shipped.
-NOT_ON_THE_WIRE: Dict[str, str] = {
+NOT_ON_THE_WIRE: dict[str, str] = {
     "opal_client.engine.options:OpaServerOptions": (
         "not serialized to a peer - dumped to build OPA's argv. Covered instead "
         "by opal_client/tests/opa_argv_real_binary_test.py, which hands the argv "
@@ -80,7 +79,7 @@ NOT_ON_THE_WIRE: Dict[str, str] = {
 }
 
 
-def _enum_fields(model: type) -> Set[str]:
+def _enum_fields(model: type) -> set[str]:
     """Field names whose annotation is (or contains) an Enum subclass."""
     found = set()
     for name, field in getattr(model, "model_fields", {}).items():
@@ -119,7 +118,7 @@ ALLOWED_ABSENT: frozenset = frozenset()
 WALKED: list = []
 
 
-def _discover() -> Dict[str, Tuple[type, Set[str]]]:
+def _discover() -> dict[str, tuple[type, set[str]]]:
     """Every model in SWEPT_PACKAGES carrying at least one enum field."""
     out = {}
     for package_name in SWEPT_PACKAGES:
@@ -155,7 +154,8 @@ DISCOVERED = _discover()
 
 def test_sweep_actually_found_models():
     """Guard against the sweep silently finding nothing and passing
-    vacuously."""
+    vacuously.
+    """
     assert DISCOVERED, (
         f"no enum-bearing models discovered in {SWEPT_PACKAGES} - the sweep is "
         "broken, and every assertion below would pass for the wrong reason"
@@ -232,7 +232,7 @@ def test_sweep_skips_only_genuinely_absent_packages():
     )
 
 
-def _reachable_models(root: type, seen=None) -> Set[str]:
+def _reachable_models(root: type, seen=None) -> set[str]:
     """Every model reachable from ``root`` through its field annotations.
 
     A corpus case covers what it embeds: ``TokenDetails`` is asserted by the
@@ -261,12 +261,13 @@ def _reachable_models(root: type, seen=None) -> Set[str]:
 
 def _in_absent_distribution(module_path: str) -> bool:
     """True when ``module_path`` lives in a distribution recorded in
-    NOT_INSTALLED, so importing it here would raise for a known reason."""
-    return module_path.split(".")[0] in {top for _, top in NOT_INSTALLED}
+    NOT_INSTALLED, so importing it here would raise for a known reason.
+    """
+    return module_path.split(".", maxsplit=1)[0] in {top for _, top in NOT_INSTALLED}
 
 
-def _covered_by_corpus() -> Set[str]:
-    covered: Set[str] = set()
+def _covered_by_corpus() -> set[str]:
+    covered: set[str] = set()
     for case in CASES:
         module_path, _, class_name = case.model.partition(":")
         if _in_absent_distribution(module_path):

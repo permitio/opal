@@ -1,5 +1,6 @@
 """Config parse errors, printed configs (``print-config``) and ``--help`` never
-render sensitive values."""
+render sensitive values.
+"""
 
 import json
 import traceback
@@ -20,7 +21,8 @@ SOURCES_WITH_AUTH = {
 
 class _Source(BaseModel):
     """A plain model (no ``hide_input_in_errors``): the sanitized error must
-    not depend on the model hiding its input."""
+    not depend on the model hiding its input.
+    """
 
     url: str
     headers: dict
@@ -96,7 +98,8 @@ def _invoke_cli(*args: str):
 
 def test_invalid_model_cli_option_error_omits_the_value():
     """For a bad option value, click prints the value (< 8.2) or str() of the
-    error, which for a pydantic error embeds the input."""
+    error, which for a pydantic error embeds the input.
+    """
     result = _invoke_cli("--source", json.dumps(SOURCES_WITH_AUTH)[:-2])
 
     assert result.exit_code != 0
@@ -177,7 +180,8 @@ def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch):
 
 def test_help_does_not_show_sensitive_defaults(monkeypatch):
     """For a non-str default, click shows the value resolved from the
-    environment; for a str one, the code default."""
+    environment; for a str one, the code default.
+    """
     cli = _sample_config(monkeypatch, **SENSITIVE_ENV).get_cli_object()
 
     result = CliRunner().invoke(cli, ["--help"], terminal_width=200)

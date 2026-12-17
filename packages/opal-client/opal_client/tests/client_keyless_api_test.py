@@ -38,7 +38,8 @@ def default_callback_config(monkeypatch):
 
 def _client(monkeypatch, public_key=None) -> OpalClient:
     """A client with ``public_key``; without one, with OPAL_AUTH_DISABLED, which
-    a client without a key needs to start."""
+    a client without a key needs to start.
+    """
     _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
     return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 

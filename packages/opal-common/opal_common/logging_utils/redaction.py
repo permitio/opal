@@ -1,4 +1,4 @@
-from typing import ClassVar, Set
+from typing import ClassVar
 
 from opal_common.http_utils import redact_url
 
@@ -40,15 +40,15 @@ class RedactedReprMixin:
     """
 
     #: Field names whose values may carry secrets and must be masked in repr/str.
-    _redacted_repr_fields: ClassVar[Set[str]] = set()
+    _redacted_repr_fields: ClassVar[set[str]] = set()
     #: URL field names whose embedded credentials must be stripped via redact_url.
-    _redacted_url_fields: ClassVar[Set[str]] = set()
+    _redacted_url_fields: ClassVar[set[str]] = set()
 
     @classmethod
-    def _union_over_mro(cls, attr: str) -> Set[str]:
+    def _union_over_mro(cls, attr: str) -> set[str]:
         # Union across the MRO so subclasses are additive (never lose a parent's
         # protection, even if they redeclare the set).
-        result: Set[str] = set()
+        result: set[str] = set()
         for klass in cls.__mro__:
             result |= klass.__dict__.get(attr, set())
         return result

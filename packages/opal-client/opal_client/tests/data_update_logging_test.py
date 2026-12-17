@@ -1,8 +1,8 @@
 """Data update notifications and saves are logged without the update's fetcher
-auth headers or credentialed source urls."""
+auth headers or credentialed source urls.
+"""
 
 import asyncio
-from typing import List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -78,9 +78,9 @@ async def test_data_save_log_redacts_source_url():
 
 
 class _RecordingStore(MockPolicyStoreClient):
-    def __init__(self, save_error: Optional[Exception] = None):
+    def __init__(self, save_error: Exception | None = None):
         super().__init__()
-        self.transactions: List[StoreTransaction] = []
+        self.transactions: list[StoreTransaction] = []
         self.transaction_logged = asyncio.Event()
         self._save_error = save_error
 
@@ -112,7 +112,8 @@ async def test_stored_data_error_names_an_exception_without_a_message(
     fetch_error, save_error, expected
 ):
     """str() of a TimeoutError is empty, which left the stored error ending in
-    ": " - the transaction recorded no cause at all."""
+    ": " - the transaction recorded no cause at all.
+    """
     store = _RecordingStore(save_error=save_error)
     fetcher = MagicMock()
     if fetch_error is not None:
@@ -154,9 +155,8 @@ async def test_load_limiter_connection_error_log_omits_client_token():
             backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN
         )
         wait_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
-        with capture_logs() as logs:
-            with pytest.raises(Exception) as exc_info:
-                await wait_once(limiter)
+        with capture_logs() as logs, pytest.raises(Exception) as exc_info:
+            await wait_once(limiter)
 
     assert CLIENT_TOKEN in repr(exc_info.value)  # what the log line must not render
     assert "server connection error: TooManyRedirects" in logs.combined

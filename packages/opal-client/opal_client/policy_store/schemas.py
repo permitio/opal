@@ -1,5 +1,4 @@
 from enum import Enum
-from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -18,8 +17,7 @@ class PolicyStoreAuth(Enum):
 
 
 class PolicyStoreDetails(BaseModel):
-    """
-    represents a policy store endpoint - contains the policy store's:
+    """represents a policy store endpoint - contains the policy store's:
     - location (url)
     - type
     - credentials
@@ -36,7 +34,7 @@ class PolicyStoreDetails(BaseModel):
         description="the url that OPA can be found in. if localhost is the host - "
         "it means OPA is on the same hostname as OPAL client.",
     )
-    token: Optional[str] = Field(
+    token: str | None = Field(
         None, description="optional access token required by the policy store"
     )
 
@@ -45,13 +43,13 @@ class PolicyStoreDetails(BaseModel):
         description="the type of authentication is supported for the policy store.",
     )
 
-    oauth_client_id: Optional[str] = Field(
+    oauth_client_id: str | None = Field(
         None, description="optional OAuth client id required by the policy store"
     )
-    oauth_client_secret: Optional[str] = Field(
+    oauth_client_secret: str | None = Field(
         None, description="optional OAuth client secret required by the policy store"
     )
-    oauth_server: Optional[str] = Field(
+    oauth_server: str | None = Field(
         None, description="optional OAuth server required by the policy store"
     )
 

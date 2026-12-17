@@ -1,5 +1,6 @@
 """Masking of auth headers, tokens and sensitive query params in free text, and
-the exception rendering used by log lines (``describe_error``)."""
+the exception rendering used by log lines (``describe_error``).
+"""
 
 import io
 import json
@@ -32,7 +33,8 @@ FAKE_BASIC = "ZmFrZS11c2VyOkZBS0UtS0VZLTEyMw=="
 def _no_global_log_patcher():
     """The stream tests below check what the stream wrapper masks, so nothing
     may be masked before it (by the patcher an earlier ``configure_logs()``
-    installed)."""
+    installed).
+    """
     with without_log_patcher():
         yield
 
@@ -59,7 +61,8 @@ def test_free_text_masks_private_token_and_scp_passwords(text):
 def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time():
     """Every log record goes through this: 48 KB of ``=a:`` took two seconds
     when an scp password could run to the end of the text. Sixteen times the
-    text takes about 16 times the CPU time, and took about 250 times."""
+    text takes about 16 times the CPU time, and took about 250 times.
+    """
 
     def cpu_seconds(repeats: int) -> float:
         text = "=a:" * repeats
@@ -293,7 +296,8 @@ def test_describe_validation_error_on_invalid_json_omits_the_document():
 
 def test_log_patcher_masks_message_and_str_extra_values():
     """Every keyword argument of a log call lands in ``extra``, which a
-    serialized sink writes even when the message does not reference it."""
+    serialized sink writes even when the message does not reference it.
+    """
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         patched.warning(
@@ -318,7 +322,8 @@ def test_log_patcher_leaves_non_str_extra_values_untouched():
 
 def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
     """The patcher leaves non-``str`` extra values alone; the stream wrapper
-    masks them in the final serialized line, keeping it valid JSON."""
+    masks them in the final serialized line, keeping it valid JSON.
+    """
     buffer = io.StringIO()
     sink_id = logger.add(CredentialScrubbingStream(buffer), level="DEBUG", serialize=True)
     try:
@@ -333,7 +338,8 @@ def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
 
 def test_scrubbing_stream_masks_auth_header_in_traceback():
     """A third-party exception is no OPAL model, so only the stream masks the
-    header and the URL its traceback renders."""
+    header and the URL its traceback renders.
+    """
     buffer = io.StringIO()
     # named, so the source line in the traceback holds no URL of its own
     url = f"https://user:{FAKE_KEY}@host/path"
@@ -369,7 +375,8 @@ def _log_credential_in_extra_and_traceback():
 @pytest.mark.parametrize("wrapped", [True, False], ids=["wrapped", "control-raw-path"])
 def test_scrubbing_file_sink_masks_extra_and_traceback(wrapped, tmp_path):
     """The control arm adds the plain path, as configure_logs() used to, and
-    shows the credential reaches the file without the wrapper."""
+    shows the credential reaches the file without the wrapper.
+    """
     log_file = tmp_path / "opal.log"
     sink = CredentialScrubbingFileSink(log_file) if wrapped else str(log_file)
     sink_id = logger.add(sink, level="DEBUG", serialize=True, diagnose=False)
@@ -390,7 +397,8 @@ def test_scrubbing_file_sink_masks_extra_and_traceback(wrapped, tmp_path):
 
 def test_scrubbing_file_sink_keeps_time_based_rotation(tmp_path):
     """Time-based rotation reads message.record["time"] on every write, so the
-    masked text must still carry loguru's record."""
+    masked text must still carry loguru's record.
+    """
     log_file = tmp_path / "opal.log"
     sink_id = logger.add(
         CredentialScrubbingFileSink(log_file, rotation="00:00"),
@@ -409,7 +417,8 @@ def test_scrubbing_file_sink_keeps_time_based_rotation(tmp_path):
 
 def test_scrubbing_file_sink_closes_and_compresses_on_remove(tmp_path):
     """logger.remove() reaches FileSink.stop(), which closes the file and
-    applies the configured compression, as it does for a path sink."""
+    applies the configured compression, as it does for a path sink.
+    """
     log_file = tmp_path / "opal.log"
     sink_id = logger.add(CredentialScrubbingFileSink(log_file, compression="zip"), level="DEBUG")
     logger.info("one line")

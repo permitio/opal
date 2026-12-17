@@ -34,7 +34,8 @@ def _opal_client(**kwargs) -> OpalClient:
 
 def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
     """``public_key`` and ``algorithm``; without a key, OPAL_AUTH_DISABLED as
-    well, which a client without one needs to start."""
+    well, which a client without one needs to start.
+    """
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", public_key is None)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", algorithm)
@@ -160,7 +161,8 @@ def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route):
 
 def test_the_trigger_routes_stay_mounted_at_their_paths(monkeypatch):
     """A PDP-shaped client that embeds opal-client replaces both routes by
-    path, and stops if either is missing."""
+    path, and stops if either is missing.
+    """
     _use_key(monkeypatch, RSA_KEY.public_key(), JWTAlgorithm.RS256)
     paths = _opal_client().app.openapi()["paths"]
 

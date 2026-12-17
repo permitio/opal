@@ -1,5 +1,6 @@
 """Run an OPAL command in a new interpreter, as a deployment without keys
-does: no ``OPAL_AUTH_*`` setting, and the log settings at their defaults."""
+does: no ``OPAL_AUTH_*`` setting, and the log settings at their defaults.
+"""
 
 import contextlib
 import os
@@ -12,7 +13,6 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import pytest
 
@@ -32,10 +32,11 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def keyless_env(**settings: str) -> Dict[str, str]:
+def keyless_env(**settings: str) -> dict[str, str]:
     """This process's environment without any ``OPAL_AUTH_*`` setting (the
     tests' own ``OPAL_AUTH_DISABLED`` included) or log module list, plus
-    ``settings``."""
+    ``settings``.
+    """
     env = {
         name: value
         for name, value in os.environ.items()
@@ -46,7 +47,7 @@ def keyless_env(**settings: str) -> Dict[str, str]:
     return env
 
 
-def run(argv: List[str], env: Dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
+def run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
     """``python argv`` in ``cwd``, with its output as text.
 
     Raises:
@@ -89,8 +90,8 @@ def print_config(
 
 
 def first_answer(
-    argv: List[str], env: Dict[str, str], cwd: Path, url: str
-) -> Tuple[Optional[int], str]:
+    argv: list[str], env: dict[str, str], cwd: Path, url: str
+) -> tuple[int | None, str]:
     """``python argv`` in ``cwd`` until ``url`` answers, then stopped with
     SIGTERM, as a deployment stops it, with every process it started.
 
@@ -117,7 +118,7 @@ def first_answer(
     return status, stderr_path.read_text()
 
 
-def _first_status(process: subprocess.Popen, url: str) -> Optional[int]:
+def _first_status(process: subprocess.Popen, url: str) -> int | None:
     deadline = time.monotonic() + RUN_SECONDS
     while process.poll() is None and time.monotonic() < deadline:
         try:
@@ -141,7 +142,7 @@ def _stop(process: subprocess.Popen) -> None:
         process.wait()
 
 
-def error_lines(output: str) -> List[str]:
+def error_lines(output: str) -> list[str]:
     """The ERROR lines OPAL's log wrote in ``output``, without colour."""
     return [
         line for line in COLOUR.sub("", output).splitlines() if re.search(r"\|\s*ERROR\s*\|", line)

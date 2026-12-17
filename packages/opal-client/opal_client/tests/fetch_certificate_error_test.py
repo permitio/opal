@@ -13,7 +13,6 @@ The server here presents a self-signed certificate for 127.0.0.1.
 """
 
 import asyncio
-from typing import List, Optional
 
 import aiohttp
 import pytest
@@ -44,7 +43,7 @@ def tls(tmp_path) -> _Tls:
 
 
 @pytest.fixture
-def handshakes(tls) -> List[Optional[str]]:
+def handshakes(tls) -> list[str | None]:
     return _count_handshakes(tls.context)
 
 
@@ -75,7 +74,8 @@ async def test_a_server_whose_certificate_does_not_verify_fails_the_bundle_at_on
     server, handshakes, untrusted, monkeypatch
 ):
     """Mutation: PolicyFetcher retrying a certificate failure waits an hour
-    here before the second of its five attempts."""
+    here before the second of its five attempts.
+    """
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",
@@ -107,7 +107,8 @@ async def test_a_tls_handshake_that_fails_otherwise_is_still_retried(reply, monk
     that is retried.
 
     Mutations: every TLS or connection error taken for a certificate failure,
-    or any SSL error in the chain, stops after the first attempt."""
+    or any SSL error in the chain, stops after the first attempt.
+    """
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",

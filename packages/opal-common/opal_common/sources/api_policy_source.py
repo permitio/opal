@@ -2,7 +2,6 @@ import asyncio
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Tuple
 from urllib.parse import urlparse
 
 import aiohttp
@@ -41,7 +40,8 @@ _TOO_LARGE_MAX_WAIT_SECONDS = 300
 
 class PolicyBundleTooLarge(ValueError):
     """The bundle server sent a bundle over the size limit, which is refused
-    as any bundle the server refuses: the last policy stays served."""
+    as any bundle the server refuses: the last policy stays served.
+    """
 
 
 class ApiPolicySource(BasePolicySource):
@@ -73,10 +73,10 @@ class ApiPolicySource(BasePolicySource):
         remote_source_url: str,
         local_clone_path: str,
         polling_interval: int = 0,
-        token: Optional[str] = None,
-        token_id: Optional[str] = None,
-        region: Optional[str] = None,
-        bundle_server_type: Optional[PolicyBundleServerType] = None,
+        token: str | None = None,
+        token_id: str | None = None,
+        region: str | None = None,
+        bundle_server_type: PolicyBundleServerType | None = None,
         policy_bundle_path=".",
         policy_bundle_git_add_pattern="*",
         max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
@@ -150,7 +150,7 @@ class ApiPolicySource(BasePolicySource):
 
     async def api_update_policy(
         self,
-    ) -> Tuple[bool, Optional[str], Optional[str], Optional[Commit], Optional[Commit]]:
+    ) -> tuple[bool, str | None, str | None, Commit | None, Commit | None]:
         """Fetches the bundle, retrying until the bundle server answers, and
         commits it if it is new and its files differ from the last commit's.
 
@@ -209,7 +209,7 @@ class ApiPolicySource(BasePolicySource):
         if self.server_type == PolicyBundleServerType.HTTP and token is not None:
             return tuple_to_dict(get_authorization_header(token))
         # if it's an AWS s3 server and we have the token and it's id -
-        elif (
+        if (
             self.server_type == PolicyBundleServerType.AWS_S3
             and token is not None
             and self.token_id is not None
@@ -219,12 +219,11 @@ class ApiPolicySource(BasePolicySource):
             path = split_url.path + "/" + path
 
             return build_aws_rest_auth_headers(self.token_id, token, host, path, self.region)
-        else:
-            return {}
+        return {}
 
     async def fetch_policy_bundle_from_api_source(
-        self, url: str, token: Optional[str]
-    ) -> Tuple[Path, BundleHash, BundleHash]:
+        self, url: str, token: str | None
+    ) -> tuple[Path, BundleHash, BundleHash]:
         """Fetches the bundle. May throw, in which case we retry again. Checks
         that the bundle file isn't the same with Etag, if server doesn't have
         Etag it checks it with hash on the bundle file.
@@ -235,6 +234,7 @@ class ApiPolicySource(BasePolicySource):
         Args:
             url(str): the base address to request the bundle.tar.gz file from
             token (str, optional): Auth token to include in connections to OPAL server. Defaults to POLICY_BUNDLE_SERVER_TOKEN.
+
         Returns:
             Path: path to the bundle file that we just downloaded from the remote API source
             BundleHash: previous bundle hash on None if this is the initial bundle file
@@ -295,32 +295,30 @@ class ApiPolicySource(BasePolicySource):
                                 hash=current_bundle_hash,
                             )
                             return False, None, current_bundle_hash
-                        else:
-                            logger.info(
-                                "New bundle found, hash is: {hash}",
-                                hash=current_bundle_hash,
-                            )
-                            prev_bundle_hash = self.bundle_hash
-                            self.bundle_hash = current_bundle_hash
-                            # The ETag, if any, is that of an earlier bundle.
-                            self.etag = None
-                            return (
-                                tmp_file_path,
-                                prev_bundle_hash,
-                                current_bundle_hash,
-                            )
-                    else:
-                        if self.etag == current_etag:  # validate against bad etag implementation
-                            logger.info(
-                                "No new bundle, hash is: {hash}",
-                                hash=current_etag,
-                            )
-                            return False, None, current_etag
-                        prev_etag = self.etag
-                        self.etag = current_etag
-                        # The hash, if any, is that of an earlier bundle.
-                        self.bundle_hash = None
-                        return tmp_file_path, prev_etag, current_etag
+                        logger.info(
+                            "New bundle found, hash is: {hash}",
+                            hash=current_bundle_hash,
+                        )
+                        prev_bundle_hash = self.bundle_hash
+                        self.bundle_hash = current_bundle_hash
+                        # The ETag, if any, is that of an earlier bundle.
+                        self.etag = None
+                        return (
+                            tmp_file_path,
+                            prev_bundle_hash,
+                            current_bundle_hash,
+                        )
+                    if self.etag == current_etag:  # validate against bad etag implementation
+                        logger.info(
+                            "No new bundle, hash is: {hash}",
+                            hash=current_etag,
+                        )
+                        return False, None, current_etag
+                    prev_etag = self.etag
+                    self.etag = current_etag
+                    # The hash, if any, is that of an earlier bundle.
+                    self.bundle_hash = None
+                    return tmp_file_path, prev_etag, current_etag
 
             except PolicyBundleTooLarge:
                 raise

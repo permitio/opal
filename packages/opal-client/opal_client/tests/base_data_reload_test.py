@@ -86,7 +86,8 @@ async def test_a_successful_reload_replaces_the_pollers():
 @pytest.mark.asyncio
 async def test_concurrent_reloads_leave_one_poller_per_entry():
     """The config comes only once all three reloads have got as far as they can
-    without it."""
+    without it.
+    """
     updater = _updater()
     config_ready = asyncio.Event()
 

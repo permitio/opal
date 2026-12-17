@@ -1,5 +1,3 @@
-from typing import List, Optional
-
 import aiohttp
 from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
@@ -48,10 +46,9 @@ class PolicyFetcher:
     """Fetches policy from backend."""
 
     def __init__(self, backend_url=None, token=None):
-        """
-        Args:
-            backend_url (str): Defaults to opal_client_config.SERVER_URL.
-            token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
+        """Args:
+        backend_url (str): Defaults to opal_client_config.SERVER_URL.
+        token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
         """
         self._token = token or opal_client_config.CLIENT_TOKEN
         self._backend_url = backend_url or opal_client_config.SERVER_URL
@@ -79,8 +76,8 @@ class PolicyFetcher:
         return self._policy_endpoint_url
 
     async def fetch_policy_bundle(
-        self, directories: List[str] = ["."], base_hash: Optional[str] = None
-    ) -> Optional[PolicyBundle]:
+        self, directories: list[str] = ["."], base_hash: str | None = None
+    ) -> PolicyBundle | None:
         attempter = retry(**self._retry_config)(self._fetch_policy_bundle)
         try:
             return await attempter(directories=directories, base_hash=base_hash)
@@ -92,8 +89,8 @@ class PolicyFetcher:
             raise
 
     async def _fetch_policy_bundle(
-        self, directories: List[str] = ["."], base_hash: Optional[str] = None
-    ) -> Optional[PolicyBundle]:
+        self, directories: list[str] = ["."], base_hash: str | None = None
+    ) -> PolicyBundle | None:
         """Fetches the bundle.
 
         May throw, in which case we retry again.

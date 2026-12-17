@@ -1,7 +1,6 @@
 import os
 from functools import partial
 from pathlib import Path
-from typing import Optional, Tuple
 
 from git import GitCommandError, Head, Remote, Repo
 from git.objects.commit import Commit
@@ -42,11 +41,12 @@ def record_fetch(git_dir: str) -> None:
         )
 
 
-def last_fetch_time(git_dir: str) -> Optional[float]:
+def last_fetch_time(git_dir: str) -> float | None:
     """When the last successful fetch of the clone whose .git is ``git_dir``
     ended (epoch seconds), as its fetch record says; None without a record
     that can be read (a clone an earlier release made, or one no
-    BranchTracker or RepoCloner keeps)."""
+    BranchTracker or RepoCloner keeps).
+    """
     try:
         return os.stat(Path(git_dir) / FETCH_RECORD_NAME).st_mtime
     except OSError:
@@ -72,9 +72,9 @@ class BranchTracker:
         branch_name: str = "master",
         remote_name: str = "origin",
         retry_config=None,
-        ssh_key: Optional[str] = None,
+        ssh_key: str | None = None,
         *,
-        repo_url: Optional[str] = None,
+        repo_url: str | None = None,
     ):
         """[summary]
 
@@ -112,7 +112,7 @@ class BranchTracker:
         """The repo we are tracking."""
         return self._repo
 
-    def pull(self) -> Tuple[bool, Commit, Commit]:
+    def pull(self) -> tuple[bool, Commit, Commit]:
         """Brings the tracked branch to the remote's: fetches it, then resets
         the branch and the working tree to the commit the remote's branch is
         at.
@@ -194,7 +194,8 @@ class BranchTracker:
         config is the repository's with a user or password in it: these, or
         older ones (a token rotated since an earlier release made the
         clone). A config that cannot be written is logged and left; the next
-        fetch tries again."""
+        fetch tries again.
+        """
         url = remote_url_for_git(self._repo_url)
         if remote.url == url or stored_remote_url(remote.url) != url:
             return

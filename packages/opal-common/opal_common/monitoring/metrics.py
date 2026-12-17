@@ -1,5 +1,4 @@
 import os
-from typing import Optional
 
 import datadog
 from loguru import logger
@@ -42,33 +41,33 @@ def configure_metrics(
     _enabled = True
 
 
-def _format_tags(tags: Optional[dict[str, str]]) -> Optional[list[str]]:
+def _format_tags(tags: dict[str, str] | None) -> list[str] | None:
     if not tags:
         return None
 
     return [f"{k}:{v}" for k, v in tags.items()]
 
 
-def increment(metric: str, tags: Optional[dict[str, str]] = None):
+def increment(metric: str, tags: dict[str, str] | None = None):
     if _enabled:
         datadog.statsd.increment(metric, tags=_format_tags(tags))
 
 
-def decrement(metric: str, tags: Optional[dict[str, str]] = None):
+def decrement(metric: str, tags: dict[str, str] | None = None):
     if _enabled:
         datadog.statsd.decrement(metric, tags=_format_tags(tags))
 
 
-def gauge(metric: str, value: float, tags: Optional[dict[str, str]] = None):
+def gauge(metric: str, value: float, tags: dict[str, str] | None = None):
     if _enabled:
         datadog.statsd.gauge(metric, value, tags=_format_tags(tags))
 
 
-def distribution(metric: str, value: float, tags: Optional[dict[str, str]] = None):
+def distribution(metric: str, value: float, tags: dict[str, str] | None = None):
     if _enabled:
         datadog.statsd.distribution(metric, value, tags=_format_tags(tags))
 
 
-def event(title: str, message: str, tags: Optional[dict[str, str]] = None):
+def event(title: str, message: str, tags: dict[str, str] | None = None):
     if _enabled:
         datadog.statsd.event(title=title, message=message, tags=_format_tags(tags))

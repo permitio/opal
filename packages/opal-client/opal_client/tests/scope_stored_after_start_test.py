@@ -34,9 +34,9 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
 
 import pytest
 import redis
@@ -104,16 +104,17 @@ pytestmark = [
 class _PolicyKeepingStore(MockPolicyStoreClient):
     """A policy store that keeps the policy modules of the bundles it is given
     and counts its transactions as the OPA store does, with the data updater
-    off: it is ready once a policy transaction succeeded."""
+    off: it is ready once a policy transaction succeeded.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self._state = OpaTransactionLogState(data_updater_enabled=False)
-        self._hash: Optional[str] = None
-        self._modules: Dict[str, str] = {}
-        self._policy_errors: List[str] = []
+        self._hash: str | None = None
+        self._modules: dict[str, str] = {}
+        self._policy_errors: list[str] = []
 
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
         if bundle.old_hash is None:
             self._modules = {}
         elif bundle.deleted_files is not None:
@@ -123,7 +124,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
             self._modules[module.path] = module.rego
         self._hash = bundle.hash
 
-    async def get_policy_version(self) -> Optional[str]:
+    async def get_policy_version(self) -> str | None:
         return self._hash
 
     async def log_transaction(self, transaction: StoreTransaction):
@@ -145,7 +146,8 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
 def _end_with_the_test() -> None:
     """Ends this process once the test's process is gone. The teardown kills
     it, but a run can end before its teardown: pytest-timeout ends one with
-    os._exit."""
+    os._exit.
+    """
     test_process = multiprocessing.parent_process()
     if test_process is None:
         raise RuntimeError("run in a process the test started, not in the test's own")
@@ -157,10 +159,11 @@ def _end_with_the_test() -> None:
     threading.Thread(target=end, name="end-with-the-test", daemon=True).start()
 
 
-def _run_server(settings: Dict[str, object], port: int) -> None:
+def _run_server(settings: dict[str, object], port: int) -> None:
     """A scopes server on ``port``: its leader stores the default scope from
     POLICY_REPO_URL and syncs every stored scope. One process, so no
-    broadcaster."""
+    broadcaster.
+    """
     _end_with_the_test()
     for name, value in settings.items():
         setattr(opal_server_config, name, value)
@@ -193,7 +196,7 @@ class _Processes:
     """The processes a test started, by name."""
 
     def __init__(self) -> None:
-        self._started: Dict[str, multiprocessing.Process] = {}
+        self._started: dict[str, multiprocessing.Process] = {}
 
     def start(self, name: str, target: Callable[..., None], *args: object) -> None:
         process = multiprocessing.Process(target=target, args=args, name=name, daemon=True)
@@ -203,7 +206,8 @@ class _Processes:
     def wait_for(self, what: str, check: Callable[[], bool], seconds: float) -> None:
         """Waits until ``check`` holds. Fails as soon as a process ended, and
         after ``seconds``. A check whose request is refused or times out has
-        not held yet."""
+        not held yet.
+        """
         deadline = time.monotonic() + seconds
         while True:
             for name, process in self._started.items():
@@ -223,9 +227,10 @@ class _Processes:
                 pytest.fail(f"not within {seconds}s: {what}{failed}")
             time.sleep(POLL_SECONDS)
 
-    def kill(self) -> List[str]:
+    def kill(self) -> list[str]:
         """Kills every process; returns those still running JOIN_SECONDS
-        later."""
+        later.
+        """
         for process in self._started.values():
             process.kill()
         running = []
@@ -289,7 +294,8 @@ def _redis(db: int) -> redis.Redis:
 
 def _db_without_scopes() -> int:
     """A database of the Redis that holds no scope: the server stores its
-    default scope there and syncs every scope it finds."""
+    default scope there and syncs every scope it finds.
+    """
     for db in range(15, 0, -1):
         with _redis(db) as client:
             try:
@@ -368,9 +374,10 @@ class _Stack:
 def start_stack(tmp_path):
     """Starts a scopes server with OPAL_SCOPES_MISSING_SCOPE set as asked and,
     once it serves the default scope's policy, a client of a scope that is
-    not stored."""
+    not stored.
+    """
     processes = _Processes()
-    stored: List[Tuple[int, List[str]]] = []
+    stored: list[tuple[int, list[str]]] = []
 
     def start(missing_scope: str) -> _Stack:
         default = _policy_repo(tmp_path / "default-repo", "default.rego", DEFAULT_REGO)

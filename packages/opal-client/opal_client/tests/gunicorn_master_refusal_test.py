@@ -46,7 +46,8 @@ _GUNICORN = [
 def test_gunicorn_with_four_workers_logs_a_client_refusal_once(settings, refusal, tmp_path):
     """Mutation: without the client's checks in ``when_ready``, each of the
     four workers logs the refusal; without the exit on the settings model's
-    error there, the master ends with a Traceback and exit code 1."""
+    error there, the master ends with a Traceback and exit code 1.
+    """
     env = keyless_env(**settings)
     env["PYTHONPATH"] = _without_opal_server(tmp_path / "without-opal-server")
     bind = ["-b", f"127.0.0.1:{free_port()}", "opal_client.main:app"]

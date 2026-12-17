@@ -58,7 +58,8 @@ async def _chunked_big(request):
 
 async def _declared_big_then_silent(request):
     """Declare a body over the limit, send none of it, and hold the connection
-    until the client goes."""
+    until the client goes.
+    """
     response = web.StreamResponse(
         headers={"Content-Type": "application/json", "Content-Length": str(LIMIT + 1)}
     )
@@ -137,7 +138,8 @@ async def test_a_content_length_over_the_limit_is_refused_before_any_body_comes(
     server, http_client, limit
 ):
     """The server declares a body over the limit and sends none of it: the
-    fetch is refused at once, not held until the body would come."""
+    fetch is refused at once, not held until the body would come.
+    """
     with pytest.raises(FetchedResponseTooLargeError, match="Content-Length"):
         await asyncio.wait_for(fetch_once(str(server.make_url("/declared-big"))), 2)
 

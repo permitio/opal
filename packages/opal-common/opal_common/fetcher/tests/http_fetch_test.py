@@ -18,8 +18,8 @@ from opal_common.tests.test_utils import wait_for_server
 # Configurable
 PORT = int(os.environ.get("PORT") or "9110")
 BASE_URL = f"http://localhost:{PORT}"
-DATA_ROUTE = f"/data"
-AUTHORIZED_DATA_ROUTE = f"/data_authz"
+DATA_ROUTE = "/data"
+AUTHORIZED_DATA_ROUTE = "/data_authz"
 SECRET_TOKEN = "fake-super-secret-token"
 DATA_KEY = "Hello"
 DATA_VALUE = "World"
@@ -33,7 +33,6 @@ RPC_SUFFIX = " - Magic!"
 async def check_token_header(x_token: str = Header(None)):
     if x_token != SECRET_TOKEN:
         raise HTTPException(status_code=400, detail="X-Token header invalid")
-    return None
 
 
 class RpcData(RpcMethodsBase):
@@ -91,7 +90,8 @@ def server():
 )
 async def test_http_get(server, route, config, expected):
     """A queued URL is fetched, with its config's headers, and the callback
-    gets the data."""
+    gets the data.
+    """
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
 
@@ -106,9 +106,7 @@ async def test_http_get(server, route, config, expected):
 
 @pytest.mark.asyncio
 async def test_simple_http_get_with_wait(server):
-    """
-    Simple http get - with 'queue_url_and_wait'
-    """
+    """Simple http get - with 'queue_url_and_wait'"""
     async with FetchingEngine() as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
         assert data[DATA_KEY] == DATA_VALUE
@@ -117,7 +115,8 @@ async def test_simple_http_get_with_wait(server):
 @pytest.mark.asyncio
 async def test_simple_rpc_fetch(server):
     """A queued RPC fetch event calls the method with its arguments, and the
-    callback gets the result."""
+    callback gets the result.
+    """
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
         engine.register.register_fetcher(FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider)

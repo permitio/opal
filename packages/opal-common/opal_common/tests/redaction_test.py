@@ -10,8 +10,6 @@ protected at once - while leaving ``.model_dump()`` / ``.model_dump_json()`` (th
 untouched.
 """
 
-from typing import List
-
 import pytest
 from loguru import logger
 from opal_common.fetcher.events import FetchEvent
@@ -29,14 +27,16 @@ SECRET_TOKEN = "Bearer super-secret-token-must-not-leak"
 @pytest.fixture(autouse=True)
 def _no_global_log_patcher():
     """The sinks below must see the models' own rendering, not what the patcher
-    an earlier ``configure_logs()`` installed makes of it."""
+    an earlier ``configure_logs()`` installed makes of it.
+    """
     with without_log_patcher():
         yield
 
 
 def _models():
     """One instance of each credential-bearing model, all carrying
-    SECRET_TOKEN."""
+    SECRET_TOKEN.
+    """
     return {
         "HttpFetcherConfig": HttpFetcherConfig(
             headers={"Authorization": SECRET_TOKEN}, data={"payload": SECRET_TOKEN}
@@ -64,7 +64,8 @@ def _models():
 @pytest.mark.parametrize("name,model", list(_models().items()))
 def test_repr_and_str_redact_secrets(name, model):
     """Repr() / str() (used by f-strings and ``"{}".format``) must never expose
-    the secret, and must show it was redacted."""
+    the secret, and must show it was redacted.
+    """
     assert SECRET_TOKEN not in repr(model), f"secret leaked in repr({name})"
     assert SECRET_TOKEN not in str(model), f"secret leaked in str({name})"
     assert SECRET_TOKEN not in f"{model}", f"secret leaked in f-string of {name}"
@@ -73,7 +74,8 @@ def test_repr_and_str_redact_secrets(name, model):
 
 def test_wire_serialization_is_not_redacted():
     """Redaction is only for human/log rendering - ``.model_dump()`` (the transport
-    format) must still carry the real values so fetching keeps working."""
+    format) must still carry the real values so fetching keeps working.
+    """
     cfg = HttpFetcherConfig(headers={"Authorization": SECRET_TOKEN})
     entry = DataSourceEntry(
         url="http://data.example.com",
@@ -116,7 +118,7 @@ def test_loguru_serialize_does_not_leak():
     Interpolating or binding any of these models must not put the secret
     on the wire.
     """
-    captured: List[str] = []
+    captured: list[str] = []
     sink_id = logger.add(
         lambda message: captured.append(str(message)),
         level="DEBUG",
@@ -139,7 +141,7 @@ def test_loguru_diagnose_does_not_leak_model_value():
 
     The model's own value must render redacted.
     """
-    captured: List[str] = []
+    captured: list[str] = []
     sink_id = logger.add(
         lambda message: captured.append(str(message)),
         level="DEBUG",
@@ -226,7 +228,8 @@ def test_redact_url_in_text_masks_query_token_with_userinfo():
     """When a known URL carries *both* userinfo and a sensitive query param,
     the query token must still be masked (regression: the userinfo regex used
     to run first and destroy the verbatim URL before the query scrub could
-    match)."""
+    match).
+    """
     url = "https://user:SECRETTOK@host/path?token=SECRETTOK2"
     text = "fatal: could not read from '" + url + "'"
     scrubbed = redact_url_in_text(text, url)
@@ -237,7 +240,8 @@ def test_redact_url_in_text_masks_query_token_with_userinfo():
 
 def test_redact_url_in_text_scrubs_creds_not_in_known_url():
     """The regex scrub must catch a credentialed URL even when it differs from
-    the URL we passed (e.g. git injected creds / normalized the string)."""
+    the URL we passed (e.g. git injected creds / normalized the string).
+    """
     # self.url has no creds, but git prints a credentialed variant
     text = "fatal: could not read from 'https://x-access-token:LEAKED@github.com/o/r.git/'"
     scrubbed = redact_url_in_text(text, "https://github.com/o/r.git")
@@ -248,7 +252,8 @@ def test_redact_url_in_text_scrubs_creds_not_in_known_url():
 def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path):
     """On SSH clones GIT_TRACE/GIT_CURL_VERBOSE add verbose protocol/host
     disclosure to logs; they must only be set when LOG_DIAGNOSE is explicitly
-    enabled."""
+    enabled.
+    """
     from opal_common.config import opal_common_config
     from opal_common.git_utils import env
 

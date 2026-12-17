@@ -19,7 +19,6 @@ Subclasses provide:
 
 import asyncio
 from abc import abstractmethod
-from typing import Optional
 
 import aiohttp
 from opal_client.config import opal_client_config
@@ -27,9 +26,9 @@ from opal_client.logger import logger
 
 
 class LivenessProbeMixin:
-    _liveness_probe_task: Optional[asyncio.Task]
+    _liveness_probe_task: asyncio.Task | None
     _liveness_probe_lock: asyncio.Lock
-    _liveness_probe_session: Optional[aiohttp.ClientSession]
+    _liveness_probe_session: aiohttp.ClientSession | None
 
     def _init_liveness_probe(self) -> None:
         """Initialize mixin state.
@@ -150,7 +149,7 @@ class LivenessProbeMixin:
         """
         try:
             return await self._probe_engine_reachable(session)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             logger.debug(
                 "{label} liveness probe failed: {err}",
                 label=self._probe_log_label,

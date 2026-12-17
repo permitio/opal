@@ -15,7 +15,6 @@ checked.
 """
 
 import asyncio
-from typing import Dict, List
 
 import pytest
 import pytest_asyncio
@@ -43,7 +42,8 @@ GUARD = EntryFetchGuard("http://localhost:8181")
 
 def _publishers(register: CallbacksRegister, callbacks) -> list:
     """The message callbacks ``register`` keeps as the publisher's; it keeps
-    none of these as the operator's."""
+    none of these as the operator's.
+    """
     kept = register.normalize_message_callbacks(callbacks, GUARD)
     assert kept.operators == []
     return kept.publishers
@@ -197,7 +197,7 @@ def test_a_default_url_given_with_a_config_of_its_own_is_the_publishers(monkeypa
 
 class _Recorder:
     def __init__(self):
-        self.requests: List[Dict[str, str]] = []
+        self.requests: list[dict[str, str]] = []
 
     async def handle(self, request: web.Request):
         self.requests.append(
@@ -248,7 +248,7 @@ async def test_a_data_update_message_callback_gets_no_operator_headers(receiver,
         await updater._data_fetcher.stop()
         await updater._callbacks_reporter.stop()
 
-    by_path: Dict[str, List[Dict[str, str]]] = {}
+    by_path: dict[str, list[dict[str, str]]] = {}
     for request in recorder.requests:
         by_path.setdefault(request["path"], []).append(request)
     # the register's own callback, and the message's two

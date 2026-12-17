@@ -8,7 +8,6 @@ proxy log and APM trace in front of it.
 """
 
 import json
-from typing import List, Optional
 
 import pytest
 from fastapi import FastAPI
@@ -21,17 +20,17 @@ PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
 
 
 class _Config(BaseModel):
-    headers: Optional[dict] = None
+    headers: dict | None = None
 
 
 class _Entry(BaseModel):
     url: str
-    config: Optional[dict] = None
-    topics: List[str] = ["policy_data"]
+    config: dict | None = None
+    topics: list[str] = ["policy_data"]
 
 
 class _Update(BaseModel):
-    entries: List[_Entry]
+    entries: list[_Entry]
     reason: str = ""
 
 

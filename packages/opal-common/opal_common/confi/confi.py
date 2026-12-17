@@ -4,6 +4,7 @@ click / typer.
 Adding typing support and parsing with Pydantic and Enum.
 """
 
+import builtins
 import inspect
 import ipaddress
 import json
@@ -13,17 +14,11 @@ import os
 import re
 import string
 from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from functools import partial, wraps
 from typing import (
     Any,
-    Callable,
-    Dict,
-    List,
-    Optional,
-    Sequence,
-    Tuple,
     TypeVar,
-    Union,
 )
 
 import click
@@ -62,7 +57,8 @@ def _settings_file_in(folder: str) -> str:
 
 def _settings_file_at_or_above(folder: str) -> str:
     """The lookup of earlier releases (decouple's own): the settings file in
-    folder or in the nearest folder above it, short of the root, or ""."""
+    folder or in the nearest folder above it, short of the root, or "".
+    """
     while True:
         found = _settings_file_in(folder)
         if found:
@@ -102,9 +98,10 @@ class _OneFolderConfig(AutoConfig):
             self.from_earlier_lookup = bool(self.settings_file)
         return self.settings_file
 
-    def describe(self) -> Tuple[str, str]:
+    def describe(self) -> tuple[str, str]:
         """The level and text of a startup log line saying where the settings
-        come from."""
+        come from.
+        """
         if self.config is None:
             self._load(self.search_path)
         if self.from_earlier_lookup:
@@ -176,9 +173,10 @@ def build_config() -> _OneFolderConfig:
 config = build_config()
 
 
-def describe_settings_source() -> Tuple[str, str]:
+def describe_settings_source() -> tuple[str, str]:
     """The level and text of the startup log line saying where this process's
-    settings come from."""
+    settings come from.
+    """
     return config.describe()
 
 
@@ -203,7 +201,8 @@ class UnreadableValueError(ValueError):
 
 class NotABooleanError(UnreadableValueError):
     """A boolean entry's value is none of ``TRUE_STRINGS`` or
-    ``FALSE_STRINGS``."""
+    ``FALSE_STRINGS``.
+    """
 
     def __init__(self, value: Any) -> None:
         super().__init__(
@@ -217,7 +216,8 @@ class NotABooleanError(UnreadableValueError):
 
 class NotANumberError(UnreadableValueError):
     """A number entry's value is not one ``int()`` (an int entry) or
-    ``float()`` (a float entry) reads."""
+    ``float()`` (a float entry) reads.
+    """
 
     def __init__(self, value: Any, number_type: type) -> None:
         if number_type is int:
@@ -236,7 +236,7 @@ class NotANumberError(UnreadableValueError):
 class NotInRangeError(UnreadableValueError):
     """A float entry's value is a number outside its ``FloatRange``."""
 
-    def __init__(self, value: Any, numbers: "FloatRange") -> None:
+    def __init__(self, value: Any, numbers: FloatRange) -> None:
         super().__init__(
             value,
             f"is not {numbers}",
@@ -246,7 +246,8 @@ class NotInRangeError(UnreadableValueError):
 
 class NotAListError(UnreadableValueError):
     """A list entry's value starts with "[" but is not a JSON array of
-    strings."""
+    strings.
+    """
 
     def __init__(self, value: Any, delimiter: str) -> None:
         if delimiter == ",":
@@ -262,7 +263,8 @@ class NotAListError(UnreadableValueError):
 
 class UnsplittableListError(UnreadableValueError):
     """A list entry's separated items, read like shell words, do not split:
-    a quote is not closed, or the value ends in a backslash."""
+    a quote is not closed, or the value ends in a backslash.
+    """
 
     def __init__(self, value: Any) -> None:
         super().__init__(
@@ -330,9 +332,10 @@ def cast_boolean(value):
 
 class FloatRange:
     """The numbers a float entry takes: finite ones only, ones above a bound
-    only, or both. nan is above no bound."""
+    only, or both. nan is above no bound.
+    """
 
-    def __init__(self, finite: bool, above: Optional[float]) -> None:
+    def __init__(self, finite: bool, above: float | None) -> None:
         self.finite = finite
         self.above = above
 
@@ -349,7 +352,8 @@ class FloatRange:
 class FloatOption(click.ParamType):
     """The command-line option of a float entry with a ``FloatRange``: the
     options apply after the settings load, so the option is checked as the
-    environment's value is."""
+    environment's value is.
+    """
 
     name = "float"
 
@@ -363,7 +367,7 @@ class FloatOption(click.ParamType):
         return number
 
 
-def cast_number(number_type: type, numbers: Optional[FloatRange] = None) -> Callable[[Any], Any]:
+def cast_number(number_type: type, numbers: FloatRange | None = None) -> Callable[[Any], Any]:
     """A parser of entries read with ``number_type`` (``int`` or ``float``).
 
     Surrounding whitespace is ignored. An empty value counts as unset, as
@@ -431,7 +435,8 @@ def _is_bracketed_ipv6_address(item: str) -> bool:
 
 def _brackets_only_around_ipv6_addresses(value: str, delimiter: str) -> bool:
     """Whether each item of value, split on delimiter, that holds a bracket is
-    an IPv6 address in brackets, as a list of hosts may start with one."""
+    an IPv6 address in brackets, as a list of hosts may start with one.
+    """
     items = re.split(f"[{re.escape(delimiter)}]", value)
     return all(
         _is_bracketed_ipv6_address(item.strip()) for item in items if "[" in item or "]" in item
@@ -502,8 +507,7 @@ def cast_pydantic(model: BaseModel):
     def cast_pydantic_by_model(value):
         if isinstance(value, str):
             return model.model_validate_json(value)
-        else:
-            return model.model_validate(value)
+        return model.model_validate(value)
 
     return cast_pydantic_by_model
 
@@ -528,8 +532,7 @@ def ignore_confi_delay_cast(cast_func):
 def load_conf_if_none(variable, conf):
     if variable is None:
         return conf
-    else:
-        return variable
+    return variable
 
 
 EnumT = TypeVar("EnumT")
@@ -549,20 +552,18 @@ class Confi:
     """
 
     def __init__(self, prefix=None, is_model=True) -> None:
-        """
-
-        Args:
-            prefix (str, optional): Prefix to add to all env-var keys. Defaults to self.ENV_PREFIX (which defaults to "").
-            is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the default, True) or should it evaluate env settings immediately and return a value (False)
+        """Args:
+        prefix (str, optional): Prefix to add to all env-var keys. Defaults to self.ENV_PREFIX (which defaults to "").
+        is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the default, True) or should it evaluate env settings immediately and return a value (False)
         """
         self._is_model = is_model
         self._prefix = prefix
         # counter of created entries (to track order)
         self._counter = 0
         # entries to be evaluated
-        self._entries: Dict[str, ConfiEntry] = OrderedDict()
+        self._entries: dict[str, ConfiEntry] = OrderedDict()
         # entries with delayed defaults (in addition to being referenced by self._entries)
-        self._delayed_defaults: Dict[str, ConfiEntry] = OrderedDict()
+        self._delayed_defaults: dict[str, ConfiEntry] = OrderedDict()
 
         # get members by creation order
         members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
@@ -599,7 +600,7 @@ class Confi:
         res = isinstance(entry, (ConfiEntry, ConfiDelay))
         return res
 
-    def _get_entry_index(self, member: Tuple[str, ConfiEntry]):
+    def _get_entry_index(self, member: tuple[str, ConfiEntry]):
         name, entry = member
         return entry.index
 
@@ -636,10 +637,10 @@ class Confi:
         cast=no_cast,
         cast_from_json=no_cast,
         type: ValueT = str,
-        flags: List[str] = None,
+        flags: builtins.list[str] = None,
         sensitive: bool = False,
         **kwargs,
-    ) -> Union[ValueT, ConfiEntry]:
+    ) -> ValueT | ConfiEntry:
         if self._is_model:
             # create new entry
             res = ConfiEntry(
@@ -709,8 +710,9 @@ class Confi:
 
     def debug_repr(self) -> str:
         """Repr() intended for debug purposes, since it runs repr() on each
-        entry.value, it is more accurate than str(entry.value)"""
-        repr_string = "{}(Confi):\n".format(self.__class__.__name__)
+        entry.value, it is more accurate than str(entry.value)
+        """
+        repr_string = f"{self.__class__.__name__}(Confi):\n"
         items = list(self.entries.items())
         items.sort(key=lambda item: item[0])
         indent = " " * 4
@@ -721,7 +723,7 @@ class Confi:
 
     def get_cli_object(
         self,
-        config_objects: List["Confi"] = None,
+        config_objects: builtins.list[Confi] = None,
         typer_app: Typer = None,
         help: str = None,
         on_start: Callable = None,
@@ -735,7 +737,7 @@ class Confi:
 
     def cli(
         self,
-        config_objects: List["Confi"] = None,
+        config_objects: builtins.list[Confi] = None,
         typer_app: Typer = None,
         help: str = None,
         on_start: Callable = None,
@@ -751,8 +753,8 @@ class Confi:
 
     def on_load(self):
         """Callback called upon configuration load Add dynamic values you want
-        set here (i.e. values which are based on other values)"""
-        pass
+        set here (i.e. values which are based on other values)
+        """
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Make sure value updates are saved in internal entries as well."""
@@ -780,7 +782,8 @@ class Confi:
         **kwargs,
     ) -> str:
         """A setting that takes one of ``choices``, in any case, read as the
-        choice's own spelling."""
+        choice's own spelling.
+        """
         return self._process(
             key,
             description=description,
@@ -816,11 +819,12 @@ class Confi:
         default=undefined,
         description=None,
         finite: bool = False,
-        above: Optional[float] = None,
+        above: float | None = None,
         **kwargs,
     ) -> float:
         """A number setting. With ``finite``, nan, inf and -inf are refused;
-        with ``above``, so is a number not above it, nan included."""
+        with ``above``, so is a number not above it, nan included.
+        """
         numbers = None
         if finite or above is not None:
             numbers = FloatRange(finite, above)
@@ -889,10 +893,10 @@ class Confi:
         key: str,
         default: Any = undefined,
         description: str = None,
-        key_format: Optional[EncryptionKeyFormat] = None,
-        passphrase: Optional[str] = None,
+        key_format: EncryptionKeyFormat | None = None,
+        passphrase: str | None = None,
         **kwargs,
-    ) -> Optional[PrivateKey]:
+    ) -> PrivateKey | None:
         """Parse a cryptographic private key from env vars."""
         cast_key = partial(cast_private_key, key_format=key_format, passphrase=passphrase)
         return self._process(
@@ -911,9 +915,9 @@ class Confi:
         key: str,
         default: Any = undefined,
         description: str = None,
-        key_format: Optional[EncryptionKeyFormat] = None,
+        key_format: EncryptionKeyFormat | None = None,
         **kwargs,
-    ) -> Optional[PublicKey]:
+    ) -> PublicKey | None:
         """Parse a cryptographic public key from env vars."""
         cast_key = partial(cast_public_key, key_format=key_format)
         return self._process(

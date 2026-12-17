@@ -24,7 +24,7 @@ def init_policy_store_router(authenticator: JWTAuthenticator):
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {repr(e)}")
+            logger.error(f"Unauthorized to publish update: {e!r}")
             raise
 
         token = None

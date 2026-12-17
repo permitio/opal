@@ -6,22 +6,23 @@ from opal_common.engine.parsing import get_rego_package
 
 def test_can_extract_the_correct_package_name():
     """The different variations of package names (with real examples from opa
-    playground)"""
+    playground)
+    """
     # package in first line, no dots
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/play.rego")
-    with open(source_rego, "r") as f:
+    with open(source_rego) as f:
         contents = f.read()
         assert get_rego_package(contents) == "play"
 
     # package after comments, two part name
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/rbac.rego")
-    with open(source_rego, "r") as f:
+    with open(source_rego) as f:
         contents = f.read()
         assert get_rego_package(contents) == "app.rbac"
 
     # package after comments, three part name
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/jwt.rego")
-    with open(source_rego, "r") as f:
+    with open(source_rego) as f:
         contents = f.read()
         assert get_rego_package(contents) == "envoy.http.jwt"
 
@@ -30,13 +31,13 @@ def test_no_package_name_in_file():
     """Test no package name in module or invalid package."""
     # package line was removed
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/no-package.rego")
-    with open(source_rego, "r") as f:
+    with open(source_rego) as f:
         contents = f.read()
         assert get_rego_package(contents) is None
 
     # package line with invalid contents
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/invalid-package.rego")
-    with open(source_rego, "r") as f:
+    with open(source_rego) as f:
         contents = f.read()
         assert get_rego_package(contents) is None
 
@@ -64,7 +65,8 @@ package system.authz
 )
 def test_only_the_package_declaration_names_the_package(declaration, package):
     """A later line that reads as a package declaration, as in a raw string, is
-    not the module's package, whatever the declaration's form."""
+    not the module's package, whatever the declaration's form.
+    """
     contents = SYSTEM_LINE_IN_A_STRING.format(declaration=declaration)
 
     assert get_rego_package(contents) == package

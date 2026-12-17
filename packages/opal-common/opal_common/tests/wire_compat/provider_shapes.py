@@ -16,18 +16,19 @@ comparable matrix under either pydantic version. ``provider_conformance.py``
 runs it; ``provider_conformance_test.py`` asserts the v2 column in CI.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 import pydantic
 
 V1 = pydantic.VERSION.startswith("1.")
 
 
-def _ok(**extra) -> Dict[str, Any]:
+def _ok(**extra) -> dict[str, Any]:
     return dict(status="ok", **extra)
 
 
-def _broken(exc: BaseException, when: str) -> Dict[str, Any]:
+def _broken(exc: BaseException, when: str) -> dict[str, Any]:
     return {
         "status": "broken",
         "when": when,  # "import" is the severe one: the provider cannot load
@@ -45,11 +46,11 @@ def shape_optional_config_annotated():
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None
 
     except Exception as exc:  # noqa: BLE001
         return _broken(exc, "import")
@@ -102,7 +103,7 @@ def shape_optional_without_default():
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str]  # no default - this is the trap
+            dsn: str | None  # no default - this is the trap
 
     except Exception as exc:  # noqa: BLE001
         return _broken(exc, "import")
@@ -121,7 +122,7 @@ def shape_inner_class_config():
     try:
 
         class Cfg(FetcherConfig):
-            token: Optional[str] = None
+            token: str | None = None
 
             class Config:
                 allow_population_by_field_name = True
@@ -144,7 +145,7 @@ def shape_v1_validator():
         from pydantic import validator
 
         class Cfg(FetcherConfig):
-            port: Optional[int] = None
+            port: int | None = None
 
             @validator("port")
             def _check(cls, v):  # noqa: N805
@@ -175,8 +176,8 @@ def shape_bare_root_validator():
         from pydantic import root_validator
 
         class Cfg(FetcherConfig):
-            a: Optional[str] = None
-            b: Optional[str] = None
+            a: str | None = None
+            b: str | None = None
 
             @root_validator
             def _both_or_neither(cls, values):  # noqa: N805
@@ -199,7 +200,7 @@ def shape_root_validator_pre_true():
         from pydantic import root_validator
 
         class Cfg(FetcherConfig):
-            a: Optional[str] = None
+            a: str | None = None
 
             @root_validator(pre=True)
             def _normalise(cls, values):  # noqa: N805
@@ -221,11 +222,11 @@ def shape_dict_based_parse_event():
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None
 
         def parse_event(event: FetchEvent) -> Ev:
             return Ev(**event.dict(exclude={"config"}), config=event.config)
@@ -249,11 +250,11 @@ def shape_alias_only_config():
     try:
 
         class Cfg(FetcherConfig):
-            api_key: Optional[str] = Field(None, alias="apiKey")
+            api_key: str | None = Field(None, alias="apiKey")
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None
 
     except Exception as exc:  # noqa: BLE001
         return _broken(exc, "import")
@@ -272,14 +273,14 @@ def shape_subclassed_config_extra_field():
     try:
 
         class Base(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Extended(Base):
-            extra: Optional[str] = None
+            extra: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Base] = None
+            config: Base | None = None
 
     except Exception as exc:  # noqa: BLE001
         return _broken(exc, "import")
@@ -301,7 +302,7 @@ def shape_config_model_where_dict_declared():
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
     except Exception as exc:  # noqa: BLE001
         return _broken(exc, "import")
@@ -313,7 +314,7 @@ def shape_config_model_where_dict_declared():
     return _ok(value=(event.config or {}).get("dsn"))
 
 
-SHAPES: Dict[str, Callable[[], Dict[str, Any]]] = {
+SHAPES: dict[str, Callable[[], dict[str, Any]]] = {
     "optional_config_annotated": shape_optional_config_annotated,
     "bare_config_default_none": shape_bare_config_default_none,
     "optional_without_default": shape_optional_without_default,
@@ -328,7 +329,7 @@ SHAPES: Dict[str, Callable[[], Dict[str, Any]]] = {
 }
 
 
-def run_all() -> Dict[str, Dict[str, Any]]:
+def run_all() -> dict[str, dict[str, Any]]:
     out = {}
     for name, fn in SHAPES.items():
         try:
@@ -338,5 +339,5 @@ def run_all() -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def shape_names() -> List[str]:
+def shape_names() -> list[str]:
     return list(SHAPES)

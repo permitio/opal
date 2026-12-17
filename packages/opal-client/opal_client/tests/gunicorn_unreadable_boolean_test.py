@@ -34,7 +34,8 @@ _GUNICORN = [
 def _without_opal_server(directory: Path) -> str:
     """A PYTHONPATH on which ``opal_server`` cannot be imported, as in the
     client image: ``directory``, which hides it, then this process's
-    PYTHONPATH."""
+    PYTHONPATH.
+    """
     package = directory / "opal_server"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
@@ -53,7 +54,8 @@ def _without_opal_server(directory: Path) -> str:
 )
 def test_the_master_exits_with_the_error_before_any_worker(image, name, value, tmp_path):
     """Mutation: without the client's settings read in the master, gunicorn
-    starts a worker again each time one exits, and the run never ends."""
+    starts a worker again each time one exits, and the run never ends.
+    """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{name: value})
     if image == "client image":
         env["PYTHONPATH"] = _without_opal_server(tmp_path / "without-opal-server")

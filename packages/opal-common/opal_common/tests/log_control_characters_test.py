@@ -1,6 +1,7 @@
 """A logged value cannot start a new log line, or send terminal escapes: the
 patcher configure_logs installs escapes control characters in each record's
-message and str extra values, for every sink."""
+message and str extra values, for every sink.
+"""
 
 import json
 import os
@@ -48,7 +49,8 @@ def test_tabs_and_printable_text_are_kept():
 
 def test_credentials_are_masked_before_the_newline_is_escaped():
     """The masking reads a newline as the end of a URL, as it would without the
-    escaping."""
+    escaping.
+    """
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         patched.info("{text}", text="https://user:FAKE-PASS@host/p\nnext")
@@ -59,7 +61,8 @@ def test_credentials_are_masked_before_the_newline_is_escaped():
 
 def test_the_traceback_keeps_its_lines():
     """Only the message and extra values are escaped: an exception is
-    rendered after them, with its own lines."""
+    rendered after them, with its own lines.
+    """
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         try:

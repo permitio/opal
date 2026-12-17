@@ -1,7 +1,7 @@
 """Fetches data with a call to a fastapi_websocket_rpc server."""
 
 from functools import partial
-from typing import Any, ClassVar, Set
+from typing import Any, ClassVar
 
 from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketRpcClient
@@ -27,7 +27,8 @@ class _GuardedConnection(ClientConnection):
     handshake is sent, an address the entry guard refuses: the connection,
     and each redirect websockets follows, looks the host up again after
     _check_target did. A connection to a proxy is not checked: the proxy
-    resolves the entry's host."""
+    resolves the entry's host.
+    """
 
     def __init__(self, protocol: ClientProtocol, *, guard: EntryFetchGuard, **kwargs: Any) -> None:
         super().__init__(protocol, **kwargs)
@@ -51,7 +52,7 @@ class FastApiRpcFetchConfig(FetcherConfig):
     """Config for FastApiRpcFetchConfig's Adding HTTP headers."""
 
     # ``rpc_arguments`` may carry credentials - mask it in repr/str.
-    _redacted_repr_fields: ClassVar[Set[str]] = {"rpc_arguments"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"rpc_arguments"}
 
     rpc_method_name: str
     rpc_arguments: dict
@@ -83,7 +84,8 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
 
     async def _check_target(self) -> None:
         """With an entry guard, refuse the URL as written and, unless a proxy
-        resolves its host, the addresses its host resolves to now."""
+        resolves its host, the addresses its host resolves to now.
+        """
         if self._entry_guard is None:
             return
         refusal = self._entry_guard.refused_url(self._url)

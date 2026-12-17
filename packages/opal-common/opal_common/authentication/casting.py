@@ -1,6 +1,5 @@
 import logging
 import os
-from typing import Optional
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
@@ -29,8 +28,8 @@ def maybe_decode_multiline_key(key: str) -> bytes:
 
 
 def cast_private_key(
-    value: str, key_format: EncryptionKeyFormat, passphrase: Optional[str] = None
-) -> Optional[PrivateKey]:
+    value: str, key_format: EncryptionKeyFormat, passphrase: str | None = None
+) -> PrivateKey | None:
     """Parse a string into a valid cryptographic private key.
 
     the string can represent a file path in which the key exists, or the
@@ -70,7 +69,7 @@ def cast_private_key(
         )
 
 
-def cast_public_key(value: str, key_format: EncryptionKeyFormat) -> Optional[PublicKey]:
+def cast_public_key(value: str, key_format: EncryptionKeyFormat) -> PublicKey | None:
     """Parse a string into a valid cryptographic public key.
 
     the string can represent a file path in which the key exists, or the

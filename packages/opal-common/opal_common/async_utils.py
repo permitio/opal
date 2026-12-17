@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Coroutine
 from functools import partial
-from typing import Any, Callable, Coroutine, Optional, ParamSpec, Set, Tuple, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 import loguru
 from loguru import logger
@@ -29,7 +30,7 @@ async def run_sync(
 
 class TasksPool:
     def __init__(self):
-        self._tasks: Set[asyncio.Task] = set()
+        self._tasks: set[asyncio.Task] = set()
         self._running = True
 
     def _cleanup_task(self, done_task):
@@ -76,8 +77,8 @@ class TasksPool:
 async def repeated_call(
     func: Coroutine,
     seconds: float,
-    *args: Tuple[Any],
-    logger: Optional[loguru.Logger] = None,
+    *args: tuple[Any],
+    logger: loguru.Logger | None = None,
 ):
     while True:
         try:

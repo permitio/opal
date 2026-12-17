@@ -41,7 +41,8 @@ class TarSafe(tarfile.TarFile):
         into, when a member is a device, or when a hard link among
         ``extracted`` has another target than a regular file extracted before
         it, or when the path of a member among ``extracted`` goes through a
-        symlink among them."""
+        symlink among them.
+        """
         self._check_symlink_paths(extracted)
         self._check_hard_links(extracted)
         directory = os.path.realpath(path)
@@ -110,7 +111,8 @@ class TarSafe(tarfile.TarFile):
     @staticmethod
     def _is_inside(directory, name):
         """Whether ``name``, relative to ``directory`` (or absolute), is
-        ``directory`` or a path below it."""
+        ``directory`` or a path below it.
+        """
         resolved = os.path.realpath(os.path.join(directory, name))
         return os.path.commonpath([directory, resolved]) == directory
 

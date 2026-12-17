@@ -4,9 +4,9 @@ import ipaddress
 import json
 import socket
 import ssl
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from enum import Enum
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Union
+from typing import Any, ClassVar
 
 import httpx
 from aiohttp import (
@@ -49,7 +49,8 @@ logger = get_logger("http_fetch_provider")
 def _env_proxy(url: URL) -> dict:
     """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives a
     URL, as aiohttp's trust_env would, without trust_env's ~/.netrc lookup for
-    the URL's own host."""
+    the URL's own host.
+    """
     try:
         proxy, proxy_auth = get_env_proxy_for_url(url)
     except LookupError:
@@ -79,7 +80,7 @@ class _CheckedResolver(AbstractResolver):
 
     async def resolve(
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
-    ) -> List[ResolveResult]:
+    ) -> list[ResolveResult]:
         found = await self._resolver.resolve(host, port, family)
         if self.checking:
             refusal = await self._guard.refused_addresses(
@@ -95,7 +96,7 @@ class _CheckedResolver(AbstractResolver):
 
 def _connect_check(
     guard: EntryFetchGuard, request: httpx.Request
-) -> Callable[[str, Dict[str, Any]], Awaitable[None]]:
+) -> Callable[[str, dict[str, Any]], Awaitable[None]]:
     """An httpcore trace hook for ``request`` that refuses a connection to an
     address ``guard`` refuses, before the request is sent.
 
@@ -107,7 +108,7 @@ def _connect_check(
     target = request.url.raw_host.decode("ascii")
     direct = False
 
-    async def trace(event: str, info: Dict[str, Any]) -> None:
+    async def trace(event: str, info: dict[str, Any]) -> None:
         nonlocal direct
         if event == "connection.connect_tcp.started":
             direct = info["host"] == target
@@ -142,11 +143,11 @@ class HttpFetcherConfig(FetcherConfig):
 
     # ``headers`` carries Authorization tokens and ``data`` the (possibly
     # sensitive) payload - mask both in repr/str so they never leak into logs.
-    _redacted_repr_fields: ClassVar[Set[str]] = {"headers", "data"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"headers", "data"}
 
     model_config = ConfigDict(use_enum_values=True)
 
-    headers: Optional[dict] = None
+    headers: dict | None = None
     is_json: bool = True
     process_data: bool = True
     method: HttpMethods = HttpMethods.GET
@@ -164,7 +165,7 @@ class HttpFetcherConfig(FetcherConfig):
 
 class HttpFetchEvent(FetchEvent):
     fetcher: str = "HttpFetchProvider"
-    config: Optional[HttpFetcherConfig] = None
+    config: HttpFetcherConfig | None = None
 
 
 class HttpFetchProvider(BaseFetchProvider):
@@ -174,7 +175,7 @@ class HttpFetchProvider(BaseFetchProvider):
             event.config = HttpFetcherConfig()
         super().__init__(event)
         self._session = None
-        self._resolver: Optional[_CheckedResolver] = None
+        self._resolver: _CheckedResolver | None = None
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
@@ -239,7 +240,8 @@ class HttpFetchProvider(BaseFetchProvider):
         guard refuses to connect to on its port: aiohttp connects to an IP
         address without asking the resolver. aiohttp takes any host with a
         colon for an IPv6 address, so the guard checks each such host, and
-        refuses one that ipaddress cannot read."""
+        refuses one that ipaddress cannot read.
+        """
         host = url.raw_host
         if self._entry_guard is None or host is None or url.port is None:
             return
@@ -254,7 +256,8 @@ class HttpFetchProvider(BaseFetchProvider):
 
     def _check_entry_target(self, url: str) -> None:
         """With an entry guard, refuse ``url`` when the guard refuses it as
-        written."""
+        written.
+        """
         if self._entry_guard is None:
             return
         refusal = self._entry_guard.refused_url(url)
@@ -341,16 +344,15 @@ class HttpFetchProvider(BaseFetchProvider):
 
     @staticmethod
     def match_http_method_from_type(
-        session: Union[ClientSession, httpx.AsyncClient], method_type: HttpMethods
+        session: ClientSession | httpx.AsyncClient, method_type: HttpMethods
     ):
         return getattr(session, method_type.value)
 
     @staticmethod
-    def _decode_body(
-        res: Union[ClientResponse, httpx.Response], body: bytes, *, is_json: bool
-    ) -> Any:
+    def _decode_body(res: ClientResponse | httpx.Response, body: bytes, *, is_json: bool) -> Any:
         """Decodes a body read by read_limited_body as the client's own json()
-        and text() would."""
+        and text() would.
+        """
         if isinstance(res, httpx.Response):
             if is_json:
                 return json.loads(body)
@@ -360,7 +362,7 @@ class HttpFetchProvider(BaseFetchProvider):
         return body.decode(aiohttp_body_encoding(res))
 
     async def _response_to_data(
-        self, res: Union[ClientResponse, httpx.Response], *, is_json: bool
+        self, res: ClientResponse | httpx.Response, *, is_json: bool
     ) -> Any:
         limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
         try:
@@ -380,7 +382,7 @@ class HttpFetchProvider(BaseFetchProvider):
             )
         return self._decode_body(res, body, is_json=is_json)
 
-    async def _process_(self, res: Union[ClientResponse, httpx.Response]):
+    async def _process_(self, res: ClientResponse | httpx.Response):
         # do not process data when the http response is an error
         if is_http_error_response(res):
             return res
@@ -390,5 +392,4 @@ class HttpFetchProvider(BaseFetchProvider):
             data = await self._response_to_data(res, is_json=self._event.config.is_json)
             return data
         # return raw result
-        else:
-            return res
+        return res

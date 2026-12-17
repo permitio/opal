@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import Callable, Coroutine, List
+from collections.abc import Callable, Coroutine
 
 from git.objects.commit import Commit
 from opal_common.logger import logger
@@ -24,8 +24,8 @@ class BasePolicySource:
         local_clone_path: str,
         polling_interval: int = 0,
     ):
-        self._on_failure_callbacks: List[OnNewPolicyCallback] = []
-        self._on_new_policy_callbacks: List[OnPolicyFailureCallback] = []
+        self._on_failure_callbacks: list[OnNewPolicyCallback] = []
+        self._on_new_policy_callbacks: list[OnPolicyFailureCallback] = []
         self._polling_interval = polling_interval
         self._polling_task = None
         self.remote_source_url = remote_source_url
@@ -33,7 +33,8 @@ class BasePolicySource:
 
     def add_on_new_policy_callback(self, callback: OnNewPolicyCallback):
         """Register a callback that will be called when new policy are detected
-        on the monitored repo (after a pull)."""
+        on the monitored repo (after a pull).
+        """
         self._on_new_policy_callbacks.append(callback)
 
     def add_on_failure_callback(self, callback: OnPolicyFailureCallback):
@@ -42,11 +43,11 @@ class BasePolicySource:
 
     async def get_initial_policy_state_from_remote(self):
         """Init remote data to local repo."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def check_for_changes(self):
         """Trigger check for policy change."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def run(self):
         """Potentially starts the polling task."""
@@ -70,7 +71,8 @@ class BasePolicySource:
 
     async def _do_polling(self, polling_task):
         """Optional task to periodically check the remote for changes (git pull
-        and compare hash)."""
+        and compare hash).
+        """
         while True:
             try:
                 await polling_task()

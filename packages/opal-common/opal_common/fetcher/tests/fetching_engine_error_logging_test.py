@@ -1,5 +1,6 @@
 """An error raised inside a FetchingEngine context is logged with its
-traceback, without the request headers aiohttp's ``repr()`` would render."""
+traceback, without the request headers aiohttp's ``repr()`` would render.
+"""
 
 import json
 import logging
@@ -15,7 +16,8 @@ FAKE_KEY = "FAKE-KEY-123"
 @pytest.fixture
 def fetcher_logs_to_loguru():
     """Route the fetcher's stdlib logger into loguru, as ``configure_logs``
-    does in production."""
+    does in production.
+    """
     fetcher_logger = logging.getLogger("opal.fetcher")
     handler = InterceptHandler()
     fetcher_logger.addHandler(handler)
@@ -28,10 +30,9 @@ def fetcher_logs_to_loguru():
 @pytest.mark.asyncio
 async def test_engine_context_error_log_omits_auth_header(fetcher_logs_to_loguru):
     error = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
-    with capture_logs() as logs:
-        with pytest.raises(type(error)):
-            async with FetchingEngine(worker_count=1):
-                raise error
+    with capture_logs() as logs, pytest.raises(type(error)):
+        async with FetchingEngine(worker_count=1):
+            raise error
 
     # Other fetcher records (e.g. provider registration) may be captured too, and
     # if an earlier test ran configure_logs the root logger forwards a copy.

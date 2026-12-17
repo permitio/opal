@@ -4,7 +4,8 @@ from opal_client.logger import logger
 
 class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
     """Use this methods class when the server uses
-    `TenantAwareRpcEventServerMethods`."""
+    `TenantAwareRpcEventServerMethods`.
+    """
 
     TOPIC_SEPARATOR = "::"
 

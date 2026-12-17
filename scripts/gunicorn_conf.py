@@ -9,7 +9,6 @@ from opal_common.start_refusal import exit_refused, refuse_to_start
 
 def post_fork(server, worker):
     """This hook takes effect if we are using gunicorn to run OPAL."""
-    pass
 
 
 def when_ready(server):

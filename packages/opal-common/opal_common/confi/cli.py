@@ -1,4 +1,4 @@
-from typing import Callable, Dict
+from collections.abc import Callable
 
 import click
 import typer
@@ -7,7 +7,7 @@ from typer.core import TyperCommand
 from typer.main import Typer
 
 
-def create_click_cli(confi_entries: Dict[str, ConfiEntry], callback: Callable):
+def create_click_cli(confi_entries: dict[str, ConfiEntry], callback: Callable):
     cli = callback
     for key, entry in confi_entries.items():
         option_kwargs = entry.get_cli_option_kwargs()

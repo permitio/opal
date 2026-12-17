@@ -8,8 +8,6 @@ instance there, and flattening it silently drops subclass-only fields and blanks
 alias-only ones - leaving a provider fetching with empty credentials.
 """
 
-from typing import Optional
-
 import pytest
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.providers.http_fetch_provider import (
@@ -34,13 +32,13 @@ class _ExtendedConfig(HttpFetcherConfig):
 class _AliasedConfig(FetcherConfig):
     """A third-party config whose fields are populated by alias only."""
 
-    connection_params: Optional[dict] = Field(None, alias="connectionParams")
-    api_key: Optional[str] = Field(None, alias="apiKey")
+    connection_params: dict | None = Field(None, alias="connectionParams")
+    api_key: str | None = Field(None, alias="apiKey")
 
 
 class _AliasedEvent(FetchEvent):
     fetcher: str = "PostgresFetchProvider"
-    config: Optional[_AliasedConfig] = None
+    config: _AliasedConfig | None = None
 
 
 # --- the case the shim exists for: a model where a dict is declared -----------
@@ -133,7 +131,8 @@ def test_subclass_config_keeps_its_extra_fields():
 
 def test_alias_only_config_is_not_blanked():
     """``dict(model)`` yields field names, which an alias-only model cannot read
-    back - so re-validating would silently drop these to their defaults."""
+    back - so re-validating would silently drop these to their defaults.
+    """
     config = _AliasedConfig(connectionParams={"dsn": "postgres://host/db"}, apiKey="SECRET-KEY")
 
     event = _AliasedEvent(url="postgres://host/db", config=config)

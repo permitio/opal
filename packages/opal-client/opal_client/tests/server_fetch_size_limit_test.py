@@ -12,7 +12,7 @@ logged without its body. Either way it is retried as before.
 
 import gzip
 import json
-from typing import Callable, Optional
+from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
@@ -57,7 +57,7 @@ class OpalServerStandIn:
         self.config_padding = 10
         self.bundle_padding = 10
         self.bundle_requests = 0
-        self.bundle_error: Optional[Callable[[], web.Response]] = None
+        self.bundle_error: Callable[[], web.Response] | None = None
 
     async def data_config(self, request):
         return web.json_response(_config(self.config_padding))
@@ -132,9 +132,8 @@ async def test_a_data_sources_config_over_the_limit_is_refused(opal_server):
     stand_in, base_url = opal_server
     stand_in.config_padding = LIMIT
 
-    with capture_logs() as logs:
-        with pytest.raises(FetchedResponseTooLargeError):
-            await _data_updater(base_url).get_policy_data_config()
+    with capture_logs() as logs, pytest.raises(FetchedResponseTooLargeError):
+        await _data_updater(base_url).get_policy_data_config()
 
     warnings = _size_warnings(logs.text)
     assert len(warnings) == 1
@@ -155,9 +154,8 @@ async def test_a_policy_bundle_over_the_limit_is_refused_once(opal_server):
     stand_in, base_url = opal_server
     stand_in.bundle_padding = LIMIT
 
-    with capture_logs() as logs:
-        with pytest.raises(FetchedResponseTooLargeError):
-            await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
+    with capture_logs() as logs, pytest.raises(FetchedResponseTooLargeError):
+        await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
 
     assert stand_in.bundle_requests == 1
     warnings = _size_warnings(logs.text)
@@ -181,9 +179,8 @@ async def test_a_policy_bundle_error_answer_is_read_only_up_to_the_limit(
         headers={"Content-Encoding": "gzip", "Content-Type": "text/plain"},
     )
 
-    with capture_logs() as logs:
-        with pytest.raises(ValueError, match="unexpected response code"):
-            await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
+    with capture_logs() as logs, pytest.raises(ValueError, match="unexpected response code"):
+        await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
 
     assert stand_in.bundle_requests == quick_bundle_attempts
     errors = _bundle_errors(logs.text)

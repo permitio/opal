@@ -59,7 +59,8 @@ def site_packages(monkeypatch, tmp_path_factory):
 def test_a_file_in_the_working_directory_left_unread_is_a_warning(tmp_path, monkeypatch, name):
     """As in the OPAL images, which read settings from a folder the server
     cannot write (OPAL_CONFIG_FILE_DIR=/etc/opal), not from its home: a file
-    put in the home is not read, and the startup line says where it goes."""
+    put in the home is not read, and the startup line says where it goes.
+    """
     named = tmp_path / "etc-opal"
     named.mkdir()
     (named / ".env").write_text("")
@@ -283,7 +284,8 @@ def _level_of(stderr: str, text: str) -> str:
 
 def _run_python(script: str, cwd, folder_setting=None) -> subprocess.CompletedProcess:
     """Runs script in a new interpreter, as OPAL starts: the settings file is
-    looked up when opal_common.confi is first imported."""
+    looked up when opal_common.confi is first imported.
+    """
     env = {
         name: value
         for name, value in os.environ.items()
@@ -304,7 +306,8 @@ def _run_python(script: str, cwd, folder_setting=None) -> subprocess.CompletedPr
 @pytest.mark.parametrize("where", ["named folder", "working directory"])
 def test_a_confi_entry_reads_the_settings_file(tmp_path, where):
     """Every Confi entry is read through build_config's config, not through
-    decouple's own, which looks next to the installed package and above."""
+    decouple's own, which looks next to the installed package and above.
+    """
     folder = tmp_path / "conf"
     folder.mkdir()
     _write_env_file(folder, "from_file")
@@ -350,7 +353,8 @@ def test_the_startup_log_says_which_settings_file_was_read(tmp_path, with_file):
 
 def test_the_startup_log_warns_when_the_earlier_file_is_read(tmp_path):
     """As OPAL starts with the package installed under a folder that holds a
-    .env, from a working directory that holds none."""
+    .env, from a working directory that holds none.
+    """
     site_packages = tmp_path / "site-packages"
     (site_packages / "opal_common").mkdir(parents=True)
     _write_env_file(site_packages, "from_earlier_lookup")

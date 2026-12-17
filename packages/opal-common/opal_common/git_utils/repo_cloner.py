@@ -2,8 +2,8 @@ import asyncio
 import os
 import shutil
 import uuid
+from collections.abc import Generator
 from functools import partial
-from typing import Generator, Optional
 
 from git import GitCommandError, GitError, Repo
 from opal_common.git_utils.branch_tracker import record_fetch
@@ -22,7 +22,8 @@ from tenacity import RetryError, retry, stop, wait
 class CloneResult:
     """Wraps a git.Repo instance but knows if the repo was initialized with a
     url and cloned from a remote repo, or was initialed from a local `.git`
-    repo."""
+    repo.
+    """
 
     def __init__(self, repo: Repo):
         self._repo = repo
@@ -34,8 +35,8 @@ class CloneResult:
 
 
 class RepoClonePathFinder:
-    """
-    We are cloning the policy repo into a unique random subdirectory of a base path.
+    """We are cloning the policy repo into a unique random subdirectory of a base path.
+
     Args:
         base_clone_path (str): parent directory for the repository clone
         clone_subdirectory_prefix (str): the prefix for the randomized repository dir, or the dir name itself when `use_fixes_path=true`
@@ -57,7 +58,7 @@ class RepoClonePathFinder:
         self._clone_subdirectory_prefix = clone_subdirectory_prefix
         self._use_fixed_path = use_fixed_path
 
-    def _get_randomized_clone_subdirectories(self) -> Generator[str, None, None]:
+    def _get_randomized_clone_subdirectories(self) -> Generator[str]:
         """A generator yielding all the randomized subdirectories of the base
         clone path that are matching the clone pattern.
 
@@ -70,7 +71,7 @@ class RepoClonePathFinder:
         for folder in folders_with_pattern:
             yield folder
 
-    def _get_single_existing_random_clone_path(self) -> Optional[str]:
+    def _get_single_existing_random_clone_path(self) -> str | None:
         """Searches for the single randomly-suffixed clone subdirectory in
         existence.
 
@@ -90,20 +91,17 @@ class RepoClonePathFinder:
     def _get_fixed_clone_path(self) -> str:
         return os.path.join(self._base_clone_path, self._clone_subdirectory_prefix)
 
-    def get_clone_path(self) -> Optional[str]:
+    def get_clone_path(self) -> str | None:
         """Get the clone path (fixed or randomized) if it exists."""
         if self._use_fixed_path:
             fixed_path = self._get_fixed_clone_path()
             if os.path.exists(fixed_path):
                 return fixed_path
-            else:
-                return None
-        else:
-            return self._get_single_existing_random_clone_path()
+            return None
+        return self._get_single_existing_random_clone_path()
 
     def create_new_clone_path(self) -> str:
-        """
-        If using a fixed path - simply creates it.
+        """If using a fixed path - simply creates it.
         If using a randomized suffix -
             takes the base path from server config and create new folder with unique name for the local clone.
             The folder name is looks like /<base-path>/<folder-prefix>-<uuid>
@@ -130,7 +128,8 @@ class RepoCloner:
     """Simple wrapper for git.Repo() to simplify other classes that need to
     deal with the case where a repo must be cloned from url *only if* the repo
     does not already exists locally, and otherwise initialize the repo instance
-    from the repo already existing on the filesystem."""
+    from the repo already existing on the filesystem.
+    """
 
     # wait indefinitely until successful
     DEFAULT_RETRY_CONFIG = {
@@ -143,8 +142,8 @@ class RepoCloner:
         clone_path: str,
         branch_name: str = "master",
         retry_config=None,
-        ssh_key: Optional[str] = None,
-        ssh_key_file_path: Optional[str] = None,
+        ssh_key: str | None = None,
+        ssh_key_file_path: str | None = None,
         clone_timeout: int = 0,
     ):
         """Inits the repo cloner.

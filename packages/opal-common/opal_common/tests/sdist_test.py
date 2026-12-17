@@ -119,7 +119,8 @@ def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, s
 @pytest.fixture(scope="module")
 def checkout_with_tests(tmp_path_factory) -> Path:
     """The packages, their tests included, and the README, as the release's
-    checkout holds them."""
+    checkout holds them.
+    """
     root = tmp_path_factory.mktemp("checkout-with-tests")
     shutil.copytree(
         PACKAGES,
@@ -132,7 +133,8 @@ def checkout_with_tests(tmp_path_factory) -> Path:
 
 def _packages_shipped(names: list, root: str) -> set:
     """The import packages an archive ships: the folders, under root, of its
-    __init__.py files, as dotted names."""
+    __init__.py files, as dotted names.
+    """
     return {
         name[len(root) :].rsplit("/", 1)[0].replace("/", ".")
         for name in names

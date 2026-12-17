@@ -1,6 +1,7 @@
 """What the HTTP fetch provider's test modules share."""
 
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from opal_common.config import opal_common_config
@@ -21,9 +22,9 @@ def http_client(request, monkeypatch):
 
 async def fetch_once(
     url: str,
-    config: Optional[HttpFetcherConfig] = None,
+    config: HttpFetcherConfig | None = None,
     attempts: int = 1,
-    on_attempt: Optional[Callable[[RetryCallState], Any]] = None,
+    on_attempt: Callable[[RetryCallState], Any] | None = None,
 ) -> Any:
     """One fetch of ``url`` by an HttpFetchProvider, and what it makes of the
     response.

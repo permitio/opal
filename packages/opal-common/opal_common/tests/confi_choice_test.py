@@ -42,7 +42,7 @@ def _load_error(monkeypatch, **env: str) -> str:
     ],
 )
 def test_a_value_in_any_case_reads_as_the_choice_s_own_spelling(monkeypatch, raw, expected):
-    assert _load(monkeypatch, COLOUR=raw).COLOUR == expected
+    assert expected == _load(monkeypatch, COLOUR=raw).COLOUR
 
 
 @pytest.mark.parametrize("raw", ["", "   "])
@@ -154,7 +154,7 @@ def test_the_http_fetcher_client_is_aiohttp_or_httpx(monkeypatch, raw, expected)
 
     loaded = OpalCommonConfig(prefix="OPAL_")
 
-    assert loaded.HTTP_FETCHER_PROVIDER_CLIENT == expected
+    assert expected == loaded.HTTP_FETCHER_PROVIDER_CLIENT
 
 
 @pytest.mark.parametrize("raw", ["requests", "httpx2", "http", "aiohttp,httpx"])

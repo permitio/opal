@@ -43,7 +43,8 @@ def test_uvicorn_with_two_workers_stops_on_a_setting_the_client_cannot_use(
     """Mutation: with the client's import outside the exit in
     opal_client.main, without that exit for a setting it cannot read, or with
     the package importing OpalClient when it is imported, a worker exits with
-    status 1 and uvicorn starts it again until the run times out."""
+    status 1 and uvicorn starts it again until the run times out.
+    """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{setting: value})
     engine = ["-m", "uvicorn", "opal_client.main:app", "--workers", "2"]
 
@@ -56,7 +57,8 @@ def test_uvicorn_with_two_workers_stops_on_a_setting_the_client_cannot_use(
 
 def test_importing_the_package_reads_no_setting(tmp_path):
     """Mutation: importing OpalClient in opal_client/__init__.py reads the
-    client's settings, and the import fails on the one it cannot read."""
+    client's settings, and the import fails on the one it cannot read.
+    """
     env = keyless_env(OPAL_INLINE_OPA_ENABLED="maybe")
 
     result = run(["-c", "import opal_client"], env, tmp_path)
@@ -74,6 +76,7 @@ def test_the_package_gives_the_client_class():
 
 def test_the_package_has_no_other_name():
     """Mutation: a package that answers any name with OpalClient raises no
-    AttributeError here."""
+    AttributeError here.
+    """
     with pytest.raises(AttributeError, match="nothing"):
         opal_client.nothing

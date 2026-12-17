@@ -7,13 +7,12 @@ import os
 __author__ = "orw"
 
 
-class ObjectUtils(object):
+class ObjectUtils:
     @staticmethod
     def is_derived_of(obj, possible_parent_class):
         if hasattr(obj, "__bases__"):
             return possible_parent_class in inspect.getmro(obj)
-        else:
-            return False
+        return False
 
     @staticmethod
     def get_members_who_are_instance_of(obj, class_type):

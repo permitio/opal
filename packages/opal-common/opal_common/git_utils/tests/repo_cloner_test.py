@@ -42,7 +42,8 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo):
 @pytest.mark.asyncio
 async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path):
     """If remote url is invalid, cloner will retry with tenacity until the last
-    attempt is failed, and then throw GitFailed."""
+    attempt is failed, and then throw GitFailed.
+    """
     target_path: Path = tmp_path / "target"
     with pytest.raises(GitFailed):
         await RepoCloner(
@@ -53,7 +54,8 @@ async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path):
 @pytest.fixture
 def class_retry_config(monkeypatch) -> dict:
     """RepoCloner's class default, as a copy this test may see changed without
-    changing it for the tests after it."""
+    changing it for the tests after it.
+    """
     default = dict(RepoCloner.DEFAULT_RETRY_CONFIG)
     monkeypatch.setattr(RepoCloner, "DEFAULT_RETRY_CONFIG", default)
     return default
@@ -69,7 +71,8 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
 ):
     """A cloner made with a clone timeout gives up at it; a cloner made after
     it without one still retries past that time, until the repository shows up,
-    and the class default is left as it was."""
+    and the class default is left as it was.
+    """
     clone_timeout = 1
     late = tmp_path / "late"
 
@@ -100,7 +103,8 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
 async def test_a_clone_timeout_does_not_change_the_retry_config_given(tmp_path, class_retry_config):
     """The timeout applies to the cloner it was given to; the retry config
     passed in is not changed, so a cloner made with it later keeps its own
-    stop."""
+    stop.
+    """
     attempts = []
 
     def count(retry_state):
@@ -142,7 +146,8 @@ async def test_a_clone_keeps_no_credential_of_its_url(
     the clone's .git (its config and reflogs included), and a later pull still
     authenticates and brings a new commit, on the clone opened again (as a
     restarted server does: the Repo clone_from returns keeps the clone's
-    environment)."""
+    environment).
+    """
     server = basic_auth_git_server
     url = server.url("myrepo", server.userinfo)
     target = tmp_path / "target"
@@ -192,10 +197,11 @@ async def test_a_clone_keeps_no_credential_of_its_url(
     ids=["user-password", "user-alone", "none", "ssh", "scp", "path", "no-parse"],
 )
 def test_the_url_git_is_given_and_the_credential_it_gets(url, for_git, credential):
-    """git is given an http(s) URL without its user and password, percent-
+    """Git is given an http(s) URL without its user and password, percent-
     decoded for the credential helper (an empty password for a user alone);
     any other URL as it is, with no helper: an SSH one, a path, one that names
-    neither, one that does not parse."""
+    neither, one that does not parse.
+    """
     assert remote_url_for_git(url) == for_git
     assert url_credential(url) == credential
     assert bool(git_credential_env(url)) == (credential is not None)
@@ -206,7 +212,8 @@ async def test_a_clone_keeps_the_git_config_the_environment_gives(
     basic_auth_git_server, tmp_path, monkeypatch, helpers
 ):
     """The credential helper is added after the git config entries the
-    environment already gives (GIT_CONFIG_COUNT), which still apply."""
+    environment already gives (GIT_CONFIG_COUNT), which still apply.
+    """
     server = basic_auth_git_server
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "http.extraHeader")
@@ -236,7 +243,8 @@ async def test_a_credential_git_cannot_be_given_fails_the_clone_at_once(
 ):
     """A user or password with a newline or a NUL, or an environment whose
     GIT_CONFIG_COUNT is not a count: the clone fails with an ERROR that says
-    why, without a try, and the credential is in no log line."""
+    why, without a try, and the credential is in no log line.
+    """
     if count is not None:
         monkeypatch.setenv("GIT_CONFIG_COUNT", count)
     target = tmp_path / "target"
@@ -257,7 +265,8 @@ async def test_a_clone_and_its_pulls_leave_the_helpers_of_git_config_alone(
     """A credential helper git's config files name (a store in the global
     config, here holding a wrong password for the server): the clone and a
     later pull of a URL with a user and password authenticate with the URL's,
-    without asking that helper, and give it nothing to store."""
+    without asking that helper, and give it nothing to store.
+    """
     server = basic_auth_git_server
     store = tmp_path / "git-credentials"
     stored = f"http://{server.user}:wrong@127.0.0.1%3a{server.server_address[1]}\n"

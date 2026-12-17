@@ -3,8 +3,7 @@ import hashlib
 import hmac
 import json
 import os
-from datetime import datetime, timezone
-from typing import Dict, List, Tuple
+from datetime import UTC, datetime
 
 import aiohttp
 from opal_common.config import opal_common_config
@@ -42,7 +41,7 @@ def _error_body_cap() -> int:
 
 
 async def throw_if_bad_status_code(
-    response: aiohttp.ClientResponse, expected: List[int], logger=None
+    response: aiohttp.ClientResponse, expected: list[int], logger=None
 ) -> aiohttp.ClientResponse:
     """Returns the response if its status is expected, else logs it and
     raises.
@@ -85,11 +84,11 @@ async def throw_if_bad_status_code(
     raise ValueError(f"unexpected response code while fetching bundle: {response.status}")
 
 
-def tuple_to_dict(tup: Tuple[str, str]) -> Dict[str, str]:
+def tuple_to_dict(tup: tuple[str, str]) -> dict[str, str]:
     return dict([tup])
 
 
-def get_authorization_header(token: str) -> Tuple[str, str]:
+def get_authorization_header(token: str) -> tuple[str, str]:
     return "Authorization", f"Bearer {token}"
 
 
@@ -119,26 +118,18 @@ def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: s
     # SHA256 of empty string.  This is needed when S3 request payload is empty.
     SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-    t = datetime.now(timezone.utc)
+    t = datetime.now(UTC)
     amzdate = t.strftime("%Y%m%dT%H%M%SZ")
     datestamp = t.strftime("%Y%m%d")
 
     canonical_headers = "host:" + host + "\n" + "x-amz-date:" + amzdate + "\n"
     signed_headers = "host;x-amz-date"
 
-    payload_hash = hashlib.sha256("".encode("utf-8")).hexdigest()
+    payload_hash = hashlib.sha256(b"").hexdigest()
 
     canonical_request = (
         "GET"
-        + "\n"
-        + path
-        + "\n"
-        + "\n"
-        + canonical_headers
-        + "\n"
-        + signed_headers
-        + "\n"
-        + payload_hash
+        "\n" + path + "\n" + "\n" + canonical_headers + "\n" + signed_headers + "\n" + payload_hash
     )
 
     algorithm = "AWS4-HMAC-SHA256"

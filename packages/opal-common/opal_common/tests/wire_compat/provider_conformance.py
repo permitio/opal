@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from provider_shapes import run_all  # noqa: E402
+from provider_shapes import run_all
 
 EXIT_PASS, EXIT_FAIL, EXIT_INVALID = 0, 1, 2
 

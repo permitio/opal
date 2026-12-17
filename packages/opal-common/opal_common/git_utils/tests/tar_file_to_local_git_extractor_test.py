@@ -1,6 +1,7 @@
 """The API policy source's bundle extractor: what of a bundle lands in the
 local repo, which git hooks run, and what a refused bundle or a failed commit
-leaves behind."""
+leaves behind.
+"""
 
 import io
 import os
@@ -8,7 +9,6 @@ import re
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
 from git import Repo
@@ -23,7 +23,7 @@ V1 = {"policy.rego": "package v1\n", "data/roles.json": '{"v": 1}\n'}
 V2 = {"policy.rego": "package v2\n", "data/roles.json": '{"v": 2}\n'}
 
 
-Member = Tuple[tarfile.TarInfo, Optional[bytes]]
+Member = tuple[tarfile.TarInfo, bytes | None]
 
 
 def _file(name: str, text: str, mode: int = 0o644) -> Member:
@@ -54,14 +54,14 @@ def _hard_link(name: str, target: str) -> Member:
     return info, None
 
 
-def _write_bundle(path: Path, members: List[Member]) -> Path:
+def _write_bundle(path: Path, members: list[Member]) -> Path:
     with tarfile.open(path, "w:gz") as tar:
         for info, data in members:
             tar.addfile(info, None if data is None else io.BytesIO(data))
     return path
 
 
-def _policy(files: Dict[str, str]) -> List[Member]:
+def _policy(files: dict[str, str]) -> list[Member]:
     return [_file(name, text) for name, text in files.items()]
 
 
@@ -96,7 +96,7 @@ def _extractor(clone: Path, bundle: Path, pattern: str = "*"):
     return TarFileToLocalGitExtractor(str(clone), bundle, pattern)
 
 
-def _git_folder_members(folder: str, markers: Markers) -> List[Member]:
+def _git_folder_members(folder: str, markers: Markers) -> list[Member]:
     """A git folder with a pre-commit hook and a config setting core.fsmonitor.
 
     Its repo is valid, so that git would use it.
@@ -116,12 +116,12 @@ def _names_git_folder(path: str) -> bool:
     return any(part.lower() == ".git" for part in PurePosixPath(path).parts)
 
 
-def _committed_files(clone: Path) -> Set[str]:
+def _committed_files(clone: Path) -> set[str]:
     tree = Repo(clone).head.commit.tree
     return {item.path for item in tree.traverse() if item.type == "blob"}
 
 
-def _files_on_disk(clone: Path) -> Set[str]:
+def _files_on_disk(clone: Path) -> set[str]:
     """The clone's files, not those in its own .git folder."""
     found = set()
     for root, dirs, files in os.walk(clone):
@@ -140,7 +140,7 @@ def _assert_no_bundle_git_content(clone: Path, markers: Markers):
     assert not any(_names_git_folder(path) for path in _files_on_disk(clone))
 
 
-def _leftovers(clone: Path) -> List[str]:
+def _leftovers(clone: Path) -> list[str]:
     """What, other than the clone, is in the clone's parent folder."""
     return sorted(name for name in os.listdir(clone.parent) if name != clone.name)
 
@@ -201,7 +201,8 @@ def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links):
 
 def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone, markers):
     """A link to the .git folder that an earlier version left in the clone's
-    files is replaced, not written through, when the server starts again."""
+    files is replaced, not written through, when the server starts again.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -296,7 +297,8 @@ BUNDLE_CHANGES = {
 @pytest.mark.parametrize("v1, v2", BUNDLE_CHANGES.values(), ids=BUNDLE_CHANGES)
 def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
     """A file no longer in the bundle is no longer in the commit, nor in the
-    index the next commit starts from."""
+    index the next commit starts from.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(v1)))
     extractor.create_local_git()
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(v2))
@@ -325,7 +327,8 @@ DOT_NAMES = {
 @pytest.mark.parametrize("pattern", ["*", "**", "./*", "."])
 def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
     """A wildcard matches a name that starts with a dot, such as the .manifest
-    at an OPA bundle's root."""
+    at an OPA bundle's root.
+    """
     files = {**V1, **DOT_NAMES}
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern)
 
@@ -348,7 +351,8 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
     tmp_path, clone, pattern, selected
 ):
     """The bundle is committed from a folder whose .git links to the local
-    repo's own: a pattern that matches .git leaves it out."""
+    repo's own: a pattern that matches .git leaves it out.
+    """
     files = {**V1, **DOT_NAMES}
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern)
 
@@ -379,7 +383,8 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
 )
 def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, pattern, bundle):
     """No empty commit replaces the policy: the last policy stays served. A
-    pattern that matches only empty folders selects no file either."""
+    pattern that matches only empty folders selects no file either.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -400,7 +405,8 @@ def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, patt
 
 def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone):
     """The bundle a restart downloads is committed on top of the last commit
-    when its files differ from that commit's."""
+    when its files differ from that commit's.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -446,7 +452,8 @@ def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone):
 def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clone):
     """A process stopped during an update leaves the folder the bundle was
     extracted into; the next start removes it (not the clone's .git, which it
-    links to) and nothing else next to the clone."""
+    links to) and nothing else next to the clone.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -584,7 +591,8 @@ def test_a_refused_bundle_leaves_the_local_repo_as_it_was(tmp_path, clone, refus
 
 def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
     """A stale lock on the branch, as a crashed git leaves, fails the commit;
-    once it is gone, the same bundle is committed."""
+    once it is gone, the same bundle is committed.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     repo = Repo(clone)
@@ -612,7 +620,8 @@ def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
 
 def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(tmp_path, clone):
     """The policy is served from the commit: once it is made, the update is
-    applied, and only a WARNING says the repo's index file is stale."""
+    applied, and only a WARNING says the repo's index file is stale.
+    """
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -653,7 +662,8 @@ def temp_folder(tmp_path, monkeypatch) -> Path:
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
 def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(tmp_path, clone, temp_folder):
     """As with a volume mounted at the clone path under a read-only root file
-    system: the bundle is extracted in the system temp folder instead."""
+    system: the bundle is extracted in the system temp folder instead.
+    """
     clone.mkdir(parents=True)
     clone.parent.chmod(0o555)
     try:

@@ -1,5 +1,6 @@
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import IO, Callable, Generator, List, Optional, Set
+from typing import IO
 
 from git import Repo
 from git.objects import Blob, Commit, IndexObject, Tree
@@ -36,13 +37,15 @@ class VersionedNode:
     @property
     def path(self) -> Path:
         """The relative path to the node (either file path or directory path),
-        relative to the repo root."""
+        relative to the repo root.
+        """
         return Path(self._node.path)
 
 
 class VersionedFile(VersionedNode):
     """Each instance of this class represents *one version* of a file (blob) in
-    a git repo (the version of the file for a specific git commit)."""
+    a git repo (the version of the file for a specific git commit).
+    """
 
     def __init__(self, blob: Blob, commit: Commit):
         super().__init__(blob, commit)
@@ -65,7 +68,8 @@ class VersionedFile(VersionedNode):
 
     def read_bytes(self) -> bytes:
         """Returns the contents of the file as a byte array (without
-        encoding)."""
+        encoding).
+        """
         return self.stream.read()
 
     def read(self, encoding="utf-8") -> str:
@@ -80,7 +84,8 @@ class VersionedFile(VersionedNode):
 class VersionedDirectory(VersionedNode):
     """Each instance of this class represents *one version* of a directory (git
     tree) in a git repo (the version of the directory for a specific git
-    commit)."""
+    commit).
+    """
 
     def __init__(self, directory: Tree, commit: Commit):
         super().__init__(directory, commit)
@@ -102,16 +107,16 @@ FileFilter = Callable[[VersionedFile], bool]
 DirectoryFilter = Callable[[VersionedDirectory], bool]
 
 
-def has_extension(f: VersionedFile, extensions: Optional[List[str]] = None) -> bool:
+def has_extension(f: VersionedFile, extensions: list[str] | None = None) -> bool:
     """A filter on versioned files, filters only files with specific types
-    (file extensions)."""
+    (file extensions).
+    """
     if extensions is None:
         return True  # no filter
-    else:
-        return f.path.suffix in extensions
+    return f.path.suffix in extensions
 
 
-def find_ignore_match(maybe_path: Path, bundle_ignore: Optional[List[str]]) -> Optional[str]:
+def find_ignore_match(maybe_path: Path, bundle_ignore: list[str] | None) -> str | None:
     """Determines the ignored glob path, if any, which matches the given file's
     path.
 
@@ -124,9 +129,10 @@ def find_ignore_match(maybe_path: Path, bundle_ignore: Optional[List[str]]) -> O
     return None
 
 
-def is_under_directories(f: VersionedFile, directories: Set[Path]) -> bool:
+def is_under_directories(f: VersionedFile, directories: set[Path]) -> bool:
     """A filter on versioned files, filters only files under certain
-    directories in the repo."""
+    directories in the repo.
+    """
     return PathUtils.is_child_of_directories(f.path, directories)
 
 
@@ -161,7 +167,7 @@ class CommitViewer:
     def __exit__(self, exc_type, exc, tb):
         pass
 
-    def nodes(self, predicate: Optional[NodeFilter] = None) -> Generator[VersionedNode, None, None]:
+    def nodes(self, predicate: NodeFilter | None = None) -> Generator[VersionedNode]:
         """A generator yielding all the nodes (files and directories) found in
         the repository for the current commit, after applying the filter.
 
@@ -174,10 +180,9 @@ class CommitViewer:
         nodes_generator = self._nodes_in_tree(self._root)
         if predicate is None:
             return nodes_generator
-        else:
-            return filter(predicate, nodes_generator)
+        return filter(predicate, nodes_generator)
 
-    def files(self, predicate: Optional[FileFilter] = None) -> Generator[VersionedFile, None, None]:
+    def files(self, predicate: FileFilter | None = None) -> Generator[VersionedFile]:
         """A generator yielding all the files found in the repository for the
         current commit, after applying the filter.
 
@@ -190,8 +195,8 @@ class CommitViewer:
         return (node for node in self.nodes(predicate) if isinstance(node, VersionedFile))
 
     def directories(
-        self, predicate: Optional[DirectoryFilter] = None
-    ) -> Generator[VersionedDirectory, None, None]:
+        self, predicate: DirectoryFilter | None = None
+    ) -> Generator[VersionedDirectory]:
         """A generator yielding all the directories found in the repository for
         the current commit, after applying the filter.
 
@@ -206,33 +211,37 @@ class CommitViewer:
             self.nodes(predicate),
         )
 
-    def get_node(self, path: Path) -> Optional[VersionedNode]:
+    def get_node(self, path: Path) -> VersionedNode | None:
         """Returns the node in the given path, None if it doesn't exist."""
         return next(self.nodes(lambda n: n.path == path), None)
 
-    def get_directory(self, path: Path) -> Optional[VersionedDirectory]:
+    def get_directory(self, path: Path) -> VersionedDirectory | None:
         """Returns the directory in the given path, None if it doesn't
-        exist."""
+        exist.
+        """
         return next(self.directories(lambda n: n.path == path), None)
 
-    def get_file(self, path: Path) -> Optional[VersionedFile]:
+    def get_file(self, path: Path) -> VersionedFile | None:
         """Returns the file in the given path, None if it doesn't exist."""
         return next(self.files(lambda n: n.path == path), None)
 
     @property
-    def paths(self) -> List[Path]:
+    def paths(self) -> list[Path]:
         """Returns all the paths in the repo for the current commit (both files
-        and directories)"""
+        and directories)
+        """
         return [node.path for node in self.nodes()]
 
     def exists(self, path: Path) -> bool:
         """Checks if a certain path exists in the repo in the current
-        commit."""
+        commit.
+        """
         return path in self.paths
 
-    def _nodes_in_tree(self, root: Tree) -> Generator[VersionedNode, None, None]:
+    def _nodes_in_tree(self, root: Tree) -> Generator[VersionedNode]:
         """A generator returning all the nodes (files and directories) under a
-        certain git Tree (a versioned directory)."""
+        certain git Tree (a versioned directory).
+        """
         # yield current directory
         yield VersionedDirectory(root, self._commit)
         # yield files under current directory

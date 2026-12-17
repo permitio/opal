@@ -21,7 +21,8 @@ BASE_DIR_IN_CONTAINER = "/opal/git_sources"
 
 def source_id(url: str) -> str:
     """Host-side mirror of GitPolicyFetcher.source_id for a source without
-    credentials: sha256(url), and ``-0`` for the repository's one clone."""
+    credentials: sha256(url), and ``-0`` for the repository's one clone.
+    """
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 

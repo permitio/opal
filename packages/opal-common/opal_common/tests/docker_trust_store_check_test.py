@@ -56,7 +56,8 @@ def _blocks(text: str) -> list[str]:
 
 def _key_hash(pem: str) -> str | None:
     """The SubjectPublicKeyInfo SHA-256, computed by cryptography rather than
-    by the script; None for a certificate cryptography refuses to load."""
+    by the script; None for a certificate cryptography refuses to load.
+    """
     try:
         with warnings.catch_warnings():
             # A non-positive serial in a real root only warns, for now; a later
@@ -72,7 +73,8 @@ def _key_hash(pem: str) -> str | None:
 
 def _relabelled(pem: str, label: str, trailer: bytes = b"") -> str:
     """The same certificate under another PEM label, its DER followed by
-    trailer."""
+    trailer.
+    """
     body = base64.encodebytes(ssl.PEM_cert_to_DER_cert(pem) + trailer).decode()
     return f"-----BEGIN {label}-----\n{body}-----END {label}-----\n"
 
@@ -80,7 +82,8 @@ def _relabelled(pem: str, label: str, trailer: bytes = b"") -> str:
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
     """A certifi bundle, a system bundle and a certificate directory, holding
-    clean roots only."""
+    clean roots only.
+    """
     certifi_pems = _blocks(Path(certifi.where()).read_text())
     clean = "".join(
         pem for pem in certifi_pems if _key_hash(pem) not in check_trust_store.DISTRUSTED_KEYS
@@ -244,7 +247,8 @@ def _children(der: bytes, element_start: int) -> list[bytes]:
 def _rebuilt(pem: str, edit_tbs) -> str:
     """The certificate with its TBSCertificate's fields passed through
     edit_tbs; the signature no longer verifies, which the key walk never
-    checks."""
+    checks.
+    """
     der = ssl.PEM_cert_to_DER_cert(pem)
     tbs, sig_alg, sig = _children(der, 0)
     tbs = _tlv(0x30, b"".join(edit_tbs(_children(tbs, 0))))
@@ -265,7 +269,8 @@ def _reencoded(
     trailer: bytes = b"",
 ) -> bytes:
     """A TBSCertificate field with its tag and/or length octets replaced; the
-    content is kept."""
+    content is kept.
+    """
     content_start, end = check_trust_store._element(field, 0)
     header_length = field[1:content_start]
     return (
@@ -380,7 +385,8 @@ def test_a_walk_that_does_not_end_on_the_key_fails(stores, edit):
 
 def _key_edited(edit_children):
     """A TBSCertificate edit that rebuilds the SubjectPublicKeyInfo from edited
-    children."""
+    children.
+    """
 
     def edit(fields):
         algorithm, bits = _children(fields[KEY], 0)

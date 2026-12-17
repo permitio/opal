@@ -7,7 +7,7 @@ of UTC, where a local clock read as UTC is five hours off.
 
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
@@ -58,12 +58,12 @@ def test_a_signed_token_is_issued_now_and_expires_after_its_lifetime(
 
 
 def test_the_s3_request_signature_is_dated_now(local_time_off_utc):
-    before = datetime.now(timezone.utc).replace(microsecond=0)
+    before = datetime.now(UTC).replace(microsecond=0)
     headers = build_aws_rest_auth_headers(
         "key-id", "secret", "bucket.example", "/bucket/bundle.tar.gz", "us-east-1"
     )
-    after = datetime.now(timezone.utc)
+    after = datetime.now(UTC)
 
-    dated = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    dated = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
     assert before <= dated <= after
     assert f"/{dated:%Y%m%d}/us-east-1/s3/aws4_request" in headers["Authorization"]

@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 from opal_client.config import opal_client_config
 from opal_client.policy_store.base_policy_store_client import JsonableValue
@@ -14,12 +14,11 @@ from opal_common.logger import logger
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, *, entry_guard: Optional[EntryFetchGuard] = None):
-        """
-        Args:
-            entry_guard (EntryFetchGuard, optional): for a fetcher of data source
-                entries, or of the callbacks a data update message names, what
-                their requests may not reach; None checks nothing.
+    def __init__(self, *, entry_guard: EntryFetchGuard | None = None):
+        """Args:
+        entry_guard (EntryFetchGuard, optional): for a fetcher of data source
+            entries, or of the callbacks a data update message names, what
+            their requests may not reach; None checks nothing.
         """
         retry_config = opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
         retry_config["reraise"] = True  # This is currently not configurable
@@ -49,8 +48,8 @@ class DataFetcher:
         await self._engine.terminate_workers()
 
     async def handle_url(
-        self, url: str, config: dict, data: Optional[JsonableValue]
-    ) -> Optional[JsonableValue]:
+        self, url: str, config: dict, data: JsonableValue | None
+    ) -> JsonableValue | None:
         """Helper function wrapping self._engine.handle_url."""
         if data is not None:
             logger.info("Data provided inline for url: {url}", url=redact_url(url))
@@ -65,13 +64,13 @@ class DataFetcher:
             # ask the engine to get our data
             response = await self._engine.handle_url(url, config=config)
             return response
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
             raise
 
     async def handle_urls(
-        self, urls: List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]
-    ) -> List[Tuple[str, FetcherConfig, Any]]:
+        self, urls: list[tuple[str, FetcherConfig, JsonableValue | None]]
+    ) -> list[tuple[str, FetcherConfig, Any]]:
         """Fetch data for each given url with the (optional) fetching
         configuration; return the resulting data mapped to each URL.
 
@@ -82,7 +81,6 @@ class DataFetcher:
         Returns:
             List[Tuple[str,FetcherConfig, Any]]: urls mapped to their resulting fetched data
         """
-
         # tasks
         tasks = []
         # create a task for each url

@@ -33,8 +33,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator, Optional
 
 import pytest
 from opal_client.config import OpalClientConfig, opal_client_config
@@ -275,7 +275,7 @@ def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host,
     assert arguments == ["--addr", host, "--port", port]
 
 
-def _other_address() -> Optional[str]:
+def _other_address() -> str | None:
     """This machine's IPv4 address on its default route, if it has one.
 
     Connecting a UDP socket sends nothing; it only picks the local address.
@@ -293,7 +293,8 @@ def _other_address() -> Optional[str]:
 
 def _health_status(host: str, port: int, timeout: float) -> int:
     """OPA's answer to GET /health; raises the socket's error, unwrapped, when
-    there is none (ConnectionRefusedError, TimeoutError...)."""
+    there is none (ConnectionRefusedError, TimeoutError...).
+    """
     url = f"http://{host}:{port}/health"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -355,7 +356,8 @@ def _real_opa(options: OpaServerOptions, port: int) -> Iterator[None]:
 def test_real_opa_on_the_machines_other_address(options, answered):
     """By default a request to the machine's own non-loopback address is
     refused; with the opt-out OPA answers it, which shows that the probe
-    can tell the two apart."""
+    can tell the two apart.
+    """
     other = _other_address()
     if other is None:
         pytest.skip("this machine has no IPv4 address besides loopback")
@@ -387,7 +389,8 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
 ):
     """OPA on 127.0.0.1 does not listen on ::1. With the default
     OPAL_POLICY_STORE_URL, http://localhost:<port>, the client tries the next
-    address ``localhost`` resolves to and reaches OPA there."""
+    address ``localhost`` resolves to and reaches OPA there.
+    """
     port = free_port()
     resolve = socket.getaddrinfo
     resolved = []

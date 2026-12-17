@@ -24,8 +24,8 @@ from importlib import import_module
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from canon import canonical  # noqa: E402
-from payloads import CASES  # noqa: E402
+from canon import canonical
+from payloads import CASES
 
 EXIT_PASS, EXIT_FAIL, EXIT_INVALID = 0, 1, 2
 

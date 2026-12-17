@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 from inspect import signature
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from aiofiles.threadpool.text import AsyncTextIOWrapper
 from opal_client.logger import logger
@@ -16,54 +16,52 @@ from pydantic import BaseModel
 class AbstractPolicyStore:
     """Holds only the interface of a policy store."""
 
-    async def set_policy(
-        self, policy_id: str, policy_code: str, transaction_id: Optional[str] = None
-    ):
-        raise NotImplementedError()
+    async def set_policy(self, policy_id: str, policy_code: str, transaction_id: str | None = None):
+        raise NotImplementedError
 
-    async def get_policy(self, policy_id: str) -> Optional[str]:
-        raise NotImplementedError()
+    async def get_policy(self, policy_id: str) -> str | None:
+        raise NotImplementedError
 
-    async def delete_policy(self, policy_id: str, transaction_id: Optional[str] = None):
-        raise NotImplementedError()
+    async def delete_policy(self, policy_id: str, transaction_id: str | None = None):
+        raise NotImplementedError
 
-    async def get_policy_module_ids(self) -> List[str]:
-        raise NotImplementedError()
+    async def get_policy_module_ids(self) -> list[str]:
+        raise NotImplementedError
 
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
-        raise NotImplementedError()
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
+        raise NotImplementedError
 
-    async def get_policy_version(self) -> Optional[str]:
-        raise NotImplementedError()
+    async def get_policy_version(self) -> str | None:
+        raise NotImplementedError
 
     async def set_policy_data(
         self,
         policy_data: JsonableValue,
         path: str = "",
-        transaction_id: Optional[str] = None,
+        transaction_id: str | None = None,
     ):
-        raise NotImplementedError()
+        raise NotImplementedError
 
-    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
-        raise NotImplementedError()
+    async def delete_policy_data(self, path: str = "", transaction_id: str | None = None):
+        raise NotImplementedError
 
-    async def get_data(self, path: str) -> Dict:
-        raise NotImplementedError()
+    async def get_data(self, path: str) -> dict:
+        raise NotImplementedError
 
-    async def get_data_with_input(self, path: str, input: BaseModel) -> Dict:
-        raise NotImplementedError()
+    async def get_data_with_input(self, path: str, input: BaseModel) -> dict:
+        raise NotImplementedError
 
     async def init_healthcheck_policy(self, policy_id: str, policy_code: str):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def log_transaction(self, transaction: StoreTransaction):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def is_healthy(self) -> bool:
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def is_ready(self) -> bool:
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def is_policy_ready(self) -> bool:
         """Whether a policy update has been saved, whatever the data's state.
@@ -83,7 +81,7 @@ class AbstractPolicyStore:
         in sync with the policy store's live responsiveness. Default is
         a no-op so non-supporting stores remain unaffected.
         """
-        return None
+        return
 
     async def stop_liveness_probe(self) -> None:
         """Cancel the background liveness probe started by
@@ -91,19 +89,19 @@ class AbstractPolicyStore:
 
         Default is a no-op.
         """
-        return None
+        return
 
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
-        raise NotImplementedError()
+        raise NotImplementedError
 
 
 class PolicyStoreTransactionContextManager(AbstractPolicyStore):
     def __init__(
         self,
-        policy_store: "BasePolicyStoreClient",
+        policy_store: BasePolicyStoreClient,
         transaction_id=None,
         transaction_type=None,
         creation_time=None,
@@ -112,29 +110,27 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         # make sure we have  a transaction id
         self._transaction_id = transaction_id or uuid.uuid4().hex
         self._actions = []
-        self._remotes_status: List[RemoteStatus] = []
+        self._remotes_status: list[RemoteStatus] = []
         self._transaction_type = transaction_type
-        self._creation_time = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        self._creation_time = datetime.now(UTC).replace(tzinfo=None).isoformat()
 
     def __getattribute__(self, name: str) -> Any:
         # internal members are prefixed with '-'
         if name.startswith("_"):
             # return internal members as is
             return super().__getattribute__(name)
-        else:
-            # proxy to wrapped store
-            store_attr = getattr(self._store, name)
-            # methods that have a transaction id will get it automatically through this proxy
-            if callable(store_attr) and (
-                "transaction_id" in signature(store_attr).parameters
-                or hasattr(store_attr, "affects_transaction")
-            ):
-                # record the call as an action in the transaction
-                self._actions.append(name)
-                return partial(store_attr, transaction_id=self._transaction_id)
-            # return properties / and regular methods as is
-            else:
-                return store_attr
+        # proxy to wrapped store
+        store_attr = getattr(self._store, name)
+        # methods that have a transaction id will get it automatically through this proxy
+        if callable(store_attr) and (
+            "transaction_id" in signature(store_attr).parameters
+            or hasattr(store_attr, "affects_transaction")
+        ):
+            # record the call as an action in the transaction
+            self._actions.append(name)
+            return partial(store_attr, transaction_id=self._transaction_id)
+        # return properties / and regular methods as is
+        return store_attr
 
     def _update_remote_status(self, url: str, status: bool, error: str):
         self._remotes_status.append({"remote_url": url, "succeed": status, "error": error})
@@ -162,8 +158,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
     def transaction_context(
         self, transaction_id: str, transaction_type: str
     ) -> PolicyStoreTransactionContextManager:
-        """
-        Args:
+        """Args:
             transaction_id : the id of the transaction
 
         Returns:
@@ -175,8 +170,8 @@ class BasePolicyStoreClient(AbstractPolicyStore):
 
     async def start_transaction(self, transaction_id: str = None):
         """PolicyStoreTranscationContextManager calls here on __aenter__ Start
-        a series of operations with the policy store."""
-        pass
+        a series of operations with the policy store.
+        """
 
     async def end_transcation(
         self,
@@ -184,9 +179,9 @@ class BasePolicyStoreClient(AbstractPolicyStore):
         exc=None,
         tb=None,
         transaction_id: str = None,
-        actions: List[str] = None,
+        actions: list[str] = None,
         transaction_type: str = None,
-        remotes_status: Optional[List[RemoteStatus]] = None,
+        remotes_status: list[RemoteStatus] | None = None,
         creation_time=None,
     ):
         """PolicyStoreTranscationContextManager calls here on __aexit__
@@ -207,7 +202,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
         elif transaction_id is None or not actions:
             return  # skip, nothing to do if we have no data to log
 
-        end_time = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        end_time = datetime.now(UTC).replace(tzinfo=None).isoformat()
         if exc is not None or exception_fetching_transaction:
             try:
                 if exc is not None:

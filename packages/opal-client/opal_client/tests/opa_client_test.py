@@ -87,13 +87,10 @@ async def test_attempt_operations_with_postponed_failure_retry():
             if self.next_allowed_module == module:
                 self.next_allowed_module += 1
                 return Response(status_code=status.HTTP_200_OK)
-            else:
-                return Response(
-                    status_code=random.choice(
-                        [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]
-                    ),
-                    content=f"Module {module} is in bad order, can't load before {self.next_allowed_module}",
-                )
+            return Response(
+                status_code=random.choice([status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]),
+                content=f"Module {module} is in bad order, can't load before {self.next_allowed_module}",
+            )
 
         def get_badly_ordered_ops(self):
             return [
@@ -202,7 +199,8 @@ PROXY_502_PAGE = """<html>
 
 class PolicyStoreStandIn:
     """Answers every request with one reply, as a policy store, or a proxy in
-    front of one, would."""
+    front of one, would.
+    """
 
     def __init__(self):
         self.reply = dict(status=200, text="{}", content_type="application/json")
@@ -230,12 +228,12 @@ async def store():
 
 async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Response:
     """``body`` as text is sent as UTF-8 and says so; as bytes, as they are,
-    with no charset."""
+    with no charset.
+    """
     payload = dict(body=body) if isinstance(body, bytes) else dict(text=body)
     store.reply = dict(status=status_code, content_type=content_type, **payload)
-    async with aiohttp.ClientSession() as session:
-        async with session.get(store.url) as raw_response:
-            return await proxy_response_unless_invalid(raw_response, list(accepted))
+    async with aiohttp.ClientSession() as session, session.get(store.url) as raw_response:
+        return await proxy_response_unless_invalid(raw_response, list(accepted))
 
 
 @pytest.mark.asyncio
@@ -330,9 +328,8 @@ async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(s
     store.reply = dict(status=422, text=CEDAR_AGENT_422_PAGE, content_type="text/html")
     client = CedarClient(store.url)
 
-    with capture_logs() as logs:
-        with pytest.raises(RetryError) as raised:
-            await client.set_policy_data([{"uid": {"type": "User", "id": "a"}}])
+    with capture_logs() as logs, pytest.raises(RetryError) as raised:
+        await client.set_policy_data([{"uid": {"type": "User", "id": "a"}}])
 
     error = raised.value.last_attempt.exception()
     assert isinstance(error, ValueError)

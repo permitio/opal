@@ -16,7 +16,8 @@ from opal_common.monitoring import metrics
 @pytest.fixture
 def agent():
     """A local UDP socket that datadog's process-wide client sends to; the
-    client's destination and namespace are restored afterwards."""
+    client's destination and namespace are restored afterwards.
+    """
     sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sink.bind(("127.0.0.1", 0))
     client = datadog.statsd

@@ -11,7 +11,6 @@ stay filtered.
 """
 
 import textwrap
-from typing import List
 
 import pytest
 from loguru import logger
@@ -56,8 +55,9 @@ def _default_module_filter() -> ModuleFilter:
 
 def _delivered(module_name: str) -> bool:
     """Whether a sink with the default module lists gets an ERROR record
-    logged from ``module_name``."""
-    records: List[str] = []
+    logged from ``module_name``.
+    """
+    records: list[str] = []
     sink_id = logger.add(
         lambda message: records.append(message.record["name"]),
         level="DEBUG",

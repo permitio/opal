@@ -10,7 +10,7 @@ policy store (EntryFetchGuard).
 import asyncio
 import ipaddress
 import socket
-from typing import FrozenSet, Iterable, Optional, Set, Tuple
+from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from opal_common.config import opal_common_config
@@ -39,17 +39,18 @@ _UNREADABLE_ADDRESS = (
 
 class FetchTargetRefusedError(ValueError):
     """A fetch, or a redirect it was to follow, was refused before any request
-    was sent there (refused_host, EntryFetchGuard)."""
+    was sent there (refused_host, EntryFetchGuard).
+    """
 
 
-def _ascii_host(host: str) -> Optional[str]:
+def _ascii_host(host: str) -> str | None:
     try:
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError:
         return None
 
 
-def canonical_host(host: str) -> Optional[str]:
+def canonical_host(host: str) -> str | None:
     """A host name or IP address in one spelling, so that two spellings of the
     same host compare equal.
 
@@ -71,7 +72,7 @@ def canonical_host(host: str) -> Optional[str]:
     return str(address)
 
 
-def url_host(url: str) -> Optional[str]:
+def url_host(url: str) -> str | None:
     """The host a URL names, in canonical_host's spelling, or None.
 
     None when the URL names no host, or when aiohttp's parser (yarl) and
@@ -91,7 +92,7 @@ def url_host(url: str) -> Optional[str]:
     return host
 
 
-def refused_host(url: str) -> Optional[str]:
+def refused_host(url: str) -> str | None:
     """Why a data update may not fetch this URL's host, or None.
 
     Args:
@@ -113,9 +114,10 @@ def refused_host(url: str) -> Optional[str]:
     return f"host {host!r} is not in OPAL_DATA_UPDATE_ALLOWED_HOSTS"
 
 
-def refused_method(method: Optional[str]) -> Optional[str]:
+def refused_method(method: str | None) -> str | None:
     """Why a data update may not fetch with this method (None meaning GET), or
-    None when OPAL_DATA_UPDATE_ALLOWED_METHODS is empty or lists it."""
+    None when OPAL_DATA_UPDATE_ALLOWED_METHODS is empty or lists it.
+    """
     allowed = opal_common_config.DATA_UPDATE_ALLOWED_METHODS
     if not allowed:
         return None
@@ -148,13 +150,12 @@ class EntryFetchGuard:
     """
 
     def __init__(self, policy_store_url: str) -> None:
-        """
-        Args:
-            policy_store_url: The client's OPAL_POLICY_STORE_URL.
+        """Args:
+        policy_store_url: The client's OPAL_POLICY_STORE_URL.
         """
         self._store_host, self._store_port = _host_and_port(policy_store_url)
 
-    def refused_url(self, url: str) -> Optional[str]:
+    def refused_url(self, url: str) -> str | None:
         """Why a data source entry or a message's callback may not reach
         ``url``, as written; None when it may.
 
@@ -178,9 +179,7 @@ class EntryFetchGuard:
                     return f"host {host!r} and port {self._store_port} are {_POLICY_STORE}"
         return None
 
-    async def refused_addresses(
-        self, host: str, port: int, addresses: Iterable[str]
-    ) -> Optional[str]:
+    async def refused_addresses(self, host: str, port: int, addresses: Iterable[str]) -> str | None:
         """Why a fetch may not connect to ``addresses`` on ``port``; None when
         it may.
 
@@ -240,7 +239,8 @@ class EntryFetchGuard:
     def _is_store_host(self, host: str) -> bool:
         """Whether ``host``, as written, is the policy store's host: the same
         host, or, for a policy store on this machine, any host on this
-        machine or its link."""
+        machine or its link.
+        """
         if self._store_host is None:
             return False
         if host == self._store_host:
@@ -266,7 +266,7 @@ async def check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
         raise FetchTargetRefusedError(refusal)
 
 
-async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
+async def _addresses_of(host: str, port: int) -> frozenset[str]:
     """``host`` itself when it is an IP address or a local name, else the
     addresses it resolves to now, through the event loop's resolver.
 
@@ -283,7 +283,8 @@ async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
 def _reaches_this_machine(address: str) -> bool:
     """Whether ``address`` is on this machine: a local address, or one of
     the machine's own (is_own_address, which raises OSError when it cannot
-    tell)."""
+    tell).
+    """
     return is_local_host(address) or (_is_ip_address(address) and is_own_address(address))
 
 
@@ -297,7 +298,8 @@ def _is_ip_address(host: str) -> bool:
 
 def _bare(host: str) -> str:
     """``host`` as is_local_host takes it, in canonical_host's spelling:
-    lowercased, without brackets, a zone or a trailing dot."""
+    lowercased, without brackets, a zone or a trailing dot.
+    """
     host = host.strip().lower()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
@@ -305,9 +307,10 @@ def _bare(host: str) -> str:
     return canonical_host(host) or host
 
 
-def _hosts_read(url: str) -> Set[str]:
+def _hosts_read(url: str) -> set[str]:
     """The hosts aiohttp's URL parser (yarl) and the standard library's read
-    in ``url``, as _bare writes them."""
+    in ``url``, as _bare writes them.
+    """
     hosts = set()
     try:
         hosts.add(URL(url).raw_host)
@@ -320,9 +323,10 @@ def _hosts_read(url: str) -> Set[str]:
     return {_bare(host) for host in hosts if host}
 
 
-def _ports_read(url: str) -> Set[int]:
+def _ports_read(url: str) -> set[int]:
     """The ports yarl and the standard library read in ``url``, a scheme's
-    default port when it names none."""
+    default port when it names none.
+    """
     ports = set()
     try:
         ports.add(URL(url).port)
@@ -336,9 +340,10 @@ def _ports_read(url: str) -> Set[int]:
     return {port for port in ports if port is not None}
 
 
-def _host_and_port(url: str) -> Tuple[Optional[str], Optional[int]]:
+def _host_and_port(url: str) -> tuple[str | None, int | None]:
     """The host, as _bare writes it, and the port of ``url``; None for either
-    that it does not give."""
+    that it does not give.
+    """
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port

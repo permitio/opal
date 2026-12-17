@@ -10,7 +10,7 @@ from the same helper.
 """
 
 import os
-from typing import Dict, NamedTuple, Optional
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 _HTTP_SCHEMES = ("http", "https")
@@ -43,7 +43,8 @@ CREDENTIAL_HELPER = (
 
 class UrlCredential(NamedTuple):
     """What CREDENTIAL_HELPER gives git: the protocol and host[:port] it
-    answers for, and the user and password it answers with."""
+    answers for, and the user and password it answers with.
+    """
 
     protocol: str
     host: str
@@ -77,7 +78,7 @@ def stored_remote_url(url: str) -> str:
     return urlunsplit(parts._replace(netloc=netloc))
 
 
-def url_credential(url: str) -> Optional[UrlCredential]:
+def url_credential(url: str) -> UrlCredential | None:
     """The credential CREDENTIAL_HELPER gives git for ``url``, an http(s) URL
     with a user or a password in it: its protocol, host[:port], and its user
     and password, percent-decoded (an empty password for a URL that names a
@@ -105,13 +106,14 @@ def url_credential(url: str) -> Optional[UrlCredential]:
 def remote_url_for_git(url: str) -> str:
     """The URL git is given for a clone or fetch of ``url``, which the clone's
     remote keeps: an http(s) URL with a user or a password (url_credential)
-    without them (stored_remote_url), and any other URL as it is."""
+    without them (stored_remote_url), and any other URL as it is.
+    """
     if url_credential(url) is None:
         return url
     return stored_remote_url(url)
 
 
-def git_credential_env(url: str) -> Dict[str, str]:
+def git_credential_env(url: str) -> dict[str, str]:
     """The environment that gives git the user and password of ``url``
     (url_credential) for one op, through CREDENTIAL_HELPER; empty for a URL
     url_credential gives none for.

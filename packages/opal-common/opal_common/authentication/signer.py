@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import jwt
@@ -11,14 +11,15 @@ from opal_common.start_refusal import StartRefused
 
 class InvalidJWTCryptoKeysException(StartRefused):
     """OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair;
-    the signer logged the refusal at ERROR."""
+    the signer logged the refusal at ERROR.
+    """
 
 
 def key_pair_problem(
-    private_key: Optional[PrivateKey],
-    public_key: Optional[PublicKey],
+    private_key: PrivateKey | None,
+    public_key: PublicKey | None,
     algorithm: JWTAlgorithm,
-) -> Optional[str]:
+) -> str | None:
     """Why ``private_key`` (OPAL_AUTH_PRIVATE_KEY) and ``public_key``
     (OPAL_AUTH_PUBLIC_KEY) cannot sign and verify tokens together, as
     ``JWTSigner`` refuses them, without its ERROR.
@@ -62,16 +63,16 @@ class JWTSigner(JWTVerifier):
 
     def __init__(
         self,
-        private_key: Optional[PrivateKey],
-        public_key: Optional[PublicKey],
+        private_key: PrivateKey | None,
+        public_key: PublicKey | None,
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
         require_exp: bool = False,
         revoked_token_ids: Iterable[str] = (),
         *,
-        signing_kid: Optional[str] = None,
-        verification_keys: Optional[str] = None,
+        signing_kid: str | None = None,
+        verification_keys: str | None = None,
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -138,7 +139,7 @@ class JWTSigner(JWTVerifier):
         sub: UUID,
         token_lifetime: timedelta,
         custom_claims: dict = {},
-        jti: Optional[str] = None,
+        jti: str | None = None,
     ) -> str:
         """Sign a token for ``sub`` that expires after ``token_lifetime``.
 
@@ -147,7 +148,7 @@ class JWTSigner(JWTVerifier):
         it. ``custom_claims`` are added last. Its header carries the signing
         kid when there is one.
         """
-        issued_at = datetime.now(timezone.utc)
+        issued_at = datetime.now(UTC)
         expire_at = issued_at + token_lifetime
         payload = {
             "iat": issued_at,

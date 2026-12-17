@@ -12,10 +12,9 @@ class StartupLoadLimiter:
     """Validates OPAL server is not too loaded before starting up."""
 
     def __init__(self, backend_url=None, token=None):
-        """
-        Args:
-            backend_url (str): Defaults to opal_client_config.SERVER_URL.
-            token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
+        """Args:
+        backend_url (str): Defaults to opal_client_config.SERVER_URL.
+        token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
         """
         self._backend_url = backend_url or opal_client_config.SERVER_URL
         self._loadlimit_endpoint_url = f"{self._backend_url}/loadlimit"

@@ -1,10 +1,9 @@
 from pathlib import Path
-from typing import List
 
 from opal_common.paths import PathUtils
 
 
-def to_paths(paths: List[str]) -> List[Path]:
+def to_paths(paths: list[str]) -> list[Path]:
     return [Path(path) for path in paths]
 
 
@@ -37,7 +36,7 @@ def test_intermediate_directories():
         )
     )
     assert len(parents) == 6
-    assert Path(".") in parents
+    assert Path() in parents
     assert Path("/") in parents
     assert Path("some") in parents
     assert Path("some/may") in parents
@@ -47,7 +46,7 @@ def test_intermediate_directories():
 
 def test_is_child_of_directories():
     # parent directories are the top level (relative) dir
-    assert PathUtils.is_child_of_directories(Path("."), set(to_paths(["."]))) == False
+    assert PathUtils.is_child_of_directories(Path(), set(to_paths(["."]))) == False
     assert PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) == True
     assert PathUtils.is_child_of_directories(Path("world.txt"), set(to_paths(["."]))) == True
     assert PathUtils.is_child_of_directories(Path("/world"), set(to_paths(["."]))) == False

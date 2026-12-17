@@ -47,5 +47,6 @@ def test_other_routes_are_served_when_the_docs_are_disabled(monkeypatch):
 @pytest.mark.parametrize("route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)])
 def test_the_pages_are_opals_own(monkeypatch, route, script):
     """FastAPI's own pages load a floating version without an integrity
-    value; the client serves OPAL's, which pin both."""
+    value; the client serves OPAL's, which pin both.
+    """
     assert script.integrity in _api(monkeypatch, True).get(route).text

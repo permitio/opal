@@ -228,7 +228,7 @@ def test_the_command_line_option_takes_a_number_in_the_range(args, timeout):
     result = CliRunner().invoke(loaded.get_cli_object(), args)
 
     assert result.exit_code == 0, result.output
-    assert loaded.TIMEOUT == timeout
+    assert timeout == loaded.TIMEOUT
 
 
 @pytest.mark.parametrize(
@@ -283,8 +283,9 @@ def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["0", "-1", "inf", "nan", "1e309"])
 def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypatch, raw):
-    """aiohttp took 0 or less as no timeout and failed each fetch on inf;
-    httpx failed each fetch on 0 or less and on nan."""
+    """Aiohttp took 0 or less as no timeout and failed each fetch on inf;
+    httpx failed each fetch on 0 or less and on nan.
+    """
     monkeypatch.setenv("OPAL_HTTP_FETCHER_TIMEOUT", raw)
 
     with pytest.raises(SystemExit) as stopped:
@@ -297,8 +298,9 @@ def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypa
 
 @pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])
 def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(monkeypatch, raw):
-    """inf made the first recovery after a broadcaster gap sleep for good,
-    holding back the buffered broadcasts and the clients' resync."""
+    """Inf made the first recovery after a broadcaster gap sleep for good,
+    holding back the buffered broadcasts and the clients' resync.
+    """
     server_config = pytest.importorskip("opal_server.config")
     monkeypatch.setenv("OPAL_BROADCAST_RESYNC_SETTLE_SECONDS", raw)
 
@@ -369,7 +371,8 @@ def test_print_config_exits_with_the_one_line_error(
 ):
     """A setting of any kind that the CLI cannot read ends it with status 1
     and one line on stderr, which names the variable, and its value unless
-    the setting is sensitive, before anything is printed."""
+    the setting is sensitive, before anything is printed.
+    """
     result = print_config(tmp_path, package, **{variable: raw})
 
     assert result.returncode == 1, result.stdout
@@ -396,7 +399,8 @@ def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path):
 
 def test_print_config_refuses_a_keepalive_timeout_option_not_above_0(tmp_path):
     """The option's value is checked as the environment's is: the settings are
-    read before the command line applies its options."""
+    read before the command line applies its options.
+    """
     option = "--statistics-server-keepalive-timeout=0"
 
     result = print_config(tmp_path, "opal_server", option)

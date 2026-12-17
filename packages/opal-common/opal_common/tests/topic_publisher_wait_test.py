@@ -9,7 +9,7 @@ anything else waits for the publisher's tasks.
 """
 
 import asyncio
-from typing import Any, List
+from typing import Any
 
 import pytest
 from opal_common.tests.loop_clock import loop_turns
@@ -22,13 +22,14 @@ TIMEOUT = 30
 
 class _Endpoint:
     """The part of a PubSubEndpoint the publisher calls: a publish on SLOW
-    finishes only once ``release`` is set."""
+    finishes only once ``release`` is set.
+    """
 
     def __init__(self):
         self.release = asyncio.Event()
-        self.published: List[str] = []
+        self.published: list[str] = []
 
-    async def publish(self, topics: List[str], data: Any = None):
+    async def publish(self, topics: list[str], data: Any = None):
         self.published.extend(topics)
         if SLOW in topics:
             await self.release.wait()
@@ -71,7 +72,8 @@ async def test_stop_waits_for_the_pending_publishes():
 @pytest.mark.asyncio
 async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending():
     """The keepalive publishes through the shared publisher; a pending publish
-    there neither stops it nor blocks the other publishes."""
+    there neither stops it nor blocks the other publishes.
+    """
     endpoint, publisher = await _publisher_with_a_slow_publish()
     keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
     keepalive.start()

@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, Optional, Set
+from typing import Any
 
 from ddtrace import tracer
 from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
@@ -11,11 +11,11 @@ class TopicPublisher:
 
     def __init__(self):
         """Inits the publisher's asyncio tasks list."""
-        self._tasks: Set[asyncio.Task] = set()
+        self._tasks: set[asyncio.Task] = set()
         self._tasks_lock = asyncio.Lock()
 
     async def publish(self, topics: TopicList, data: Any = None):
-        raise NotImplementedError()
+        raise NotImplementedError
 
     async def __aenter__(self):
         self.start()
@@ -60,7 +60,8 @@ class TopicPublisher:
 
 class PeriodicPublisher:
     """Wrapper for a task that publishes to topic on fixed interval
-    periodically."""
+    periodically.
+    """
 
     def __init__(
         self,
@@ -83,7 +84,7 @@ class PeriodicPublisher:
         self._topic = topic
         self._message = message
         self._task_name = task_name
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task | None = None
 
     async def __aenter__(self):
         self.start()

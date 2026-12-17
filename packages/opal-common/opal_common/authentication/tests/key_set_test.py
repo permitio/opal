@@ -20,9 +20,9 @@ import hmac
 import json
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, Iterator, List, Optional, Tuple
 from uuid import uuid4
 
 import jwt
@@ -70,7 +70,7 @@ urOgXZ+g+iuYqCRB+wIDAQAB
 )
 
 
-def _public_jwk(key, algorithm: str, kid: Optional[str]) -> dict:
+def _public_jwk(key, algorithm: str, kid: str | None) -> dict:
     public_key = key.public_key() if hasattr(key, "public_key") else key
     jwk = json.loads(get_default_algorithms()[algorithm].to_jwk(public_key))
     if kid is not None:
@@ -99,7 +99,7 @@ def _claims() -> dict:
     }
 
 
-def _token(private_key, algorithm: str, kid: Optional[str] = None, **claims) -> str:
+def _token(private_key, algorithm: str, kid: str | None = None, **claims) -> str:
     payload = _claims()
     payload.update(claims)
     headers = {"kid": kid} if kid is not None else None
@@ -110,10 +110,11 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def _forged(header: dict, hmac_secret: Optional[bytes]) -> str:
+def _forged(header: dict, hmac_secret: bytes | None) -> str:
     """A token with ``header``, signed with HMAC-SHA256 over ``hmac_secret``,
     or with no signature at all; pyjwt refuses to make either with a public
-    key."""
+    key.
+    """
     signing_input = f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
     signature = b""
     if hmac_secret is not None:
@@ -128,8 +129,8 @@ def _pem(private_key) -> bytes:
 
 
 def _verifier(
-    signing_kid: Optional[str] = "a",
-    verification_keys: Optional[str] = VERIFICATION_KEYS,
+    signing_kid: str | None = "a",
+    verification_keys: str | None = VERIFICATION_KEYS,
     public_key=KEY_A.public_key(),
 ) -> JWTVerifier:
     return JWTVerifier(
@@ -142,7 +143,7 @@ def _verifier(
     )
 
 
-def _signer(signing_kid: Optional[str], verification_keys: Optional[str]) -> JWTSigner:
+def _signer(signing_kid: str | None, verification_keys: str | None) -> JWTSigner:
     return JWTSigner(
         private_key=KEY_A,
         public_key=KEY_A.public_key(),
@@ -255,7 +256,7 @@ def test_a_token_naming_another_algorithm_than_its_key_is_refused(
         _verifier(signing_kid, verification_keys).verify(token)
 
 
-def _key_route_handler(requested: List[str]) -> type:
+def _key_route_handler(requested: list[str]) -> type:
     body = _jwks(_public_jwk(OUTSIDE_KEY, "RS256", "outside")).encode()
 
     class _KeyRoute(BaseHTTPRequestHandler):
@@ -274,10 +275,11 @@ def _key_route_handler(requested: List[str]) -> type:
 
 
 @pytest.fixture
-def key_url() -> Iterator[Tuple[str, List[str]]]:
+def key_url() -> Iterator[tuple[str, list[str]]]:
     """The URL of a route that serves OUTSIDE_KEY as a JWKS (kid ``outside``),
-    and the paths requested from it."""
-    requested: List[str] = []
+    and the paths requested from it.
+    """
+    requested: list[str] = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _key_route_handler(requested))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -291,7 +293,7 @@ def key_url() -> Iterator[Tuple[str, List[str]]]:
 def _certificate(private_key) -> str:
     """A self-signed certificate of ``private_key``, as ``x5c`` holds it."""
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "opal.example")])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     certificate = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -309,9 +311,10 @@ OUTSIDE_JWK = _public_jwk(OUTSIDE_KEY, "RS256", None)
 OUTSIDE_CERTIFICATE = _certificate(OUTSIDE_KEY)
 
 
-def _header_trick(trick: str, url: str) -> Dict[str, object]:
+def _header_trick(trick: str, url: str) -> dict[str, object]:
     """The header fields of a token OUTSIDE_KEY signed that carry its key, or
-    point to it at ``url``."""
+    point to it at ``url``.
+    """
     return {
         "jwk, kid b": {"kid": "b", "jwk": OUTSIDE_JWK | {"kid": "b"}},
         "jwk, kid a": {"kid": "a", "jwk": OUTSIDE_JWK | {"kid": "a"}},
@@ -350,7 +353,8 @@ def test_a_key_the_token_header_carries_or_points_to_is_never_used(
     key_url, trick, signing_kid, verification_keys
 ):
     """Only the configured keys verify: a key in the header, or at a URL it
-    gives, is neither trusted nor fetched."""
+    gives, is neither trusted nor fetched.
+    """
     url, requested = key_url
     token = jwt.encode(_claims(), OUTSIDE_KEY, algorithm="RS256", headers=_header_trick(trick, url))
 
@@ -461,7 +465,7 @@ def test_the_jwks_lists_every_public_key_with_its_kid_and_alg():
 # --- refusals at start ---------------------------------------------------------
 
 
-def _refused(verification_keys: str, signing_kid: Optional[str] = "a") -> str:
+def _refused(verification_keys: str, signing_kid: str | None = "a") -> str:
     with pytest.raises(ValueError) as refused:
         _verifier(signing_kid=signing_kid, verification_keys=verification_keys)
     return str(refused.value)
@@ -560,8 +564,8 @@ def test_key_settings_without_a_public_key_stop_start(signing_kid, verification_
 
 def _key_settings(
     monkeypatch,
-    signing_kid: Optional[str],
-    verification_keys: Optional[str],
+    signing_kid: str | None,
+    verification_keys: str | None,
     public_key=KEY_A.public_key(),
 ) -> None:
     """OPAL_AUTH_PUBLIC_KEY for RS256, and the two key settings."""
@@ -589,7 +593,8 @@ START_REFUSALS = [
 @pytest.mark.parametrize("verification_keys, reason", START_REFUSALS)
 def test_the_start_check_refuses_what_the_verifier_refuses(monkeypatch, verification_keys, reason):
     """``opal-server run`` and ``opal-client run`` print this refusal and
-    exit before any worker starts; it is the verifier's own."""
+    exit before any worker starts; it is the verifier's own.
+    """
     _key_settings(monkeypatch, "a", verification_keys)
 
     refusal = public_key_refusal()
@@ -672,9 +677,9 @@ def test_a_key_set_that_cannot_be_used_stops_start_with_one_error(monkeypatch):
 
 
 @pytest.fixture
-def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+def counted(monkeypatch) -> list[tuple[str, dict | None]]:
     """The metrics the test increments."""
-    calls: List[Tuple[str, Optional[dict]]] = []
+    calls: list[tuple[str, dict | None]] = []
     monkeypatch.setattr(metrics, "increment", lambda name, tags=None: calls.append((name, tags)))
     return calls
 

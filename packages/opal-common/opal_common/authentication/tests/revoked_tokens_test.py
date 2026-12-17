@@ -100,7 +100,8 @@ SUB_FORMS = [
 @pytest.mark.parametrize("claim", ["jti", "sub"])
 def test_a_uuid_id_is_revoked_in_any_of_its_forms(claim, revoked):
     """``POST /token`` writes ``sub`` as 32 hex digits and reports the id it
-    was issued for hyphenated; either form, in either case, revokes it."""
+    was issued for hyphenated; either form, in either case, revokes it.
+    """
     with pytest.raises(Unauthorized):
         _verifier(revoked=[revoked]).verify(_token(**{claim: SUB}))
     with pytest.raises(Unauthorized):

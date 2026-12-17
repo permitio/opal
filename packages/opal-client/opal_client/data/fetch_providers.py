@@ -1,6 +1,6 @@
 """Which fetch providers data updates may use."""
 
-from typing import Any, Optional
+from typing import Any
 
 from opal_client.config import opal_client_config
 
@@ -8,7 +8,7 @@ from opal_client.config import opal_client_config
 DEFAULT_FETCH_PROVIDER = "HttpFetchProvider"
 
 
-def refused_fetch_provider(config: Any) -> Optional[str]:
+def refused_fetch_provider(config: Any) -> str | None:
     """The fetch provider a fetcher config names, if it may not be used.
 
     A config names its provider in ``fetcher`` (a dict key or a model

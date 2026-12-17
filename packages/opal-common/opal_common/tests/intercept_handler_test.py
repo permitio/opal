@@ -9,8 +9,9 @@ import _thread
 import asyncio
 import logging
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any
 
 import pytest
 from loguru import logger
@@ -18,7 +19,7 @@ from opal_common.logging_utils.filter import ModuleFilter
 from opal_common.logging_utils.formatter import Formatter
 from opal_common.logging_utils.intercept import InterceptHandler
 
-Record = Dict[str, Any]
+Record = dict[str, Any]
 
 _PACKAGE = __name__.split(".")[0]
 _PARENT_MODULE = __name__.rpartition(".")[0]
@@ -27,7 +28,8 @@ _PARENT_MODULE = __name__.rpartition(".")[0]
 @contextmanager
 def _intercepted(logger_name: str) -> Iterator[logging.Logger]:
     """Routes one stdlib logger through the handler, as ``configure_logs``
-    does, and restores it after."""
+    does, and restores it after.
+    """
     stdlib = logging.getLogger(logger_name)
     handler = InterceptHandler()
     saved_level, saved_propagate = stdlib.level, stdlib.propagate
@@ -50,10 +52,10 @@ def stdlib_logger() -> Iterator[logging.Logger]:
 
 @contextmanager
 def _captured_records(
-    module_filter: Optional[ModuleFilter] = None,
-    formatter: Optional[Formatter] = None,
-) -> Iterator[List[Record]]:
-    records: List[Record] = []
+    module_filter: ModuleFilter | None = None,
+    formatter: Formatter | None = None,
+) -> Iterator[list[Record]]:
+    records: list[Record] = []
     sink_id = logger.add(
         lambda message: records.append(message.record),
         level="DEBUG",
@@ -110,7 +112,8 @@ def test_exception_record_keeps_its_caller_and_traceback(
 
 def test_library_record_keeps_the_librarys_module_name():
     """A real library call site, not one in this file: the case the module
-    lists are written for."""
+    lists are written for.
+    """
     with _intercepted("asyncio"), _captured_records() as records:
         asyncio.SelectorEventLoop().close()
 
@@ -145,7 +148,8 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
     stdlib_logger: logging.Logger,
 ):
     """``_thread`` runs the logging method with no Python frame above it, so no
-    frame in the walk is outside the ``logging`` module."""
+    frame in the walk is outside the ``logging`` module.
+    """
     with _captured_records(ModuleFilter(exclude_list=["other"])) as records:
         _thread.start_new_thread(stdlib_logger.warning, ("probe",))
         deadline = time.monotonic() + 30
@@ -161,7 +165,8 @@ def test_record_without_a_module_name_reaches_the_sink(
     stdlib_logger: logging.Logger,
 ):
     """``exec`` with globals that lack ``__name__`` gives loguru no name for
-    the frame, which ``Formatter`` shows as an empty name."""
+    the frame, which ``Formatter`` shows as an empty name.
+    """
     module_filter = ModuleFilter(exclude_list=["other"])
     formatter = Formatter("{name} {message}")
     with _captured_records(module_filter, formatter) as records:

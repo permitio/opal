@@ -1,12 +1,11 @@
 from pathlib import Path
-from typing import List
 
 from git import Repo
 from git.objects import Commit
 from opal_common.git_utils.commit_viewer import CommitViewer, VersionedNode
 
 
-def node_paths(nodes: List[VersionedNode]) -> List[Path]:
+def node_paths(nodes: list[VersionedNode]) -> list[Path]:
     return [node.path for node in nodes]
 
 
@@ -46,7 +45,8 @@ def test_commit_viewer_node_filters(local_repo: Repo):
 
 def test_commit_viewer_file_filters(local_repo: Repo):
     """Check files() returns only the file paths we expect (and no directory
-    paths)"""
+    paths)
+    """
     repo: Repo = local_repo
 
     with CommitViewer(repo.head.commit) as viewer:
@@ -90,7 +90,8 @@ def test_commit_viewer_file_filters(local_repo: Repo):
 
 def test_commit_viewer_directory_filters(local_repo: Repo):
     """Check directories() returns only the directory paths we expect (and no
-    file paths)"""
+    file paths)
+    """
     repo: Repo = local_repo
 
     with CommitViewer(repo.head.commit) as viewer:

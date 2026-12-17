@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from payloads import CASES  # noqa: E402
+from payloads import CASES
 
 EXIT_PASS, EXIT_FAIL, EXIT_INVALID = 0, 1, 2
 

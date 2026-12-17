@@ -3,7 +3,7 @@ import json
 import secrets
 from datetime import timedelta
 from enum import Enum
-from typing import Any, List, NoReturn, Optional, Tuple
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 import typer
@@ -32,8 +32,8 @@ def generate_secret(
 
 
 def _secret_or_positional(
-    positional: Optional[str], secret: Optional[str], option: str, envvar: str
-) -> Optional[str]:
+    positional: str | None, secret: str | None, option: str, envvar: str
+) -> str | None:
     """The secret given as a (deprecated) positional argument, else ``secret``.
 
     A positional secret is still used, with a warning on stderr: it ends
@@ -64,9 +64,10 @@ def _body_excerpt(body: str) -> str:
     return text
 
 
-def _reply_detail(body: str) -> Optional[str]:
+def _reply_detail(body: str) -> str | None:
     """The ``detail`` of an OPAL server's JSON error reply, as text: the
-    ``error`` it holds when it has one, else the detail itself."""
+    ``error`` it holds when it has one, else the detail itself.
+    """
     try:
         detail = json.loads(body).get("detail")
     except ValueError, AttributeError, RecursionError:
@@ -78,10 +79,11 @@ def _reply_detail(body: str) -> Optional[str]:
     return json.dumps(detail)
 
 
-def _describe_reply(status: int, reason: str, body: str, token: Optional[str]) -> str:
+def _describe_reply(status: int, reason: str, body: str, token: str | None) -> str:
     """A reply's status, with its detail or else the start of its body, the
     token the request carried masked: a proxy's error page may echo the
-    request's Authorization header."""
+    request's Authorization header.
+    """
     if token:
         body = body.replace(token, "***")
     head = f"HTTP {status} {reason}".rstrip()
@@ -103,7 +105,8 @@ def _json_option(value: str, option: str) -> Any:
     """``value`` read as JSON. A value that is not JSON, or that nests
     deeper than the decoder can read, fails the command with a line that
     names ``option``, without quoting the value: it may hold a data
-    source's credentials."""
+    source's credentials.
+    """
     try:
         return json.loads(value)
     except RecursionError:
@@ -114,7 +117,8 @@ def _json_option(value: str, option: str) -> Any:
 
 def _holds_credentials(url: str) -> bool:
     """Whether ``url`` holds a user name or a password. A URL ``urlsplit``
-    cannot read is left to the request, which refuses it as not valid."""
+    cannot read is left to the request, which refuses it as not valid.
+    """
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -135,10 +139,10 @@ _TTL_UNITS = (
 
 
 def obtain_token(
-    master_token_positional: Optional[str] = typer.Argument(
+    master_token_positional: str | None = typer.Argument(
         None, metavar="MASTER_TOKEN (deprecated)", hidden=True, show_default=False
     ),
-    master_token: Optional[str] = typer.Option(
+    master_token: str | None = typer.Option(
         None,
         "--master-token",
         help="The master token the OPAL-server was started with "
@@ -150,7 +154,7 @@ def obtain_token(
         "http://localhost:7002", help="url of the OPAL-server to obtain the token from"
     ),
     type: PeerType = PeerType("client"),
-    ttl: Tuple[int, str] = typer.Option(
+    ttl: tuple[int, str] = typer.Option(
         (365, "days"),
         help="Time-To-Live / expiration for the token in `<int> <str>` e.g. `365 days`, or `1000000 milliseconds` ",
     ),
@@ -172,7 +176,6 @@ def obtain_token(
     that cannot make a request are reported on stderr, and the command exits
     with 1.
     """
-
     from aiohttp import ClientError, ClientSession, InvalidURL, NonHttpUrlClientError
     from opal_common.http_utils import redact_url
     from opal_common.logging_utils.errors import describe_error
@@ -203,7 +206,7 @@ def obtain_token(
         # On stderr, so that `$(opal-client obtain-token)` captures only the JWT.
         master_token = typer.prompt("Master token", hide_input=True, err=True)
 
-    async def fetch() -> Tuple[int, str, str]:
+    async def fetch() -> tuple[int, str, str]:
         async with ClientSession(
             headers={"Authorization": f"bearer {master_token}"},
             trust_env=True,
@@ -232,10 +235,10 @@ def obtain_token(
 
 
 def publish_data_update(
-    token_positional: Optional[str] = typer.Argument(
+    token_positional: str | None = typer.Argument(
         None, metavar="TOKEN (deprecated)", hidden=True, show_default=False
     ),
-    token: Optional[str] = typer.Option(
+    token: str | None = typer.Option(
         None,
         "--token",
         help="the JWT obtained from the server for authentication (see obtain-token "
@@ -259,7 +262,7 @@ def publish_data_update(
         None,
         help="[SINGLE-ENTRY-UPDATE] url of the data-source this update relates to, which the clients should approach",
     ),
-    topics: List[str] = typer.Option(
+    topics: list[str] = typer.Option(
         None,
         "--topic",
         "-t",
@@ -336,7 +339,7 @@ def publish_data_update(
 
     server_url = f"{server_url}{server_route}"
 
-    async def publish_update() -> Tuple[int, str, str]:
+    async def publish_update() -> tuple[int, str, str]:
         headers = {"content-type": "application/json"}
         if token is not None:
             headers["Authorization"] = f"bearer {token}"

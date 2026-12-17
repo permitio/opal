@@ -20,7 +20,6 @@ answers as it does with the setting off.
 import asyncio
 import json
 from collections import defaultdict, deque
-from typing import Deque, Dict, List, Optional, Set, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -48,7 +47,8 @@ DATABASE = "postgresql://db.example/permissions"
 
 class EngineStandIn:
     """The policy and data APIs OPA and cedar-agent serve under /v1: take
-    every write."""
+    every write.
+    """
 
     def __init__(self):
         app = web.Application()
@@ -77,11 +77,11 @@ class DataSources:
     """
 
     def __init__(self):
-        self.asked: Dict[str, asyncio.Event] = defaultdict(asyncio.Event)
-        self.held: Dict[str, asyncio.Event] = {}
-        self.failing: Set[str] = set()
-        self._scripted: Dict[str, Deque[Tuple[asyncio.Event, bool]]] = defaultdict(deque)
-        self._gates: List[asyncio.Event] = []
+        self.asked: dict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self.held: dict[str, asyncio.Event] = {}
+        self.failing: set[str] = set()
+        self._scripted: dict[str, deque[tuple[asyncio.Event, bool]]] = defaultdict(deque)
+        self._gates: list[asyncio.Event] = []
 
     def hold(self, url: str) -> asyncio.Event:
         self.held[url] = asyncio.Event()
@@ -89,7 +89,8 @@ class DataSources:
 
     def next_call(self, url: str, fails: bool = False) -> asyncio.Event:
         """Scripts the first call to ``url`` not scripted yet: it waits
-        until the returned event is set, then fails or answers."""
+        until the returned event is set, then fails or answers.
+        """
         gate = asyncio.Event()
         self._scripted[url].append((gate, fails))
         self._gates.append(gate)
@@ -149,8 +150,8 @@ class Client:
         self,
         store: BasePolicyStoreClient,
         sources: DataSources,
-        entries: List[dict],
-        store_backup_path: Optional[str] = None,
+        entries: list[dict],
+        store_backup_path: str | None = None,
     ):
         self.sources = sources
         self.store = store
@@ -180,7 +181,7 @@ class Client:
             base_url="http://opal-client",
         )
 
-    def serve(self, entries: List[dict]):
+    def serve(self, entries: list[dict]):
         """Has the server answer a configuration of ``entries`` from now on."""
         self._configuration_server.return_value = DataSourceConfig(entries=entries)
 
@@ -206,7 +207,7 @@ def _query(table: str) -> dict:
     return {"fetcher": "PostgresFetchProvider", "query": f"SELECT * FROM {table}"}
 
 
-def _reports(*updates: DataUpdateReport) -> Dict[str, Tuple[bool, bool]]:
+def _reports(*updates: DataUpdateReport) -> dict[str, tuple[bool, bool]]:
     """Whether each entry of the updates was fetched and saved, by url."""
     return {
         report.entry.url: (report.fetched, report.saved)
@@ -215,7 +216,7 @@ def _reports(*updates: DataUpdateReport) -> Dict[str, Tuple[bool, bool]]:
     }
 
 
-def _warnings(logs) -> List[str]:
+def _warnings(logs) -> list[str]:
     return [line for line in logs.text if "| WARNING" in line]
 
 
@@ -236,9 +237,9 @@ async def make_client(engine, monkeypatch):
 
     def make(
         sources: DataSources,
-        entries: List[dict],
-        store: Optional[BasePolicyStoreClient] = None,
-        store_backup_path: Optional[str] = None,
+        entries: list[dict],
+        store: BasePolicyStoreClient | None = None,
+        store_backup_path: str | None = None,
     ) -> Client:
         if store is None:
             store = OpaClient(opa_server_url=engine.url())
@@ -452,7 +453,8 @@ async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
     make_client, monkeypatch
 ):
     """The first load's entry that is saved after the reload loaded its
-    configuration does not count: the reload's own entry for that url does."""
+    configuration does not count: the reload's own entry for that url does.
+    """
     _waits_for_all(monkeypatch, True)
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()

@@ -49,7 +49,8 @@ def _option(argv: list, name: str) -> str:
 
 def test_the_key_file_is_never_readable_by_others(monkeypatch):
     """Not even before the key is in it whole: the file is made with mode
-    0600, not chmod-ed after the write."""
+    0600, not chmod-ed after the write.
+    """
     monkeypatch.setattr(env.os, "chmod", lambda *args, **kwargs: None)
     old = os.umask(0)
     try:
@@ -155,7 +156,8 @@ def _known_hosts_file(tmp_path, monkeypatch) -> Path:
 )
 def test_without_a_key_a_known_hosts_setting_still_applies(url, tmp_path, monkeypatch):
     """A key in ~/.ssh or an agent's: ssh checks the host against the file, and
-    finds its identities itself (no -i, no IdentitiesOnly)."""
+    finds its identities itself (no -i, no IdentitiesOnly).
+    """
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     monkeypatch.delenv("GIT_SSH", raising=False)
     path = _known_hosts_file(tmp_path, monkeypatch)
@@ -207,7 +209,8 @@ def test_without_a_key_a_known_hosts_setting_never_replaces_the_environment_s_ss
     """Git runs the environment's GIT_SSH_COMMAND (or GIT_SSH) when it is
     given none: a command that would carry the known_hosts options would
     replace it, and the identity it names, so the server refuses, naming
-    both, rather than drop either."""
+    both, rather than drop either.
+    """
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     monkeypatch.delenv("GIT_SSH", raising=False)
     monkeypatch.setenv(variable, "ssh -i /keys/deploy_key")

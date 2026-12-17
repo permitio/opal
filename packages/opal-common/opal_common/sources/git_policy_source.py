@@ -1,5 +1,3 @@
-from typing import Optional
-
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
@@ -34,7 +32,7 @@ class GitPolicySource(BasePolicySource):
         remote_source_url: str,
         local_clone_path: str,
         branch_name: str = "master",
-        ssh_key: Optional[str] = None,
+        ssh_key: str | None = None,
         polling_interval: int = 0,
         request_timeout: int = 0,
     ):
@@ -80,12 +78,11 @@ class GitPolicySource(BasePolicySource):
                             f"Existing repo has wrong remote url: {[redact_url(u) for u in remote_urls]}"
                         )
                     )
-                else:
-                    logger.info(
-                        "SKIPPED cloning policy repo, found existing repo at '{path}' with remotes: {remote_urls}",
-                        path=self._cloner.path,
-                        remote_urls=[redact_url(u) for u in remote_urls],
-                    )
+                logger.info(
+                    "SKIPPED cloning policy repo, found existing repo at '{path}' with remotes: {remote_urls}",
+                    path=self._cloner.path,
+                    remote_urls=[redact_url(u) for u in remote_urls],
+                )
         except GitFailed as e:
             await self._on_git_failed(e)
             return

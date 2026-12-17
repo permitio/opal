@@ -1,9 +1,11 @@
 """Capture loguru records both as emitted and as a deployed sink receives them,
-for tests that pin the level of a log line."""
+for tests that pin the level of a log line.
+"""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List
+from typing import Any
 
 from loguru import logger
 from opal_common.tests.redaction_fixtures import without_log_patcher
@@ -12,12 +14,12 @@ from opal_common.tests.redaction_fixtures import without_log_patcher
 @dataclass
 class CapturedRecords:
     #: Every record at DEBUG and above.
-    emitted: List[Dict[str, Any]] = field(default_factory=list)
+    emitted: list[dict[str, Any]] = field(default_factory=list)
     #: What a sink at OPAL's default level (``LOG_LEVEL=INFO``) receives.
-    deployed: List[Dict[str, Any]] = field(default_factory=list)
+    deployed: list[dict[str, Any]] = field(default_factory=list)
 
 
-def starting_with(records: List[Dict[str, Any]], prefix: str) -> List[Dict[str, Any]]:
+def starting_with(records: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
     return [r for r in records if r["message"].startswith(prefix)]
 
 

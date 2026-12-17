@@ -1,7 +1,8 @@
 import inspect
 import re
+from collections.abc import Callable
 from enum import Enum
-from typing import Any, Callable, List, Type
+from typing import Any
 
 import click
 from decouple import undefined
@@ -18,13 +19,15 @@ REDACTED = "<redacted>"
 
 def is_sensitive(key: str, flagged: bool) -> bool:
     """An entry is sensitive when flagged ``sensitive=True``, or when its key
-    is named like a credential."""
+    is named like a credential.
+    """
     return flagged or SENSITIVE_KEY_PATTERN.search(key) is not None
 
 
 def holds_no_credential(value: Any) -> bool:
     """Unset, empty, flag and enum values (e.g. ``AUTH_PRIVATE_KEY_FORMAT``,
-    caught by the name fallback) are shown even for a sensitive entry."""
+    caught by the name fallback) are shown even for a sensitive entry.
+    """
     return (
         value is None
         or value is undefined
@@ -64,8 +67,7 @@ class FromStr:
     def __name__(self) -> str:
         if hasattr(self._type, "__name__"):
             return f"<{self._type.__name__}>"
-        else:
-            return repr(self._type)
+        return repr(self._type)
 
 
 def no_cast(value):
@@ -74,13 +76,13 @@ def no_cast(value):
 
 class ConfiEntry:
     key: str
-    type: Type
+    type: type
     default: Any
     description: str
     cast: Callable
     cast_from_json: Callable
     kwargs: dict
-    flags: List[str]
+    flags: list[str]
     sensitive: bool
     value: Any
 
@@ -94,7 +96,7 @@ class ConfiEntry:
         cast_from_json=no_cast,
         type=str,
         index=-1,
-        flags: List[str] = None,
+        flags: list[str] = None,
         sensitive: bool = False,
         **kwargs,
     ) -> None:
@@ -116,8 +118,7 @@ class ConfiEntry:
             return self.type
         if self.type in {str, int, float, list, dict, bool}:
             return self.type
-        else:
-            return FromStr(self.type, self.cast, sensitive=self.sensitive)
+        return FromStr(self.type, self.cast, sensitive=self.sensitive)
 
     def get_cli_option_kwargs(self):
         res = {

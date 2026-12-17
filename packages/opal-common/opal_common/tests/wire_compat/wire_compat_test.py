@@ -24,7 +24,7 @@ tolerated silently.
 import json
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Tuple
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -47,13 +47,14 @@ class Accepted(NamedTuple):
     v2: Any
     reason: str
 
-    def matches(self, delta: "Delta") -> bool:
+    def matches(self, delta: Delta) -> bool:
         return delta.kind == "changed" and delta.v1 == self.v1 and delta.v2 == self.v2
 
 
 def _enum_member(dotted: str, value: Any) -> dict:
     """The canon.py rendering of an enum member surviving a python-mode
-    dump."""
+    dump.
+    """
     return {"__enum__": dotted, "value": value}
 
 
@@ -73,7 +74,7 @@ def _enum_member(dotted: str, value: Any) -> dict:
 # The reason must record how we established the delta is safe. Nothing is
 # tolerated silently; an empty dict would mean this branch reproduces the v1
 # wire form exactly.
-ACCEPTED_DELTAS: Dict[Tuple[str, str, str], Accepted] = {
+ACCEPTED_DELTAS: dict[tuple[str, str, str], Accepted] = {
     ("access_token", "json", "details.expired"): Accepted(
         v1="2027-09-15T10:00:00+00:00",
         v2="2027-09-15T10:00:00Z",
@@ -246,7 +247,7 @@ def _resolve(dotted: str):
     return getattr(import_module(module_path), class_name)
 
 
-def _load_golden(name: str) -> Dict[str, Any]:
+def _load_golden(name: str) -> dict[str, Any]:
     path = GOLDEN_DIR / f"{name}.json"
     if not path.exists():
         pytest.fail(
@@ -286,7 +287,7 @@ class Delta(NamedTuple):
 _MISSING = object()
 
 
-def _diff(expected: Any, actual: Any, path: str = "") -> List[Delta]:
+def _diff(expected: Any, actual: Any, path: str = "") -> list[Delta]:
     """Deep diff, reporting every difference rather than the first."""
     if isinstance(expected, dict) and isinstance(actual, dict):
         out = []
@@ -325,7 +326,7 @@ def _build(case: Case):
     return _resolve(case.model).model_validate(case.payload)
 
 
-def _filter_accepted(case_name: str, assertion: str, diffs: List[Delta]) -> List[str]:
+def _filter_accepted(case_name: str, assertion: str, diffs: list[Delta]) -> list[str]:
     """Drop only the diffs an entry was actually written for.
 
     Two things narrow an exemption:

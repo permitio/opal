@@ -1,6 +1,5 @@
 import re
 from pathlib import Path
-from typing import List
 
 from opal_common.paths import PathUtils
 
@@ -10,7 +9,7 @@ POLICY_PREFIX = "policy:"
 _SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
 
 
-def scope_ids_in(topic: str) -> List[str]:
+def scope_ids_in(topic: str) -> list[str]:
     """The scope ids ``topic`` may belong to: the text before each ``:policy:``
     and ``:data:`` in it.
 
@@ -19,20 +18,21 @@ def scope_ids_in(topic: str) -> List[str]:
     return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
 
 
-def policy_topics(paths: List[Path]) -> List[str]:
+def policy_topics(paths: list[Path]) -> list[str]:
     """Prefixes a list of directories with the policy topic prefix."""
-    return ["{}{}".format(POLICY_PREFIX, str(path)) for path in paths]
+    return [f"{POLICY_PREFIX}{path!s}" for path in paths]
 
 
 def remove_prefix(topic: str, prefix: str = POLICY_PREFIX):
     """Removes the policy topic prefix to get the path (directory) encoded in
-    the topic."""
+    the topic.
+    """
     if topic.startswith(prefix):
         return topic[len(prefix) :]
     return topic
 
 
-def pubsub_topics_from_directories(dirs: List[str]) -> List[str]:
+def pubsub_topics_from_directories(dirs: list[str]) -> list[str]:
     """Converts a list of directories on the policy repository that the client
     wants to subscribe to into a list of topics.
 

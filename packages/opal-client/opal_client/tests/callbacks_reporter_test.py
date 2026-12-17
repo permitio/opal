@@ -1,5 +1,4 @@
 import json
-from typing import Dict
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -176,7 +175,8 @@ async def test_callback_payload_omits_entry_config_and_data():
 @pytest.mark.asyncio
 async def test_callback_payload_parses_on_the_receiving_side():
     """opal-server parses the payload as a DataUpdateReport; other receivers may
-    declare ``config: dict = {}``, which rejects null - so the keys are omitted."""
+    declare ``config: dict = {}``, which rejects null - so the keys are omitted.
+    """
 
     class _Receiver(BaseModel):
         url: str
@@ -200,7 +200,8 @@ async def test_callback_payload_parses_on_the_receiving_side():
 async def test_reporting_leaves_registered_configs_unchanged(monkeypatch):
     """GET /callbacks serves the registered configs, and
     DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback - neither may
-    pick up the report."""
+    pick up the report.
+    """
     default_config = HttpFetcherConfig(method="post")
     monkeypatch.setattr(opal_client_config, "DEFAULT_UPDATE_CALLBACK_CONFIG", default_config)
     register = CallbacksRegister(initial_callbacks=[EXTRA_CALLBACK_URL])
@@ -260,7 +261,8 @@ async def test_report_failure_message_omits_exception_text():
 
 def test_payload_without_entries_matches_model_dump_json():
     """Policy updates report no entries; their payload is byte-for-byte what
-    was sent before the entry fields were trimmed."""
+    was sent before the entry fields were trimmed.
+    """
     report = DataUpdateReport(
         policy_hash="policy-hash", reports=[], user_data={"name": "Zoë", "ratio": 0.5}
     )
@@ -279,7 +281,8 @@ async def _json_error(request: web.Request) -> web.Response:
 @pytest.mark.asyncio
 async def test_every_callback_error_response_is_logged():
     """A non-JSON error body from one callback must not stop the rest from
-    being logged."""
+    being logged.
+    """
     app = web.Application()
     app.router.add_post("/html", _html_error)
     app.router.add_post("/json", _json_error)
@@ -336,7 +339,7 @@ class _Hooks:
     """Callback receivers on 127.0.0.1, by path; /redirect?to= redirects."""
 
     def __init__(self):
-        self.hits: Dict[str, int] = {}
+        self.hits: dict[str, int] = {}
         app = web.Application()
         app.router.add_route("*", "/redirect", self._redirect)
         app.router.add_route("*", "/{tail:.*}", self._hook)
@@ -410,7 +413,8 @@ async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
     hooks, loopback_name, client, monkeypatch, allowed
 ):
     """Is not sent, unless local addresses are allowed: the guard checks the
-    address the callback's fetch connects to, which its URL does not show."""
+    address the callback's fetch connects to, which its URL does not show.
+    """
     _allow_local(monkeypatch, allowed)
     url = f"http://{loopback_name}:{hooks.port}/hook"
 
@@ -440,7 +444,8 @@ async def test_a_message_callbacks_redirect(
 ):
     """From an allowed host, to localhost or the policy store: followed only to
     localhost, and only with local addresses allowed. With aiohttp only, as
-    httpx follows no redirect."""
+    httpx follows no redirect.
+    """
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
     _allow_local(monkeypatch, allowed)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://localhost:{store.port}")
@@ -460,7 +465,8 @@ async def test_a_message_callbacks_redirect(
 async def test_the_clients_own_callbacks_are_sent_wherever_they_point(hooks, monkeypatch, allowed):
     """OPAL_DEFAULT_UPDATE_CALLBACKS, one registered through the callbacks API,
     and a default url a message names, on localhost and on the policy store
-    (the receiver stands for it too)."""
+    (the receiver stands for it too).
+    """
     _allow_local(monkeypatch, allowed)
     base = f"http://localhost:{hooks.port}"
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", base)

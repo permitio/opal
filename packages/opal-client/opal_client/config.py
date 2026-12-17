@@ -491,7 +491,7 @@ class OpalClientConfig(Confi):
         "OPA_HEALTH_CHECK_POLICY_ENABLED",
         False,
         description="Should we load a special healthcheck policy into OPA that checks "
-        + "that opa was synced correctly and is ready to answer to authorization queries",
+        "that opa was synced correctly and is ready to answer to authorization queries",
     )
 
     OPAL_CLIENT_STAT_ID = confi.str(

@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any, Dict
+from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.types import (
     PrivateKeyTypes,
@@ -10,7 +10,7 @@ from jwt.algorithms import get_default_algorithms
 # custom types
 PrivateKey = PrivateKeyTypes
 PublicKey = PublicKeyTypes
-JWTClaims = Dict[str, Any]
+JWTClaims = dict[str, Any]
 
 
 class EncryptionKeyFormat(str, Enum):

@@ -31,7 +31,8 @@ class _SentinelProvider(BaseFetchProvider):
 
 async def _worker_idle(engine: FetchingEngine):
     """Wait until the engine's worker has handled every event: it reports the
-    last one done and blocks on the next ``queue.get()`` in one loop turn."""
+    last one done and blocks on the next ``queue.get()`` in one loop turn.
+    """
     await asyncio.wait_for(engine._queue.join(), 30)
 
 

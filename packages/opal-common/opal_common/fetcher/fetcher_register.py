@@ -1,5 +1,3 @@
-from typing import Dict, Optional, Type
-
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
@@ -22,15 +20,14 @@ class FetcherRegister:
 
     def __init__(
         self,
-        config: Optional[Dict[str, BaseFetchProvider]] = None,
-        entry_guard: Optional[EntryFetchGuard] = None,
+        config: dict[str, BaseFetchProvider] | None = None,
+        entry_guard: EntryFetchGuard | None = None,
     ) -> None:
-        """
-        Args:
-            config: The providers by name; None loads OPAL_FETCH_PROVIDER_MODULES.
-            entry_guard: Handed to every fetcher made (set_entry_guard), when
-                its fetches are of data source entries or of the callbacks a
-                data update message names.
+        """Args:
+        config: The providers by name; None loads OPAL_FETCH_PROVIDER_MODULES.
+        entry_guard: Handed to every fetcher made (set_entry_guard), when
+            its fetches are of data source entries or of the callbacks a
+            data update message names.
         """
         self._entry_guard = entry_guard
         if config is not None:
@@ -47,7 +44,7 @@ class FetcherRegister:
                     )
                     for provider_name, provider_class in providers_to_register:
                         logger.info(
-                            f"Loading FetcherProvider '{provider_name}' found at: {repr(provider_class)}"
+                            f"Loading FetcherProvider '{provider_name}' found at: {provider_class!r}"
                         )
                     fetchers.extend(providers_to_register)
                 except:
@@ -55,7 +52,7 @@ class FetcherRegister:
             self._config = {name: fetcher for name, fetcher in fetchers}
         logger.info("Fetcher Register loaded", extra={"config": self._config})
 
-    def register_fetcher(self, name: str, fetcher_class: Type[BaseFetchProvider]):
+    def register_fetcher(self, name: str, fetcher_class: type[BaseFetchProvider]):
         self._config[name] = fetcher_class
 
     def get_fetcher(self, name: str, event: FetchEvent) -> BaseFetchProvider:

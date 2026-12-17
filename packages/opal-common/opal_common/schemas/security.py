@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import ClassVar, Optional, Set
+from typing import ClassVar
 from uuid import UUID, uuid4
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
@@ -11,7 +11,7 @@ PEER_TYPE_DESCRIPTION = (
 )
 TTL_DESCRIPTION = (
     "Token lifetime (timedelta), can accept duration in seconds or ISO_8601 format."
-    + " see: https://en.wikipedia.org/wiki/ISO_8601#Durations"
+    " see: https://en.wikipedia.org/wiki/ISO_8601#Durations"
 )
 CLAIMS_DESCRIPTION = "extra claims to attach to the jwt"
 
@@ -83,8 +83,8 @@ class TokenDetails(BaseModel):
 
 
 class AccessToken(RedactedReprMixin, BaseModel):
-    _redacted_repr_fields: ClassVar[Set[str]] = {"token"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"token"}
 
     token: str
     type: str = "bearer"
-    details: Optional[TokenDetails] = None
+    details: TokenDetails | None = None

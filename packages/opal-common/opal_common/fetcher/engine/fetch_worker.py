@@ -1,5 +1,5 @@
 import asyncio
-from typing import Coroutine
+from collections.abc import Coroutine
 
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine
 from opal_common.fetcher.events import FetchEvent

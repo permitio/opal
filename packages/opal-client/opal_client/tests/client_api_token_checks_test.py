@@ -9,8 +9,7 @@ client reads the second as the server does, comma-separated ids or a
 JSON list of strings, and does not start with a value in another form.
 """
 
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
@@ -35,14 +34,15 @@ def _token(subject: str, expires: bool = True) -> str:
         "iss": opal_common_config.AUTH_JWT_ISSUER,
     }
     if expires:
-        claims["exp"] = datetime.now(timezone.utc) + timedelta(minutes=5)
+        claims["exp"] = datetime.now(UTC) + timedelta(minutes=5)
     return jwt.encode(claims, RSA_KEY, algorithm="RS256")
 
 
-def _api(monkeypatch, require_exp: Optional[str] = None, revoked="[]") -> TestClient:
+def _api(monkeypatch, require_exp: str | None = None, revoked="[]") -> TestClient:
     """The API of a client with these settings, as the environment variables
     give them: ``require_exp`` is OPAL_AUTH_REQUIRE_EXP, ``None`` for unset;
-    ``revoked`` is OPAL_AUTH_REVOKED_TOKEN_IDS."""
+    ``revoked`` is OPAL_AUTH_REVOKED_TOKEN_IDS.
+    """
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", RSA_KEY.public_key())
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
@@ -102,7 +102,8 @@ def test_a_revoked_token_is_refused(monkeypatch, written):
 
 def test_a_uuid_id_is_revoked_in_any_of_its_forms(monkeypatch):
     """A token's sub is 32 hex digits; POST /token reports the id
-    hyphenated."""
+    hyphenated.
+    """
     revoked = uuid4()
     api = _api(monkeypatch, revoked=str(revoked).upper())
 

@@ -1,6 +1,7 @@
 """``opal-client run`` refuses before it starts an engine on the settings a
 worker refuses, and prints the refusal on stderr with any credential in it
-masked, as OPAL's log masks it, then exits 1."""
+masked, as OPAL's log masks it, then exits 1.
+"""
 
 import uvicorn
 from opal_client import cli

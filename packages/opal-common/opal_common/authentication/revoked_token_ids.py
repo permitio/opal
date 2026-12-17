@@ -7,7 +7,6 @@ stops the server or the client at startup.
 """
 
 import json
-from typing import List
 
 from opal_common.logger import logger
 from opal_common.start_refusal import refuse_to_start
@@ -17,7 +16,7 @@ SETTING = "OPAL_AUTH_REVOKED_TOKEN_IDS"
 _NOT_IN_AN_ID = set(" \t\r\n;,[]{}'\"")
 
 
-def parse_revoked_token_ids(value: str) -> List[str]:
+def parse_revoked_token_ids(value: str) -> list[str]:
     """The token ids ``value`` lists: comma-separated (``a1, b2``) or a JSON
     list of strings (``["a1", "b2"]``); empty for an empty value or list.
 
@@ -47,7 +46,7 @@ def parse_revoked_token_ids(value: str) -> List[str]:
     return ids
 
 
-def read_revoked_token_ids(value: str) -> List[str]:
+def read_revoked_token_ids(value: str) -> list[str]:
     """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads
     them, with an INFO line saying how many there are (not which).
 

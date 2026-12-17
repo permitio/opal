@@ -62,7 +62,8 @@ def _loaded_tags(page: str) -> list[dict[str, str | None]]:
 
 def _app(openapi_url: str | None = "/openapi.json") -> FastAPI:
     """An app made as the server and the client make theirs: FastAPI's own
-    pages off, and OPAL's added."""
+    pages off, and OPAL's added.
+    """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=openapi_url)
     add_api_docs_pages(app)
     return app
@@ -107,7 +108,8 @@ def test_the_pages_load_nothing_from_another_host(path):
 @pytest.mark.parametrize("path", PAGES)
 def test_the_pages_take_images_only_from_their_own_host(path):
     """ReDoc's script fetches a badge image from its maker's CDN at run time,
-    which no tag of the page names; the page's policy refuses it."""
+    which no tag of the page names; the page's policy refuses it.
+    """
     policies = [
         attrs.get("content") or ""
         for tag, attrs in _tags(_page(path))

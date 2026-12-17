@@ -1,6 +1,7 @@
 import asyncio
 import json
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import aiohttp
 from opal_client.callbacks.register import CallbackConfig, CallbacksRegister
@@ -13,7 +14,7 @@ from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import DataUpdateReport
 
-GetUserDataHandler = Callable[[DataUpdateReport], Awaitable[Dict[str, Any]]]
+GetUserDataHandler = Callable[[DataUpdateReport], Awaitable[dict[str, Any]]]
 
 # Each entry's fetcher ``config`` (auth headers) and inline ``data`` stay out of
 # the payload sent to callbacks.
@@ -38,12 +39,13 @@ def build_callback_payload(report: DataUpdateReport) -> str:
 
 
 def _requests(
-    callbacks: List[CallbackConfig], report_data: str
-) -> List[Tuple[str, HttpFetcherConfig, None]]:
+    callbacks: list[CallbackConfig], report_data: str
+) -> list[tuple[str, HttpFetcherConfig, None]]:
     """A (url, config, None) fetch request for each callback, each with its
     own copy of the config carrying the report: the registered configs are
     shared (GET /callbacks serves them, and DEFAULT_UPDATE_CALLBACK_CONFIG
-    backs every url-only callback)."""
+    backs every url-only callback).
+    """
     return [
         (url, config.model_copy(update={"data": report_data}), None) for url, config in callbacks
     ]
@@ -65,23 +67,22 @@ class CallbacksReporter:
     def __init__(
         self,
         register: CallbacksRegister,
-        data_fetcher: Optional[DataFetcher] = None,
-        message_fetcher: Optional[DataFetcher] = None,
+        data_fetcher: DataFetcher | None = None,
+        message_fetcher: DataFetcher | None = None,
     ) -> None:
-        """
-        Args:
-            register: The operator's callbacks.
-            data_fetcher: Sends the operator's callbacks.
-            message_fetcher: Sends the publisher's callbacks; it needs an
-                entry guard. Defaults to a fetcher with one for
-                OPAL_POLICY_STORE_URL.
+        """Args:
+        register: The operator's callbacks.
+        data_fetcher: Sends the operator's callbacks.
+        message_fetcher: Sends the publisher's callbacks; it needs an
+            entry guard. Defaults to a fetcher with one for
+            OPAL_POLICY_STORE_URL.
         """
         self._register = register
         self._fetcher = data_fetcher or DataFetcher()
         self._message_fetcher = message_fetcher or DataFetcher(
             entry_guard=EntryFetchGuard(opal_client_config.POLICY_STORE_URL)
         )
-        self._get_user_data_handler: Optional[GetUserDataHandler] = None
+        self._get_user_data_handler: GetUserDataHandler | None = None
 
     async def start(self):
         await self._fetcher.start()
@@ -99,8 +100,8 @@ class CallbacksReporter:
     async def report_update_results(
         self,
         report: DataUpdateReport,
-        extra_callbacks: Optional[List[CallbackConfig]] = None,
-        operator_callbacks: Optional[List[CallbackConfig]] = None,
+        extra_callbacks: list[CallbackConfig] | None = None,
+        operator_callbacks: list[CallbackConfig] | None = None,
     ):
         """Sends ``report`` to the register's callbacks and to those given.
 

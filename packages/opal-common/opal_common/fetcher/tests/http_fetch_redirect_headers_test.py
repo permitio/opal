@@ -131,7 +131,8 @@ async def test_more_than_ten_redirects_fail(origins):
 @pytest.fixture
 def redirect_to_localhost(origins):
     """The URL on 127.0.0.1 that redirects to the second server, named
-    localhost, and that server."""
+    localhost, and that server.
+    """
     first, second = origins
     target = f"http://localhost:{second.server.port}/target"
     first.redirects["start"] = (302, target)

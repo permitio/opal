@@ -1,5 +1,4 @@
 import asyncio
-from typing import List, Optional
 
 import pydantic
 from fastapi_websocket_pubsub import PubSubClient
@@ -46,13 +45,13 @@ class PolicyUpdater:
         self,
         token: str = None,
         pubsub_url: str = None,
-        subscription_directories: List[str] = None,
+        subscription_directories: list[str] = None,
         policy_store: BasePolicyStoreClient = None,
-        data_fetcher: Optional[DataFetcher] = None,
-        callbacks_register: Optional[CallbacksRegister] = None,
+        data_fetcher: DataFetcher | None = None,
+        callbacks_register: CallbacksRegister | None = None,
         opal_client_id: str = None,
-        on_connect: List[PubSubOnConnectCallback] = None,
-        on_disconnect: List[OnDisconnectCallback] = None,
+        on_connect: list[PubSubOnConnectCallback] = None,
+        on_disconnect: list[OnDisconnectCallback] = None,
     ):
         """Inits the policy updater.
 
@@ -68,7 +67,7 @@ class PolicyUpdater:
         # defaults
         token: str = token or opal_client_config.CLIENT_TOKEN
         pubsub_url: str = pubsub_url or opal_client_config.SERVER_PUBSUB_URL
-        self._subscription_directories: List[str] = (
+        self._subscription_directories: list[str] = (
             subscription_directories or opal_client_config.POLICY_SUBSCRIPTION_DIRS
         )
         self._opal_client_id = opal_client_id
@@ -124,8 +123,7 @@ class PolicyUpdater:
             await self.stop()
 
     async def _update_policy_callback(self, data: dict = None, topic: str = "", **kwargs):
-        """
-        Pub/Sub callback - triggering policy updates
+        """Pub/Sub callback - triggering policy updates
         will run when we get notifications on the policy topic.
         i.e: when the source repository changes (new commits)
         """
@@ -155,7 +153,7 @@ class PolicyUpdater:
         await self.trigger_update_policy(list(self._subscription_directories))
 
     async def trigger_update_policy(
-        self, directories: List[str] = None, force_full_update: bool = False
+        self, directories: list[str] = None, force_full_update: bool = False
     ):
         await self._policy_update_queue.put((directories, force_full_update))
 
@@ -193,7 +191,8 @@ class PolicyUpdater:
 
     def reset(self):
         """Resets internal state so the updater can be started again after
-        being stopped."""
+        being stopped.
+        """
         self._stopping = False
         self._has_connected = False
         self._stop_requested.clear()
@@ -219,7 +218,7 @@ class PolicyUpdater:
         if self._client is not None:
             try:
                 await asyncio.wait_for(self._client.disconnect(), timeout=3)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.debug("Timeout waiting for PolicyUpdater pubsub client to disconnect")
 
         # stop subscriber task
@@ -260,7 +259,8 @@ class PolicyUpdater:
         """Coroutine meant to be spunoff with create_task to listen in the
         background for policy update events and pass them to the
         update_policy() callback (which will fetch the relevant policy bundle
-        from the server and update the policy store)."""
+        from the server and update the policy store).
+        """
         logger.info("Subscribing to topics: {topics}", topics=self._topics)
         self._client = OpalPubSubClient(
             topics=self._topics,
@@ -279,7 +279,7 @@ class PolicyUpdater:
 
     async def update_policy(
         self,
-        directories: List[str],
+        directories: list[str],
         force_full_update: bool,
     ):
         """Fetches policy (code, e.g: rego) from backend and stores it in the
@@ -310,7 +310,7 @@ class PolicyUpdater:
         bundle = None
         bundle_succeeded = True
         try:
-            bundle: Optional[PolicyBundle] = await self._policy_fetcher.fetch_policy_bundle(
+            bundle: PolicyBundle | None = await self._policy_fetcher.fetch_policy_bundle(
                 directories, base_hash=base_hash
             )
             if bundle:
@@ -370,7 +370,7 @@ class PolicyUpdater:
                 logger.exception("Failed to update policy")
 
     @property
-    def topics(self) -> List[str]:
+    def topics(self) -> list[str]:
         return self._topics
 
     @property

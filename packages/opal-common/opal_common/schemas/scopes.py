@@ -1,5 +1,3 @@
-from typing import Optional, Union
-
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.schemas.policy import BaseSchema
 from opal_common.schemas.policy_source import GitPolicyScopeSource
@@ -11,7 +9,7 @@ from pydantic import ConfigDict, Field, ValidationInfo, field_validator
 STORED_SCOPE_CONTEXT = {"stored_scope": True}
 
 
-def scope_id_refusal(scope_id: str) -> Optional[str]:
+def scope_id_refusal(scope_id: str) -> str | None:
     """Why ``scope_id`` cannot be a new scope's id; None when it can.
 
     The server takes the text before each ``:policy:`` and ``:data:`` in a
@@ -37,7 +35,7 @@ class Scope(BaseSchema):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     scope_id: str = Field(..., description="Scope ID")
-    policy: Union[GitPolicyScopeSource] = Field(..., description="Policy source")
+    policy: GitPolicyScopeSource = Field(..., description="Policy source")
     data: DataSourceConfig = Field(
         DataSourceConfig(entries=[]), description="Data source configuration"
     )
@@ -46,7 +44,8 @@ class Scope(BaseSchema):
     @classmethod
     def _scope_id_names_only_its_own_topics(cls, scope_id: str, info: ValidationInfo) -> str:
         """Refuse an id scope_id_refusal refuses, unless the scope is read from
-        the store (STORED_SCOPE_CONTEXT)."""
+        the store (STORED_SCOPE_CONTEXT).
+        """
         if isinstance(info.context, dict) and info.context.get("stored_scope"):
             return scope_id
         refusal = scope_id_refusal(scope_id)

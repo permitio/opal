@@ -39,7 +39,8 @@ def work(tmp_path, monkeypatch) -> Path:
 @pytest.fixture
 def target(work) -> Path:
     """The folder an archive is extracted into, as the API policy source's
-    clone folder: below the working directory, and not yet made."""
+    clone folder: below the working directory, and not yet made.
+    """
     return work / "regoclone" / "opal_repo_clone-1"
 
 
@@ -80,7 +81,8 @@ def _extractall(archive: Path, target: Path):
 def _climb_to(path: Path) -> str:
     """A relative name that climbs up to ``/`` from any folder, then goes down
     to ``path``: the same file from the working directory and from the target
-    folder."""
+    folder.
+    """
     return "../" * 40 + str(path).lstrip("/")
 
 
@@ -236,7 +238,8 @@ def _symlink_chain_members(target: Path):
     with realpath against an empty folder, finds it inside: a symlink whose
     resolved path is longer than PATH_MAX ends realpath's resolution early, and
     the data filter of Python 3.11.4-3.11.12 and 3.12.0-3.12.10 lets it
-    through."""
+    through.
+    """
     steps = "abcdefghijklmnop"
     staging = len(str(target))
     component = "d" * ((os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1))
@@ -255,7 +258,8 @@ def _symlink_chain_members(target: Path):
 
 def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, target):
     """The reviewer's bundle: TarSafe refuses it before anything is written,
-    whichever Python extracts it."""
+    whichever Python extracts it.
+    """
     archive = _archive(tmp_path, *_symlink_chain_members(target))
 
     with pytest.raises(TarSafeException, match="through a symlink"):
@@ -292,7 +296,8 @@ def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, tar
 )
 def test_a_member_whose_path_goes_through_a_symlink_is_refused(tmp_path, target, members):
     """Even when the symlink stays inside the target folder: the checks read a
-    member's path as folders, which it then is not."""
+    member's path as folders, which it then is not.
+    """
     archive = _archive(tmp_path, *members)
 
     with pytest.raises(TarSafeException, match="through a symlink"):

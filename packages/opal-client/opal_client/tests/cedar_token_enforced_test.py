@@ -77,7 +77,8 @@ def fake_agent(monkeypatch, tmp_path):
 
 async def _run(runner: CedarRunner) -> bool:
     """Runs the agent as the client does; returns whether its dependents
-    started."""
+    started.
+    """
     started = asyncio.Event()
 
     async def dependent_tasks():
@@ -98,9 +99,8 @@ async def _stops_answering(url: str) -> bool:
     """Whether the agent's port refuses connections within two seconds."""
     for _ in range(20):
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{url}/v1/"):
-                    pass
+            async with aiohttp.ClientSession() as session, session.get(f"{url}/v1/"):
+                pass
         except aiohttp.ClientConnectionError:
             return True
         await asyncio.sleep(0.1)

@@ -3,7 +3,6 @@ import os
 import shlex
 from datetime import timedelta
 from pathlib import Path
-from typing import List, Optional
 from uuid import uuid4
 
 import pytest
@@ -38,7 +37,7 @@ async def run_subprocess(command: str):
     assert return_code == 0
 
 
-async def run_commands(commands: List[str]):
+async def run_commands(commands: list[str]):
     # the await inside the for-loop is intentional, these commands should not run in parallel
     for command in commands:
         logger.info(f"running command: {command}")
@@ -51,20 +50,20 @@ async def verify_crypto_keys(
     private_key_format: EncryptionKeyFormat,
     public_key_format: EncryptionKeyFormat,
     algorithm: JWTAlgorithm,
-    passphrase: Optional[str] = None,
+    passphrase: str | None = None,
 ):
     # assert keys created
     assert private_key_filename.exists()
     assert public_key_filename.exists()
 
     logger.info("trying to cast private key from string...")
-    private_key: Optional[PrivateKey] = cast_private_key(
+    private_key: PrivateKey | None = cast_private_key(
         private_key_filename, private_key_format, passphrase
     )
     assert private_key is not None
 
     logger.info("trying to cast public key from string...")
-    public_key: Optional[PublicKey] = cast_public_key(public_key_filename, public_key_format)
+    public_key: PublicKey | None = cast_public_key(public_key_filename, public_key_format)
     assert public_key is not None
 
     logger.info("trying to init JWT Verifier...")
@@ -147,16 +146,14 @@ async def test_encryption_keys_made_by_ssh_keygen(
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=public_key_format,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=passphrase,
     )
 
 
 @pytest.mark.asyncio
 async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(tmp_path):
-    """
-    these hardcoded keys are for test purposes only - NEVER use them!!!!
-    """
+    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
     logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
@@ -244,7 +241,7 @@ y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=PASSPHRASE,
     )
 
@@ -253,9 +250,7 @@ y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
 async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(
     tmp_path,
 ):
-    """
-    these hardcoded keys are for test purposes only - NEVER use them!!!!
-    """
+    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
     logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
@@ -344,6 +339,6 @@ wo0Src+YUGAdjomgzrt/6CECAwEAAQ==
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=PASSPHRASE,
     )

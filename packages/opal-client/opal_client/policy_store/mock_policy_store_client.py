@@ -1,6 +1,5 @@
 import asyncio
 import json
-from typing import Dict, List, Optional
 
 import jsonpatch
 from opal_client.policy_store.base_policy_store_client import (
@@ -27,40 +26,38 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
             self._has_data_event = asyncio.Event()
         return self._has_data_event
 
-    async def set_policy(
-        self, policy_id: str, policy_code: str, transaction_id: Optional[str] = None
-    ):
+    async def set_policy(self, policy_id: str, policy_code: str, transaction_id: str | None = None):
         pass
 
-    async def get_policy(self, policy_id: str) -> Optional[str]:
+    async def get_policy(self, policy_id: str) -> str | None:
         pass
 
-    async def delete_policy(self, policy_id: str, transaction_id: Optional[str] = None):
+    async def delete_policy(self, policy_id: str, transaction_id: str | None = None):
         pass
 
-    async def get_policy_module_ids(self) -> List[str]:
+    async def get_policy_module_ids(self) -> list[str]:
         pass
 
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: Optional[str] = None):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
         pass
 
-    async def get_policy_version(self) -> Optional[str]:
+    async def get_policy_version(self) -> str | None:
         return None
 
     async def set_policy_data(
         self,
         policy_data: JsonableValue,
         path: str = "",
-        transaction_id: Optional[str] = None,
+        transaction_id: str | None = None,
     ):
         self._data[path] = policy_data
         self.has_data_event.set()
 
     async def patch_policy_data(
         self,
-        policy_data: List[JSONPatchAction],
+        policy_data: list[JSONPatchAction],
         path: str = "",
-        transaction_id: Optional[str] = None,
+        transaction_id: str | None = None,
     ):
         for i, _ in enumerate(policy_data):
             if not path == "/":
@@ -69,16 +66,15 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
         patch.apply(self._data, in_place=True)
         self.has_data_event.set()
 
-    async def get_data(self, path: str = None) -> Dict:
+    async def get_data(self, path: str = None) -> dict:
         if path is None or path == "":
             return self._data
-        else:
-            return self._data[path]
+        return self._data[path]
 
-    async def get_data_with_input(self, path: str, input: BaseModel) -> Dict:
+    async def get_data_with_input(self, path: str, input: BaseModel) -> dict:
         return {}
 
-    async def delete_policy_data(self, path: str = "", transaction_id: Optional[str] = None):
+    async def delete_policy_data(self, path: str = "", transaction_id: str | None = None):
         if not path:
             self._data = {}
         else:
