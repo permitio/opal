@@ -23,23 +23,21 @@ OPAL_POLICY_STORE_URL ?= http://host.docker.internal:8181
 
 # python packages; .github/workflows/on_release.yml publishes them to PyPI
 clean:
-	cd packages/opal-common/ ; rm -rf *.egg-info build/ dist/
-	cd packages/opal-client/ ; rm -rf *.egg-info build/ dist/
-	cd packages/opal-server/ ; rm -rf *.egg-info build/ dist/
+	rm -rf dist build
 
 build-packages:
-	cd packages/opal-common/ ; python setup.py sdist bdist_wheel
-	cd packages/opal-client/ ; python setup.py sdist bdist_wheel
-	cd packages/opal-server/ ; python setup.py sdist bdist_wheel
+	uv build --out-dir dist packages/opal-common
+	uv build --out-dir dist packages/opal-client
+	uv build --out-dir dist packages/opal-server
 
 install-client-from-src:
-	pip install packages/opal-client
+	uv pip install packages/opal-client
 
 install-server-from-src:
-	pip install packages/opal-server
+	uv pip install packages/opal-server
 
 install-develop:
-	pip install -r requirements.txt
+	uv sync --locked
 
 # docs
 docs-dev:

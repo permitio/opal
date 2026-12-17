@@ -38,8 +38,8 @@ FROM python-base AS build-stage
 ARG PYTHON_VERSION
 # from now on, work in the /app directory
 WORKDIR /app/
-# The packages' requirements.txt files are ranges, which would take the newest release each build.
-# The images install docker/lock/requirements.txt instead (see docker/lock/requirements.in): one
+# The packages' pyproject.toml files are ranges, which would take the newest release each build.
+# The images install docker/lock/requirements.txt instead (exported from uv.lock by prek): one
 # version of every package, with its files' hashes, so every build of a commit installs the same
 # packages and a new release reaches them only through a reviewed change of the lock.
 COPY docker/lock/requirements.txt ./requirements.txt
@@ -50,9 +50,9 @@ RUN "python${PYTHON_VERSION}" -m venv --system-site-packages /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 # --require-hashes refuses a file whose hash the lock does not list, and --no-deps installs the
 # lock as it is, resolving nothing. --only-binary :all: runs no package's build code here: a build
-# from an sdist would also fetch its build backend, unhashed. The lock holds setuptools as well,
-# which a new venv lacks and the OPAL package installs below build with, so a setuptools major
-# (82 dropped pkg_resources) arrives only as a lock change whose image build tests it.
+# from an sdist would also fetch its build backend, unhashed. The lock holds hatchling as well,
+# which the OPAL package installs below build with, so a hatchling major arrives only as a lock
+# change whose image build tests it.
 RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: -r ./requirements.txt
 
 # COMMON IMAGE --------------------------------------
@@ -111,12 +111,10 @@ COPY ./README.md .
 # (docker build <git-url>) skips .dockerignore.
 COPY --exclude=**/tests ./packages ./packages/
 # Install the opal-common package. --no-deps installs none of its requirements: they all come
-# from the lock, whose setuptools builds it (--no-build-isolation). The build's leftovers go in
-# the same layer. pip check fails the build when a requirements.txt range admits no version the
-# lock pins, or names a package the lock lacks.
+# from the lock, whose hatchling builds it (--no-build-isolation). pip check fails the build when
+# a pyproject.toml range admits no version the lock pins, or names a package the lock lacks.
 RUN cd ./packages/opal-common && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 # With OPAL_ENABLE_DATADOG_APM, start.sh runs gunicorn under ddtrace-run. ddtrace 4 traces every
 # websocket message by default (3.x did not), which would turn each pub/sub update into spans.
@@ -133,7 +131,6 @@ FROM common AS client-standalone
 # install the opal-client package, as opal-common above
 RUN cd ./packages/opal-client && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 
 # WARNING: do not change the number of workers on the opal client!
@@ -295,7 +292,6 @@ RUN if [ -d /opal/.ssh ] ; then chgrp -R 0 /opal/.ssh && chmod -R g=u /opal/.ssh
 # install the opal-server package, as opal-common above
 RUN cd ./packages/opal-server && \
   pip install --no-cache-dir --no-deps --no-build-isolation . && \
-  rm -rf build ./*.egg-info && \
   pip check
 
 # uvicorn config ------------------------------------
