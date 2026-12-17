@@ -1,6 +1,6 @@
-import os
 import pathlib
 from enum import Enum
+from typing import override
 
 from opal_common.authentication.types import EncryptionKeyFormat
 from opal_common.confi import Confi
@@ -10,17 +10,23 @@ from opal_common.schemas.webhook import GitWebhookRequestParams
 confi = Confi(prefix="OPAL_")
 
 
-class PolicySourceTypes(str, Enum):
+class PolicySourceTypes(str, Enum):  # noqa: UP042  # StrEnum would change str() of a member
+    """Where the server gets its policy: a git repository or an API bundle server."""
+
     Git = "GIT"
     Api = "API"
 
 
-class PolicyBundleServerType(str, Enum):
+class PolicyBundleServerType(str, Enum):  # noqa: UP042  # StrEnum would change str() of a member
+    """How the server authenticates with an API bundle server."""
+
     HTTP = "HTTP"
     AWS_S3 = "AWS-S3"
 
 
 class OpalServerConfig(Confi):
+    """The OPAL_* settings of opal-server."""
+
     CLIENT_LOAD_LIMIT_NOTATION = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
         None,
@@ -51,7 +57,7 @@ class OpalServerConfig(Confi):
         "CLIENT_LOAD_LIMIT_NOTATION; a value the server cannot read stops the start.",
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
-    BROADCAST_URI = confi.str(
+    BROADCAST_URI: str | None = confi.str(
         "BROADCAST_URI", None, description="The URL for the backbone pub/sub server"
     )
     # The name to be used for segmentation in the backbone pub/sub (e.g. the Kafka topic)
@@ -173,13 +179,16 @@ class OpalServerConfig(Confi):
     )
 
     AUTH_PRIVATE_KEY = confi.delay(
-        lambda AUTH_PRIVATE_KEY_FORMAT=None, AUTH_PRIVATE_KEY_PASSPHRASE="": confi.private_key(
-            "AUTH_PRIVATE_KEY",
-            default=None,
-            key_format=AUTH_PRIVATE_KEY_FORMAT,
-            passphrase=AUTH_PRIVATE_KEY_PASSPHRASE,
-            description="The private key for authentication",
-            sensitive=True,
+        lambda AUTH_PRIVATE_KEY_FORMAT=None,  # noqa: N803  # confi.delay reads it by name
+        AUTH_PRIVATE_KEY_PASSPHRASE="": (  # noqa: N803  # confi.delay reads it by name
+            confi.private_key(
+                "AUTH_PRIVATE_KEY",
+                default=None,
+                key_format=AUTH_PRIVATE_KEY_FORMAT,
+                passphrase=AUTH_PRIVATE_KEY_PASSPHRASE,
+                description="The private key for authentication",
+                sensitive=True,
+            )
         )
     )
 
@@ -190,7 +199,7 @@ class OpalServerConfig(Confi):
     )
     AUTH_JWKS_STATIC_DIR = confi.str(
         "AUTH_JWKS_STATIC_DIR",
-        os.path.join(os.getcwd(), "jwks_dir"),
+        str(pathlib.Path.cwd() / "jwks_dir"),
         description="The directory for static JWKS files",
     )
 
@@ -238,8 +247,9 @@ class OpalServerConfig(Confi):
     POLICY_REPO_URL = confi.str(
         "POLICY_REPO_URL",
         None,
-        description="Set your remote repo URL e.g:https://github.com/permitio/opal-example-policy-repo.git\
-        , relevant only on GIT source type",
+        description="Set your remote repo URL "
+        "e.g:https://github.com/permitio/opal-example-policy-repo.git"
+        "        , relevant only on GIT source type",
     )
     POLICY_BUNDLE_URL = confi.str(
         "POLICY_BUNDLE_URL",
@@ -248,7 +258,7 @@ class OpalServerConfig(Confi):
     )
     POLICY_REPO_CLONE_PATH = confi.str(
         "POLICY_REPO_CLONE_PATH",
-        os.path.join(os.getcwd(), "regoclone"),
+        str(pathlib.Path.cwd() / "regoclone"),
         description="Base path to create local git folder inside it that manage policy change",
     )
     POLICY_REPO_CLONE_FOLDER_PREFIX = confi.str(
@@ -259,7 +269,8 @@ class OpalServerConfig(Confi):
     POLICY_REPO_REUSE_CLONE_PATH = confi.bool(
         "POLICY_REPO_REUSE_CLONE_PATH",
         False,
-        description="Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run",
+        description="Set if OPAL server should use a fixed clone path (and reuse if it already "
+        "exists) instead of randomizing its suffix on each run",
     )
     POLICY_REPO_MAIN_BRANCH = confi.str(
         "POLICY_REPO_MAIN_BRANCH",
@@ -275,7 +286,8 @@ class OpalServerConfig(Confi):
     POLICY_REPO_MANIFEST_PATH = confi.str(
         "POLICY_REPO_MANIFEST_PATH",
         "",
-        description="Path of the directory holding the '.manifest' file (new fashion), or of the manifest file itself (old fashion). Repo's root is used by default",
+        description="Path of the directory holding the '.manifest' file (new fashion), or of the "
+        "manifest file itself (old fashion). Repo's root is used by default",
     )
     POLICY_REPO_CLONE_TIMEOUT = confi.int(
         "POLICY_REPO_CLONE_TIMEOUT",
@@ -1007,7 +1019,8 @@ class OpalServerConfig(Confi):
         "and the gunicorn worker heartbeat unaffected; it is abandoned early if "
         "the client disconnects. 0 or negative disables the wait (answer 503 "
         "immediately), and with it the branch wait of "
-        "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL. nan, inf and -inf are treated as disabled too: unlike a "
+        "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL. nan, inf and -inf are treated as disabled too: "
+        "unlike a "
         "non-numeric value, which fails this process at startup when the "
         "environment is parsed, they parse cleanly — inf would otherwise mean "
         "the clamped maximum hold on every clone-in-progress request, and nan "
@@ -1096,7 +1109,8 @@ class OpalServerConfig(Confi):
         "together cost one or two fetches, while requests spread over the interval "
         "(one client's retries usually reach different workers seconds apart) cost "
         "one each, under the lock every scope on that clone shares; a server whose "
-        "clone has the branch does not fetch. Weigh that before turning this on for a clone with tens of "
+        "clone has the branch does not fetch. Weigh that before turning this on for a clone with "
+        "tens of "
         "thousands of branches. These syncs honour the source's failure backoff, so they do not "
         "retry a repository whose fetches keep failing; a server whose fetch has "
         "just failed fetches the branch only for a request that arrives after that "
@@ -1247,14 +1261,15 @@ class OpalServerConfig(Confi):
     )
     LEADER_LOCK_FILE_PATH = confi.str(
         "LEADER_LOCK_FILE_PATH",
-        "/tmp/opal_server_leader.lock",
+        "/tmp/opal_server_leader.lock",  # noqa: S108  # the setting's default, kept
         description="The path to the leader lock file",
     )
     POLICY_BUNDLE_SERVER_TYPE = confi.enum(
         "POLICY_BUNDLE_SERVER_TYPE",
         PolicyBundleServerType,
         PolicyBundleServerType.HTTP,
-        description="The type of bundle server e.g. basic HTTP , AWS S3. (affects how we authenticate with it)",
+        description="The type of bundle server e.g. basic HTTP , AWS S3. (affects how we "
+        "authenticate with it)",
     )
     POLICY_BUNDLE_SERVER_TOKEN = confi.str(
         "POLICY_BUNDLE_SERVER_TOKEN",
@@ -1282,7 +1297,7 @@ class OpalServerConfig(Confi):
     )
     POLICY_BUNDLE_TMP_PATH = confi.str(
         "POLICY_BUNDLE_TMP_PATH",
-        "/tmp/bundle.tar.gz",
+        "/tmp/bundle.tar.gz",  # noqa: S108  # the setting's default, kept
         description="Path for temp policy file, need to be writeable",
     )
     POLICY_BUNDLE_GIT_ADD_PATTERN = confi.str(
@@ -1319,7 +1334,8 @@ class OpalServerConfig(Confi):
     BROADCAST_KEEPALIVE_INTERVAL = confi.int(
         "BROADCAST_KEEPALIVE_INTERVAL",
         3600,
-        description="the time to wait between sending two consecutive broadcaster keepalive messages",
+        description="the time to wait between sending two consecutive broadcaster keepalive "
+        "messages",
     )
     PUBSUB_CLIENT_REPLY_TIMEOUT = confi.float(
         "PUBSUB_CLIENT_REPLY_TIMEOUT",
@@ -1446,12 +1462,14 @@ class OpalServerConfig(Confi):
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",
         "__opal_stats_wakeup",
-        description="The topic a waking-up OPAL server uses to notify others he needs their statistics data",
+        description="The topic a waking-up OPAL server uses to notify others he needs their "
+        "statistics data",
     )
     STATISTICS_STATE_SYNC_CHANNEL = confi.str(
         "STATISTICS_STATE_SYNC_CHANNEL",
         "__opal_stats_state_sync",
-        description="The topic other servers with statistics provide their state to a waking-up server",
+        description="The topic other servers with statistics provide their state to a waking-up "
+        "server",
     )
     STATISTICS_SERVER_KEEPALIVE_CHANNEL = confi.str(
         "STATISTICS_SERVER_KEEPALIVE_CHANNEL",
@@ -1504,7 +1522,8 @@ class OpalServerConfig(Confi):
     DATA_CALLBACK_DEFAULT_ROUTE = confi.str(
         "DATA_CALLBACK_DEFAULT_ROUTE",
         "/data/callback_report",
-        description="Exists as a sane default in case the user did not set OPAL_DEFAULT_UPDATE_CALLBACKS",
+        description="Exists as a sane default in case the user did not set "
+        "OPAL_DEFAULT_UPDATE_CALLBACKS",
     )
 
     DATA_CONFIG_EXTERNAL_SOURCE_FETCH = confi.bool(
@@ -1524,7 +1543,8 @@ class OpalServerConfig(Confi):
         "DATA_CONFIG_SOURCES",
         ServerDataSourceConfig,
         confi.delay(
-            lambda ALL_DATA_URL="", ALL_DATA_TOPIC="": {
+            lambda ALL_DATA_URL="",  # noqa: N803  # confi.delay reads it by name
+            ALL_DATA_TOPIC="": {  # noqa: N803  # confi.delay reads it by name
                 "config": {"entries": [{"url": ALL_DATA_URL, "topics": [ALL_DATA_TOPIC]}]}
             }
         ),
@@ -1622,7 +1642,7 @@ class OpalServerConfig(Confi):
         None,
         description="Worker count for the server when it is started with opal-server "
         "run. When it is not set, opal-server run --engine-type gunicorn starts (CPU "
-        "cores × 2) + 1 workers, and the default engine, uvicorn, starts one, or "
+        "cores \u00d7 2) + 1 workers, and the default engine, uvicorn, starts one, or "
         "WEB_CONCURRENCY if that is set. The Docker image starts its workers with "
         "UVICORN_NUM_WORKERS instead.",
     )
@@ -1633,10 +1653,11 @@ class OpalServerConfig(Confi):
         description="(if run via CLI)  Address for the server to bind",
     )
 
-    SERVER_PORT = confi.str(
+    SERVER_PORT: str | None = confi.str(
         "SERVER_PORT",
         None,
-        # Users have experienced errors when kubernetes sets the env-var OPAL_SERVER_PORT="tcp://..." (which fails to parse as a port integer).
+        # Users have experienced errors when kubernetes sets the env-var
+        # OPAL_SERVER_PORT="tcp://..." (which fails to parse as a port integer).
         description="Deprecated, use SERVER_BIND_PORT instead",
     )
 
@@ -1876,7 +1897,8 @@ class OpalServerConfig(Confi):
         10.0,
         description="Timeout for a scope-store read taken while holding a source's "
         "lock — the sibling check a delete/repoint purge runs before authorizing "
-        "the fleet-wide cache purge. The Redis client is built without a socket timeout, so without "
+        "the fleet-wide cache purge. The Redis client is built without a socket timeout, so "
+        "without "
         "this an unreachable store would pin that lock for the life of the process "
         "and block every later sync, purge and delete for the source. On expiry "
         "the sibling check fails open, and what that decides is the fleet-wide "
@@ -1891,9 +1913,12 @@ class OpalServerConfig(Confi):
         "(0 or negative means no timeout).",
     )
 
+    @override
     def on_load(self) -> None:
+        """Use a deprecated SERVER_PORT that holds a port number as SERVER_BIND_PORT."""
         if self.SERVER_PORT is not None and self.SERVER_PORT.isdigit():
-            # Backward compatibility - if SERVER_PORT is set with a valid value, use it as SERVER_BIND_PORT
+            # Backward compatibility - if SERVER_PORT is set with a valid value, use it as
+            # SERVER_BIND_PORT
             self.SERVER_BIND_PORT = int(self.SERVER_PORT)
 
 
