@@ -1571,9 +1571,9 @@ def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(
 
 
 def _start_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: bool) -> list[str]:
-    """Return the WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its settings.
+    """Return the WARNING lines naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its settings.
 
-    The WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
+    The WARNING lines naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
     settings, scopes on or off.
     """
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)

@@ -1012,7 +1012,7 @@ def validate_git_cli_settings() -> None:
     which ssh refuses to run under, is logged as an ERROR: only SSH sources
     fail. SCOPES_GIT_CLONE_PER_CREDENTIALS off, SCOPES_GIT_FETCH_TIMEOUT not
     positive and a setting of the libgit2 backend the environment still sets
-    (_warn_removed_settings) are logged as WARNINGs. Each line is logged once
+    (_warn_removed_settings) are logged at WARNING. Each line is logged once
     per process; every refusal is raised on every call.
 
     Raises:
