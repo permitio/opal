@@ -70,9 +70,8 @@ def main() -> int:
         try:
             model = resolve(case.model)
             if case.builder:
-                # Imported here, as only builder cases need its opal models; found
-                # on the sys.path set above, as the script runs from this folder.
-                from payload_builders import (  # noqa: PLC0415  # ty: ignore[import-not-found]
+                # Imported here, as only builder cases need its opal models.
+                from payload_builders import (  # noqa: PLC0415  # ty: ignore[import-not-found]  # on the sys.path set above
                     BUILDERS,
                 )
 

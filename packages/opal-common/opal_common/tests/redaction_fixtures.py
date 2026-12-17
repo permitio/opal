@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from loguru import Record
 
 # loguru keeps its global patcher on the logger's core, which its type stubs leave out.
-_core = logger._core  # ty: ignore[missing-attribute]
+_core = logger._core  # ty: ignore[missing-attribute]  # not in loguru's stubs
 
 
 @dataclass
