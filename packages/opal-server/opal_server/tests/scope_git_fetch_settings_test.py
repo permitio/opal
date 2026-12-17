@@ -146,9 +146,6 @@ def test_scopes_without_a_usable_git_stop_the_server(
     assert "FETCH_WITH_CLI" not in str(info.value)
 
 
-# server.py's own startup handlers use FastAPI's deprecated on_event; not what
-# this test is about.
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("scopes", [False, True], ids=["no-scopes", "scopes"])
 def test_a_server_checks_and_cleans_up_for_git_only_in_scopes_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: bool

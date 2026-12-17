@@ -56,9 +56,6 @@ if TYPE_CHECKING:
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
-    # server.py registers its startup and shutdown callbacks with on_event,
-    # which FastAPI deprecates; building a server here is not what is tested.
-    pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
 ]
 
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.

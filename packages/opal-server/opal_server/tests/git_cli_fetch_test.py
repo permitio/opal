@@ -1025,9 +1025,6 @@ async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
     assert not git_op_in_flight(key)
 
 
-# server.py's own startup handlers use FastAPI's deprecated on_event; not what
-# this test is about.
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -34,9 +34,6 @@ if TYPE_CHECKING:
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
-    # server.py registers its startup and shutdown callbacks with on_event,
-    # which FastAPI deprecates; building a server here is not what is tested.
-    pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
     # slowapi tells async endpoints apart with asyncio.iscoroutinefunction, which
     # Python 3.14 deprecates; what the limits do is what is tested here.
     pytest.mark.filterwarnings(

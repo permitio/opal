@@ -58,12 +58,6 @@ if TYPE_CHECKING:
     import httpx2
     from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
-pytestmark = [
-    # server.py registers its startup and shutdown callbacks with on_event,
-    # which FastAPI deprecates; building a server here is not what is tested.
-    pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
-]
-
 _REQUIRED = "https://git.example.com/org/policy.git"
 _STORE_FAILURE = "the default scope cannot be stored"
 

@@ -4,6 +4,7 @@ import os
 import signal
 import time
 import traceback
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -69,6 +70,8 @@ from opal_server.startup_checks import (
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
     from opal_common.schemas.data import ServerDataSourceConfig
     from opal_server.policy.watcher.task import BasePolicyWatcherTask
@@ -448,6 +451,7 @@ class OpalServer:
             docs_url=None,
             redoc_url=None,
             openapi_url="/openapi.json" if docs_enabled else None,
+            lifespan=self._lifespan,
         )
         add_api_docs_pages(app)
 
@@ -456,7 +460,6 @@ class OpalServer:
         # and a refused request's answer carries the CORS headers too.
         configure_middleware(app)
         self._configure_api_routes(app)
-        self._configure_lifecycle_callbacks(app)
 
         return app
 
@@ -570,37 +573,34 @@ class OpalServer:
         """
         await self.pubsub.endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
 
-    def _configure_lifecycle_callbacks(self, app: FastAPI) -> FastAPI:
-        """Registers callbacks on app startup and shutdown.
+    @asynccontextmanager
+    async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[None]:
+        """The app's lifespan: the server's long running tasks run while it serves.
 
-        on app startup we launch our long running processes (async
-        tasks) on the event loop. on app shutdown we stop these long
-        running tasks.
+        On app startup we launch our long running processes (async tasks)
+        on the event loop. On app shutdown, whether the app stops cleanly or
+        on an error, we stop these long running tasks.
         """
+        logger.info("*** OPAL Server Startup ***")
 
-        async def startup_event() -> None:
-            logger.info("*** OPAL Server Startup ***")
+        try:
+            self._loop_watchdog.start()
+            self._task = asyncio.create_task(self.start_server_background_tasks())
 
-            try:
-                self._loop_watchdog.start()
-                self._task = asyncio.create_task(self.start_server_background_tasks())
+        except Exception as error:
+            logger.critical("Exception while starting OPAL")
+            traceback.print_exc()
 
-            except Exception as error:
-                logger.critical("Exception while starting OPAL")
-                traceback.print_exc()
+            raise SystemExit(1) from error
 
-                raise SystemExit(1) from error
-
-        async def shutdown_event() -> None:
+        try:
+            yield
+        finally:
             logger.info("triggered shutdown event")
             try:
                 await self.stop_server_background_tasks()
             finally:
                 await self._loop_watchdog.stop()
-
-        app.router.add_event_handler("startup", startup_event)
-        app.router.add_event_handler("shutdown", shutdown_event)
-        return app
 
     async def start_server_background_tasks(self) -> None:
         """Starts the background processes (as asyncio tasks) if such are configured.
