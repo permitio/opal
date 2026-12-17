@@ -51,7 +51,7 @@ async def _reseal(repo: ScopeRepository) -> None:
     try:
         await reseal_at_start(repo, refuse=False)
     except (RedisError, OSError, TimeoutError) as e:
-        logger.error(
+        logger.exception(
             "Could not rewrite the stored scope records into the form the key "
             "settings ask for: {err}; the next start tries again",
             err=f"{type(e).__name__}: {e}",
@@ -70,7 +70,7 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
             base = min(_RETRY_MIN_SECONDS * 2**exponent, _RETRY_MAX_SECONDS)
             # Equal jitter, as the broadcaster's: pods do not retry in step.
             delay = base / 2 + _RANDOM.uniform(0, base / 2)
-            logger.error(
+            logger.error(  # noqa: TRY400  # once per try: a traceback each time adds only noise
                 "Could not store the default scope in Redis (try {attempt}, "
                 "{timeout:g}s each): {err}; trying again in {delay:.1f}s. Until "
                 "it is stored the scopes leader syncs nothing",
