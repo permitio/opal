@@ -12,7 +12,7 @@ request with authentication off, are served as before.
 The tests run the real OpalServer app.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,7 +26,7 @@ from opal_server.tests.token_route_master_token_test import _signer
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import httpx
+    import httpx2
 
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
@@ -53,12 +53,8 @@ def _client(*, with_keys: bool = True) -> TestClient:
     return TestClient(server.app, raise_server_exceptions=False)
 
 
-def _get(token: str) -> httpx.Response:
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    return cast(
-        "httpx.Response",
-        _client().get("/policy", headers={"Authorization": f"Bearer {token}"}),
-    )
+def _get(token: str) -> httpx2.Response:
+    return _client().get("/policy", headers={"Authorization": f"Bearer {token}"})
 
 
 @pytest.mark.parametrize(

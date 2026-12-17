@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    import httpx
+    import httpx2
     from fastapi_websocket_pubsub import TopicList
     from fastapi_websocket_pubsub.event_notifier import Subscription
     from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
@@ -128,7 +128,7 @@ def _on_topics(pads: dict[str, int]) -> dict[str, Any]:
     }
 
 
-def _post(update: dict[str, Any]) -> tuple[httpx.Response, _Recorder]:
+def _post(update: dict[str, Any]) -> tuple[httpx2.Response, _Recorder]:
     recorder = _Recorder()
     app = FastAPI()
     app.include_router(
@@ -138,10 +138,8 @@ def _post(update: dict[str, Any]) -> tuple[httpx.Response, _Recorder]:
             cast("JWTAuthenticator", _Authenticator()),
         )
     )
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    response = cast(
-        "httpx.Response",
-        TestClient(app).post(opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS),
+    response = TestClient(app).post(
+        opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS
     )
     return response, recorder
 

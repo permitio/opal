@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    import httpx
+    import httpx2
     from opal_common.authentication.deps import JWTAuthenticator
 
 pytestmark = [
@@ -133,7 +133,7 @@ def _published_size(update: dict[str, Any]) -> int:
 
 def _post(
     update: dict[str, Any], *, auth: bool = True, recorder: _Recorder | None = None
-) -> tuple[httpx.Response, _Recorder]:
+) -> tuple[httpx2.Response, _Recorder]:
     """POST /data/config with a datasource token, or with authentication off."""
     recorder = recorder if recorder is not None else _Recorder()
     app = FastAPI()
@@ -144,10 +144,8 @@ def _post(
             cast("JWTAuthenticator", _Authenticator({"peer_type": "datasource"} if auth else None)),
         )
     )
-    # ty cannot tell which httpx starlette's TestClient is built on: httpx here.
-    response = cast(
-        "httpx.Response",
-        TestClient(app).post(opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS),
+    response = TestClient(app).post(
+        opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS
     )
     return response, recorder
 
@@ -369,7 +367,9 @@ def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
         json=_on_topics({"x": 3000, "y": 3000}),
         headers=_HEADERS,
     )
-    published = _dst_paths_by_topics(server.pubsub.published)
+    published = _dst_paths_by_topics(
+        [(cast("list[str]", topics), data) for topics, data in server.pubsub.published]
+    )
     too_big = server.client.post(
         "/scopes/acme/data/update",
         json=_on_topics({"x": 10, "y": 6000}),

@@ -8,7 +8,7 @@ and the server logs a WARNING at startup saying so.
 """
 
 import time
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jwt
@@ -29,7 +29,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.token_route_master_token_test import _signer
 
 if TYPE_CHECKING:
-    import httpx
     from opal_common.authentication.signer import JWTSigner
 
 _WARNING = "Tokens without an exp claim are accepted"
@@ -95,11 +94,7 @@ def server_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _get_pubsub_info(server: OpalServer, token: str) -> int:
     client = TestClient(server.app)
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    response = cast(
-        "httpx.Response",
-        client.get("/pubsub_client_info", headers=dict([get_authorization_header(token)])),
-    )
+    response = client.get("/pubsub_client_info", headers=dict([get_authorization_header(token)]))
     return response.status_code
 
 

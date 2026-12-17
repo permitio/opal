@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    import httpx
+    import httpx2
     from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = [
@@ -196,10 +196,8 @@ def _started_at(server: OpalServer) -> float:
     return started_at
 
 
-def _get(server: OpalServer, path: str) -> httpx.Response:
-    # starlette's TestClient subclasses httpx2's Client when that is installed, else
-    # httpx's; a checker without httpx2 cannot resolve the base class.
-    return cast("httpx.Response", TestClient(server.app).get(path))
+def _get(server: OpalServer, path: str) -> httpx2.Response:
+    return TestClient(server.app).get(path)
 
 
 def _landed(base: Path, url: str) -> None:

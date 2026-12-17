@@ -33,7 +33,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.token_route_master_token_test import _signer
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2
     from opal_server.data.data_update_publisher import DataUpdatePublisher
 
 SECRET_HEADER = "Bearer secret-of-the-global-source"
@@ -75,15 +75,11 @@ def _client(config: ServerDataSourceConfig, *, with_keys: bool = True) -> TestCl
     return TestClient(app)
 
 
-def _get(client: TestClient, token: str) -> httpx.Response:
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    return cast(
-        "httpx.Response",
-        client.get(
-            opal_server_config.DATA_CONFIG_ROUTE,
-            headers={"Authorization": f"Bearer {token}"},
-            follow_redirects=False,
-        ),
+def _get(client: TestClient, token: str) -> httpx2.Response:
+    return client.get(
+        opal_server_config.DATA_CONFIG_ROUTE,
+        headers={"Authorization": f"Bearer {token}"},
+        follow_redirects=False,
     )
 
 

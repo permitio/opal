@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    import httpx
+    import httpx2
     from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
     from opal_server.scopes.scope_repository import ScopeRepository
@@ -69,7 +69,7 @@ def _id(url: str) -> str:
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
-def _missing(response: httpx.Response, ids: list[str]) -> int:
+def _missing(response: httpx2.Response, ids: list[str]) -> int:
     """How many clones the 503 body says are missing.
 
     It checks that the body names none of ``ids`` (nor any id at all: the
@@ -158,10 +158,8 @@ class _Probe:
         self.server = server
         self._client = TestClient(server.app)
 
-    def __call__(self) -> httpx.Response:
-        # starlette's TestClient subclasses httpx2's Client when that is installed, else
-        # httpx's; a checker without httpx2 cannot resolve the base class.
-        return cast("httpx.Response", self._client.get("/healthcheck"))
+    def __call__(self) -> httpx2.Response:
+        return self._client.get("/healthcheck")
 
 
 @pytest.fixture

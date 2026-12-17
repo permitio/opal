@@ -14,7 +14,7 @@ one, the bundle is of the whole repo; a folder the repo does not have gets
 404.
 """
 
-from typing import TYPE_CHECKING, Any, ClassVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, cast, override
 
 import pygit2
 import pytest
@@ -28,7 +28,7 @@ from opal_server.policy.bundles.api import router
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import httpx
+    import httpx2
 
 CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_path")
 
@@ -86,7 +86,7 @@ def _repo(path: Path, name: str = "root") -> str:
     return str(commit)
 
 
-def _module_paths(response: httpx.Response) -> list[str]:
+def _module_paths(response: httpx2.Response) -> list[str]:
     assert response.status_code == 200, response.text
     return sorted(module["path"] for module in response.json()["policy_modules"])
 
@@ -128,7 +128,7 @@ def other_location(request: pytest.FixtureRequest, tmp_path: Path) -> dict[str, 
 
 
 def test_the_route_takes_no_parameters_for_the_clones_location() -> None:
-    parameters = _route().app.openapi()["paths"]["/policy"]["get"]["parameters"]
+    parameters = cast("FastAPI", _route().app).openapi()["paths"]["/policy"]["get"]["parameters"]
     names = {parameter["name"] for parameter in parameters}
 
     assert names.isdisjoint(CLONE_LOCATION)

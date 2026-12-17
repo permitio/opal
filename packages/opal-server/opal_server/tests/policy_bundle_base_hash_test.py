@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import opal_server.policy.bundles.api as bundles_api
 import pygit2
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from fastapi_websocket_pubsub.event_notifier import Subscription
-    from httpx import Response
+    from httpx2 import Response
     from opal_server.tests.conftest import GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -160,8 +160,7 @@ async def _clone(make_origin: Callable[[Path], GitOrigin], tmp_path: Path) -> Cl
 
 
 def _policy(clone: Clone, base_hash: str) -> Response:
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    return cast("Response", clone.client.get("/policy", params={"base_hash": base_hash}))
+    return clone.client.get("/policy", params={"base_hash": base_hash})
 
 
 def _assert_full(response: Response, clone: Clone) -> None:
@@ -362,8 +361,7 @@ def _ask(
     if watchers is not None:
         app.state.policy_pull = watchers.asker
     client = TestClient(app, raise_server_exceptions=False)
-    # starlette types TestClient on httpx2, which is not installed: ty sees its answer as Unknown.
-    return cast("Response", client.get("/policy", params=params))
+    return client.get("/policy", params=params)
 
 
 def _pull(clone: str) -> None:
