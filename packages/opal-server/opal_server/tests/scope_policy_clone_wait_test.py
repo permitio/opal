@@ -1,5 +1,6 @@
-"""GET /scopes/:scope_id/policy holds a bounded wait while the clone is being
-populated, instead of answering 503 the instant it finds an empty clone.
+"""GET /scopes/:scope_id/policy holds a bounded wait while the clone is being populated.
+
+It does so instead of answering 503 the instant it finds an empty clone.
 
 The 503 is honest but useless to the caller that matters: opal-client 0.9.6
 ignores Retry-After. It makes five attempts with random-exponential backoff
@@ -25,11 +26,10 @@ import contextlib
 import contextvars
 import errno
 import json
-import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, Protocol, Self, TypedDict, cast
 from unittest import mock
 
 import anyio.to_thread
@@ -63,6 +63,20 @@ from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
 
 if TYPE_CHECKING:
+    import selectors
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Generator,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
+    from concurrent.futures import Executor
+
+    from httpx2 import Response
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
     from opal_server.tests.conftest import GitOrigin
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
@@ -71,23 +85,55 @@ _WAITED_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
 # What adding up sleeps measured on a clock that reads the machine's uptime may
 # round to.
 _ROUNDING = 1e-6
+# The guard of a wait in a test: it only turns a wait for something that never
+# comes into a failure.
+_GUARD_SECONDS = 30.0
+# How long the requests of a test of the cap get to reach the wait.
+_REQUESTS_IN_THE_WAIT_SECONDS = 20.0
+
+type _Outcome = Callable[[], PolicyBundle]
+type _MakeBundle = Callable[[GitPolicyFetcher, str | None], PolicyBundle]
+type _Tags = dict[str, str] | None
+
+
+class Emitted(TypedDict):
+    """The metrics a test's code emitted, by the facade's call."""
+
+    increment: list[tuple[str, _Tags]]
+    event: list[tuple[str, _Tags]]
+    gauge: list[tuple[str, float, _Tags]]
 
 
 # --- the clock the waits are tested on -----------------------------------
 
 
-async def _on_the_loops_executor(func, *args: Any, **kwargs: Any):
-    """What FastAPI runs on anyio's threads (a dependency that is no coroutine),
-    on the event loop's own executor, where IdleClock sees it.
+async def _on_the_loops_executor(
+    func: Callable[..., object], *args: Any, **_options: object
+) -> object:
+    """Run a function that is no coroutine on the event loop's own executor.
+
+    That is what FastAPI runs on anyio's threads (a dependency that is no
+    coroutine), here where IdleClock sees it.
     """
     run = contextvars.copy_context().run
     return await asyncio.get_running_loop().run_in_executor(None, run, func, *args)
 
 
+class _SelectorLoop(Protocol):
+    """A selector event loop, the kind every test here runs on, with the selector it waits on."""
+
+    _selector: selectors.BaseSelector
+
+
+def _selector(loop: asyncio.AbstractEventLoop) -> selectors.BaseSelector:
+    return cast("_SelectorLoop", loop)._selector
+
+
 class IdleClock:
-    """The time of the event loops it drives, which passes only while a loop is
-    idle: it stands still while a callback runs, or a thread for the loop, and
-    once nothing is left but to wait for a timer, it is that timer's time.
+    """The time of the event loops it drives, which passes only while a loop is idle.
+
+    It stands still while a callback runs, or a thread for the loop, and once
+    nothing is left but to wait for a timer, it is that timer's time.
 
     So a hold of WAIT seconds ends once everything that could end it earlier has
     come to rest, however slow the machine is and however long it stops the
@@ -104,12 +150,12 @@ class IdleClock:
         self.now = time.monotonic()
         self._jobs_since_it_moved = 0
 
-    def client(self, app) -> TestClient:
+    def client(self, app: FastAPI) -> TestClient:
         """A TestClient whose requests are served on this clock."""
         return TestClient(app, backend_options={"loop_factory": self._new_event_loop})
 
     @contextlib.contextmanager
-    def driving(self):
+    def driving(self) -> Generator[Self]:
         """The running loop is on this clock within the block."""
         loop = asyncio.get_running_loop()
         self.now = max(self.now, loop.time())
@@ -119,22 +165,25 @@ class IdleClock:
                 yield self
         finally:
             del loop.time, loop.run_in_executor, loop.shutdown_default_executor
-            del loop._selector.select
+            del _selector(loop).select
 
     def _new_event_loop(self) -> asyncio.AbstractEventLoop:
         loop = asyncio.new_event_loop()
         self._drive(loop)
         return loop
 
-    def _drive(self, loop) -> None:
-        select = loop._selector.select
+    def _drive(self, loop: asyncio.AbstractEventLoop) -> None:
+        selector = _selector(loop)
+        select = selector.select
         run_in_executor = loop.run_in_executor
         shutdown_default_executor = loop.shutdown_default_executor
-        jobs = set()
+        jobs: set[asyncio.Future[Any]] = set()
         self._jobs_since_it_moved = 0
 
-        def wait_or_jump(timeout):
-            if not timeout:  # something is ready, or there is no timer
+        def wait_or_jump(
+            timeout: float | None = None,
+        ) -> list[tuple[selectors.SelectorKey, int]]:
+            if timeout is None or timeout == 0:  # something is ready, or there is no timer
                 return select(timeout)
             if jobs:
                 return select(None)  # until a thread is done
@@ -144,7 +193,9 @@ class IdleClock:
                 self._jobs_since_it_moved = 0
             return events
 
-        def counted(executor, func, *args: Any):
+        def counted[T](
+            executor: Executor | None, func: Callable[..., T], *args: Any
+        ) -> asyncio.Future[T]:
             # A hold that polls without a sleep would never end: time stands
             # still for it.
             self._jobs_since_it_moved += 1
@@ -154,56 +205,67 @@ class IdleClock:
             job.add_done_callback(jobs.discard)
             return job
 
-        async def without_a_timer(timeout=None) -> None:
+        async def without_a_timer(_timeout: float | None = None) -> None:
             await shutdown_default_executor()
 
         loop.time = lambda: self.now
         loop.run_in_executor = counted
         loop.shutdown_default_executor = without_a_timer
-        loop._selector.select = wait_or_jump
+        selector.select = wait_or_jump
 
 
 idle_clock = IdleClock()
 
 
 @pytest_asyncio.fixture
-async def on_idle_clock():
+async def on_idle_clock() -> AsyncIterator[IdleClock]:
     """The test's event loop is on ``idle_clock``."""
     with idle_clock.driving():
         yield idle_clock
 
 
-async def until(condition, timeout=30.0) -> None:
-    """Wait for ``condition``; the timeout only turns a wait for something that
-    never comes into a failure.
+async def until(condition: Callable[[], object]) -> None:
+    """Wait for ``condition``.
+
+    The guard (_GUARD_SECONDS) only turns a wait for something that never
+    comes into a failure.
     """
-    async with asyncio.timeout(timeout):
-        while not condition():
+    async with asyncio.timeout(_GUARD_SECONDS):
+        while not condition():  # noqa: ASYNC110  # the state of the code under test signals no event
             await asyncio.sleep(0.001)
 
 
 class ClaimsAuthenticator:
-    """Mimics a JWTAuthenticator with authentication on: the caller's claims
-    are the JSON of its X-Test-Claims header.
+    """Mimics a JWTAuthenticator with authentication on.
+
+    The caller's claims are the JSON of its X-Test-Claims header.
     """
 
     enabled = True
 
-    def __call__(self, x_test_claims: str = Header(...)):
+    def __call__(self, x_test_claims: str = Header(...)) -> dict[str, Any]:
         return json.loads(x_test_claims)
 
 
-def _app(repo, base_dir, authenticator=None):
-    service = ScopesService(base_dir=base_dir, scopes=repo, pubsub_endpoint=None)
+def _app(
+    repo: FakeScopeRepository, base_dir: Path, authenticator: ClaimsAuthenticator | None = None
+) -> FastAPI:
+    scopes = cast("ScopeRepository", repo)
+    service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=None)
     app = FastAPI()
     app.include_router(
-        init_scope_router(repo, authenticator or FakeAuthenticator(), None, service),
+        init_scope_router(
+            scopes,
+            cast("JWTAuthenticator", authenticator or FakeAuthenticator()),
+            None,
+            service,
+        ),
         prefix="/scopes",
     )
     return app
 
 
-def _fetcher(base_dir, scope_id="live"):
+def _fetcher(base_dir: Path, scope_id: str = "live") -> GitPolicyFetcher:
     return GitPolicyFetcher(Path(base_dir), scope_id, _scope(scope_id).policy)
 
 
@@ -216,7 +278,7 @@ def _populating() -> Never:
     raise CloneNotPopulatedError(msg)
 
 
-def _ready():
+def _ready() -> PolicyBundle:
     return PolicyBundle(manifest=[], hash="cloned-head", data_modules=[], policy_modules=[])
 
 
@@ -235,7 +297,7 @@ def _clone_dir_gone() -> Never:
     raise NoSuchPathError(msg)
 
 
-def _scripted_make_bundle(*outcomes: Any):
+def _scripted_make_bundle(*outcomes: _Outcome) -> tuple[_MakeBundle, list[str | None]]:
     """Install a make_bundle that plays `outcomes` in order.
 
     The LAST outcome repeats for every further attempt, so a one-element
@@ -244,16 +306,16 @@ def _scripted_make_bundle(*outcomes: Any):
     was given — so a test can assert both how many attempts the route
     made and what it passed.
     """
-    calls = []
+    calls: list[str | None] = []
 
-    def fake_make_bundle(self, base_hash=None):
+    def fake_make_bundle(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
         calls.append(base_hash)
         return outcomes[min(len(calls) - 1, len(outcomes) - 1)]()
 
     return fake_make_bundle, calls
 
 
-def _gated_make_bundle(gate):
+def _gated_make_bundle(gate: dict[str, bool]) -> tuple[_MakeBundle, list[str | None]]:
     """make_bundle that reports "still cloning" until `gate` flips to True.
 
     Unlike a scripted one, this is keyed on the CLONE's state rather
@@ -261,9 +323,9 @@ def _gated_make_bundle(gate):
     clone all see the same thing — which is what a shared clone actually
     looks like.
     """
-    calls = []
+    calls: list[str | None] = []
 
-    def fake_make_bundle(self, base_hash=None):
+    def fake_make_bundle(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
         calls.append(base_hash)
         if not gate["ready"]:
             _populating()
@@ -272,18 +334,21 @@ def _gated_make_bundle(gate):
     return fake_make_bundle, calls
 
 
-async def _open_once_every_request_waits(gate, emitted, requests, timeout=20.0) -> bool | None:
-    """Open ``gate`` once each of ``requests`` concurrent requests is in the
-    wait: holding a slot, or shed by the cap. Whether all of them got there
-    within ``timeout`` seconds; the gate opens then all the same, so that
-    the requests end.
+async def _open_once_every_request_waits(
+    gate: dict[str, bool], emitted: Emitted, requests: int
+) -> bool:
+    """Open ``gate`` once each of ``requests`` concurrent requests is in the wait.
+
+    In the wait is holding a slot, or shed by the cap. Whether all of them got
+    there within _REQUESTS_IN_THE_WAIT_SECONDS; the gate opens then all the
+    same, so that the requests end.
 
     Not on a timer: a request that makes its first attempt after the gate
     has opened finds the bundle ready and never waits, which a loaded
     machine makes happen.
     """
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    deadline = loop.time() + _REQUESTS_IN_THE_WAIT_SECONDS
     try:
         while scopes_api._clone_wait_inflight + _wait_outcomes(emitted).count("shed") < requests:
             if loop.time() >= deadline:
@@ -295,7 +360,7 @@ async def _open_once_every_request_waits(gate, emitted, requests, timeout=20.0) 
 
 
 @pytest.fixture(autouse=True)
-def clean_module_state(monkeypatch: pytest.MonkeyPatch):
+def clean_module_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Per-process wait state, reset per test.
 
     The in-flight count is a module global by design (mutated only on
@@ -314,8 +379,54 @@ def clean_module_state(monkeypatch: pytest.MonkeyPatch):
     )
 
 
+class Bed:
+    """A route under test, with a short wait and poll."""
+
+    wait = 0.2
+    poll = 0.02
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._tmp_path = tmp_path
+        self._monkeypatch = monkeypatch
+        self.set_wait(self.wait)
+        self.set_poll(self.poll)
+
+    def set_wait(self, seconds: float) -> None:
+        self.wait = seconds
+        self._monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", seconds)
+
+    def set_poll(self, seconds: float) -> None:
+        self.poll = seconds
+        self._monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds)
+
+    def install(self, *outcomes: _Outcome) -> list[str | None]:
+        fake, calls = _scripted_make_bundle(*outcomes)
+        self._monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+        return calls
+
+    def app(self, *scopes: Scope) -> FastAPI:
+        return _app(FakeScopeRepository(list(scopes) or [_scope()]), self._tmp_path)
+
+    def client(self, *scopes: Scope) -> TestClient:
+        return idle_clock.client(self.app(*scopes))
+
+    def run(
+        self,
+        *outcomes: _Outcome,
+        scope_id: str = "live",
+        url: str = "",
+        scopes: list[Scope] | None = None,
+    ) -> tuple[Response, list[str | None], float]:
+        """The response, the attempts, and how long the request was held."""
+        calls = self.install(*outcomes)
+        client = self.client(*(scopes or [_scope(scope_id)]))
+        started = idle_clock.now
+        resp = client.get(url or f"/scopes/{scope_id}/policy")
+        return resp, calls, idle_clock.now - started
+
+
 @pytest.fixture
-def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bed:
     """A route under test, with a short wait and poll.
 
     Its requests are served on ``idle_clock``: the deadline arithmetic under
@@ -323,61 +434,28 @@ def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     was held is exact.
     """
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
-
-    class Bed:
-        wait = 0.2
-        poll = 0.02
-
-        def __init__(self) -> None:
-            self.set_wait(self.wait)
-            self.set_poll(self.poll)
-
-        def set_wait(self, seconds) -> None:
-            self.wait = seconds
-            monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", seconds)
-
-        def set_poll(self, seconds) -> None:
-            self.poll = seconds
-            monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds)
-
-        def install(self, *outcomes: Any):
-            fake, calls = _scripted_make_bundle(*outcomes)
-            monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
-            return calls
-
-        def app(self, *scopes: Any):
-            return _app(FakeScopeRepository(list(scopes) or [_scope()]), tmp_path)
-
-        def client(self, *scopes: Any):
-            return idle_clock.client(self.app(*scopes))
-
-        def run(self, *outcomes: Any, scope_id="live", url="", scopes=None):
-            """The response, the attempts, and how long the request was held."""
-            calls = self.install(*outcomes)
-            client = self.client(*(scopes or [_scope(scope_id)]))
-            started = idle_clock.now
-            resp = client.get(url or f"/scopes/{scope_id}/policy")
-            return resp, calls, idle_clock.now - started
-
-    return Bed()
+    return Bed(tmp_path, monkeypatch)
 
 
 @pytest.fixture
-def emitted(monkeypatch: pytest.MonkeyPatch):
-    """Capture the metrics facade, patched on the module object: every emitter
-    does `from opal_common.monitoring import metrics`, so they share it.
+def emitted(monkeypatch: pytest.MonkeyPatch) -> Emitted:
+    """Capture the metrics facade, patched on the module object.
+
+    Every emitter does `from opal_common.monitoring import metrics`, so they
+    share it.
     """
-    calls = {"increment": [], "event": [], "gauge": []}
+    calls: Emitted = {"increment": [], "event": [], "gauge": []}
+
+    def _event(title: str, message: str, tags: _Tags = None) -> None:
+        del message  # an event is told apart by its title and tags
+        calls["event"].append((title, tags))
+
     monkeypatch.setattr(
         metrics,
         "increment",
         lambda metric, tags=None: calls["increment"].append((metric, tags)),
     )
-    monkeypatch.setattr(
-        metrics,
-        "event",
-        lambda title, message, tags=None: calls["event"].append((title, tags)),
-    )
+    monkeypatch.setattr(metrics, "event", _event)
     monkeypatch.setattr(
         metrics,
         "gauge",
@@ -386,30 +464,29 @@ def emitted(monkeypatch: pytest.MonkeyPatch):
     return calls
 
 
-def _wait_outcomes(emitted):
+def _wait_outcomes(emitted: Emitted) -> list[str]:
+    """The outcome of each wait counted, in order: a count without one fails the test."""
     return [
-        (tags or {}).get("outcome")
-        for metric, tags in emitted["increment"]
-        if metric == _WAIT_METRIC
+        (tags or {})["outcome"] for metric, tags in emitted["increment"] if metric == _WAIT_METRIC
     ]
 
 
-def _gauged(emitted, name):
+def _gauged(emitted: Emitted, name: str) -> list[tuple[float, _Tags]]:
     return [(value, tags) for metric, value, tags in emitted["gauge"] if metric == name]
 
 
 @pytest.fixture
-def sleeps(monkeypatch: pytest.MonkeyPatch):
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Record every awaited sleep duration, without shortening any of them.
 
     Recording rather than stubbing keeps the bound honest: the assertion
     "the sum of what we slept never exceeds the configured wait" is only
     worth making against the durations the route really asked for.
     """
-    recorded = []
+    recorded: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def recording_sleep(delay, *args: Any, **kwargs: Any):
+    async def recording_sleep(delay: float, *args: Any, **kwargs: Any) -> object:
         recorded.append(delay)
         return await real_sleep(delay, *args, **kwargs)
 
@@ -418,14 +495,14 @@ def sleeps(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def logs():
-    records = []
+def logs() -> Iterator[list[str]]:
+    records: list[str] = []
     sink = logger.add(lambda m: records.append(str(m)), level="INFO")
     yield records
     logger.remove(sink)
 
 
-def _waited_in(records, needle):
+def _waited_in(records: list[str], needle: str) -> float:
     """The `{waited:.1f}s` figure out of a log line, as a float."""
     lines = [r for r in records if needle in r]
     assert lines, f"no log line containing {needle!r}: {records}"
@@ -437,8 +514,12 @@ def _waited_in(records, needle):
 # --- the budget: disabled, invalid, clamped ------------------------------
 
 
-def test_wait_disabled_answers_503_after_a_single_attempt(bed, emitted, sleeps) -> None:
-    """0 must mean exactly the pre-wait behaviour, as an escape hatch that is
+def test_wait_disabled_answers_503_after_a_single_attempt(
+    bed: Bed, emitted: Emitted, sleeps: list[float]
+) -> None:
+    """0 must mean exactly the pre-wait behaviour.
+
+    0 must mean exactly the pre-wait behaviour, as an escape hatch that is
     worth having only if it is truly identical.
 
     Mutation: dropping the `if wait <= 0: raise` guard leaves the deadline
@@ -464,7 +545,10 @@ def test_wait_disabled_answers_503_after_a_single_attempt(bed, emitted, sleeps) 
 @pytest.mark.parametrize(
     "bad", [float("nan"), float("inf"), float("-inf"), -1.0, 0.0, None, "twenty"]
 )
-def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad) -> None:
+@pytest.mark.usefixtures("bed")
+def test_a_budget_that_is_not_a_positive_finite_number_is_refused(
+    monkeypatch: pytest.MonkeyPatch, bad: float | str | None
+) -> None:
     """Asserted directly on the guard, because end-to-end cannot see it fast.
 
     `inf` is the detector for `math.isfinite`, not `nan`: since the deadline
@@ -481,7 +565,7 @@ def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad) -> N
     Mutation: dropping `math.isfinite` returns 55.0 for inf and nan for nan,
     and both fail here in milliseconds.
     """
-    bed.set_wait(bad)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", bad)
 
     assert scopes_api._bounded_clone_wait() == 0.0
 
@@ -489,7 +573,7 @@ def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad) -> N
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """Defence in depth for the one value that turns a bounded loop unbounded.
 
@@ -533,9 +617,11 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
 
 
 def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(
-    logs, monkeypatch: pytest.MonkeyPatch
+    logs: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hold longer than the ALB idle timeout produces the 504 the hold exists
+    """The hold's ceiling is enforced in code, below the ALB idle timeout.
+
+    A hold longer than the ALB idle timeout produces the 504 the hold exists
     to prevent, so the ceiling is enforced in code, not just in prose.
 
     Also pins that the WARNING latches: a per-request warning on a
@@ -560,13 +646,13 @@ def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(
     )
 
 
-def test_an_ordinary_wait_is_returned_unchanged(bed) -> None:
+def test_an_ordinary_wait_is_returned_unchanged(bed: Bed) -> None:
     """The clamp must not quietly reshape a normal budget."""
     bed.set_wait(7.5)
     assert scopes_api._bounded_clone_wait() == 7.5
 
 
-def _MDX_TEXT():
+def _mdx_text() -> str:
     return (
         Path(server_config_module.__file__).parents[3]
         / "documentation"
@@ -594,7 +680,7 @@ def test_the_poll_interval_matches_what_the_docs_promise() -> None:
     # the formatter splits the description mid-sentence, so the phrase exists in the
     # value but not in the raw bytes.
     config_py = re.sub(r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text())
-    for name, text in (("config.py", config_py), ("configuration.mdx", _MDX_TEXT())):
+    for name, text in (("config.py", config_py), ("configuration.mdx", _mdx_text())):
         assert "once a second" in text, (
             f"{name} no longer states the poll cadence, so the only "
             "description of _CLONE_WAIT_POLL_SECONDS an operator can read is gone"
@@ -605,7 +691,9 @@ def test_the_poll_interval_matches_what_the_docs_promise() -> None:
 
 
 def test_the_clamp_ceiling_matches_what_the_docs_promise() -> None:
-    """`_CLONE_WAIT_MAX_SECONDS` is not a config key, so the published
+    """The published description of `_CLONE_WAIT_MAX_SECONDS` states its clamp.
+
+    `_CLONE_WAIT_MAX_SECONDS` is not a config key, so the published
     description IS its contract: it tells operators values above 55s are
     clamped. Nothing but this test couples that sentence to the constant.
 
@@ -616,15 +704,19 @@ def test_the_clamp_ceiling_matches_what_the_docs_promise() -> None:
     assert scopes_api._CLONE_WAIT_MAX_SECONDS == 55.0
 
     config_py = re.sub(r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text())
-    for name, text in (("config.py", config_py), ("configuration.mdx", _MDX_TEXT())):
+    for name, text in (("config.py", config_py), ("configuration.mdx", _mdx_text())):
         assert "55s" in text, (
             f"{name} no longer states the clamp ceiling, so the only "
             "description of _CLONE_WAIT_MAX_SECONDS an operator can read is gone"
         )
 
 
-def test_clone_that_finishes_mid_wait_is_served_instead_of_503(bed, emitted, sleeps, logs) -> None:
-    """The whole point: a clone that completes inside the budget produces a
+def test_clone_that_finishes_mid_wait_is_served_instead_of_503(
+    bed: Bed, emitted: Emitted, sleeps: list[float], logs: list[str]
+) -> None:
+    """A clone that completes inside the budget produces a 200.
+
+    The whole point: a clone that completes inside the budget produces a
     200, not a 503 the client will not act on.
 
     Mutation: returning the first CloneNotPopulatedError instead of looping
@@ -660,13 +752,15 @@ def test_clone_that_finishes_mid_wait_is_served_instead_of_503(bed, emitted, sle
         for value, tags in _gauged(emitted, _WAITED_METRIC)
         if (tags or {}).get("outcome") == "served"
     ]
-    assert len(served) == 1 and served[0] > 0, (
+    not_published = (
         "the hold duration is not published for served requests, so the knob "
         f"cannot be tuned against what it actually saved: {served}"
     )
+    assert len(served) == 1, not_published
+    assert served[0] > 0, not_published
 
 
-def test_every_poll_re_sends_the_clients_base_hash(bed) -> None:
+def test_every_poll_re_sends_the_clients_base_hash(bed: Bed) -> None:
     """A diff bundle is built against the hash the client already has.
 
     Dropping it on a retry silently upgrades that client to a FULL bundle — correct output, many
@@ -696,10 +790,11 @@ def test_every_poll_re_sends_the_clients_base_hash(bed) -> None:
 
 
 def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
-    bed, emitted, sleeps, logs
+    bed: Bed, emitted: Emitted, sleeps: list[float], logs: list[str]
 ) -> None:
-    """When the clone outlives the budget the answer must be exactly what it
-    was before this change — same status, same Retry-After, same event.
+    """When the clone outlives the budget the answer is exactly what it was before.
+
+    It must be the same status, same Retry-After, same event.
 
     Mutation: raising a bare HTTPException at the deadline instead of
     re-raising CloneNotPopulatedError into the existing handler drops the
@@ -742,10 +837,13 @@ def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
         for value, tags in _gauged(emitted, _WAITED_METRIC)
         if (tags or {}).get("outcome") == "timeout"
     ]
-    assert len(timed_out) == 1 and timed_out[0] >= bed.wait * 0.9, timed_out
+    assert len(timed_out) == 1, timed_out
+    assert timed_out[0] >= bed.wait * 0.9, timed_out
 
 
-def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(bed, sleeps) -> None:
+def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(
+    bed: Bed, sleeps: list[float]
+) -> None:
     """The hold ends at the deadline, not at the next poll boundary.
 
     Unclamped, the last sleep runs a full interval past the deadline — up to a
@@ -792,7 +890,11 @@ def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(bed, sleeps) ->
     ],
 )
 def test_no_wait_when_the_first_attempt_is_not_a_clone_in_progress(
-    bed, emitted, sleeps, first_failure, retry_after
+    bed: Bed,
+    emitted: Emitted,
+    sleeps: list[float],
+    first_failure: _Outcome,
+    retry_after: str | None,
 ) -> None:
     """Only an unpopulated clone is worth waiting for.
 
@@ -819,12 +921,13 @@ def test_no_wait_when_the_first_attempt_is_not_a_clone_in_progress(
 
 
 class _CliClone:
-    """A scope on ``origin``, and its clone as a git command-line clone leaves
-    it just before it is put in place: complete, in the directory beside the
-    clone's path, with the clone's lock held.
+    """A scope on ``origin``, and its clone as a git command-line clone leaves it before landing.
+
+    The clone is as it is just before it is put in place: complete, in the
+    directory beside the clone's path, with the clone's lock held.
     """
 
-    def __init__(self, origin, base_dir) -> None:
+    def __init__(self, origin: GitOrigin, base_dir: Path) -> None:
         source = GitPolicyScopeSource(
             source_type="git",
             url=origin.url,
@@ -843,10 +946,11 @@ class _CliClone:
         assert self._lock is not None
 
     def put_in_place(self) -> None:
-        """What git_cli does once the clone is complete: rename it into place,
-        then release the clone's lock.
+        """Rename the clone into place, then release the clone's lock.
+
+        That is what git_cli does once the clone is complete.
         """
-        os.rename(self.beside, self.repo_path)
+        self.beside.rename(self.repo_path)
         self.release()
 
     def release(self) -> None:
@@ -857,9 +961,12 @@ class _CliClone:
 
 
 @pytest.fixture
-def cli_clone(git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The clone of a scope ``live`` that a git command-line clone is making,
-    under the BASE_DIR the route reads.
+def cli_clone(
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_CliClone]:
+    """The clone of a scope ``live`` that a git command-line clone is making.
+
+    It is under the BASE_DIR the route reads.
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     clone = _CliClone(git_origin, tmp_path)
@@ -872,7 +979,12 @@ def cli_clone(git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 @pytest.mark.parametrize("lands_at", [1, 2], ids=["first-attempt", "first-poll"])
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
-    cli_clone, monkeypatch: pytest.MonkeyPatch, emitted, lands_at, after_scan
+    cli_clone: _CliClone,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: Emitted,
+    *,
+    lands_at: int,
+    after_scan: bool,
 ) -> None:
     """git_cli puts a clone in place with one rename, then releases the clone's lock.
 
@@ -889,9 +1001,9 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
     real_clone_under_way = scopes_api.clone_under_way
-    looked = []
+    looked: list[Path] = []
 
-    def lands_while_looking(repo_path):
+    def lands_while_looking(repo_path: Path) -> bool:
         looked.append(repo_path)
         lands = len(looked) == lands_at
         if lands and not after_scan:
@@ -910,8 +1022,12 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
     assert _wait_outcomes(emitted) == ([] if lands_at == 1 else ["served"])
 
 
-def test_a_dead_cli_clones_directory_holds_no_request(bed, cli_clone, emitted, sleeps) -> None:
-    """A directory beside the clone's path whose lock nobody holds was left by
+def test_a_dead_cli_clones_directory_holds_no_request(
+    bed: Bed, cli_clone: _CliClone, emitted: Emitted, sleeps: list[float]
+) -> None:
+    """A clone directory left by a dead git process gets the 503 of no clone at once.
+
+    A directory beside the clone's path whose lock nobody holds was left by
     a git command-line clone whose process died: nothing will put it in
     place. A request for that clone gets what it gets with no clone at all,
     at once (503 + Retry-After 5), rather than a hold for a clone nobody is
@@ -932,10 +1048,13 @@ def test_a_dead_cli_clones_directory_holds_no_request(bed, cli_clone, emitted, s
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitted) -> None:
-    """A request held for a git command-line clone whose process then dies is
-    answered at its next poll, with the 503 + Retry-After 5 of a clone that is
-    not there, rather than held to the end of its budget.
+async def test_a_held_request_ends_once_its_cli_clone_dies(
+    bed: Bed, cli_clone: _CliClone, emitted: Emitted
+) -> None:
+    """A request held for a clone whose git process dies is answered at its next poll.
+
+    The 503 + Retry-After 5 of a clone that is not there answers it, rather
+    than a hold to the end of its budget.
 
     Mutation: taking the directory alone for a clone under way holds the
     request for its whole 30s budget, and answers Retry-After 30.
@@ -954,18 +1073,19 @@ async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitt
 
 
 def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
-    bed, cli_clone, emitted, monkeypatch: pytest.MonkeyPatch
+    bed: Bed, cli_clone: _CliClone, emitted: Emitted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Where flock fails (a network filesystem without local locks, say),
-    nothing tells a running clone's directory from a dead one's, and the
-    request is held as for a clone under way.
+    """Where flock fails, the request is held as for a clone under way.
+
+    That is a network filesystem without local locks, say: nothing tells a
+    running clone's directory from a dead one's.
 
     Mutation: answering "no clone under way" when the lock cannot be tried
     answers 503 + Retry-After 5 at once and fails here.
     """
     cli_clone.release()
 
-    def refused(repo_path) -> Never:
+    def refused(_repo_path: Path) -> Never:
         raise OSError(errno.ENOLCK, "No locks available")
 
     monkeypatch.setattr(scopes_api, "take_clone_lock", refused)
@@ -980,7 +1100,9 @@ def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
 # --- what a retried attempt is allowed to do -----------------------------
 
 
-def test_a_retried_attempt_reaches_the_same_handler_as_the_first(bed, emitted) -> None:
+def test_a_retried_attempt_reaches_the_same_handler_as_the_first(
+    bed: Bed, emitted: Emitted
+) -> None:
     """A clone can finish and still fail to build a bundle.
 
     Whatever the retried attempt raises must be classified by the handlers the first attempt would
@@ -1007,9 +1129,10 @@ def test_a_retried_attempt_reaches_the_same_handler_as_the_first(bed, emitted) -
     )
 
 
-def test_a_transient_fault_during_the_wait_keeps_its_own_retry_after(bed) -> None:
-    """Same seam, the other direction: the broad transient tuple must still
-    answer 503 + Retry-After 5, not the clone-in-progress hint of 30.
+def test_a_transient_fault_during_the_wait_keeps_its_own_retry_after(bed: Bed) -> None:
+    """The broad transient tuple still answers 503 + Retry-After 5.
+
+    Same seam, the other direction: not the clone-in-progress hint of 30.
 
     Mutation: re-raising the retry's exception as the original
     CloneNotPopulatedError answers Retry-After 30 and fails here.
@@ -1029,10 +1152,12 @@ def test_a_transient_fault_during_the_wait_keeps_its_own_retry_after(bed) -> Non
 
 
 def test_the_wait_never_stalls_the_event_loop_for_a_poll(
-    bed, monkeypatch: pytest.MonkeyPatch
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The hold must be an awaited sleep, not a blocking one: a worker holds
-    many of these at once, and gunicorn kills a worker whose heartbeat stops.
+    """The hold is an awaited sleep, not a blocking one.
+
+    A worker holds many of these at once, and gunicorn kills a worker whose
+    heartbeat stops.
 
     The loop's clock moves only while the loop is idle, so an attempt that comes
     a poll later on it is one the loop was free for the whole poll before.
@@ -1042,9 +1167,9 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(
     fails.
     """
     bed.set_wait(5.0)
-    attempts = []
+    attempts: list[float] = []
 
-    def ready_at_the_third(self, base_hash=None):
+    def ready_at_the_third(_self: GitPolicyFetcher, _base_hash: str | None = None) -> PolicyBundle:
         attempts.append(idle_clock.now)
         return _populating() if len(attempts) < 3 else _ready()
 
@@ -1058,7 +1183,7 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(
 
 @pytest.mark.asyncio
 async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """Polling is cheap; RELEASING is not.
 
@@ -1090,8 +1215,8 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
-        *responses, all_in_the_wait = await asyncio.gather(
-            *(client.get(f"/scopes/{s}/policy") for s in scope_ids),
+        responses, all_in_the_wait = await asyncio.gather(
+            asyncio.gather(*(client.get(f"/scopes/{s}/policy") for s in scope_ids)),
             _open_once_every_request_waits(gate, emitted, 5),
         )
 
@@ -1127,26 +1252,27 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
         f"the gauge ended at {readings[-1][0]} — a leaked slot permanently "
         "lowers the cap for this worker"
     )
-    assert "pid" in (readings[-1][1] or {}), (
+    last_tags = readings[-1][1] or {}
+    assert "pid" in last_tags, (
         "the gauge is untagged, so a pod's workers collapse into one "
         "last-write-wins series and the cap looks unreached"
     )
     # Deliberately NOT tagged by scope_id/source_id: this is a per-process
     # resource, and a per-scope tag would be unbounded cardinality.
-    assert set(readings[-1][1]) == {"pid"}, readings[-1][1]
+    assert set(last_tags) == {"pid"}, readings[-1][1]
 
 
 @pytest.mark.parametrize(
     ("cap", "share"),
     [(1, 1), (3, 1), (4, 1), (5, 2), (8, 2), (64, 16), (65, 17)],
 )
-def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap, share) -> None:
+def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap: int, share: int) -> None:
     assert scopes_api._share_of_wait_cap(cap) == share
 
 
 @pytest.mark.asyncio
 async def test_one_scope_holds_at_most_its_share_of_the_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """A client of one scope can send requests that each hold a slot for the whole wait.
 
@@ -1172,8 +1298,8 @@ async def test_one_scope_holds_at_most_its_share_of_the_cap(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
-        *responses, all_in_the_wait = await asyncio.gather(
-            *(client.get(path) for path in paths),
+        responses, all_in_the_wait = await asyncio.gather(
+            asyncio.gather(*(client.get(path) for path in paths)),
             _open_once_every_request_waits(gate, emitted, len(paths)),
         )
 
@@ -1191,10 +1317,17 @@ async def test_one_scope_holds_at_most_its_share_of_the_cap(
     assert readings[-1][0] == 0
 
 
-async def _held_and_shed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted, requests):
-    """Send ``requests`` ((scope id, claims) pairs) at once to a server with
-    authentication on, a cap of 8 and so a share of 2, while every clone is
-    still being populated; the status codes they got, in order.
+async def _held_and_shed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: Emitted,
+    requests: Sequence[tuple[str, Mapping[str, object]]],
+) -> list[int]:
+    """Send ``requests`` at once to a server with authentication on; the status codes they got.
+
+    The ``requests`` are (scope id, claims) pairs. The server has a cap of 8
+    and so a share of 2, and every clone is still being populated. The
+    status codes are in the order of ``requests``.
     """
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
@@ -1213,13 +1346,15 @@ async def _held_and_shed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitte
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
-        *responses, all_in_the_wait = await asyncio.gather(
-            *(
-                client.get(
-                    f"/scopes/{scope_id}/policy",
-                    headers={"X-Test-Claims": json.dumps(claims)},
+        responses, all_in_the_wait = await asyncio.gather(
+            asyncio.gather(
+                *(
+                    client.get(
+                        f"/scopes/{scope_id}/policy",
+                        headers={"X-Test-Claims": json.dumps(claims)},
+                    )
+                    for scope_id, claims in requests
                 )
-                for scope_id, claims in requests
             ),
             _open_once_every_request_waits(gate, emitted, len(requests)),
         )
@@ -1232,12 +1367,13 @@ async def _held_and_shed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitte
 
 @pytest.mark.asyncio
 async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """With authentication on, the share is a token's (its sub), not a scope's:
-    a token whose allowed_scopes lists four scopes, one request for each, holds
-    two slots, as a token of one scope does, and leaves the rest of the cap to
-    other tokens.
+    """With authentication on, the share is a token's (its sub), not a scope's.
+
+    A token whose allowed_scopes lists four scopes, one request for each,
+    holds two slots, as a token of one scope does, and leaves the rest of the
+    cap to other tokens.
 
     Mutation: counting the share per scope holds all four of the first
     token's requests.
@@ -1255,7 +1391,7 @@ async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
 
 @pytest.mark.asyncio
 async def test_two_tokens_of_one_scope_each_hold_their_own_share(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     first = {"sub": "first", "allowed_scopes": ["a"]}
     second = {"sub": "second", "allowed_scopes": ["a"]}
@@ -1269,11 +1405,12 @@ async def test_two_tokens_of_one_scope_each_hold_their_own_share(
 
 @pytest.mark.asyncio
 async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A token with no sub claim (not one POST /token makes) is counted by
-    the scopes its allowed_scopes lists: two such tokens that list the same
-    scopes share one share, whichever of them they name.
+    """A token with no sub claim is counted by the scopes its allowed_scopes lists.
+
+    That is a token not one POST /token makes. Two such tokens that list the
+    same scopes share one share, whichever of them they name.
     """
     first = {"allowed_scopes": ["a", "b"]}
     same_scopes = {"allowed_scopes": ["b", "a"]}
@@ -1288,9 +1425,11 @@ async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
 
 @pytest.mark.asyncio
 async def test_a_cap_of_zero_means_no_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """The documented escape hatch, which is only worth documenting if it
+    """A cap of 0 gives the old unbounded behaviour.
+
+    The documented escape hatch, which is only worth documenting if it
     works: an operator who has measured their own executor and wants the old
     unbounded behaviour sets 0.
 
@@ -1313,8 +1452,8 @@ async def test_a_cap_of_zero_means_no_cap(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
-        *responses, all_in_the_wait = await asyncio.gather(
-            *(client.get("/scopes/live/policy") for _ in range(4)),
+        responses, all_in_the_wait = await asyncio.gather(
+            asyncio.gather(*(client.get("/scopes/live/policy") for _ in range(4))),
             _open_once_every_request_waits(gate, emitted, 4),
         )
 
@@ -1329,7 +1468,7 @@ async def test_a_cap_of_zero_means_no_cap(
 
 
 def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(
-    bed, monkeypatch: pytest.MonkeyPatch
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The in-flight count is the cap.
 
@@ -1345,7 +1484,7 @@ def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(
     leaks the slot and fails here.
     """
 
-    def exploding_gauge(metric, value, tags=None) -> Never:
+    def exploding_gauge(*_args: object, **_kwargs: object) -> Never:
         msg = "statsd is on fire"
         raise RuntimeError(msg)
 
@@ -1363,9 +1502,11 @@ def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_disconnected_client_stops_being_waited_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A PDP that has already given up (or a load balancer that cut the
+    """A client that has given up does not keep its capped slot.
+
+    A PDP that has already given up (or a load balancer that cut the
     connection) is still holding a capped slot and will still trigger a full
     bundle build on release — for a response nobody will read.
 
@@ -1383,14 +1524,14 @@ async def test_a_disconnected_client_stops_being_waited_for(
 
     polls = {"n": 0}
 
-    async def hung_up_after_two_polls(self):
+    async def hung_up_after_two_polls(_self: Request) -> bool:
         polls["n"] += 1
         return polls["n"] > 2
 
     monkeypatch.setattr(Request, "is_disconnected", hung_up_after_two_polls)
-    calls = []
+    calls: list[str | None] = []
 
-    def never_populated(self, base_hash=None) -> None:
+    def never_populated(_self: GitPolicyFetcher, base_hash: str | None = None) -> None:
         calls.append(base_hash)
         _populating()
 
@@ -1424,9 +1565,11 @@ async def test_a_disconnected_client_stops_being_waited_for(
 
 @pytest.mark.asyncio
 async def test_a_cancelled_request_releases_its_slot_and_is_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Cancellation is the normal way a server-side wait ends when the ASGI
+    """A cancelled wait does not leak its capped slot, and is visible.
+
+    Cancellation is the normal way a server-side wait ends when the ASGI
     server tears a connection down. It must not leak the capped slot, and it
     must be visible: a fleet whose waits are all being cancelled looks
     identical to one where nothing is waiting.
@@ -1456,8 +1599,10 @@ async def test_a_cancelled_request_releases_its_slot_and_is_counted(
 # --- the default-scope path ----------------------------------------------
 
 
-def test_the_default_scope_bundle_waits_for_its_own_clone(bed, emitted) -> None:
-    """An unknown scope is served from the `default` scope's clone, and that
+def test_the_default_scope_bundle_waits_for_its_own_clone(bed: Bed, emitted: Emitted) -> None:
+    """The default scope's path holds the same wait while its clone is populated.
+
+    An unknown scope is served from the `default` scope's clone, and that
     clone is populated by the same recovery as any other. Before this, the
     default path was the one place a mid-clone request still got an immediate
     503 — and it is the path every PDP with a stale scope id takes.
@@ -1488,9 +1633,12 @@ def test_the_default_scope_bundle_waits_for_its_own_clone(bed, emitted) -> None:
     assert _wait_outcomes(emitted) == ["served"]
 
 
-def test_the_default_scope_keeps_its_own_503_contract_on_expiry(bed, emitted, logs) -> None:
-    """Falling through must land in the default path's OWN handler, which
-    answers Retry-After 5 — not the primary path's 30. Same wait, two
+def test_the_default_scope_keeps_its_own_503_contract_on_expiry(
+    bed: Bed, emitted: Emitted, logs: list[str]
+) -> None:
+    """The default path's own handler answers with Retry-After 5.
+
+    Not the primary path's 30. Same wait, two
     contracts, because the two paths make different promises about what the
     caller should do next.
 
