@@ -1,14 +1,12 @@
 """Which fetch providers data updates may use."""
 
-from typing import Any
-
 from opal_client.config import opal_client_config
 
 # the provider FetchingEngine.queue_url uses when a config names none
 DEFAULT_FETCH_PROVIDER = "HttpFetchProvider"
 
 
-def refused_fetch_provider(config: Any) -> str | None:
+def refused_fetch_provider(config: object) -> object:
     """The fetch provider a fetcher config names, if it may not be used.
 
     A config names its provider in ``fetcher`` (a dict key or a model
@@ -20,7 +18,8 @@ def refused_fetch_provider(config: Any) -> str | None:
 
     Returns:
         The provider's name when OPAL_DATA_UPDATE_FETCH_PROVIDERS is set and
-        does not list it, else None.
+        does not list it, else None. The name is returned as the config holds
+        it, so a config dict's non-string ``fetcher`` value comes back as is.
     """
     allowed = opal_client_config.DATA_UPDATE_FETCH_PROVIDERS
     if not allowed:

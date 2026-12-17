@@ -7,10 +7,13 @@ from urllib.parse import unquote
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _URL_DELIMITERS = ("?", "#", "\\")
 _ENCODED_SEPARATORS = ("/", "\\")
+# ASCII control characters: everything below the space character, and DEL
+_FIRST_PRINTABLE_CODE = 0x20
+_DELETE_CODE = 0x7F
 
 
 def _has_control_character(text: str) -> bool:
-    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in text)
+    return any(ord(char) < _FIRST_PRINTABLE_CODE or ord(char) == _DELETE_CODE for char in text)
 
 
 def _check_segment(path: str, segment: str) -> None:
