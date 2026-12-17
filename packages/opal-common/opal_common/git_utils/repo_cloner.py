@@ -64,7 +64,7 @@ class RepoClonePathFinder:
             raise ValueError(msg)
 
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
-        self._base_clone_path = os.path.expanduser(base_clone_path)  # noqa: PTH111
+        self._base_clone_path = os.path.expanduser(base_clone_path)  # noqa: PTH111  # see above
         self._clone_subdirectory_prefix = clone_subdirectory_prefix
         self._use_fixed_path = use_fixed_path
 
@@ -96,11 +96,11 @@ class RepoClonePathFinder:
     def _generate_randomized_clone_path(self) -> str:
         folder_name = f"{self._clone_subdirectory_prefix}-{uuid.uuid4().hex}"
         # os.path keeps the path as given; pathlib would normalize it (./, //).
-        return os.path.join(self._base_clone_path, folder_name)  # noqa: PTH118
+        return os.path.join(self._base_clone_path, folder_name)  # noqa: PTH118  # see above
 
     def _get_fixed_clone_path(self) -> str:
         # os.path keeps the path as given; pathlib would normalize it (./, //, a trailing /).
-        return os.path.join(  # noqa: PTH118
+        return os.path.join(  # noqa: PTH118  # see above
             self._base_clone_path, self._clone_subdirectory_prefix
         )
 
@@ -109,7 +109,7 @@ class RepoClonePathFinder:
         if self._use_fixed_path:
             fixed_path = self._get_fixed_clone_path()
             # os.path reads a trailing slash as "a folder"; pathlib drops it.
-            if os.path.exists(fixed_path):  # noqa: PTH110
+            if os.path.exists(fixed_path):  # noqa: PTH110  # see above
                 return fixed_path
             return None
         return self._get_single_existing_random_clone_path()
@@ -186,7 +186,7 @@ class RepoCloner:
 
         self.url = repo_url
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
-        self.path = os.path.expanduser(clone_path)  # noqa: PTH111
+        self.path = os.path.expanduser(clone_path)  # noqa: PTH111  # see above
         self.branch_name = branch_name
         self._ssh_key = ssh_key
         # A copy: the timeout below is this cloner's own, not the class

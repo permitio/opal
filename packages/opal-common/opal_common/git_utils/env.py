@@ -24,10 +24,10 @@ def save_ssh_key_to_pem_file(key: str) -> Path:
         key = key + "\n"  # pem file must end with newline
     # os.path, not pathlib: Path.expanduser raises where there is no home
     # directory, and Path reads the "" dirname of a bare file name as ".".
-    key_path = os.path.expanduser(opal_common_config.GIT_SSH_KEY_FILE)  # noqa: PTH111
-    parent_directory = os.path.dirname(key_path)  # noqa: PTH120
-    if not os.path.exists(parent_directory):  # noqa: PTH110
-        os.makedirs(parent_directory, mode=0o700, exist_ok=True)  # noqa: PTH103
+    key_path = os.path.expanduser(opal_common_config.GIT_SSH_KEY_FILE)  # noqa: PTH111  # see above
+    parent_directory = os.path.dirname(key_path)  # noqa: PTH120  # see above
+    if not os.path.exists(parent_directory):  # noqa: PTH110  # see above
+        os.makedirs(parent_directory, mode=0o700, exist_ok=True)  # noqa: PTH103  # see above
     fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -56,8 +56,8 @@ def known_hosts_record() -> Path:
     """
     # Path.expanduser raises where there is no home directory; os.path leaves the ~.
     # os.path.abspath does not resolve symlinks, as Path.resolve would.
-    key_path = os.path.abspath(  # noqa: PTH100
-        os.path.expanduser(opal_common_config.GIT_SSH_KEY_FILE)  # noqa: PTH111
+    key_path = os.path.abspath(  # noqa: PTH100  # see above
+        os.path.expanduser(opal_common_config.GIT_SSH_KEY_FILE)  # noqa: PTH111  # see above
     )
     return Path(key_path).parent / _KNOWN_HOSTS_RECORD
 
@@ -97,7 +97,7 @@ def _host_key_options() -> list[str]:
     if strict:
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
         # os.path.abspath does not resolve symlinks, as Path.resolve would.
-        path = os.path.abspath(os.path.expanduser(strict))  # noqa: PTH100, PTH111
+        path = os.path.abspath(os.path.expanduser(strict))  # noqa: PTH100, PTH111  # see above
         problem = _ssh_path_problem(path)
         if problem:
             msg = f"GIT_SSH_KNOWN_HOSTS={path!r}: the path {problem}"
@@ -128,7 +128,7 @@ def _host_key_options() -> list[str]:
         path
         for path in (
             # Path.expanduser raises where there is no home directory.
-            os.path.expanduser("~/.ssh/known_hosts"),  # noqa: PTH111
+            os.path.expanduser("~/.ssh/known_hosts"),  # noqa: PTH111  # see above
             _SYSTEM_KNOWN_HOSTS,
         )
         if path != record

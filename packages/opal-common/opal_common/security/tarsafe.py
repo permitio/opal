@@ -138,7 +138,7 @@ class TarSafe(tarfile.TarFile):
         That is, ``directory`` itself or a path below it.
         """
         # os.path keeps a trailing slash of the name that pathlib would drop.
-        resolved = os.path.realpath(os.path.join(directory, name))  # noqa: PTH118
+        resolved = os.path.realpath(os.path.join(directory, name))  # noqa: PTH118  # see above
         return os.path.commonpath([directory, resolved]) == directory
 
     def _is_unsafe_symlink(self, directory: str, tarinfo: tarfile.TarInfo) -> bool:
@@ -146,8 +146,8 @@ class TarSafe(tarfile.TarFile):
         if not tarinfo.issym():
             return False
         # os.path reads a name with a trailing slash as a folder; pathlib drops the slash.
-        folder = os.path.dirname(tarinfo.name)  # noqa: PTH120
-        target = os.path.join(folder, tarinfo.linkname)  # noqa: PTH118
+        folder = os.path.dirname(tarinfo.name)  # noqa: PTH120  # see above
+        target = os.path.join(folder, tarinfo.linkname)  # noqa: PTH118  # see above
         return not self._is_inside(directory, target)
 
     def _is_unsafe_link(self, directory: str, tarinfo: tarfile.TarInfo) -> bool:

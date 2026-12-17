@@ -41,7 +41,7 @@ class BasePolicySource:
         self._polling_task: asyncio.Task[None] | None = None
         self.remote_source_url = remote_source_url
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
-        self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111
+        self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111  # see above
 
     def add_on_new_policy_callback(self, callback: OnNewPolicyCallback) -> None:
         """Register a callback that will be called when new policy are detected.

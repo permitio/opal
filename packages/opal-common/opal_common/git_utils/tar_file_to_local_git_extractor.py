@@ -51,7 +51,7 @@ def _paths_to_add(work_tree: str, pattern: str) -> list[str]:
     with a dot, such as the .manifest at an OPA bundle's root.
     """
     # Path.glob takes neither root_dir nor include_hidden.
-    matched = glob.glob(pattern, root_dir=work_tree, include_hidden=True)  # noqa: PTH207
+    matched = glob.glob(pattern, root_dir=work_tree, include_hidden=True)  # noqa: PTH207  # see above
     return [path for path in matched if not _names_git_folder(path)]
 
 
