@@ -1,13 +1,14 @@
-"""The INFO lines of a backbone gap, kept until 0.10 runs in production: the
-listener's reconnect (failed attempts, time without a subscription), a full
-replay buffer (once per fill), and the replay after the gap (replayed, failed
-and dropped counts, the gap's length).
+"""The INFO lines of a backbone gap, kept until 0.10 runs in production.
+
+The lines: the listener's reconnect (failed attempts, time without a
+subscription), a full replay buffer (once per fill), and the replay after the
+gap (replayed, failed and dropped counts, the gap's length).
 """
 
 import asyncio
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import pytest
 from opal_common.tests.log_capture import capture_records
@@ -19,10 +20,15 @@ from opal_server.tests.reconnecting_broadcaster_test import (
     _wait_for,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from opal_common.tests.log_capture import CapturedRecords
+
 _DOWN = ConnectionError("backbone down")
 
 
-def _info(logs, starting_with: str) -> list:
+def _info(logs: CapturedRecords, starting_with: str) -> list[str]:
     return [
         r["message"]
         for r in logs.emitted
@@ -47,7 +53,9 @@ def _broadcaster(bus: FakeBus, **kwargs: Any) -> ReconnectingBroadcaster:
 async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_replay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A sustained session drops, two connects fail, the third holds: one line
+    """A reconnect after a gap logs one line, and the replay after it names the same gap.
+
+    A sustained session drops, two connects fail, the third holds: one line
     for the reconnect, and the recovery's replay of what was buffered meanwhile
     names the same gap. The first connect logs none.
 
@@ -61,7 +69,7 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
         try:
             await _wait_for(lambda: bus.subscribes >= 1)
             await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
-            await _wait_for(lambda: broadcaster._notifier.notified)
+            await _wait_for(lambda: cast("FakeNotifier", broadcaster._notifier).notified)
             assert _info(logs, "Broadcaster listener subscribed") == []
             bus.fail_connect_times = bus.connects + 2
             await bus.drop()
@@ -91,7 +99,9 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
 
 @pytest.mark.asyncio
 async def test_a_full_replay_buffer_is_logged_once_per_fill() -> None:
-    """Two broadcasts over a buffer of two: one line, at the first drop; after
+    """A full replay buffer logs one line per fill.
+
+    Two broadcasts over a buffer of two: one line, at the first drop; after
     a replay empties it, the next fill logs again.
     """
     bus = FakeBus()
@@ -128,29 +138,37 @@ async def test_an_empty_buffer_logs_no_replay() -> None:
 
 
 class _RefusesSomeThenFails:
-    """A backbone that refuses the broadcasts numbered in ``refused`` for a
+    """A backbone that refuses some broadcasts, takes others, then fails for a transport reason.
+
+    It refuses the broadcasts numbered in ``refused`` for a
     reason other than transport and takes the others, up to the one numbered
     ``down_at``: while that one is under way, the broadcasts numbered in
     ``refill`` fail and are buffered, then it fails for a transport reason.
     """
 
-    def __init__(self, broadcaster, refused, down_at, refill) -> None:
+    def __init__(
+        self,
+        broadcaster: ReconnectingBroadcaster,
+        refused: Iterable[object],
+        down_at: object,
+        refill: Iterable[object],
+    ) -> None:
         self._broadcaster = broadcaster
         self._refused = set(refused)
         self._down_at = down_at
         self._refill = refill
-        self.published = []
+        self.published: list[object] = []
 
-    def __call__(self, _url):
+    def __call__(self, _url: str) -> Self:
         return self
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc: Any):
+    async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def publish(self, channel, payload) -> None:
+    async def publish(self, _channel: str, payload: str) -> None:
         n = json.loads(payload)["data"]["n"]
         if n == self._down_at:
             for m in self._refill:
@@ -165,7 +183,9 @@ class _RefusesSomeThenFails:
 
 @pytest.mark.asyncio
 async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped() -> None:
-    """A buffer of three replayed while two new broadcasts fail: of the two
+    """Failed broadcasts that the full buffer cannot keep are counted as dropped.
+
+    A buffer of three replayed while two new broadcasts fail: of the two
     that failed to replay, the buffer keeps one, after the two new ones, and
     drops the other. The line says 1 failed and kept, 1 dropped, and the
     buffer-full line is logged.
