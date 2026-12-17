@@ -1,5 +1,7 @@
-"""Tests of .github/scripts/trivy.sh: its block and report policies, its exit
-codes, the checks that decide whether a scan counts, and the findings file.
+"""Tests of .github/scripts/trivy.sh: its policies, exit codes and findings file.
+
+They cover the block and report policies, the checks that decide whether a scan counts, and the
+findings file.
 
 Each test runs the script in a throwaway copy of the repository whose
 bin/trivy is a fake: it prints the version the copy's
@@ -9,8 +11,14 @@ records how it was run.
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/trivy.sh"
 VERSION = "0.70.2"
@@ -59,7 +67,12 @@ dependencies = [
 """
 
 
-def vuln(vuln_id: str, severity: str, fixed: str | None = None, **fields) -> dict:
+def vuln(
+    vuln_id: str,
+    severity: str,
+    fixed: str | None = None,
+    **fields: Any,
+) -> dict[str, Any]:
     """A vulnerability as Trivy's JSON report lists it.
 
     Args:
@@ -85,17 +98,19 @@ def vuln(vuln_id: str, severity: str, fixed: str | None = None, **fields) -> dic
 
 
 def report(
-    vulns=(),
+    vulns: Sequence[dict[str, Any]] = (),
     packages: int = PIN_COUNT,
+    *,
     root_package: bool = False,
     os_family: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """A Trivy JSON report of one target.
 
     Args:
         vulns: Its vulnerabilities.
         packages: The number of packages it lists, besides the root.
         root_package: Whether it also lists a package of relationship "root".
+        os_family: The Family of its OS metadata, or None for a report without OS metadata.
 
     Returns:
         The report.
@@ -122,7 +137,7 @@ def report(
 class Trivy:
     """A throwaway repository with trivy.sh, a lock and a fake bin/trivy."""
 
-    def __init__(self, repo, tmp_path: Path) -> None:
+    def __init__(self, repo: ThrowawayRepo, tmp_path: Path) -> None:
         self.repo = repo
         self.out = tmp_path / "fake-trivy"
         self.out.mkdir()
@@ -137,21 +152,30 @@ class Trivy:
         repo.write("bin/trivy", "#!/usr/bin/env bash\n" + FAKE_TRIVY, executable=True)
         self.report(report())
 
-    def report(self, content) -> None:
+    def report(self, content: str | dict[str, Any]) -> None:
         """Set what the fake Trivy prints: a report, or text as it is."""
         text = content if isinstance(content, str) else json.dumps(content)
         (self.out / "report").write_text(text)
 
-    def run(self, *args: str, env=None, path=None):
+    def run(
+        self, *args: str, env: dict[str, str] | None = None, path: str | None = None
+    ) -> ScriptRun:
         full_env = {"FAKE_TRIVY_OUT": str(self.out), "FAKE_TRIVY_VERSION": VERSION}
         full_env.update(env or {})
         return self.repo.run(SCRIPT, *args, env=full_env, path=path)
 
-    def scan(self, policy: str = "block", findings: bool = False, **kwargs):
+    def scan(
+        self,
+        policy: str = "block",
+        *,
+        findings: bool = False,
+        env: dict[str, str] | None = None,
+        path: str | None = None,
+    ) -> ScriptRun:
         args = [policy, str(self.pins)]
         if findings:
             args.append(str(self.findings))
-        return self.run(*args, **kwargs)
+        return self.run(*args, env=env, path=path)
 
     @property
     def args(self) -> list[str]:
@@ -159,7 +183,7 @@ class Trivy:
 
 
 @pytest.fixture
-def trivy(throwaway_repo, tmp_path):
+def trivy(throwaway_repo: ThrowawayRepo, tmp_path: Path) -> Trivy:
     return Trivy(throwaway_repo, tmp_path)
 
 
@@ -167,7 +191,7 @@ def last_line(text: str) -> str:
     return text.rstrip("\n").rsplit("\n", 1)[-1]
 
 
-def test_passes_without_a_fixable_high_or_critical_vulnerability(trivy):
+def test_passes_without_a_fixable_high_or_critical_vulnerability(trivy: Trivy) -> None:
     trivy.report(
         report(
             [
@@ -190,14 +214,12 @@ def test_passes_without_a_fixable_high_or_critical_vulnerability(trivy):
     assert last_line(result.stdout) == "trivy: PASS"
 
 
-def test_no_vulnerability(trivy):
+def test_no_vulnerability(trivy: Trivy) -> None:
     result = trivy.scan("block")
 
     assert result.returncode == 0, result.output
-    assert (
-        "vulnerabilities: none; HIGH or CRITICAL with a fixed version: 0"
-        in result.stdout
-    )
+    expected = "vulnerabilities: none; HIGH or CRITICAL with a fixed version: 0"
+    assert expected in result.stdout
     assert last_line(result.stdout) == "trivy: PASS"
 
 
@@ -207,8 +229,8 @@ def test_no_vulnerability(trivy):
     [("block", 1, "trivy: FAIL"), ("report", 0, "trivy: PASS")],
 )
 def test_a_fixable_high_or_critical_vulnerability(
-    trivy, severity, policy, code, verdict
-):
+    trivy: Trivy, severity: str, policy: str, code: int, verdict: str
+) -> None:
     trivy.report(report([vuln("CVE-1", severity, fixed="1.1")]))
 
     result = trivy.scan(policy)
@@ -218,7 +240,9 @@ def test_a_fixable_high_or_critical_vulnerability(
     assert last_line(result.stdout) == verdict
 
 
-def test_lists_the_fixable_high_and_critical_vulnerabilities_critical_first(trivy):
+def test_lists_the_fixable_high_and_critical_vulnerabilities_critical_first(
+    trivy: Trivy,
+) -> None:
     trivy.report(
         report(
             [
@@ -239,16 +263,15 @@ def test_lists_the_fixable_high_and_critical_vulnerabilities_critical_first(triv
     result = trivy.scan("report")
 
     assert result.returncode == 0, result.output
-    listed = [
-        line for line in result.stdout.splitlines() if not line.startswith("trivy:")
-    ]
+    lines = result.stdout.splitlines()
+    listed = [line for line in lines if not line.startswith("trivy:")]
     assert listed == [
         "CVE-B (GHSA-1, X)  CRITICAL, fixed in 2.0: pkg1 1.0",
         "CVE-A  HIGH, fixed in 1.1: pkg0 1.0",
     ]
 
 
-def test_does_not_count_the_root_package(trivy):
+def test_does_not_count_the_root_package(trivy: Trivy) -> None:
     trivy.report(report(root_package=True))
 
     result = trivy.scan()
@@ -257,20 +280,20 @@ def test_does_not_count_the_root_package(trivy):
 
 
 @pytest.mark.parametrize("packages", [PIN_COUNT - 1, PIN_COUNT + 1])
-def test_a_package_count_that_does_not_match_the_pins(trivy, packages):
+def test_a_package_count_that_does_not_match_the_pins(
+    trivy: Trivy,
+    packages: int,
+) -> None:
     trivy.report(report([vuln("CVE-1", "HIGH", fixed="1.1")], packages=packages))
 
     result = trivy.scan("block", findings=True)
 
     assert result.returncode == 2
-    assert (
-        f"Trivy listed {packages} packages for {trivy.pins}, which has 2 pins"
-        in result.stdout
-    )
+    message = f"Trivy listed {packages} packages for {trivy.pins}, which has 2 pins"
+    assert message in result.stdout
     assert last_line(result.stdout) == "trivy: DID NOT RUN"
-    assert not trivy.findings.exists(), (
-        "the findings file is written only when the scan counts"
-    )
+    message = "the findings file is written only when the scan counts"
+    assert not trivy.findings.exists(), message
 
 
 @pytest.mark.parametrize(
@@ -279,13 +302,14 @@ def test_a_package_count_that_does_not_match_the_pins(trivy, packages):
         pytest.param("", id="nothing"),
         pytest.param("FATAL error\n", id="text"),
         pytest.param(
-            '{"SchemaVersion": 1, "ArtifactType": "filesystem"}', id="schema 1"
+            '{"SchemaVersion": 1, "ArtifactType": "filesystem"}',
+            id="schema 1",
         ),
         pytest.param('{"SchemaVersion": 2}', id="no artifact type"),
         pytest.param("[]", id="a list"),
     ],
 )
-def test_output_that_is_not_a_json_report(trivy, output):
+def test_output_that_is_not_a_json_report(trivy: Trivy, output: str) -> None:
     trivy.report(output)
 
     result = trivy.scan("report", findings=True)
@@ -296,7 +320,7 @@ def test_output_that_is_not_a_json_report(trivy, output):
     assert not trivy.findings.exists()
 
 
-def test_a_report_whose_results_are_not_a_list(trivy):
+def test_a_report_whose_results_are_not_a_list(trivy: Trivy) -> None:
     trivy.report({"SchemaVersion": 2, "ArtifactType": "filesystem", "Results": "none"})
 
     result = trivy.scan("report")
@@ -306,7 +330,7 @@ def test_a_report_whose_results_are_not_a_list(trivy):
     assert last_line(result.stdout) == "trivy: DID NOT RUN"
 
 
-def test_trivy_fails(trivy):
+def test_trivy_fails(trivy: Trivy) -> None:
     result = trivy.scan(env={"FAKE_TRIVY_EXIT": "1"})
 
     assert result.returncode == 2
@@ -315,25 +339,24 @@ def test_trivy_fails(trivy):
     assert last_line(result.stdout) == "trivy: DID NOT RUN"
 
 
-def test_trivy_of_another_version(trivy):
+def test_trivy_of_another_version(trivy: Trivy) -> None:
     result = trivy.scan(env={"FAKE_TRIVY_VERSION": "0.70.3"})
 
     assert result.returncode == 2
-    assert (
-        f'bin/trivy reports "Version: 0.70.3", want version {VERSION}' in result.stdout
-    )
+    message = f'bin/trivy reports "Version: 0.70.3", want version {VERSION}'
+    assert message in result.stdout
     assert last_line(result.stdout) == "trivy: DID NOT RUN"
     assert not (trivy.out / "args").exists(), "Trivy of another version scanned"
 
 
-def test_trivy_version_fails(trivy):
+def test_trivy_version_fails(trivy: Trivy) -> None:
     result = trivy.scan(env={"FAKE_TRIVY_VERSION_FAILS": "1"})
 
     assert result.returncode == 2
     assert "bin/trivy --version failed" in result.stdout
 
 
-def test_trivy_is_missing(trivy):
+def test_trivy_is_missing(trivy: Trivy) -> None:
     (trivy.repo.root / "bin" / "trivy").unlink()
 
     result = trivy.scan()
@@ -353,7 +376,7 @@ def test_trivy_is_missing(trivy):
         ),
     ],
 )
-def test_reads_the_version_of_the_trivy_entry(trivy, lock):
+def test_reads_the_version_of_the_trivy_entry(trivy: Trivy, lock: str) -> None:
     trivy.repo.write(".github/binaries.lock", lock)
 
     result = trivy.scan()
@@ -361,7 +384,7 @@ def test_reads_the_version_of_the_trivy_entry(trivy, lock):
     assert result.returncode == 0, result.output
 
 
-def test_a_lock_without_a_trivy_version(trivy):
+def test_a_lock_without_a_trivy_version(trivy: Trivy) -> None:
     trivy.repo.write(".github/binaries.lock", "[uv]\nversion = 9.9.9\n")
 
     result = trivy.scan()
@@ -370,14 +393,18 @@ def test_a_lock_without_a_trivy_version(trivy):
     assert ".github/binaries.lock has no version for trivy" in result.stdout
 
 
-def test_writes_every_vulnerability_to_the_findings_file(trivy):
+def test_writes_every_vulnerability_to_the_findings_file(trivy: Trivy) -> None:
     trivy.report(
         report(
             [
                 vuln("CVE-1", "HIGH", fixed="1.1"),
                 vuln("CVE-2", "UNKNOWN", PrimaryURL=None),
                 vuln(
-                    "CVE-3", "LOW", fixed="1.2", PkgName="pkg1", InstalledVersion="2.0"
+                    "CVE-3",
+                    "LOW",
+                    fixed="1.2",
+                    PkgName="pkg1",
+                    InstalledVersion="2.0",
                 ),
             ]
         )
@@ -418,7 +445,7 @@ def test_writes_every_vulnerability_to_the_findings_file(trivy):
     assert [{key: line.get(key) for key in fields} for line, fields in pairs] == want
 
 
-def test_an_empty_findings_file_without_vulnerabilities(trivy):
+def test_an_empty_findings_file_without_vulnerabilities(trivy: Trivy) -> None:
     result = trivy.scan("block", findings=True)
 
     assert result.returncode == 0, result.output
@@ -435,7 +462,9 @@ def test_an_empty_findings_file_without_vulnerabilities(trivy):
         "https://example.invalid/" + "a" * 300,
     ],
 )
-def test_the_findings_file_drops_a_link_that_is_not_plain_https(trivy, url):
+def test_the_findings_file_drops_a_link_that_is_not_plain_https(
+    trivy: Trivy, url: str | None
+) -> None:
     trivy.report(report([vuln("CVE-1", "HIGH", fixed="1.1", PrimaryURL=url)]))
 
     result = trivy.scan("report", findings=True)
@@ -444,7 +473,7 @@ def test_the_findings_file_drops_a_link_that_is_not_plain_https(trivy, url):
     assert json.loads(trivy.findings.read_text())["url"] == ""
 
 
-def test_the_findings_file_clips_long_and_odd_values(trivy):
+def test_the_findings_file_clips_long_and_odd_values(trivy: Trivy) -> None:
     trivy.report(
         report(
             [
@@ -470,7 +499,7 @@ def test_the_findings_file_clips_long_and_odd_values(trivy):
     assert line["version"] == "é" * 98 + "..."
 
 
-def test_a_findings_file_that_cannot_be_written(trivy, tmp_path):
+def test_a_findings_file_that_cannot_be_written(trivy: Trivy, tmp_path: Path) -> None:
     findings = tmp_path / "no-such-directory" / "findings.jsonl"
 
     result = trivy.run("report", str(trivy.pins), str(findings))
@@ -479,7 +508,10 @@ def test_a_findings_file_that_cannot_be_written(trivy, tmp_path):
     assert f"writing the findings to {findings} failed" in result.stdout
 
 
-def test_a_temporary_directory_that_cannot_be_made(trivy, tmp_path):
+def test_a_temporary_directory_that_cannot_be_made(
+    trivy: Trivy,
+    tmp_path: Path,
+) -> None:
     result = trivy.scan(env={"RUNNER_TEMP": str(tmp_path / "missing")})
 
     assert result.returncode == 2
@@ -496,7 +528,7 @@ def test_a_temporary_directory_that_cannot_be_made(trivy, tmp_path):
         pytest.param(("warn", "requirements.txt"), id="another policy"),
     ],
 )
-def test_wrong_arguments(trivy, args):
+def test_wrong_arguments(trivy: Trivy, args: tuple[str, ...]) -> None:
     result = trivy.run(*args)
 
     assert result.returncode == 2
@@ -504,14 +536,14 @@ def test_wrong_arguments(trivy, args):
     assert not (trivy.out / "args").exists()
 
 
-def test_a_target_that_is_not_a_file(trivy, tmp_path):
+def test_a_target_that_is_not_a_file(trivy: Trivy, tmp_path: Path) -> None:
     result = trivy.run("block", str(tmp_path / "missing.txt"))
 
     assert result.returncode == 2
     assert "missing.txt is not a file" in result.stdout
 
 
-def test_a_target_without_a_pin(trivy):
+def test_a_target_without_a_pin(trivy: Trivy) -> None:
     trivy.pins.write_text("# no pins\npkg0>=1.0\n")
 
     result = trivy.scan()
@@ -521,39 +553,37 @@ def test_a_target_without_a_pin(trivy):
     assert not (trivy.out / "args").exists()
 
 
-def test_an_image_target(trivy):
+def test_an_image_target(trivy: Trivy) -> None:
     trivy.report(report(packages=5, os_family="wolfi"))
 
     result = trivy.run("block", "image:example.invalid/opal-server:latest")
 
     assert result.returncode == 0, result.output
-    assert (
-        "trivy: example.invalid/opal-server:latest (wolfi): 5 packages" in result.stdout
-    )
+    message = "trivy: example.invalid/opal-server:latest (wolfi): 5 packages"
+    assert message in result.stdout
     assert trivy.args[0] == "image"
     assert trivy.args[-1] == "example.invalid/opal-server:latest"
     assert "linux/amd64" in trivy.args
 
 
-def test_an_image_target_without_packages(trivy):
+def test_an_image_target_without_packages(trivy: Trivy) -> None:
     trivy.report(report(packages=0, root_package=True))
 
     result = trivy.run("report", "image:example.invalid/opal-server:latest")
 
     assert result.returncode == 2
-    assert (
-        "Trivy listed no package in example.invalid/opal-server:latest" in result.stdout
-    )
+    message = "Trivy listed no package in example.invalid/opal-server:latest"
+    assert message in result.stdout
 
 
-def test_an_image_target_without_an_image(trivy):
+def test_an_image_target_without_an_image(trivy: Trivy) -> None:
     result = trivy.run("block", "image:")
 
     assert result.returncode == 2
     assert 'the target "image:" names no image' in result.stdout
 
 
-def test_an_archive_target(trivy, tmp_path):
+def test_an_archive_target(trivy: Trivy, tmp_path: Path) -> None:
     archive = tmp_path / "opal-server.tar"
     archive.write_bytes(b"an image archive")
     trivy.report(report(packages=5, os_family="wolfi"))
@@ -566,7 +596,7 @@ def test_an_archive_target(trivy, tmp_path):
     assert trivy.args[-2:] == ["--input", str(archive)]
 
 
-def test_an_archive_target_without_packages(trivy, tmp_path):
+def test_an_archive_target_without_packages(trivy: Trivy, tmp_path: Path) -> None:
     archive = tmp_path / "opal-server.tar"
     archive.write_bytes(b"an image archive")
     trivy.report(report(packages=0))
@@ -577,7 +607,7 @@ def test_an_archive_target_without_packages(trivy, tmp_path):
     assert f"Trivy listed no package in {archive}" in result.stdout
 
 
-def test_an_archive_target_that_is_not_a_file(trivy, tmp_path):
+def test_an_archive_target_that_is_not_a_file(trivy: Trivy, tmp_path: Path) -> None:
     result = trivy.run("block", f"archive:{tmp_path / 'missing.tar'}")
 
     assert result.returncode == 2
@@ -585,7 +615,7 @@ def test_an_archive_target_that_is_not_a_file(trivy, tmp_path):
     assert not (trivy.out / "args").exists()
 
 
-def test_trivy_variables_and_files_cannot_change_the_scan(trivy):
+def test_trivy_variables_and_files_cannot_change_the_scan(trivy: Trivy) -> None:
     (trivy.repo.root / "trivy.yaml").write_text("severity: [LOW]\n")
     (trivy.repo.root / ".trivyignore").write_text("CVE-1\n")
 
@@ -598,7 +628,7 @@ def test_trivy_variables_and_files_cannot_change_the_scan(trivy):
     assert Path(cwd[0]).resolve() != trivy.repo.root.resolve()
 
 
-def test_jq_is_missing(trivy):
+def test_jq_is_missing(trivy: Trivy) -> None:
     result = trivy.scan(path=trivy.repo.path_with_only("bash"))
 
     assert result.returncode == 2
@@ -608,8 +638,8 @@ def test_jq_is_missing(trivy):
 @pytest.mark.parametrize("family", [None, ""])
 @pytest.mark.parametrize("kind", ["image", "archive"])
 def test_an_image_whose_os_trivy_did_not_find_did_not_run(
-    trivy, tmp_path, kind, family
-):
+    trivy: Trivy, tmp_path: Path, kind: str, family: str | None
+) -> None:
     archive = tmp_path / "image.tar"
     archive.write_bytes(b"an image archive")
     target = f"archive:{archive}" if kind == "archive" else "image:example.invalid/x:1"
@@ -623,8 +653,7 @@ def test_an_image_whose_os_trivy_did_not_find_did_not_run(
 
 @pytest.fixture
 def cargo_lock(tmp_path: Path) -> Path:
-    """A Cargo.lock under another name, beside a Cargo.toml the scan must not
-    read."""
+    """A Cargo.lock under another name, beside a Cargo.toml the scan must not read."""
     directory = tmp_path / "cedar-agent"
     directory.mkdir()
     (directory / "Cargo.toml").write_text('[package]\nname = "cedar-agent"\n')
@@ -633,7 +662,7 @@ def cargo_lock(tmp_path: Path) -> Path:
     return lock
 
 
-def test_a_cargo_lock_target(trivy, cargo_lock):
+def test_a_cargo_lock_target(trivy: Trivy, cargo_lock: Path) -> None:
     result = trivy.run("block", f"cargo-lock:{cargo_lock}")
 
     assert result.returncode == 0, result.output
@@ -648,9 +677,12 @@ def test_a_cargo_lock_target(trivy, cargo_lock):
     assert list(scanned.parent.iterdir()) == [scanned], "nothing beside it is read"
 
 
-def test_a_cargo_lock_target_blocks_a_fixable_high_crate(trivy, cargo_lock):
+def test_a_cargo_lock_target_blocks_a_fixable_high_crate(
+    trivy: Trivy,
+    cargo_lock: Path,
+) -> None:
     trivy.report(
-        report([vuln("CVE-2026-8", "HIGH", fixed="0.15.1", PkgName="hashbrown")])
+        report([vuln("CVE-2026-8", "HIGH", fixed="0.15.1", PkgName="hashbrown")]),
     )
 
     result = trivy.run("block", f"cargo-lock:{cargo_lock}", str(trivy.findings))
@@ -661,7 +693,9 @@ def test_a_cargo_lock_target_blocks_a_fixable_high_crate(trivy, cargo_lock):
 
 
 @pytest.mark.parametrize("packages", [1, 3])
-def test_a_cargo_lock_whose_crates_trivy_does_not_all_list(trivy, cargo_lock, packages):
+def test_a_cargo_lock_whose_crates_trivy_does_not_all_list(
+    trivy: Trivy, cargo_lock: Path, packages: int
+) -> None:
     trivy.report(report(packages=packages))
 
     result = trivy.run("report", f"cargo-lock:{cargo_lock}", str(trivy.findings))
@@ -675,7 +709,10 @@ def test_a_cargo_lock_whose_crates_trivy_does_not_all_list(trivy, cargo_lock, pa
     assert not trivy.findings.exists()
 
 
-def test_a_cargo_lock_target_without_a_package_table(trivy, cargo_lock):
+def test_a_cargo_lock_target_without_a_package_table(
+    trivy: Trivy,
+    cargo_lock: Path,
+) -> None:
     cargo_lock.write_text("<html>Not Found</html>\n")
 
     result = trivy.run("report", f"cargo-lock:{cargo_lock}")
@@ -685,7 +722,7 @@ def test_a_cargo_lock_target_without_a_package_table(trivy, cargo_lock):
     assert not (trivy.out / "args").exists()
 
 
-def test_a_cargo_lock_target_that_is_not_a_file(trivy, tmp_path):
+def test_a_cargo_lock_target_that_is_not_a_file(trivy: Trivy, tmp_path: Path) -> None:
     result = trivy.run("report", f"cargo-lock:{tmp_path / 'Cargo.lock'}")
 
     assert result.returncode == 2
