@@ -1,5 +1,7 @@
-"""SSH host keys of scope sources: trusted on first use by default, or checked
-against SCOPES_GIT_SSH_KNOWN_HOSTS when it is set.
+"""SSH host keys of scope sources: trusted on first use, or checked against a known_hosts file.
+
+They are trusted on first use by default, or checked against
+SCOPES_GIT_SSH_KNOWN_HOSTS when it is set.
 
 The first SSH fetch or clone records the host's key, in one file per host and
 port beside the clones; a later op refuses a different key, counted with
@@ -7,9 +9,10 @@ reason host_key, backed off and logged with the file to reset. Every test
 that syncs runs against a local sshd, and skips without one.
 """
 
-import os
+import asyncio
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.logger import logger
@@ -26,11 +29,14 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_op_failures as _failures
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from loguru import Message, Record
     from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
-    from collections.abc import Callable
+
+type _LogLines = Callable[[str], list[str]]
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -47,18 +53,22 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def log_lines():
-    records = []
-    sink = logger.add(lambda m: records.append(m.record), level="DEBUG")
+def log_lines() -> Iterator[_LogLines]:
+    records: list[Record] = []
 
-    def _lines(level: str):
+    def _sink(message: Message) -> None:
+        records.append(message.record)
+
+    sink = logger.add(_sink, level="DEBUG")
+
+    def _lines(level: str) -> list[str]:
         return [r["message"] for r in records if r["level"].name == level]
 
     yield _lines
     logger.remove(sink)
 
 
-def _source(sshd, origin) -> GitPolicyScopeSource:
+def _source(sshd: Sshd, origin: GitOrigin) -> GitPolicyScopeSource:
     return GitPolicyScopeSource(
         source_type="git",
         url=sshd.url(origin.path),
@@ -74,22 +84,24 @@ def _base() -> Path:
 def _record(source: GitPolicyScopeSource) -> Path:
     """Where the host keys ``source``'s ops check are recorded."""
     clone = GitPolicyFetcher.repo_clone_path(_base(), source)
-    return host_key_record(clone.parent, *ssh_host_port(source.url))
+    host_port = ssh_host_port(source.url)
+    assert host_port is not None, source.url
+    return host_key_record(clone.parent, *host_port)
 
 
-def _name(sshd) -> str:
+def _name(sshd: Sshd) -> str:
     return f"[127.0.0.1]:{sshd.port}"
 
 
-async def _sync(source: GitPolicyScopeSource, scope_id: str = "scope-1"):
+async def _sync(source: GitPolicyScopeSource, scope_id: str = "scope-1") -> GitPolicyFetcher:
     fetcher = GitPolicyFetcher(_base(), scope_id, source, callbacks=_Recorder())
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     return fetcher
 
 
-def _key_of(record: Path, sshd) -> set:
+def _key_of(record: Path, sshd: Sshd) -> set[str]:
     """The key types and keys ``record`` holds for the sshd."""
-    found = set()
+    found: set[str] = set()
     for line in record.read_text().splitlines():
         names, key_type, key = line.split()[:3]
         if _name(sshd) in names.split(","):
@@ -103,7 +115,7 @@ async def test_the_first_op_records_the_host_key_and_later_ones_pass(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
+    log_lines: _LogLines,
 ) -> None:
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
@@ -129,12 +141,13 @@ async def test_the_first_op_records_the_host_key_and_later_ones_pass(
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
 async def test_a_changed_host_key_is_refused_and_backed_off(
-    op,
+    *,
+    op: str,
     sshd: Sshd,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
+    log_lines: _LogLines,
 ) -> None:
     """The record holds another key for the host: the host changed its key since it was recorded.
 
@@ -158,7 +171,8 @@ async def test_a_changed_host_key_is_refused_and_backed_off(
     assert fetcher.callbacks.updates == []
     assert record.read_text() == f"{_name(sshd)} {sshd.public_key('other_host_key')}\n"
     errors = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
-    assert len(errors) == 1 and str(record) in errors[0], errors
+    assert len(errors) == 1, errors
+    assert str(record) in errors[0], errors
 
 
 @pytest.mark.asyncio
@@ -191,10 +205,11 @@ async def test_an_empty_record_is_no_record_and_the_first_op_fills_and_logs_it(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
+    log_lines: _LogLines,
 ) -> None:
-    """A record file with nothing in it (a write that never happened) holds no
-    host key: the op that records one logs it.
+    """An empty record holds no host key: the op that records one logs it.
+
+    A record file with nothing in it is one whose write never happened.
     """
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
@@ -222,8 +237,9 @@ async def test_a_reclone_keeps_the_recorded_host_key(
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """The record is beside the clone, not in it: cloning again (an invalid
-    clone, a re-clone at start) does not reset the trust.
+    """The record is beside the clone, not in it: cloning again does not reset the trust.
+
+    That holds for any clone again: of an invalid clone, or a re-clone at start.
     """
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
@@ -247,10 +263,11 @@ async def test_a_reclone_keeps_the_recorded_host_key(
 
 @pytest.mark.asyncio
 async def test_with_the_git_command_line_the_clones_of_one_host_share_its_record(
-    sshd: Sshd, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, log_lines
+    sshd: Sshd, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, log_lines: _LogLines
 ) -> None:
-    """One record per host and port: the second clone checks the key the
-    first one recorded, and records nothing.
+    """One record per host and port.
+
+    The second clone checks the key the first one recorded, and records nothing.
     """
     first = _source(sshd, make_origin(tmp_path / "served" / "one.git"))
     second = _source(sshd, make_origin(tmp_path / "served" / "two.git"))
@@ -274,7 +291,9 @@ async def test_a_new_clone_of_a_source_on_a_known_host_checks_its_recorded_key(
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """The source's credentials change, so it is cloned again: that clone's
+    """A clone of a source on a host already recorded checks the host's recorded key.
+
+    The source's credentials change, so it is cloned again: that clone's
     first op checks the key recorded for the host (here another key, as if the
     host's key had changed since), and is refused.
     """
@@ -306,16 +325,18 @@ async def test_a_new_clone_of_a_source_on_a_known_host_checks_its_recorded_key(
 )
 @pytest.mark.asyncio
 async def test_with_a_known_hosts_file_only_its_hosts_and_keys_are_accepted(
-    listed,
-    accepted,
+    *,
+    listed: str,
+    accepted: bool,
     sshd: Sshd,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """SCOPES_GIT_SSH_KNOWN_HOSTS wins over trust on first use: nothing is
-    recorded, and the file is never written to.
+    """SCOPES_GIT_SSH_KNOWN_HOSTS wins over trust on first use.
+
+    Nothing is recorded, and the file is never written to.
     """
     path = tmp_path / "known_hosts"
     contents = {
@@ -338,7 +359,9 @@ async def test_with_a_known_hosts_file_only_its_hosts_and_keys_are_accepted(
         assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
     assert path.read_text() == contents
     clone = GitPolicyFetcher.repo_clone_path(_base(), source)
-    assert not host_key_record(clone.parent, *ssh_host_port(source.url)).exists()
+    host_port = ssh_host_port(source.url)
+    assert host_port is not None, source.url
+    assert not host_key_record(clone.parent, *host_port).exists()
 
 
 @pytest.mark.asyncio
@@ -349,7 +372,9 @@ async def test_the_known_hosts_file_is_read_as_it_is_on_each_op(
     monkeypatch: pytest.MonkeyPatch,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """A file changed in place (a ConfigMap update) applies at the next op, and
+    """The known_hosts file is read as it is at each op.
+
+    A file changed in place (a ConfigMap update) applies at the next op, and
     one that went away fails each SSH op as local, before git runs.
     """
     path = tmp_path / "known_hosts"
@@ -397,9 +422,11 @@ def test_a_known_hosts_file_that_cannot_be_read_stops_the_server(
     ],
 )
 def test_a_base_dir_the_host_key_records_cannot_be_read_from_stops_the_server(
-    name, refused, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    *, name: str, refused: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clone's record is read by ssh as UserKnownHostsFile: whitespace, %, $,
+    """A BASE_DIR whose path ssh would misread stops the server.
+
+    A clone's record is read by ssh as UserKnownHostsFile: whitespace, %, $,
     a quote or a backslash would make it another file.
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / name))
@@ -446,7 +473,9 @@ async def test_with_a_relative_base_dir_a_changed_key_is_still_refused(
     monkeypatch: pytest.MonkeyPatch,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """A fetch runs git in the clone, so a record path relative to the server's
+    """With a relative BASE_DIR, a fetch still finds the record and refuses a changed key.
+
+    A fetch runs git in the clone, so a record path relative to the server's
     working directory would name no file there.
     """
     monkeypatch.chdir(tmp_path)
@@ -471,10 +500,11 @@ async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
+    log_lines: _LogLines,
 ) -> None:
-    """The sshd's host named ``LocalHost``: ssh records and checks it under
-    one name, whatever its case.
+    """The sshd's host named ``LocalHost``: ssh records and checks it under one name.
+
+    That is whatever its case.
     """
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
@@ -521,10 +551,11 @@ def test_one_record_per_host_and_port_whatever_the_case(tmp_path: Path) -> None:
         ("git@[2001:db8::1]r.git", None),
     ],
 )
-def test_the_host_and_port_of_an_ssh_url(url, host_port) -> None:
-    """ssh://, git+ssh://, ssh+git:// and git's scp-like form name an SSH host,
-    capitals kept and one character long included; a local path, a URL of
-    another scheme, or one with no host does not.
+def test_the_host_and_port_of_an_ssh_url(url: str, host_port: tuple[str, int] | None) -> None:
+    """ssh://, git+ssh://, ssh+git:// and git's scp-like form name an SSH host.
+
+    Capitals are kept and a one-character host included; a local path, a URL of
+    another scheme, or one with no host does not name one.
     """
     assert ssh_host_port(url) == host_port
 
@@ -533,8 +564,9 @@ def test_the_host_and_port_of_an_ssh_url(url, host_port) -> None:
 async def test_only_ssh_s_own_refusal_is_a_host_key_refusal(
     git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
-    """A server's error that reads like ssh's is a git error, not a host key
-    refusal: nothing to reset.
+    """A server's error that reads like ssh's is a git error, not a host key refusal.
+
+    There is nothing to reset.
     """
     make_origin(git_http.root / "repo.git")
     git_http.error = "Host key verification failed."
@@ -557,9 +589,11 @@ async def test_only_ssh_s_own_refusal_is_a_host_key_refusal(
 
 
 @pytest.fixture
-def user_known_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A home whose .ssh/known_hosts the test writes; git_cli reads it as the
-    server user's (conftest turns that file off for every other test).
+def user_known_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home whose .ssh/known_hosts the test writes.
+
+    git_cli reads it as the server user's (conftest turns that file off for
+    every other test).
     """
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
@@ -567,7 +601,7 @@ def user_known_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         git_cli,
         "_user_known_hosts_path",
-        lambda: os.path.expanduser("~/.ssh/known_hosts"),
+        lambda: str(Path("~/.ssh/known_hosts").expanduser()),
     )
     return home / ".ssh" / "known_hosts"
 
@@ -578,12 +612,15 @@ async def test_a_host_the_user_s_known_hosts_lists_is_taken_with_its_key(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    user_known_hosts,
+    user_known_hosts: Path,
 ) -> None:
-    """Its keys are the ones checked: ssh reads the file as the global known
-    hosts and records nothing.
+    """Its keys are the ones checked.
+
+    ssh reads the file as the global known hosts and records nothing.
     """
-    user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"{_name(sshd)} {sshd.public_key('host_key')}\n"
+    )
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
 
@@ -593,19 +630,24 @@ async def test_a_host_the_user_s_known_hosts_lists_is_taken_with_its_key(
     assert fetcher.callbacks.updates
     record = _record(source)
     assert not record.exists() or record.read_text() == ""
-    assert user_known_hosts.read_text() == (f"{_name(sshd)} {sshd.public_key('host_key')}\n")
+    assert await asyncio.to_thread(user_known_hosts.read_text) == (
+        f"{_name(sshd)} {sshd.public_key('host_key')}\n"
+    )
 
 
 @pytest.mark.asyncio
 async def test_a_host_the_user_s_known_hosts_lists_with_another_key_is_refused(
+    *,
     sshd: Sshd,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
-    user_known_hosts,
+    log_lines: _LogLines,
+    user_known_hosts: Path,
 ) -> None:
-    user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('other_host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"{_name(sshd)} {sshd.public_key('other_host_key')}\n"
+    )
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
 
@@ -614,7 +656,8 @@ async def test_a_host_the_user_s_known_hosts_lists_with_another_key_is_refused(
     assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
     assert fetcher.callbacks.updates == []
     errors = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
-    assert len(errors) == 1 and str(user_known_hosts) in errors[0], errors
+    assert len(errors) == 1, errors
+    assert str(user_known_hosts) in errors[0], errors
 
 
 @pytest.mark.asyncio
@@ -623,9 +666,11 @@ async def test_a_host_the_user_s_known_hosts_does_not_list_is_trusted_on_first_u
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    user_known_hosts,
+    user_known_hosts: Path,
 ) -> None:
-    user_known_hosts.write_text(f"github.example {sshd.public_key('other_host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"github.example {sshd.public_key('other_host_key')}\n"
+    )
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
 
@@ -637,10 +682,12 @@ async def test_a_host_the_user_s_known_hosts_does_not_list_is_trusted_on_first_u
 
 
 def test_the_user_s_known_hosts_is_read_only_when_it_can_be(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_known_hosts
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_known_hosts: Path
 ) -> None:
-    """Missing, unreadable, at a path ssh would misread, or with
-    SCOPES_GIT_SSH_KNOWN_HOSTS set: not read.
+    """The user's known_hosts is not read when it cannot be.
+
+    That is when it is missing, unreadable, at a path ssh would misread, or with
+    SCOPES_GIT_SSH_KNOWN_HOSTS set.
     """
     assert git_cli.trusted_known_hosts() is None
     user_known_hosts.write_text("")
@@ -659,12 +706,13 @@ def test_the_user_s_known_hosts_is_read_only_when_it_can_be(
 
 @pytest.mark.asyncio
 async def test_a_rotated_host_key_is_followed_through_the_user_s_known_hosts(
+    *,
     sshd: Sshd,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    log_lines,
-    user_known_hosts,
+    log_lines: _LogLines,
+    user_known_hosts: Path,
 ) -> None:
     """The file lists the host's key: synced.
 
@@ -674,19 +722,26 @@ async def test_a_rotated_host_key_is_followed_through_the_user_s_known_hosts(
     """
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
-    user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"{_name(sshd)} {sshd.public_key('host_key')}\n"
+    )
     await _sync(source)
     assert _failures(emitted) == []
 
-    user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('other_host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"{_name(sshd)} {sshd.public_key('other_host_key')}\n"
+    )
     origin.commit("master")
     refused = await _sync(source)
     assert _failures(emitted) == [{"op": "fetch", "reason": "host_key"}]
     assert refused.callbacks.updates == []
     refusals = [m for m in log_lines("ERROR") if "SSH key was refused" in m]
-    assert len(refusals) == 1 and str(user_known_hosts) in refusals[0], refusals
+    assert len(refusals) == 1, refusals
+    assert str(user_known_hosts) in refusals[0], refusals
 
-    user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('host_key')}\n")
+    await asyncio.to_thread(
+        user_known_hosts.write_text, f"{_name(sshd)} {sshd.public_key('host_key')}\n"
+    )
     GitPolicyFetcher.source_backoff.clear()
     head = origin.commit("master")
     synced = await _sync(source)
@@ -717,7 +772,7 @@ def _recorded_by_libgit2(*lines: str) -> None:
     record.write_text("".join(lines))
 
 
-def _line(sshd, key_name: str, name: str = "") -> str:
+def _line(sshd: Sshd, key_name: str, name: str = "") -> str:
     return f"{name or _name(sshd)} {sshd.public_key(key_name)}\n"
 
 
@@ -783,8 +838,9 @@ async def test_a_host_with_a_record_of_its_own_keeps_it(
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """The git command line's record of the host is the one checked: the
-    libgit2 record adds nothing to it.
+    """The git command line's record of the host is the one checked.
+
+    The libgit2 record adds nothing to it.
     """
     source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
     record = _record(source)
@@ -825,13 +881,15 @@ async def test_a_host_the_user_s_known_hosts_lists_takes_no_libgit2_key(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
-    user_known_hosts,
+    user_known_hosts: Path,
 ) -> None:
-    """The host's key is the one libgit2 recorded, and not one the server
+    """A host the user's known_hosts lists takes no key from the libgit2 record.
+
+    The host's key is the one libgit2 recorded, and not one the server
     user's known_hosts lists for it: refused, as without the libgit2 record.
     """
     source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
-    user_known_hosts.write_text(_line(sshd, "other_host_key"))
+    await asyncio.to_thread(user_known_hosts.write_text, _line(sshd, "other_host_key"))
     _recorded_by_libgit2(_line(sshd, "host_key"))
 
     fetcher = await _sync(source)
@@ -848,7 +906,9 @@ async def test_a_libgit2_record_that_cannot_be_read_fails_the_op(
     tmp_path: Path,
     emitted: list[tuple[str, dict[str, str] | None]],
 ) -> None:
-    """Not trusted on first use: that would record the key the host offers
+    """A libgit2 record that cannot be read fails the op: the host is not trusted on first use.
+
+    Trust on first use would record the key the host offers
     now, and the key libgit2 trusted would never be carried over again. The
     ERROR that reports the failure names the record it could not read.
     """
