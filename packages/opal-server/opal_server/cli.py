@@ -1,14 +1,11 @@
-import os
 import sys
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import typer
-from click.core import Context
-from fastapi.applications import FastAPI
 
 # Add parent path to use local src as package for tests
-root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardir))
-sys.path.append(root_dir)
+sys.path.append(str(Path(__file__).parent.parent.absolute()))
 
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
@@ -17,6 +14,10 @@ from opal_common.corn_utils import run_gunicorn, run_uvicorn
 from opal_common.http_utils import redact_sensitive_text
 from opal_server.config import opal_server_config
 from opal_server.startup_checks import server_start_refusal
+
+if TYPE_CHECKING:
+    from click.core import Context
+    from fastapi.applications import FastAPI
 
 app = get_typer_app()
 
@@ -36,7 +37,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
 
     if engine_type == "gunicorn":
         app: FastAPI
-        from opal_server.main import app
+        from opal_server.main import app  # noqa: PLC0415  # the import creates the app
 
         run_gunicorn(
             app,
@@ -62,9 +63,10 @@ def print_config() -> None:
 
 
 def cli() -> None:
+    """Run the OPAL server's command line, with its settings as options."""
     main_texts = MainTexts("💎 OPAL-SERVER 💎", "server")
 
-    def on_start(ctx: Context, **kwargs: Any) -> None:
+    def on_start(ctx: Context, **_kwargs: Any) -> None:
         if ctx.invoked_subcommand is None or ctx.invoked_subcommand == "run":
             typer.secho(main_texts.header, bold=True, fg=typer.colors.MAGENTA)
         if ctx.invoked_subcommand is None:

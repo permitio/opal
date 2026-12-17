@@ -8,7 +8,7 @@ from opal_common.start_refusal import refuse_to_start
 from slowapi import Limiter
 
 SHARED_LIMIT_SETTING = "OPAL_CLIENT_LOAD_LIMIT_NOTATION"
-PER_TOKEN_LIMIT_SETTING = "OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION"
+PER_CALLER_LIMIT_SETTING = "OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION"
 
 
 def _one_budget() -> str:
@@ -16,24 +16,41 @@ def _one_budget() -> str:
 
 
 def _hash_of_token(request: Request) -> str:
-    """The per-token limit's key: a hash of the signed part of the caller's
-    bearer token (its header and claims), so the limiter never holds or logs
-    the token itself.
+    """Return the per-token limit's key: a hash of the signed part of the bearer token.
 
-    The signature is left out because the verifier accepts it with and
-    without base64 padding: the same token in either spelling is one
-    caller. The route's authenticator has already answered 401 to a
+    The signed part is the caller's token's header and claims, so the limiter
+    never holds or logs the token itself. The signature is left out because
+    the verifier accepts it with and without base64 padding: the same token in
+    either spelling is one caller. The route's authenticator has already answered 401 to a
     request without a valid token, so every request that gets here has
     one.
+
+    Args:
+        request: The request to GET /loadlimit.
+
+    Returns:
+        The SHA-256 hex digest of the token's signed part.
+
+    Raises:
+        RuntimeError: the request has no bearer token; the route's
+            authenticator answers 401 to such a request before this runs.
     """
-    token = get_token_from_header(request.headers.get("Authorization"))
+    token = get_token_from_header(request.headers.get("Authorization", ""))
+    if token is None:
+        msg = "GET /loadlimit's per-token limit got a request without a bearer token"
+        raise RuntimeError(msg)
     signed_part = token.rpartition(".")[0]
     return hashlib.sha256(signed_part.encode()).hexdigest()
 
 
 def _check_notation(setting: str, notation: str) -> None:
-    """Stops the start on a notation the limiter cannot read, which slowapi
-    would only log, leaving the route without that limit.
+    """Stop the start on a notation the limiter cannot read.
+
+    slowapi would only log such a notation, leaving the route without that limit.
+
+    Args:
+        setting: The name of the setting the notation comes from.
+        notation: The rate limit, in `limits` notation.
 
     Raises:
         StartRefused: names the setting and the notation; an ERROR says
@@ -53,9 +70,9 @@ def init_loadlimit_router(
     authenticator: JWTAuthenticator,
     per_token_notation: str | None = None,
 ) -> APIRouter:
-    """Initializes ``GET /loadlimit``, which opal-client with
-    ``OPAL_WAIT_ON_SERVER_LOAD`` asks until it answers 200 before it connects.
+    """Initialize ``GET /loadlimit``, which opal-client asks before it connects.
 
+    opal-client with ``OPAL_WAIT_ON_SERVER_LOAD`` asks it until it answers 200.
     With ``loadlimit_notation`` (``OPAL_CLIENT_LOAD_LIMIT_NOTATION``) the route
     is rate limited across all callers of the worker, and answers 429 past
     the limit; without it the route always answers 200. Only this route is
@@ -70,16 +87,28 @@ def init_loadlimit_router(
     (``OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION``) adds a limit per token,
     checked first: a request over it answers 429 and is not counted by the
     shared limit. With authentication off there is no token to tell callers
-    apart, and it has no effect.
+    apart, and it has no effect. An empty notation sets no limit, as None does.
+
+    Args:
+        loadlimit_notation: The shared limit, or None for none.
+        authenticator: Checks the request's token.
+        per_token_notation: The limit per token, or None for none.
+
+    Returns:
+        The router of ``GET /loadlimit``.
 
     Raises:
         ValueError: a notation the limiter cannot read; the message names
             its setting.
     """
-    if loadlimit_notation:
+    if loadlimit_notation == "":
+        loadlimit_notation = None
+    if per_token_notation == "":
+        per_token_notation = None
+    if loadlimit_notation is not None:
         _check_notation(SHARED_LIMIT_SETTING, loadlimit_notation)
-    if per_token_notation:
-        _check_notation(PER_TOKEN_LIMIT_SETTING, per_token_notation)
+    if per_token_notation is not None:
+        _check_notation(PER_CALLER_LIMIT_SETTING, per_token_notation)
 
     # FastAPI solves a route's dependencies before it calls the endpoint, and
     # the limiter counts inside the endpoint call: a 401 is never counted.
@@ -87,31 +116,31 @@ def init_loadlimit_router(
     limiter = Limiter(key_func=_one_budget)
 
     async def loadlimit(request: Request) -> None:
-        return
+        """Answer 200: the limiter, which reads ``request``, answers 429 past a limit."""
 
     endpoint = loadlimit
     # One limiter for both limits: slowapi checks a route's limits in the order
     # they were added (the inner decorator first) and stops at the first that
     # refuses, so a request the per-token limit refuses never counts against
     # the shared one.
-    if per_token_notation and authenticator.enabled:
+    if per_token_notation is not None and authenticator.enabled:
         logger.info(f"GET /loadlimit is rate limited per token: {per_token_notation}")
         endpoint = limiter.limit(per_token_notation, key_func=_hash_of_token)(endpoint)
-    elif per_token_notation:
+    elif per_token_notation is not None:
         logger.info(
-            f"{PER_TOKEN_LIMIT_SETTING} has no effect: authentication is off, so "
+            f"{PER_CALLER_LIMIT_SETTING} has no effect: authentication is off, so "
             "GET /loadlimit has no token to tell callers apart"
         )
 
-    if loadlimit_notation:
+    if loadlimit_notation is not None:
         logger.info(f"rate limiting is on, configured limit: {loadlimit_notation}")
         endpoint = limiter.limit(loadlimit_notation)(endpoint)
-        if authenticator.enabled and not per_token_notation:
+        if authenticator.enabled and per_token_notation is None:
             logger.warning(
                 f"GET /loadlimit has one rate limit ({SHARED_LIMIT_SETTING}) for all "
                 "token holders: one caller can use it up and hold back the start of "
                 "every other client that waits on the route. Set "
-                f"{PER_TOKEN_LIMIT_SETTING} to cap what each token may use."
+                f"{PER_CALLER_LIMIT_SETTING} to cap what each token may use."
             )
 
     router.get("/loadlimit")(endpoint)

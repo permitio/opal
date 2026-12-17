@@ -20,11 +20,12 @@ METRICS_NAMESPACE = "opal"
 
 
 def configure_server_metrics() -> None:
-    """Configure (or re-configure) the process-wide DogStatsD client the way
-    opal-server expects it: fail-silent when metrics are disabled, namespace
-    ``permit.opal`` and the agent host from ``DD_AGENT_HOST`` when enabled.
-    Safe to call more than once (a forked worker configures again at app
-    startup).
+    """Configure (or re-configure) the process-wide DogStatsD client.
+
+    Configures it the way opal-server expects it: fail-silent when metrics are
+    disabled, namespace ``permit.opal`` and the agent host from ``DD_AGENT_HOST``
+    when enabled. Safe to call more than once (a forked worker configures again
+    at app startup).
     """
     metrics.configure_metrics(
         enable_metrics=opal_common_config.ENABLE_METRICS,

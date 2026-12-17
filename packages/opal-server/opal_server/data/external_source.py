@@ -1,7 +1,7 @@
-"""How GET /data/config answers a caller when the data config is at an external
-source (``OPAL_DATA_CONFIG_SOURCES.external_source_url``).
+"""How GET /data/config answers a caller when the data config is at an external source.
 
-By default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on) the server fetches
+The external source is ``OPAL_DATA_CONFIG_SOURCES.external_source_url``. By
+default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on) the server fetches
 the config itself, with the caller's token in an ``Authorization: Bearer``
 header, and serves it: the token never goes into a URL that proxies and
 access logs on the way record. The request comes from the server, so the
@@ -20,7 +20,7 @@ setting off. The limit bounds each answer on its own: each GET /data/config
 makes one such read.
 """
 
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn, TypedDict
 
 import aiohttp
 from aiohttp.helpers import get_env_proxy_for_url
@@ -41,21 +41,37 @@ from opal_server.config import opal_server_config
 from pydantic import ValidationError
 from yarl import URL
 
+if TYPE_CHECKING:
+    import ssl
+
 # How long the server waits for the external source's answer.
 EXTERNAL_SOURCE_TIMEOUT_SECONDS = 30
+
+
+class _ProxyOptions(TypedDict, total=False):
+    proxy: URL
+    proxy_auth: aiohttp.BasicAuth | None
+
+
+class _SSLOptions(TypedDict, total=False):
+    ssl: ssl.SSLContext
 
 
 async def external_source_answer(
     url: str, token: str | None
 ) -> RedirectResponse | DataSourceConfig:
-    """The answer to a caller whose data config is at ``url``: the config
-    the server fetched from it, or, with
+    """Return the answer to a caller whose data config is at ``url``.
+
+    The answer is the config the server fetched from it, or, with
     ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` off, a redirect there.
 
     Args:
         url: the external source's URL.
         token: the caller's bearer token; None when it sent none, which only
             authentication off allows.
+
+    Returns:
+        The fetched config, or the redirect to ``url``.
 
     Raises:
         HTTPException: 502, when the server fetches the config itself and
@@ -85,7 +101,7 @@ async def _fetch(url: str, token: str | None) -> DataSourceConfig:
     timeout = aiohttp.ClientTimeout(total=EXTERNAL_SOURCE_TIMEOUT_SECONDS)
     limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
     custom_ssl_context = get_custom_ssl_context()
-    ssl_kwargs = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
+    ssl_kwargs: _SSLOptions = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
     try:
         # No trust_env: it would also send ~/.netrc credentials to the source
         async with (
@@ -133,10 +149,11 @@ async def _fetch(url: str, token: str | None) -> DataSourceConfig:
         )
 
 
-def _env_proxy(url: str) -> dict:
-    """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives
-    ``url``, as aiohttp's trust_env would, without its ~/.netrc lookup for the
-    source's own host.
+def _env_proxy(url: str) -> _ProxyOptions:
+    """Return the proxy that HTTP_PROXY, HTTPS_PROXY and NO_PROXY give ``url``.
+
+    The proxy is the one aiohttp's trust_env would use, without its ~/.netrc
+    lookup for the source's own host.
     """
     try:
         proxy, proxy_auth = get_env_proxy_for_url(URL(url))
@@ -148,21 +165,21 @@ def _env_proxy(url: str) -> dict:
 def _without(text: str, url: str, token: str | None) -> str:
     """``text`` with ``url``'s credentials and the caller's ``token`` masked."""
     text = redact_sensitive_text(text, url)
-    return text if not token else text.replace(token, "***")
+    return text if token is None or token == "" else text.replace(token, "***")
 
 
 def _fail(url: str, reason: str, detail: str | None = None) -> NoReturn:
-    """Log the failure, with ``detail`` when there is one, and answer the
-    caller 502 with ``reason`` alone.
+    """Log the failure, with ``detail`` when there is one, and answer the caller 502.
 
-    ``detail`` (an error's type and message) is for the server's log: the
-    caller learns only that the source could not be reached.
+    The answer holds ``reason`` alone. ``detail`` (an error's type and message)
+    is for the server's log: the caller learns only that the source could not
+    be reached.
     """
     logger.warning(
         "Fetching the external data config from {url} failed: {reason}{detail}",
         url=redact_url(url),
         reason=reason,
-        detail=f" ({detail})" if detail else "",
+        detail="" if detail is None or detail == "" else f" ({detail})",
     )
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,

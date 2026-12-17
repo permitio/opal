@@ -1,12 +1,15 @@
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from opal_common.authentication.deps import StaticBearerAuthenticator
-from opal_common.authentication.signer import JWTSigner
 from opal_common.logger import logger
 from opal_common.schemas.security import AccessToken, AccessTokenRequest, TokenDetails
 from opal_server.config import opal_server_config
+
+if TYPE_CHECKING:
+    from opal_common.authentication.deps import StaticBearerAuthenticator
+    from opal_common.authentication.signer import JWTSigner
 
 # The claims the server sets on a token itself; a request's custom claims may
 # not set them, nor the registered claims nbf and jti.
@@ -14,8 +17,13 @@ RESERVED_CLAIMS = ("peer_type", "sub", "aud", "iss", "exp", "iat", "nbf", "jti")
 
 
 def _refuse_bad_request(req: AccessTokenRequest) -> None:
-    """Refuse a token request whose custom claims name a reserved claim, or
-    whose ttl is longer than ``AUTH_MAX_TOKEN_TTL_SECONDS``.
+    """Refuse a token request that sets a reserved claim or asks for too long a ttl.
+
+    A request is refused when its custom claims name a reserved claim, or when
+    its ttl is longer than ``AUTH_MAX_TOKEN_TTL_SECONDS``.
+
+    Args:
+        req: The token request.
 
     Raises:
         HTTPException: 400, naming what to change.
@@ -51,7 +59,16 @@ def _refuse_bad_request(req: AccessTokenRequest) -> None:
         )
 
 
-def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthenticator):
+def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthenticator) -> APIRouter:
+    """Create the router of POST /token, which issues tokens to clients and data sources.
+
+    Args:
+        signer: Signs the tokens; with no keys configured, the route answers 503.
+        authenticator: Checks the master token of the request.
+
+    Returns:
+        The router.
+    """
     router = APIRouter()
 
     @router.post(
@@ -60,7 +77,7 @@ def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthentic
         response_model=AccessToken,
         dependencies=[Depends(authenticator)],
     )
-    async def generate_new_access_token(req: AccessTokenRequest):
+    async def generate_new_access_token(req: AccessTokenRequest) -> AccessToken:
         if not signer.enabled:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
