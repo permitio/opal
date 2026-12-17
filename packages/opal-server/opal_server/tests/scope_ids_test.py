@@ -6,21 +6,19 @@ returns.
 """
 
 import fnmatch
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import Any, Self, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
-
-if TYPE_CHECKING:
-    from opal_common.authentication.deps import JWTAuthenticator
-    from redis.asyncio import Redis
+from redis.asyncio import Redis
 
 
 class _Redis:
@@ -97,7 +95,7 @@ def _scope(scope_id: str) -> Scope:
 
 def _repository(redis: _Redis) -> ScopeRepository:
     db = RedisDB("redis://localhost:1")
-    db._redis = cast("Redis", redis)
+    db._redis = cast(Redis, redis)
     return ScopeRepository(db)
 
 
@@ -166,8 +164,8 @@ def _client(scopes: _Scopes, authenticator: _Authenticator | None = None) -> Tes
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", scopes),
-            cast("JWTAuthenticator", authenticator or _Authenticator()),
+            cast(ScopeRepository, scopes),
+            cast(JWTAuthenticator, authenticator or _Authenticator()),
             None,
             UNUSED_SCOPES_SERVICE,
         ),

@@ -25,8 +25,9 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from decouple import UndefinedValueError
@@ -38,9 +39,6 @@ from opal_common.confi.confi import (
     UnreadableSettingError,
     cast_boolean,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
 
 START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
 WAIT = 30  # seconds
@@ -102,7 +100,7 @@ def _start(
     base.pop("OPAL_ENABLE_DATADOG_APM", None)
     for name in unset:
         base.pop(name, None)
-    return subprocess.Popen(  # noqa: S603  # bash running the repository's start.sh
+    return subprocess.Popen(  # bash running the repository's start.sh
         [BASH, str(START_SH)],
         env={
             **base,
@@ -146,7 +144,7 @@ def _home(tmp_path: Path, unset: Iterable[str] = (), **env: str) -> str | None:
     _stdout, stderr = process.communicate(timeout=60)
     assert process.returncode == 0, stderr
     # The stand-in writes json.dumps(os.environ.get("HOME")).
-    return cast("str | None", json.loads((tmp_path / "home.json").read_text()))
+    return cast(str | None, json.loads((tmp_path / "home.json").read_text()))
 
 
 def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path: Path) -> None:

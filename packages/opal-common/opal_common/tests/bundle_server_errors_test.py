@@ -13,7 +13,8 @@ import gzip
 import tracemalloc
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import aiohttp
 import pytest
@@ -21,13 +22,9 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from loguru import logger
 from opal_common.config import opal_common_config
+from opal_common.sources.api_policy_source import ApiPolicySource
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import throw_if_bad_status_code
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from opal_common.sources.api_policy_source import ApiPolicySource
 
 _Handler = Callable[[web.Request], Awaitable[web.Response]]
 
@@ -206,7 +203,7 @@ def _bundle_source(server: BaseTestServer, tmp_path: Path) -> ApiPolicySource:
     api_policy_source = pytest.importorskip("opal_common.sources.api_policy_source")
     # importorskip returns the module untyped; the class is ApiPolicySource.
     return cast(
-        "ApiPolicySource",
+        ApiPolicySource,
         api_policy_source.ApiPolicySource(
             remote_source_url=str(server.make_url("")),
             local_clone_path=str(tmp_path / "clone"),

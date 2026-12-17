@@ -20,7 +20,9 @@ answers as it does with the setting off.
 import asyncio
 import json
 from collections import defaultdict, deque
-from typing import TYPE_CHECKING, Any, Literal, override
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any, Literal, override
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -32,20 +34,14 @@ from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
+from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.config import opal_common_config
+from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataSourceConfig, DataUpdateReport, JsonableValue
 from opal_common.schemas.store import StoreTransaction, TransactionType
-from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-    from pathlib import Path
-
-    from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
-    from opal_common.fetcher.events import FetcherConfig
-    from opal_common.tests.redaction_fixtures import CapturedLogs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 
 A = "https://data.example/a"
 B = "https://data.example/b"

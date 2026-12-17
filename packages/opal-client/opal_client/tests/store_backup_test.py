@@ -9,17 +9,14 @@ attribute that Python 3.12 took off the standard library's wrapper.
 """
 
 import json
-from typing import TYPE_CHECKING, override
+from pathlib import Path
+from typing import override
 
 import pytest
+from aiofiles.threadpool.text import AsyncTextIOWrapper
 from opal_client.client import OpalClient
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from aiofiles.threadpool.text import AsyncTextIOWrapper
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
 
@@ -27,7 +24,7 @@ EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]
 class ExportingStore(BasePolicyStoreClient):
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
-        await writer.write(json.dumps(EXPORT))  # ty: ignore[missing-attribute]  # aiofiles adds write at runtime and has no stubs here
+        await writer.write(json.dumps(EXPORT))
 
 
 @pytest.mark.asyncio

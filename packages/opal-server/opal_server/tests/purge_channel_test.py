@@ -1,15 +1,22 @@
 import asyncio
 import contextlib
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, cast, override
+from typing import Any, Never, cast, override
 
+import pygit2
 import pytest
 import redis.exceptions
 from fastapi_websocket_pubsub import ALL_TOPICS
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
+from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
+from opal_common.schemas.policy_source import GitPolicyScopeSource
+from opal_common.schemas.scopes import Scope
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
@@ -27,20 +34,10 @@ from opal_server.scopes.purge import (
     purge_local_memory,
     subscribe_worker_purge_handler,
 )
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
 from opal_server.tests.scope_fakes import git_scope as _scope
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
-    import pygit2
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from fastapi_websocket_rpc.rpc_channel import RpcChannel
-    from opal_common.authentication.signer import JWTSigner
-    from opal_common.schemas.policy_source import GitPolicyScopeSource
-    from opal_common.schemas.scopes import Scope
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 
 def test_purge_channel_config_default() -> None:
@@ -75,7 +72,7 @@ def _derived_path(base_dir: Path, sid: str) -> str:
 
 
 def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks() -> None:
-    GitPolicyFetcher.repos["/clones/sid-1"] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos["/clones/sid-1"] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched["sid-1"] = local_now()
     lock = asyncio.Lock()
     GitPolicyFetcher.repo_locks["sid-1"] = lock
@@ -94,7 +91,7 @@ def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight() -> None:
     Freeing a pygit2 handle while a pool thread still uses it is a crash
     risk — the handle must survive; the timestamp pop is still safe.
     """
-    GitPolicyFetcher.repos["/clones/sid-1"] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos["/clones/sid-1"] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched["sid-1"] = local_now()
     _mark_git_op_started("sid-1")
     try:
@@ -113,7 +110,7 @@ async def test_handle_purge_message_parses_and_purges(
     monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
-    GitPolicyFetcher.repos[path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[path] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
 
     await handle_purge_message(None, _cmd(sid=sid, path=path, confirmed=True).model_dump())
@@ -144,7 +141,7 @@ async def test_handle_purge_message_ignores_unconfirmed_requests(
     monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
-    GitPolicyFetcher.repos[path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[path] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
 
     # confirmed defaults False -> a raw request; the gate must stop it.
@@ -165,7 +162,7 @@ async def test_handle_purge_message_tolerates_garbage_payload() -> None:
 def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom")
     # The signer is only stored, not called.
-    ps = PubSub(signer=cast("JWTSigner", object()), broadcaster_uri=None)
+    ps = PubSub(signer=cast(JWTSigner, object()), broadcaster_uri=None)
     assert "scope_purge_custom" in ps.endpoint._freeze_exempt_topics
     assert ps.endpoint._is_exempt(["scope_purge_custom"]) is True
 
@@ -205,7 +202,7 @@ async def test_purge_channel_restriction_for_an_external_peer(
 ) -> None:
     expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
     with expectation:
-        await PubSub._reject_external_purge_channel(topics, cast("RpcChannel", object()))
+        await PubSub._reject_external_purge_channel(topics, cast(RpcChannel, object()))
 
 
 class FakeScopeRepository:
@@ -249,8 +246,8 @@ async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path: Path) 
 
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     task = await purger.handle(
         None,
@@ -279,8 +276,8 @@ async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path: Path)
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([survivor])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([survivor])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     task = await purger.handle(
         None,
@@ -318,8 +315,8 @@ async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path: Path) 
 
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     _mark_git_op_started(sid)
     try:
@@ -365,8 +362,8 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path: Pat
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", BrokenRepo([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, BrokenRepo([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     warnings = []
     sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
@@ -416,8 +413,8 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=Path(tmp_path),
-        scopes=cast("ScopeRepository", RaisingRepo()),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, RaisingRepo()),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     warnings: list[str] = []
     sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
@@ -455,8 +452,8 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path: Pat
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     lock = GitPolicyFetcher.repo_locks.setdefault(sid, asyncio.Lock())
     await lock.acquire()
@@ -494,7 +491,7 @@ async def test_leader_handle_tolerates_garbage_payload(tmp_path: Path) -> None:
     """
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=None,
     )
     assert await purger.handle(None, {"nonsense": True}) is None
@@ -509,7 +506,7 @@ async def test_leader_ignores_confirmation_broadcasts(tmp_path: Path) -> None:
     clone = _make_clone(tmp_path, dead.policy)
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=None,
     )
     task = await purger.handle(
@@ -556,8 +553,8 @@ async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path:
 
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", LockProbingEndpoint()),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, LockProbingEndpoint()),
     )
     task = await purger.handle(
         None,
@@ -580,8 +577,8 @@ async def test_leader_rejects_malformed_source_id(tmp_path: Path) -> None:
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     task = await purger.handle(
         None,
@@ -608,8 +605,8 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path: Pa
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", repo),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, repo),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
     async def delete_then_purge(scope_id: str) -> None:
@@ -647,7 +644,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     sid = _real_sid()
     clone_path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[clone_path] = cast(
-        "pygit2.Repository", object()
+        pygit2.Repository, object()
     )  # stale handle from before the delete
 
     # Leader purge for a source no live scope maps to (it was deleted). It
@@ -658,7 +655,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     await subscribe_worker_purge_handler(endpoint)
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=endpoint,
     )
     cmd = _cmd(sid=sid, path=clone_path, confirmed=False)
@@ -709,7 +706,7 @@ async def test_handle_purge_message_waits_for_the_source_lock(
     monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
-    GitPolicyFetcher.repos[path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[path] = cast(pygit2.Repository, object())
 
     holder = GitPolicyFetcher.repo_locks.setdefault(sid, asyncio.Lock())
     await holder.acquire()  # stands in for the sync holding the handle
@@ -748,7 +745,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(
     dead = _scope("dead", "https://git/inline-delivery.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     clone = _make_clone(tmp_path, dead.policy)
-    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[str(clone)] = cast(pygit2.Repository, object())
 
     endpoint = PubSubEndpoint()  # real EventNotifier, no broadcaster
     await subscribe_worker_purge_handler(endpoint)  # the every-worker handler
@@ -761,7 +758,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(
 
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=endpoint,
     )
     await asyncio.wait_for(
@@ -779,7 +776,7 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path: Path) -> None:
     """LeaderScopePurger.stop must actually drain: mutation to `return None` must fail here."""
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=None,
     )
     finished = []
@@ -808,7 +805,7 @@ async def test_handle_ignores_purge_requests_once_stopping(tmp_path: Path) -> No
     """
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
         pubsub_endpoint=None,
     )
     purger.signal_stop()
@@ -870,7 +867,7 @@ async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(
     forged_sid = "../victim"
     victim_key = f"{GitPolicyFetcher.base_dir(Path(tmp_path))}/{forged_sid}"
     sentinel = object()
-    GitPolicyFetcher.repos[victim_key] = cast("pygit2.Repository", sentinel)
+    GitPolicyFetcher.repos[victim_key] = cast(pygit2.Repository, sentinel)
 
     await handle_purge_message(
         None,
@@ -932,8 +929,8 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     pubsub = _SlowPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository([])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await purger.purge_source_if_unshared(
         ScopePurgeCommand(source_id=sid, clone_path="/ignored", scope_id="dead", reason="delete")

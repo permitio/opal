@@ -7,11 +7,11 @@ ordinary disconnect.
 """
 
 import logging
-from typing import TYPE_CHECKING
 
 import pytest
 import websockets
 from opal_common.utils import get_authorization_header
+from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
     _app,
     _pubsub,
@@ -19,10 +19,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from opal_server.pubsub import PubSub
-    from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.client import ClientConnection
 
 ASGI_ERROR = "Exception in ASGI application"
 

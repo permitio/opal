@@ -25,18 +25,22 @@ import asyncio
 import datetime as dt
 import re
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, TypedDict, cast, override
+from typing import Any, Never, TypedDict, cast, override
 
 import git
 import httpx
+import httpx2
 import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
 from git import InvalidGitRepositoryError, NoSuchPathError
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotification
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -47,10 +51,11 @@ from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
     GitPolicyFetcher,
+    PolicyFetcherCallbacks,
 )
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
@@ -61,16 +66,6 @@ from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_policy_clone_wait_test import until as _until
 from opal_server.tests.scope_policy_fresh_fetch_test import _now
 from starlette.requests import Request
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator
-
-    import httpx2
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.schemas.policy import PolicyUpdateMessageNotification
-    from opal_server.git_fetcher import PolicyFetcherCallbacks
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 # A fixture of scope_policy_clone_wait_test, which the tests here take by name.
 on_idle_clock = clone_wait.on_idle_clock
@@ -141,8 +136,8 @@ def _service(base_dir: Path, scopes: FakeScopeRepository, pubsub: RecordingPubSu
     """A ScopesService on the fake scope store and pub/sub."""
     return ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", scopes),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, scopes),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
 
@@ -152,9 +147,9 @@ def _mount_scopes_router(
     """Mount the scopes router at /scopes, on the fakes, with authentication off."""
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", scopes),
-            cast("JWTAuthenticator", FakeAuthenticator()),
-            cast("PubSubEndpoint", pubsub),
+            cast(ScopeRepository, scopes),
+            cast(JWTAuthenticator, FakeAuthenticator()),
+            cast(PubSubEndpoint, pubsub),
             service,
         ),
         prefix="/scopes",
@@ -819,7 +814,7 @@ async def test_the_trigger_passes_the_repoint_on() -> None:
             seen.append(kwargs)
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = cast("ScopesService", Service())
+    task._service = cast(ScopesService, Service())
     every_flag = {
         "scope_id": "s",
         "force_fetch": True,
@@ -924,7 +919,7 @@ async def test_on_update_names_every_directory_only_for_a_repoint(
     head = _commit(repo, "one/a.rego", "package one\n\ndefault x := 1\n").hexsha
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(
-        tmp_path, "s", source, cast("PubSubEndpoint", pubsub), notify_all=notify_all
+        tmp_path, "s", source, cast(PubSubEndpoint, pubsub), notify_all=notify_all
     )
 
     await callbacks.on_update(old, head)

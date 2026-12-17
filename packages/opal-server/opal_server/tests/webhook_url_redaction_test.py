@@ -11,8 +11,8 @@ verbatim. Both capture with the patcher ``configure_logs`` installs disabled,
 so they see what the call site itself emits.
 """
 
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import Depends, FastAPI, params
@@ -22,9 +22,6 @@ from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import extracted_git_changes
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
 
 FAKE_USERINFO = "fakeuser:FAKE-KEY-123"
 FAKE_QUERY_TOKEN = "FAKE-QUERY-TOKEN-456"

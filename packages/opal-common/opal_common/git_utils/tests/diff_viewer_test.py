@@ -1,18 +1,15 @@
 # ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
+from git import Diff, Repo
+from git.objects import Commit
+from opal_common.git_utils.commit_viewer import VersionedFile
 from opal_common.git_utils.diff_viewer import (
     DiffViewer,
     diffed_file_is_under_directories,
 )
-
-if TYPE_CHECKING:
-    from git import Diff, Repo
-    from git.objects import Commit
-    from opal_common.git_utils.commit_viewer import VersionedFile
 
 
 def diff_paths(diffs: list[Diff]) -> list[Path]:

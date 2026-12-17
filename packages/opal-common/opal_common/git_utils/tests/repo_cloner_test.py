@@ -2,24 +2,21 @@
 import math
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
+from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.git_utils.url_credentials import (
     git_credential_env,
     remote_url_for_git,
     url_credential,
 )
 from opal_common.tests.log_capture import capture_records
-from tenacity import stop, wait
-
-if TYPE_CHECKING:
-    from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
-    from tenacity import RetryCallState
+from tenacity import RetryCallState, stop, wait
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 

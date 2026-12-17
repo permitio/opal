@@ -6,17 +6,14 @@ import secrets
 import shutil
 import subprocess
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import cast, override
 
 import pytest
 from git import Actor, Repo
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from git.objects import Commit
+from git.objects import Commit
 
 REGO_CONTENTS = """
 # Role-based Access Control (RBAC)
@@ -169,7 +166,7 @@ def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> tuple[Repo, Commit, C
     root = Path(repo.working_dir)
 
     # save initial state as old commit
-    previous_head = cast("Commit", repo.head.commit)
+    previous_head = cast(Commit, repo.head.commit)
 
     # create "added", "modify", "delete" and "rename" changes
     helpers.create_new_file_commit(
@@ -180,7 +177,7 @@ def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> tuple[Repo, Commit, C
     helpers.create_rename_file_commit(repo, root / "ignored.json", root / "ignored2.json")
 
     # save the new head as the new commit
-    new_head = cast("Commit", repo.head.commit)
+    new_head = cast(Commit, repo.head.commit)
 
     return (repo, previous_head, new_head)
 
@@ -273,7 +270,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
         git = shutil.which("git")
         assert git is not None, "this test needs git on PATH"
-        out = subprocess.run(  # noqa: S603  # git, found on PATH, with a fixed argv
+        out = subprocess.run(  # git, found on PATH, with a fixed argv
             [git, "http-backend"], input=body, env=env, capture_output=True, check=False
         ).stdout
         head, _, payload = out.partition(b"\r\n\r\n")

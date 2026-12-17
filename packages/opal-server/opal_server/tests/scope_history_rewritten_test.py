@@ -14,22 +14,18 @@ Real git: a bare remote the test pushes to, and a scope fetcher syncing it
 (git_repack_test's _ScopeRepo).
 """
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import override
 
 import pygit2
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.tests.git_repack_test import _SIG, _ScopeRepo
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from opal_common.tests.log_capture import CapturedRecords
 
 _METRIC = "opal_server.policy_repo.history_rewritten"
 

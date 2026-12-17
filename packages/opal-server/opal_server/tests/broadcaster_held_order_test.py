@@ -18,9 +18,10 @@ Postgres or Redis is contacted.
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast, override
+from typing import cast, override
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -39,9 +40,6 @@ from opal_server.tests.broadcaster_first_connect_flush_test import (
     _server,
     _subscribed,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -200,7 +198,7 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
 
 
 @pytest.mark.asyncio
-async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held_ones(
+async def test_a_publish_during_a_gap_recovery_settle_wait_goes_behind_the_held_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A broadcast on a topic the freeze lets through fails in a gap.
@@ -247,7 +245,7 @@ async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
     """
     backbone = _Backbone()
     gate = _Gate()
-    backbone.publishes_go = cast("asyncio.Event", gate)
+    backbone.publishes_go = cast(asyncio.Event, gate)
     pubsub, broadcaster = _server(monkeypatch, backbone)
     async with _listening(broadcaster):
         await _publish(pubsub, 1)
@@ -472,7 +470,7 @@ async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again
     """
     backbone = _FlakyBackbone()
     gate = _Gate()
-    backbone.publishes_go = cast("asyncio.Event", gate)
+    backbone.publishes_go = cast(asyncio.Event, gate)
     pubsub, broadcaster = _server(monkeypatch, backbone)
     await _publish(pubsub, 1)
     gate.clear()
@@ -491,7 +489,7 @@ async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again
 
 
 @pytest.mark.asyncio
-async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_held_ones(
+async def test_a_publish_during_a_rerun_recovery_settle_wait_goes_behind_the_held_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A second gap comes while the first gap's recovery resyncs the clients, with a broadcast held.
@@ -542,7 +540,7 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
 
 
 @pytest.mark.asyncio
-async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_resync_ends(
+async def test_a_gap_during_a_recovery_settle_wait_gets_its_replay_before_the_resync_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A gap during a recovery's settle wait gets its replay before the resync ends.

@@ -9,16 +9,13 @@ the client's logs.
 """
 
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import pytest
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 FAKE_HEADER = "Bearer FAKE-FETCH-HEADER-for-tests"
 

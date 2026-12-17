@@ -8,6 +8,7 @@ import _thread
 import asyncio
 import logging
 import time
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -18,8 +19,6 @@ from opal_common.logging_utils.formatter import Formatter
 from opal_common.logging_utils.intercept import InterceptHandler
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
-
     from loguru import Record
 
 _PACKAGE = __name__.split(".")[0]
@@ -119,7 +118,7 @@ def test_exception_record_keeps_its_caller_and_traceback(
     assert exception.traceback is not None
 
 
-def test_library_record_keeps_the_librarys_module_name() -> None:
+def test_library_record_keeps_the_library_module_name() -> None:
     """A real library call site, not one in this file: the case the module lists are written for."""
     with _intercepted("asyncio"), _captured_records() as records:
         asyncio.SelectorEventLoop().close()

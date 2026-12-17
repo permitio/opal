@@ -14,19 +14,17 @@ The tests build the real OpalClient app.
 """
 
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
-
-if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 EC_KEY = ec.generate_private_key(ec.SECP256R1())

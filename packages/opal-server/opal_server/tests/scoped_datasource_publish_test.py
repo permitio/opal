@@ -17,12 +17,16 @@ nothing is checked.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import Any, cast, override
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import ServerDataSourceConfig
@@ -47,12 +51,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    import httpx2
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.authentication.types import JWTClaims
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -98,7 +96,7 @@ def _post(
         init_data_updates_router(
             DataUpdatePublisher(recorder),
             ServerDataSourceConfig(config={"entries": []}),
-            cast("JWTAuthenticator", _Authenticator(claims)),
+            cast(JWTAuthenticator, _Authenticator(claims)),
         )
     )
     entries = []

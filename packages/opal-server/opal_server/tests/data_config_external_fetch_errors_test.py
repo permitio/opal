@@ -21,8 +21,11 @@ import asyncio
 import contextlib
 import gzip
 import json
-from typing import TYPE_CHECKING, Any, Never, cast
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from ssl import SSLContext
+from typing import Any, Never, cast
 
+import httpx
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceConfig
@@ -30,6 +33,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_server.config import opal_server_config
 from opal_server.data import external_source
+from opal_server.tests.conftest import TlsCert
 from opal_server.tests.data_config_external_fetch_test import (
     CONFIG,
     _fetch_setting,
@@ -37,13 +41,6 @@ from opal_server.tests.data_config_external_fetch_test import (
     _opal,
     _token,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
-    from ssl import SSLContext
-
-    import httpx
-    from opal_server.tests.conftest import TlsCert
 
 #: What asyncio.start_server calls with each connection.
 type _Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
@@ -73,7 +70,7 @@ async def _tcp_server(handler: _Handler, ssl: SSLContext | None = None) -> Async
     server = await asyncio.start_server(handler, "127.0.0.1", 0, ssl=ssl)
     try:
         # An AF_INET socket's name is (host, port).
-        yield cast("int", server.sockets[0].getsockname()[1])
+        yield cast(int, server.sockets[0].getsockname()[1])
     finally:
         server.close()
         await server.wait_closed()

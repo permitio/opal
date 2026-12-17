@@ -18,16 +18,20 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 
 import errno
 import socket
-from typing import TYPE_CHECKING, Any, Never, Protocol, cast
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+from typing import Any, Never, Protocol, cast
 from urllib.parse import quote
 
 import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -42,9 +46,11 @@ from opal_server.git_cli import (
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import (
     HostLookupError,
+    ResolvedHosts,
     ScopeSourceRefusedError,
     SourceKind,
     allowed_hosts,
@@ -56,20 +62,10 @@ from opal_server.scopes.source_url import (
     validate_source_url_settings,
 )
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.scopes.source_url import ResolvedHosts
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 type _AddressInfo = list[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[str, int]]]
 # The lookup_raises fixture: every lookup raises the error it is handed.
@@ -443,8 +439,8 @@ def _scope(scope_id: str, url: str, branch: str = "master") -> Scope:
 def _service(base_dir: Path, store: _Scopes, pubsub: _PubSub) -> ScopesService:
     return ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", store),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, store),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
 
@@ -453,9 +449,9 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", store),
-            cast("JWTAuthenticator", _Authenticator()),
-            cast("PubSubEndpoint", pubsub),
+            cast(ScopeRepository, store),
+            cast(JWTAuthenticator, _Authenticator()),
+            cast(PubSubEndpoint, pubsub),
             service,
         ),
         prefix="/scopes",
@@ -1571,9 +1567,9 @@ def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(
 
 
 def _start_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: bool) -> list[str]:
-    """Return the WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its settings.
+    """Return the WARNING lines naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its settings.
 
-    The WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
+    The WARNING lines naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
     settings, scopes on or off.
     """
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)

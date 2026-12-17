@@ -12,20 +12,22 @@ with this broadcaster the client stays connected, and with the stock EventBroadc
 import asyncio
 import json
 import re
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Never, Self, cast, override
+from typing import Any, Never, Self, cast, override
 
 import pytest
 from broadcaster import Event
-from fastapi import WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from fastapi_websocket_pubsub.event_notifier import EventNotifier
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
 from opal_common.monitoring import metrics
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import pubsub_resilience
@@ -34,13 +36,6 @@ from opal_server.pubsub_resilience import (
     ReconnectingBroadcaster,
 )
 from opal_server.tests.broadcaster_held_order_test import _clock
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Iterable
-
-    from fastapi import WebSocket
-    from fastapi_websocket_pubsub.event_notifier import EventNotifier
-    from opal_common.tests.log_capture import CapturedRecords
 
 _END = object()
 _FAIL = object()
@@ -368,7 +363,7 @@ async def test_reader_gives_up_after_max_retries() -> None:
 async def _serve_one_client(
     endpoint: PubSubEndpoint, websocket: FakeWebSocket
 ) -> asyncio.Task[None]:
-    return asyncio.create_task(endpoint.main_loop(cast("WebSocket", websocket)))
+    return asyncio.create_task(endpoint.main_loop(cast(WebSocket, websocket)))
 
 
 async def _shutdown(websocket: FakeWebSocket, client_task: asyncio.Task[None]) -> None:
@@ -1556,7 +1551,7 @@ async def test_would_freeze_matrix() -> None:
     # stock (non-reconnecting) broadcaster -> never (legacy drop-on-disconnect path)
     stock = EventBroadcaster(
         "memory://",
-        notifier=cast("EventNotifier", FakeNotifier()),
+        notifier=cast(EventNotifier, FakeNotifier()),
         channel="test",
         broadcast_type=bus.channel_factory,
     )

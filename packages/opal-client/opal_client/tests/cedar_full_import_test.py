@@ -6,7 +6,8 @@ backup, then its data.
 """
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import aiofiles
 import pytest
@@ -15,10 +16,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_common.schemas.policy import PolicyBundle, RegoModule
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
 
 
 class CedarStandIn:

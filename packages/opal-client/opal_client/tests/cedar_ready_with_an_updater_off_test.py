@@ -7,17 +7,13 @@ healthy when the latest transaction of each updater that is on succeeded
 ever comes, so it must not be waited for.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
+from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreTypes
 from opal_common.schemas.store import StoreTransaction, TransactionType
-
-if TYPE_CHECKING:
-    from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 
 
 def _cedar(*, data_updater_enabled: bool, policy_updater_enabled: bool) -> BasePolicyStoreClient:

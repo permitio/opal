@@ -7,17 +7,15 @@ kept). The callbacks themselves still send their real headers. Off, the
 responses carry the values, as before.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
-
-if TYPE_CHECKING:
-    import httpx
 
 STORE_TOKEN = "store-token-for-tests"
 OAUTH_SECRET = "oauth-secret-for-tests"
@@ -61,7 +59,7 @@ def _register_callbacks(api: TestClient) -> tuple[httpx.Response, httpx.Response
     )
     url_only = api.post("/callbacks", json={"url": "https://callbacks.example/plain"})
     # starlette types its responses with httpx2, which is not installed; they are httpx's
-    return cast("httpx.Response", with_headers), cast("httpx.Response", url_only)
+    return cast(httpx.Response, with_headers), cast(httpx.Response, url_only)
 
 
 def test_secrets_are_excluded_by_default() -> None:

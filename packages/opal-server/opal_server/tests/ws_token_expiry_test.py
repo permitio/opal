@@ -10,7 +10,7 @@ it, a numeric string included.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 from uuid import uuid4
 
 import jwt
@@ -19,7 +19,7 @@ import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.utils import get_authorization_header
-from opal_server.pubsub import _close_when_expired, _expiry_of
+from opal_server.pubsub import PubSub, _close_when_expired, _expiry_of
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -29,12 +29,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opal_server.pubsub import PubSub
-    from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.client import ClientConnection
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

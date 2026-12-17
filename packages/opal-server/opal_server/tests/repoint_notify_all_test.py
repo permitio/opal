@@ -14,10 +14,13 @@ at the branch head, so a sync publishes only when it owes the notification.
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any, Never, cast
+from collections.abc import Callable, Coroutine, Generator, Iterator
+from pathlib import Path
+from typing import Any, Never, cast
 
 import git
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -30,17 +33,10 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.scopes.purge import ScopePurgeCommand
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Generator, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.conftest import GitOrigin
 
 SCOPE_ID = "s"
 # The topic a scope refresh arrives on, which trigger() does not read.
@@ -117,8 +113,8 @@ class Leader:
     def __init__(self, base_dir: Path, store: Store, pubsub: PubSub) -> None:
         self.service = ScopesService(
             base_dir=base_dir,
-            scopes=cast("ScopeRepository", store),
-            pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+            scopes=cast(ScopeRepository, store),
+            pubsub_endpoint=cast(PubSubEndpoint, pubsub),
         )
         self._task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
         self._task._service = self.service
@@ -537,7 +533,7 @@ async def test_the_leader_forgets_a_scope_when_its_delete_reaches_it(
     store, pubsub = Store(), PubSub()
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     watcher = ScopesPolicyWatcherTask(pubsub)
-    scopes = cast("ScopeRepository", store)
+    scopes = cast(ScopeRepository, store)
     watcher._service._scopes = scopes
     watcher._purger._scopes = scopes
     store.put(_scope(x.url))

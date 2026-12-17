@@ -15,14 +15,17 @@ one publish for each group of its topics that are sent the same entries,
 as each topic is sent only its own entries.
 """
 
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubEndpoint
-from fastapi_websocket_pubsub.event_notifier import EventNotifier
+from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import DataUpdate, ServerDataSourceConfig
 from opal_common.topics.publisher import ServerSideTopicPublisher
@@ -31,6 +34,7 @@ from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub_resilience import FreezablePubSubEndpoint
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.reconnecting_broadcaster_test import (
     FakeBus,
@@ -50,14 +54,6 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _Authenticator,
     _datasource,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -185,17 +181,17 @@ async def _post_data_config(server: _Server, update: object) -> tuple[int, Any]:
         init_data_updates_router(
             DataUpdatePublisher(ServerSideTopicPublisher(server.endpoint)),
             ServerDataSourceConfig(config={"entries": []}),
-            cast("JWTAuthenticator", _Authenticator(_datasource())),
+            cast(JWTAuthenticator, _Authenticator(_datasource())),
         )
     )
     return await _post(app, opal_server_config.DATA_CONFIG_ROUTE, update, _HEADERS)
 
 
 async def _post_scope_update(server: _Server, tmp_path: Path) -> tuple[int, Any]:
-    scopes = cast("ScopeRepository", _Scopes([_scope(SCOPE)]))
+    scopes = cast(ScopeRepository, _Scopes([_scope(SCOPE)]))
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=server.endpoint)
     app = FastAPI()
-    authenticator = cast("JWTAuthenticator", _ScopeAuthenticator(None))
+    authenticator = cast(JWTAuthenticator, _ScopeAuthenticator(None))
     app.include_router(
         init_scope_router(scopes, authenticator, server.endpoint, service),
         prefix="/scopes",

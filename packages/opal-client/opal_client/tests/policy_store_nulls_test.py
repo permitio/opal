@@ -10,7 +10,7 @@ holds what OPA was sent.
 """
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
@@ -22,9 +22,6 @@ from opal_client.config import opal_client_config
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.schemas.store import JSONPatchAction
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 USER: dict[str, str | None] = {"email": None, "key": "alice"}
 DATA = {"user": USER, "flag": None}

@@ -11,8 +11,9 @@ updater stops the retries.
 import asyncio
 import http
 import re
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Never
+from typing import Never
 
 import pytest
 import pytest_asyncio
@@ -22,11 +23,7 @@ from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreCli
 from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from websockets.asyncio.server import ServerConnection, serve
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-
-    from websockets.http11 import Request, Response
+from websockets.http11 import Request, Response
 
 
 class RefusingServer:

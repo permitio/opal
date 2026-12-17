@@ -1,4 +1,4 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 """Scope clone repack: repeated pushes must not pile up pack files.
 
 Each scope fetch writes a pack file of its own (git runs with
@@ -10,16 +10,12 @@ per fetch that brought something, forever.
 import os
 import re
 import time
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import pytest
-from helpers import RepoMutator, compose, gitea_repo_url, wait_until
+from helpers import GiteaAdmin, OpalServerClient, RepoMutator, compose, gitea_repo_url, wait_until
 from invariants import BASE_DIR_IN_CONTAINER, source_id
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from helpers import GiteaAdmin, OpalServerClient
 
 # The gate's bound. opal_server runs with it for this test only (see
 # OPAL_TEST_REPACK_PACK_LIMIT in docker-compose.yml): 55 pushes against the
@@ -93,7 +89,7 @@ def _repack_log_entries(sid: str) -> list[dict[str, str]]:
 
 def _served_hash(opal: OpalServerClient) -> str | None:
     # The bundle's hash is a str, when it has one.
-    return cast("str | None", opal.get_scope_policy(_SCOPE).json().get("hash"))
+    return cast(str | None, opal.get_scope_policy(_SCOPE).json().get("hash"))
 
 
 def _recreate_opal_server(opal: OpalServerClient) -> float:
@@ -130,7 +126,7 @@ def test_pushes_keep_pack_count_bounded(
     os.environ[_COMPOSE_LIMIT_ENV] = server_limit
     try:
         up_seconds = _recreate_opal_server(opal)
-        print(  # noqa: T201  # the gate's measurements
+        print(  # the gate's measurements
             f"\n[repack gate] refresh {refresh}, limit {server_limit}: up in {up_seconds:.1f}s"
         )
 
@@ -154,13 +150,13 @@ def test_pushes_keep_pack_count_bounded(
             ), f"push {push} ({sha}) never served after a refresh"
             counts.append(_pack_count_within_the_limit(sid))
         loop_seconds = time.monotonic() - loop_started
-        print(  # noqa: T201  # the gate's measurements
+        print(  # the gate's measurements
             f"[repack gate] {PUSHES} pushes in {loop_seconds:.1f}s; pack count "
             f"after the clone and after each refresh: {counts} (max {max(counts)})"
         )
         repacks = _repack_log_entries(sid)
         for entry in repacks:
-            print(  # noqa: T201  # the gate's measurements
+            print(  # the gate's measurements
                 f"[repack gate] repack: {entry['seconds']}s, "
                 f"{entry['packs_before']} packs ({entry['bytes_before']} bytes) -> "
                 f"{entry['packs_after']} ({entry['bytes_after']} bytes)"
@@ -200,6 +196,8 @@ def test_pushes_keep_pack_count_bounded(
                 opal.delete_scope(_SCOPE)
             finally:
                 down_seconds = _recreate_opal_server(opal)
-                print(f"[repack gate] opal_server restored in {down_seconds:.1f}s")  # noqa: T201  # the gate's measurements
+                print(
+                    f"[repack gate] opal_server restored in {down_seconds:.1f}s"
+                )  # the gate's measurements
         finally:
             gitea_admin.delete_repo(_REPO)

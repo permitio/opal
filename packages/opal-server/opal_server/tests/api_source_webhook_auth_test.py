@@ -15,11 +15,12 @@ as polling is off by default and a webhook may be the only way the
 server learns of new commits.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
@@ -31,9 +32,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 
 
 class _RecordingEndpoint:
@@ -60,7 +58,7 @@ def _app(
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", source_type)
     endpoint = _RecordingEndpoint()
     router = init_git_webhook_router(
-        cast("PubSubEndpoint", endpoint), JWTAuthenticator(_signer(with_keys=with_keys))
+        cast(PubSubEndpoint, endpoint), JWTAuthenticator(_signer(with_keys=with_keys))
     )
     app = FastAPI()
     app.include_router(router)

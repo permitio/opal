@@ -7,16 +7,13 @@ other signature header with 401.
 import hashlib
 import hmac
 import json
-from typing import TYPE_CHECKING
 
+import httpx2
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_server.policy.webhook.deps import validate_git_secret_or_throw_factory
-
-if TYPE_CHECKING:
-    import httpx2
 
 SECRET = "FAKE-WEBHOOK-SECRET-123"
 HEADER = "X-Hub-Signature-256"

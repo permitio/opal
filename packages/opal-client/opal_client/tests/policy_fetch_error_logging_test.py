@@ -5,7 +5,8 @@ bundle contents.
 """
 
 import json
-from typing import TYPE_CHECKING, override
+from collections.abc import Awaitable, Callable
+from typing import override
 
 import aiohttp
 import pytest
@@ -16,13 +17,9 @@ from opal_client.policy.fetcher import PolicyFetcher, force_valid_bundle
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.store import StoreTransaction
 from opal_common.tests.redaction_fixtures import capture_logs
 from pydantic import ValidationError
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-    from opal_common.schemas.store import StoreTransaction
 
 CLIENT_TOKEN = "fake-client-token"
 FAKE_KEY = "FAKE-KEY-123"

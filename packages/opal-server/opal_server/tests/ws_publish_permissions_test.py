@@ -17,16 +17,19 @@ with opal-client's own updaters.
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncGenerator, Iterable
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from fastapi_websocket_pubsub import ALL_TOPICS
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
@@ -55,12 +58,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
     refusals_are_answered,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterable
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.authentication.types import JWTClaims
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

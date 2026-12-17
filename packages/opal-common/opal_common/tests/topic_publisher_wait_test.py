@@ -9,14 +9,11 @@ anything else waits for the publisher's tasks.
 """
 
 import asyncio
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 import pytest
 from opal_common.tests.loop_clock import loop_turns
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 SLOW = "slow-topic"
 # Turns a hang into a failure: a publish on SLOW never finishes by itself.

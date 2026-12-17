@@ -1,6 +1,7 @@
 """What the HTTP fetch provider's test modules share."""
 
-from typing import TYPE_CHECKING, cast
+from collections.abc import Callable
+from typing import cast
 
 import pytest
 from opal_common.config import opal_common_config
@@ -11,16 +12,13 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 )
 from tenacity import RetryCallState, stop_after_attempt, wait_none
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
 
 @pytest.fixture(params=["aiohttp", "httpx"])
 def http_client(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """Runs the test with each HTTP client the provider can use."""
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param)
     # the fixture's params are the client names
-    return cast("str", request.param)
+    return cast(str, request.param)
 
 
 async def fetch_once(

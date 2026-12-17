@@ -3,6 +3,7 @@
 It does so even after ``configure_logs`` has installed its masking patcher.
 """
 
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,8 +12,6 @@ from opal_common.logger import _scrub_record_message
 from opal_common.tests.redaction_fixtures import capture_logs
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-
     from loguru import Record
 
 FAKE_KEY = "FAKE-KEY-123"

@@ -12,8 +12,9 @@ request with authentication off, are served as before.
 The tests run the real OpalServer app.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -22,11 +23,6 @@ from opal_server.server import OpalServer
 from opal_server.tests.data_config_scoped_token_test import _token
 from opal_server.tests.policy_bundle_paths_test import _repo
 from opal_server.tests.token_route_master_token_test import _signer
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    import httpx2
 
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 

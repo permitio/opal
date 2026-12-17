@@ -1,14 +1,10 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 import os
 import time
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
-from helpers import compose, gitea_repo_url, list_seeded_repos
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
+from helpers import OpalServerClient, compose, gitea_repo_url, list_seeded_repos
 
 
 @pytest.mark.timeout(2400)
@@ -78,7 +74,7 @@ def test_boot_loads_all_scopes(opal: OpalServerClient, repo_count: int) -> None:
     elapsed = time.time() - start
 
     boot_target_seconds = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
-    print(  # noqa: T201  # the boot time this test records
+    print(  # the boot time this test records
         f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {boot_target_seconds}s)"
     )
     assert len(served) == n, f"only {len(served)}/{n} scopes served after boot"

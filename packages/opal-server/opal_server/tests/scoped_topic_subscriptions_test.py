@@ -23,7 +23,8 @@ import asyncio
 import contextlib
 import logging
 import time
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
+from typing import Any, cast
 from uuid import uuid4
 
 import jwt
@@ -32,7 +33,9 @@ import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
+from fastapi_websocket_rpc import RpcChannel
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from fastapi_websocket_rpc.schemas import RpcResponse
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
@@ -54,12 +57,6 @@ from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub import PubSub, _refuse_scope_topics_to_unscoped_tokens
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
-
-    from fastapi_websocket_rpc import RpcChannel
-    from fastapi_websocket_rpc.schemas import RpcResponse
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"
@@ -184,7 +181,7 @@ class _Channel:
 
 
 async def _check(topics: list[str] | str, claims: object) -> None:
-    channel = cast("RpcChannel", _Channel(claims))
+    channel = cast(RpcChannel, _Channel(claims))
     await PubSub._restrict_scope_topics_to_allowed_scopes(topics, channel)
 
 
@@ -529,7 +526,7 @@ class _Peer:
     async def subscribe(self, topic: str) -> bool:
         """Subscribe to one more topic; True when the server accepted it."""
         # The library annotates a callback as a Coroutine; it takes a coroutine function.
-        callback = cast("Coroutine[Any, Any, None]", self.record)
+        callback = cast(Coroutine[Any, Any, None], self.record)
         response = await self.client.subscribe(topic, callback)
         accepted = response.result
         assert isinstance(accepted, bool)

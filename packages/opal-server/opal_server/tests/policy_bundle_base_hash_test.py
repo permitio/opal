@@ -26,31 +26,28 @@ import os
 import shutil
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import opal_server.policy.bundles.api as bundles_api
 import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from git import Repo
+from httpx2 import Response
 from opal_common.git_utils.branch_tracker import FETCH_RECORD_NAME, BranchTracker
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder, RepoCloner
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.token_route_master_token_test import _signer
 from tenacity import stop_after_attempt
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from httpx2 import Response
-    from opal_server.tests.conftest import GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -234,7 +231,7 @@ async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_th
     [lambda c: c.first, lambda c: c.root],
     ids=["own first commit", "root commit every branch shares"],
 )
-async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
+async def test_a_full_hash_from_the_tracked_branch_history_gets_a_diff(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash: Callable[[Clone], str]
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
@@ -250,7 +247,7 @@ async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
 
 
 @pytest.mark.asyncio
-async def test_the_tracked_branchs_head_gets_an_empty_diff(
+async def test_the_tracked_branch_head_gets_an_empty_diff(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     clone = await _clone(make_origin, tmp_path)

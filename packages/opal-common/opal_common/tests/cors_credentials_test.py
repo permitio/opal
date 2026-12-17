@@ -10,16 +10,14 @@ and credentials allowed, as before. The answers of the server's 500 handler
 follow the same rule.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.config import opal_common_config
 from opal_common.middleware import configure_middleware
-
-if TYPE_CHECKING:
-    import httpx
 
 SITE = "https://site.example"
 
@@ -45,7 +43,7 @@ def _preflight(client: TestClient, origin: str = SITE) -> httpx.Response:
     # starlette types TestClient against httpx2, which is not installed, so ty cannot see its
     # methods; at run time it is an httpx.Client.
     return cast(
-        "httpx.Response",
+        httpx.Response,
         client.options(
             "/ok",
             headers={"Origin": origin, "Access-Control-Request-Method": "GET"},

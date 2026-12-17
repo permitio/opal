@@ -17,10 +17,12 @@ policy and data. 0 disables either limit.
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import AsyncGenerator
+from typing import Any, cast
 
 import httpx
 import pytest
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
@@ -50,11 +52,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -117,7 +114,7 @@ async def _scoped_peer(
         if topics:
             answer = await client.other.subscribe(topics=list(topics))
             assert answer.result is True
-        yield cast("WebSocketRpcClient", client)
+        yield cast(WebSocketRpcClient, client)
 
 
 async def _publish(pubsub: PubSub, topic: str) -> None:

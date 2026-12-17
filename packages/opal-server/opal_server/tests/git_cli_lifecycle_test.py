@@ -23,9 +23,10 @@ import textwrap
 import threading
 import time
 import uuid
+from collections.abc import Awaitable, Callable, Iterator
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, TypedDict, cast, override
+from typing import Any, Never, TypedDict, cast, override
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
@@ -45,6 +46,7 @@ from opal_server.git_cli import (
     GitCliError,
     GitCliLocalError,
     GitCliTimeoutError,
+    OnGone,
     cli_clone,
     cli_fetch,
     clone_lock_path,
@@ -57,6 +59,7 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone, on_path
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import ignore_sigterm as _ignore_sigterm
@@ -67,16 +70,11 @@ from opal_server.tests.git_clone import run_on_loop as _run
 from opal_server.tests.git_clone import sigterm_seen as _sigterm_seen
 from opal_server.tests.git_repack_test import _flock_fails_with
 
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+# The orphan fixture: starts a process that holds a clone's lock.
+type Orphan = Callable[[Path], subprocess.Popen[str]]
+# The preload fixture: runs preload_scopes with the given sync_scopes.
+type Preload = Callable[[Callable[..., Awaitable[None]]], None]
 
-    from opal_server.git_cli import OnGone
-    from opal_server.tests.conftest import GitOrigin
-
-    # The orphan fixture: starts a process that holds a clone's lock.
-    type Orphan = Callable[[Path], subprocess.Popen[str]]
-    # The preload fixture: runs preload_scopes with the given sync_scopes.
-    type Preload = Callable[[Callable[..., Awaitable[None]]], None]
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -821,7 +819,7 @@ async def test_a_given_up_start_cleans_up_after_an_op_that_held_the_clone_meanwh
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
     if stuck:
         # In shutil.rmtree's place for every caller, whatever it passes.
-        rmtree = cast("Callable[..., None]", shutil.rmtree)
+        rmtree = cast(Callable[..., None], shutil.rmtree)
 
         def _busy(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
             if Path(path) == partial:

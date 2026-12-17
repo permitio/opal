@@ -20,9 +20,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Never, cast
+from typing import Any, Never, cast
 
 import pygit2
 import pytest
@@ -36,18 +37,15 @@ from opal_server.git_cli import (
     GitCliTimeoutError,
     cli_fetch,
 )
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import run_on_loop as _run
 
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+# What the sh_starts fixture gives: each sh git_cli starts, and the names of the
+# threads started meanwhile.
+type ShStarts = tuple[list[subprocess.Popen[bytes]], list[str]]
 
-    from opal_server.tests.conftest import GitOrigin
-
-    # What the sh_starts fixture gives: each sh git_cli starts, and the names of the
-    # threads started meanwhile.
-    type ShStarts = tuple[list[subprocess.Popen[bytes]], list[str]]
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -157,7 +155,7 @@ def sh_starts(monkeypatch: pytest.MonkeyPatch) -> ShStarts:
 
     def _popen(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         # In subprocess.Popen's place for every caller: text mode or bytes, as asked.
-        proc = cast("subprocess.Popen[Any]", popen(args, *rest, **kwargs))
+        proc = cast(subprocess.Popen[Any], popen(args, *rest, **kwargs))
         if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT]:
             made.append(proc)
         return proc

@@ -29,14 +29,17 @@ exist. The same lookup keeps a tag named like the remote-tracking branch
 import os
 import shutil
 import subprocess
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import git
 import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import (
     BasePolicyScopeSource,
     GitPolicyScopeSource,
@@ -49,16 +52,9 @@ from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router, verify_branch_or_throw
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _AUTHOR = git.Actor("test", "test@example.com")
 # Its refs/remotes/origin/ ref is 1,024 bytes, which libgit2 refuses to look
@@ -141,8 +137,8 @@ def _service(base_dir: Path, store: _Scopes, pubsub: _PubSub) -> ScopesService:
     """A ScopesService on the fake scope store and pub/sub."""
     return ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", store),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, store),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
 
@@ -273,9 +269,9 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", store),
-            cast("JWTAuthenticator", _Authenticator()),
-            cast("PubSubEndpoint", pubsub),
+            cast(ScopeRepository, store),
+            cast(JWTAuthenticator, _Authenticator()),
+            cast(PubSubEndpoint, pubsub),
             service,
         ),
         prefix="/scopes",

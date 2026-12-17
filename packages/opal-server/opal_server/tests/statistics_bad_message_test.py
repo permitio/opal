@@ -18,9 +18,10 @@ limit gets a WARNING that cuts them the same way.
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
@@ -38,9 +39,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import _peer, _response, 
 from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
 )
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub import PubSubEndpoint
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -211,7 +209,7 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_sync_request_that_is_not_an_object_is_refused(message: object) -> None:
     endpoint = _Endpoint()
-    stats = OpalStatistics(cast("PubSubEndpoint", endpoint))
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     with capture_records() as logs:
@@ -228,7 +226,7 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
 ) -> None:
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     endpoint = _Endpoint()
-    stats = OpalStatistics(cast("PubSubEndpoint", endpoint))
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     await stats._add_client(ON_ADD_CLIENT, _record())
 
     for message in (LIST, STRING, None):

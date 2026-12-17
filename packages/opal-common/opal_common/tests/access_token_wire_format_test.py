@@ -8,13 +8,10 @@ upgraded CLI 422s against a server that has not restarted yet.
 
 import json
 from datetime import timedelta
-from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.security import AccessTokenRequest, PeerType
-
-if TYPE_CHECKING:
-    from pydantic.json_schema import JsonSchemaMode
+from pydantic.json_schema import JsonSchemaMode
 
 
 @pytest.mark.parametrize(

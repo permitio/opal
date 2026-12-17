@@ -8,13 +8,13 @@ and the server logs a WARNING at startup saying so.
 """
 
 import time
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jwt
 import pytest
 import websockets
 from fastapi.testclient import TestClient
+from opal_common.authentication.signer import JWTSigner
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import get_authorization_header
@@ -27,9 +27,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
 )
 from opal_server.tests.token_route_master_token_test import _signer
-
-if TYPE_CHECKING:
-    from opal_common.authentication.signer import JWTSigner
 
 _WARNING = "Tokens without an exp claim are accepted"
 

@@ -33,7 +33,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Callable, Generator
+from pathlib import Path
+from typing import Any, Literal
 
 import pytest
 from opal_client.config import OpalClientConfig, opal_client_config
@@ -44,10 +46,6 @@ from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
-    from pathlib import Path
 
 type _AddressInfo = list[
     tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
@@ -352,7 +350,7 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
     ]
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
-        process = subprocess.Popen(  # noqa: S603  # the opa binary, with the argv the client builds
+        process = subprocess.Popen(  # the opa binary, with the argv the client builds
             [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT
         )
         try:

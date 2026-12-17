@@ -12,7 +12,8 @@ limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.p
 
 import json
 import tracemalloc
-from typing import TYPE_CHECKING, Any, Protocol
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import Subscription
@@ -27,10 +28,6 @@ from opal_server.statistics import (
     held_bytes,
 )
 from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
 
 _FULL = "The statistics table is full"
 # What the broadcaster hands each statistics callback with its message.

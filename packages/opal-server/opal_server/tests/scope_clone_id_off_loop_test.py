@@ -13,7 +13,9 @@ new userpass scopes held it for about 280 ms.
 import shutil
 import subprocess
 import threading
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from opal_common.schemas.policy_source import (
@@ -25,13 +27,8 @@ from opal_common.schemas.scopes import Scope
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes.scope_repository import ScopeRepository
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
-    from pathlib import Path
-
-    from opal_server.redis_utils import RedisDB
 
 
 class _Redis:
@@ -49,7 +46,7 @@ class _Redis:
 
 
 def _store(scopes: list[Scope]) -> ScopeRepository:
-    return ScopeRepository(cast("RedisDB", _Redis(scopes)))
+    return ScopeRepository(cast(RedisDB, _Redis(scopes)))
 
 
 def _scope(i: int, auth: UserPassAuthData | SSHAuthData) -> Scope:

@@ -217,9 +217,17 @@ respect-type-ignore-comments = false
 # Lock files and the docs site's package metadata hold hashes and names, not prose.
 extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
 
+[tool.typos.default]
+# A test certificate and other base64 blobs: their letters are data, not prose.
+extend-ignore-re = ["[A-Za-z0-9+/]{60,}={0,2}"]
+
 [tool.typos.default.extend-words]
 # A module name (opal_common.logging_utils.thirdparty), not a misspelling.
 thirdparty = "thirdparty"
+# The Confi boolean and number tests read this misspelling of "true" on purpose.
+ture = "ture"
+# pydantic's serializer name, as in ser_json_timedelta.
+ser = "ser"
 # The PyPI package name, in a Dockerfile's pip command.
 certifi = "certifi"
 

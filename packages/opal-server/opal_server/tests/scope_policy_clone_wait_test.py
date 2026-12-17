@@ -27,9 +27,19 @@ import contextvars
 import errno
 import json
 import re
+import selectors
 import time
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from concurrent.futures import Executor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, Protocol, Self, TypedDict, cast
+from typing import Any, Never, Protocol, Self, TypedDict, cast
 from unittest import mock
 
 import anyio.to_thread
@@ -40,6 +50,8 @@ import pytest_asyncio
 from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 from git import NoSuchPathError
+from httpx2 import Response
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyBundle
@@ -55,29 +67,14 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
-
-if TYPE_CHECKING:
-    import selectors
-    from collections.abc import (
-        AsyncIterator,
-        Callable,
-        Generator,
-        Iterator,
-        Mapping,
-        Sequence,
-    )
-    from concurrent.futures import Executor
-
-    from httpx2 import Response
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitOrigin
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
@@ -126,7 +123,7 @@ class _SelectorLoop(Protocol):
 
 
 def _selector(loop: asyncio.AbstractEventLoop) -> selectors.BaseSelector:
-    return cast("_SelectorLoop", loop)._selector
+    return cast(_SelectorLoop, loop)._selector
 
 
 class IdleClock:
@@ -250,13 +247,13 @@ class ClaimsAuthenticator:
 def _app(
     repo: FakeScopeRepository, base_dir: Path, authenticator: ClaimsAuthenticator | None = None
 ) -> FastAPI:
-    scopes = cast("ScopeRepository", repo)
+    scopes = cast(ScopeRepository, repo)
     service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=None)
     app = FastAPI()
     app.include_router(
         init_scope_router(
             scopes,
-            cast("JWTAuthenticator", authenticator or FakeAuthenticator()),
+            cast(JWTAuthenticator, authenticator or FakeAuthenticator()),
             None,
             service,
         ),

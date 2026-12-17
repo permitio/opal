@@ -7,16 +7,12 @@ git_http and sshd fixtures' repositories.
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
+from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 
 _LEVELS = (
     pygit2.enums.ConfigLevel.GLOBAL,

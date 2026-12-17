@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -26,7 +27,9 @@ import opal_server.scopes.task as task_module
 import pygit2
 import pytest
 from fastapi import FastAPI
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.logger import logger
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -40,7 +43,7 @@ from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, GitCliTimeoutError, cli_clone, cli_fetch
+from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone, cli_clone, cli_fetch
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitPolicyFetcher,
@@ -50,9 +53,10 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import api as api_module
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests import git_cli_spawn_test
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_cli_spawn_test import _sh_wait_fails
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import (
@@ -68,14 +72,7 @@ from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
     from loguru import Record
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.schemas.policy import PolicyBundle
-    from opal_server.git_cli import OnGone
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -659,12 +656,12 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", _Scopes(scope)),
-            cast("JWTAuthenticator", _NoAuth()),
+            cast(ScopeRepository, _Scopes(scope)),
+            cast(JWTAuthenticator, _NoAuth()),
             None,
             ScopesService(
                 base_dir=tmp_path,
-                scopes=cast("ScopeRepository", _Scopes(scope)),
+                scopes=cast(ScopeRepository, _Scopes(scope)),
                 pubsub_endpoint=None,
             ),
         ),
@@ -864,7 +861,7 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
         _flock_fails_with(monkeypatch, errno.ENOLCK)
     elif problem == "sh wait fails":
         made, _ = cast(
-            "tuple[list[subprocess.Popen[bytes]], list[str]]",
+            tuple[list[subprocess.Popen[bytes]], list[str]],
             request.getfixturevalue("sh_starts"),
         )
         waits_back = _sh_wait_fails(monkeypatch, made, after=lambda _sh: None)

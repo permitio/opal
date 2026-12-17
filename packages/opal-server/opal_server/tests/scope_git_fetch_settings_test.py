@@ -5,9 +5,12 @@ start, one clone per repository, and a clone's timeout of its own.
 """
 
 import asyncio
+import functools
 import hashlib
 import shutil
 import time
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never
 
 import opal_server.server as server_module
@@ -20,17 +23,13 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import clone_timeout, validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.source_url import ResolvedHosts
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
 
 if TYPE_CHECKING:
-    import functools
-    from collections.abc import Awaitable, Callable, Iterator
-    from pathlib import Path
-
     from loguru import Record
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

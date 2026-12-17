@@ -4,15 +4,11 @@ It prints the refusal on stderr with any credential in it masked, as OPAL's log 
 then exits 1.
 """
 
-from typing import TYPE_CHECKING
-
+import pytest
 import uvicorn
 from opal_client import cli
 from opal_common import corn_utils
 from typer.testing import CliRunner
-
-if TYPE_CHECKING:
-    import pytest
 
 _TOKEN = "glpat-FAKE-CLI-0123456789"
 

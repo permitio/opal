@@ -2,7 +2,9 @@ import asyncio
 import functools
 import json
 import random
-from typing import TYPE_CHECKING, TypedDict
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from typing import TypedDict
 
 import aiohttp
 import pytest
@@ -20,10 +22,6 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import RetryError
 
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
-    from pathlib import Path
-
 TEST_CA_CERT = """-----BEGIN CERTIFICATE-----
 MIIBdjCCAR2gAwIBAgIUaQ/M1qL0GzsTMChEAJsLLFgz7a4wCgYIKoZIzj0EAwIw
 EDEOMAwGA1UEAwwFbXktY2EwIBcNMjMwNTE1MDkzMDI2WhgPMjg0NDA5MjcwOTMw
@@ -36,7 +34,7 @@ okEOHA1r6hQCIH4jaSUrDN51u9uTvYw0UPmGk5TqaBtWpEuzgCKzOjy+
 -----END CERTIFICATE-----"""
 
 
-def test_constuctor_should_panic_tls_configured_without_all_parts() -> None:
+def test_constructor_should_panic_tls_configured_without_all_parts() -> None:
     with pytest.raises(Exception, match="required variables for tls are not set"):
         OpaClient(
             "http://example.com",

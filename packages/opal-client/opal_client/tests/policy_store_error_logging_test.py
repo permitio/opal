@@ -6,7 +6,8 @@ aiohttp's ``repr()`` of a response error renders the request headers.
 import asyncio
 import base64
 import contextlib
-from typing import TYPE_CHECKING, Any, Never, Self
+from collections.abc import Awaitable, Mapping
+from typing import Any, Never, Self
 
 import aiohttp
 import pytest
@@ -18,9 +19,6 @@ from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 from pydantic import BaseModel
 from tenacity import RetryError
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Mapping
 
 FAKE_KEY = "FAKE-KEY-123"
 STORE_URL = "http://policy-store.example.com:8181"

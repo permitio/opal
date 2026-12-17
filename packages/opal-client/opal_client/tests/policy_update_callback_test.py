@@ -11,7 +11,7 @@ full bundle holds every subscribed directory.
 """
 
 import asyncio
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
@@ -20,9 +20,6 @@ from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 SERVICE_A = "policies/service-a"
 SERVICE_B = "policies/service-b"

@@ -11,9 +11,8 @@ its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL`` stays allowed, and
 tokens without the claim, and authentication off, are not affected.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
+from opal_common.authentication.types import JWTClaims
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -29,9 +28,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 from opal_server.tests.server_topic_subscriptions_test import _refused_subscribe
-
-if TYPE_CHECKING:
-    from opal_common.authentication.types import JWTClaims
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

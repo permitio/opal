@@ -1,4 +1,4 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 """HTTP + infra helpers for the git-leak test bed."""
 
 import re
@@ -126,7 +126,7 @@ class OpalServerClient:
         """Recover the server from a saturated fetch executor by wiping state.
 
         When a test leaves many clones hung (the offline-repo test saturates the
-        executor on purpose), per-scope DELETEs would queue *behind* those hung
+        executor on purpose), per-scope DELETE requests would queue *behind* those hung
         threads, and a plain restart would have ``preload_scopes`` re-clone the
         offline scopes and saturate again. Instead: stop the server (killing the
         hung threads), flush the Redis scope store so nothing is re-cloned, then
@@ -402,7 +402,7 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess[str]
     (subprocess.run kills the process group) instead of blocking indefinitely.
     """
     try:
-        proc = subprocess.run(  # noqa: S603  # docker compose with the bed's own arguments
+        proc = subprocess.run(  # docker compose with the bed's own arguments
             ["docker", "compose", *args],  # noqa: S607  # docker from PATH
             cwd=_COMPOSE_DIR,
             capture_output=True,

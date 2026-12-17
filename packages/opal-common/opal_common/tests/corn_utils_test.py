@@ -11,13 +11,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import gunicorn.app.base
+import pytest
 from opal_common import corn_utils
-
-if TYPE_CHECKING:
-    import pytest
 
 START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
 
@@ -31,7 +29,7 @@ _LOAD = (
 
 
 def _loads_cleanly(worker_class: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # this interpreter, loading a worker class the test names
+    return subprocess.run(  # this interpreter, loading a worker class the test names
         [sys.executable, "-W", "error::DeprecationWarning", "-c", _LOAD, worker_class],
         check=False,
         capture_output=True,
@@ -52,12 +50,12 @@ def _run_gunicorn_worker_class(monkeypatch: pytest.MonkeyPatch) -> str:
     config = app.cfg
     assert config is not None, "run_gunicorn ran the app before loading its configuration"
     # gunicorn has no type annotations.
-    return cast("str", config.worker_class_str)
+    return cast(str, config.worker_class_str)
 
 
 def _start_sh_worker_class() -> str:
     # A pattern with one group finds the group's strings.
-    (worker_class,) = cast("list[str]", re.findall(r"\s-k\s+(\S+)", START_SH.read_text()))
+    (worker_class,) = cast(list[str], re.findall(r"\s-k\s+(\S+)", START_SH.read_text()))
     return worker_class
 
 

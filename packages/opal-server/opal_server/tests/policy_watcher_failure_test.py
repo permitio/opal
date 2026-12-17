@@ -12,7 +12,8 @@ the watcher's run raises.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Never, override
+from pathlib import Path
+from typing import Never, override
 
 import opal_server.server as server_module
 import pytest
@@ -22,7 +23,7 @@ from opal_common.git_utils.exceptions import GitFailed
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.keyless_start import free_port, keyless_env, run
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import cli
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.watcher import task as watcher_task_module
@@ -30,11 +31,6 @@ from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
 from typer.testing import CliRunner
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from opal_common.tests.log_capture import CapturedRecords
 
 _SSH_URL = "git@git.example.test:org/policy.git"
 _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"

@@ -19,13 +19,17 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
+import httpx2
 import opal_server.scopes.readiness as readiness_module
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
@@ -45,20 +49,15 @@ from opal_server.scopes.readiness import (
     validate_required_repos,
     warn_unmatched_required_repos,
 )
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub
 from starlette.testclient import TestClient
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    import httpx2
-    from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _URL = "https://git.example/policy.git"
 _OTHER = "git@git.example:org/other.git"
@@ -1063,8 +1062,8 @@ def _service(base_dir: Path, scopes: list[Scope]) -> ScopesService:
     """A ScopesService reading ``scopes``; no scope is deleted, so nothing is published."""
     return ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", _Store(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", NullPubSub()),
+        scopes=cast(ScopeRepository, _Store(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, NullPubSub()),
     )
 
 

@@ -18,18 +18,15 @@ health_endpoints_test.py ties these predicate states to the server's routes.
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any, override
+from typing import Any, override
 
 import pytest
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
+from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone, _Channel
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from opal_server.tests.broadcaster_consistency_integration_test import _Channel
 
 CHANNEL = "EventNotifier"
 

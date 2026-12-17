@@ -17,7 +17,8 @@ import shutil
 import ssl
 import subprocess
 import uuid
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import pygit2
 import pytest
@@ -25,19 +26,13 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from opal_common.schemas.policy_source import GitHubTokenAuthData
+from opal_common.schemas.policy_source import GitHubTokenAuthData, GitPolicyScopeSource
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import on_path
 from opal_server.tests.git_clone import remote_refs as _refs
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    from opal_common.schemas.policy_source import GitPolicyScopeSource
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

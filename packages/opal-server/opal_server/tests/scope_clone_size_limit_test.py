@@ -24,12 +24,13 @@ import asyncio
 import os
 import shutil
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import (
@@ -39,17 +40,12 @@ from opal_server.git_cli import (
     cli_fetch,
 )
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import DumbHttpServer, GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import clone_at as _clone_at
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.tests.conftest import DumbHttpServer, GitHttpServer, GitOrigin
 
 type _HttpServer = GitHttpServer | DumbHttpServer
 

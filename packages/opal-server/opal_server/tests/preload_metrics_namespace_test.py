@@ -13,16 +13,14 @@ That the preload configures the client before its first sync is checked in
 preload_reset_test.py.
 """
 
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Iterator
+from typing import Any, cast
 
 import datadog
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
 from opal_server import metrics_setup
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 
 @pytest.fixture
@@ -89,7 +87,7 @@ def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch: pytest.Mon
     orig = datadog.statsd._serialize_metric
 
     def record(*a: Any, **k: Any) -> str:
-        p = cast("str", orig(*a, **k))
+        p = cast(str, orig(*a, **k))
         payloads.append(p)
         return p
 

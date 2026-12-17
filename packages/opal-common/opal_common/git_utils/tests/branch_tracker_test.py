@@ -3,10 +3,11 @@ import math
 import os
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from git import GitCommandError, Repo
+from git.objects.commit import Commit
 from opal_common.config import opal_common_config
 from opal_common.git_utils.branch_tracker import (
     FETCH_RECORD_NAME,
@@ -14,14 +15,10 @@ from opal_common.git_utils.branch_tracker import (
     last_fetch_time,
 )
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.monitoring import metrics
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from tenacity import stop_after_attempt
-
-if TYPE_CHECKING:
-    from git.objects.commit import Commit
-    from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
-    from opal_common.tests.log_capture import CapturedRecords
 
 _NO_RETRY = {"stop": stop_after_attempt(1), "reraise": True}
 
@@ -62,7 +59,7 @@ def test_pull_with_no_changes(local_repo_clone: Repo) -> None:
     repo: Repo = local_repo_clone  # local repo, cloned from another local repo
 
     tracker = BranchTracker(repo=repo)
-    latest_commit = cast("Commit", repo.head.commit)
+    latest_commit = cast(Commit, repo.head.commit)
     assert latest_commit == tracker.latest_commit == tracker.prev_commit
     _dated_an_hour_ago(repo)
     before = math.floor(time.time())
@@ -91,7 +88,7 @@ def test_pull_with_new_commits(
     repo: Repo = local_repo_clone  # local repo, cloned from 'local_repo'
 
     tracker = BranchTracker(repo=repo)
-    most_recent_commit_before_pull = cast("Commit", repo.head.commit)
+    most_recent_commit_before_pull = cast(Commit, repo.head.commit)
 
     assert most_recent_commit_before_pull == tracker.latest_commit == tracker.prev_commit
 
@@ -152,11 +149,11 @@ def test_pull_follows_a_branch_whose_history_was_rewritten(
     remote_repo: Repo = local_repo
     repo: Repo = local_repo_clone
     tracker = BranchTracker(repo=repo, retry_config=_NO_RETRY)
-    before = cast("Commit", repo.head.commit)
+    before = cast(Commit, repo.head.commit)
     remote_repo.git.reset("--hard", "HEAD~1")
     if new_commit:
         helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_dir) / "replaced.txt")
-    rewritten = cast("Commit", remote_repo.head.commit)
+    rewritten = cast(Commit, remote_repo.head.commit)
 
     with capture_records() as captured:
         has_changes, prev, latest = tracker.pull()

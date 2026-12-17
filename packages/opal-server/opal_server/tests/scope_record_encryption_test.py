@@ -21,8 +21,10 @@ import base64
 import json
 import secrets
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from pathlib import Path
+from typing import Any, TypedDict, cast
 
 import opal_server.scopes.task as task_module
 import pygit2
@@ -54,17 +56,12 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.startup_checks import check_scopes_settings
+from opal_server.tests.conftest import GitOrigin, Sshd
 from opal_server.tests.redis_db_reconnect_test import (
     REDIS_HOST,
     REDIS_PORT,
     requires_redis,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-    from pathlib import Path
-
-    from opal_server.tests.conftest import GitOrigin, Sshd
 
 _ENVELOPE_FIELDS = {"v", "kid", "nonce", "ct"}
 _FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n"
@@ -178,7 +175,7 @@ def _envelope(raw: bytes) -> _Envelope:
     record = json.loads(raw)
     assert isinstance(record, dict), record
     assert set(record) == _ENVELOPE_FIELDS, record
-    return cast("_Envelope", record)
+    return cast(_Envelope, record)
 
 
 @pytest.mark.parametrize("kind", ["ssh", "github_token", "userpass"])

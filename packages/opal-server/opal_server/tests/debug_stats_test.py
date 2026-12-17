@@ -1,13 +1,11 @@
 import os
 import sys
-from typing import TYPE_CHECKING, Never, override
+from typing import Never, override
 
+import pytest
 from opal_server.config import opal_server_config
 from opal_server.debug_stats import git_fetcher_cache_stats
 from opal_server.git_fetcher import GitPolicyFetcher
-
-if TYPE_CHECKING:
-    import pytest
 
 
 def test_stats_report_dict_sizes(monkeypatch: pytest.MonkeyPatch) -> None:

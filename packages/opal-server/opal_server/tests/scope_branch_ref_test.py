@@ -14,7 +14,6 @@ same branch, so no scope reads another's last head (scope ``a~b`` and scope
 """
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -25,11 +24,9 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     RepoInterface,
 )
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
-
-if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitOrigin
 
 _SIG = pygit2.Signature("t", "t@example.com")
 

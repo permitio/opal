@@ -29,12 +29,14 @@ import contextlib
 import contextvars
 import datetime as dt
 import os
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import git
 import opal_server.scopes.task as task_module
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -42,16 +44,10 @@ from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import _SCOPES_IN_FLIGHT_PER_CLONE, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests.scope_policy_fresh_fetch_test import _now
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _AUTHOR = git.Actor("test", "test@example.com")
 _MISSING = "Did not find target branch on remote: "
@@ -221,8 +217,8 @@ def _service_on(tmp_path: Path, store: _Scopes, pubsub: _PubSub) -> ScopesServic
     """A ScopesService on the fake scope store and pub/sub."""
     return ScopesService(
         base_dir=tmp_path / "opal",
-        scopes=cast("ScopeRepository", store),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, store),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
 
@@ -233,9 +229,9 @@ def _service(
 
 
 def _missing_branch_errors(records: list[dict[str, Any]]) -> collections.Counter[str]:
-    """The missing-branch ERRORs logged, counted by branch.
+    """The missing-branch ERROR lines logged, counted by branch.
 
-    The missing-branch ERRORs logged, counted by branch (each line ends in
+    The missing-branch ERROR lines logged, counted by branch (each line ends in
     the source's URL, in parentheses).
     """
     return collections.Counter(

@@ -8,24 +8,20 @@ is deleted. Its lock file goes with it.
 import asyncio
 import errno
 import shutil
-from typing import TYPE_CHECKING, Any, Never, cast
+from pathlib import Path
+from typing import Any, Never, cast
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -88,9 +84,9 @@ async def _delete(service: ScopesService, scope_id: str) -> None:
 
 def _setup(tmp_path: Path, branches: list[str]) -> tuple[ScopesService, list[Path]]:
     scopes = [_scope(f"dl-{x}", b) for x, b in zip("abc", branches, strict=False)]
-    store = cast("ScopeRepository", _Store(scopes))
+    store = cast(ScopeRepository, _Store(scopes))
     pubsub = _PubSub()
-    endpoint = cast("PubSubEndpoint", pubsub)
+    endpoint = cast(PubSubEndpoint, pubsub)
     pubsub.purger = LeaderScopePurger(base_dir=tmp_path, scopes=store, pubsub_endpoint=endpoint)
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=endpoint)
     clones = [GitPolicyFetcher.repo_clone_path(tmp_path, s.policy) for s in scopes]

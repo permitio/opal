@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import PubSubEndpoint
 from git import Repo
+from git.objects.commit import Commit
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafeException
@@ -33,7 +34,6 @@ from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 if TYPE_CHECKING:
-    from git.objects.commit import Commit
     from loguru import Message, Record
 
 V1 = {"policy.rego": "package v1\n", "roles/data.json": '{"v": 1}'}
@@ -125,7 +125,7 @@ def _served(client: TestClient) -> tuple[str, dict[str, str]]:
     assert response.status_code == 200, response.text
     bundle = response.json()
     modules = {module["path"]: module["rego"] for module in bundle["policy_modules"]}
-    return cast("tuple[str, dict[str, str]]", (bundle["hash"], modules))
+    return cast(tuple[str, dict[str, str]], (bundle["hash"], modules))
 
 
 def _source(

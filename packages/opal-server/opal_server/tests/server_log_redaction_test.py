@@ -14,13 +14,15 @@ import json
 import logging
 import re
 import socket
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Never, cast, override
+from pathlib import Path
+from typing import Any, Never, cast, override
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import PubSubEndpoint, Topic
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
 from loguru import logger
 from opal_common.authentication.deps import JWTAuthenticator
@@ -44,6 +46,7 @@ from opal_common.urls import set_url_query_param
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
+from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.redis_utils import RedisDB
@@ -53,13 +56,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import Topic
-    from opal_server.data.data_update_publisher import DataUpdatePublisher
 
 FAKE_USER = "fakeuser"
 FAKE_KEY = "FAKE-KEY-123"
@@ -133,9 +129,9 @@ class FakeAuthenticator:
 
 def _client(data_sources_config: ServerDataSourceConfig) -> TestClient:
     router = data_api.init_data_updates_router(
-        cast("DataUpdatePublisher", _NO_PUBLISHER),
+        cast(DataUpdatePublisher, _NO_PUBLISHER),
         data_sources_config,
-        cast("JWTAuthenticator", FakeAuthenticator()),
+        cast(JWTAuthenticator, FakeAuthenticator()),
     )
     app = FastAPI()
     app.include_router(router)
@@ -258,7 +254,7 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
         issuer=ISSUER,
     )
     router = data_api.init_data_updates_router(
-        cast("DataUpdatePublisher", _NO_PUBLISHER), data_sources_config, JWTAuthenticator(signer)
+        cast(DataUpdatePublisher, _NO_PUBLISHER), data_sources_config, JWTAuthenticator(signer)
     )
     app = FastAPI()
     app.include_router(router)

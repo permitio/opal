@@ -1,4 +1,4 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 """Transition tests: interleavings the end-state gates never drive.
 
 See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
@@ -7,11 +7,11 @@ See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
 import contextlib
 import os
 import random
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from helpers import (
+    OpalServerClient,
     bounce_postgres,
     gitea_repo_url,
     list_seeded_repos,
@@ -22,9 +22,6 @@ from helpers import (
     worker_pids,
 )
 from invariants import clone_dirs, source_id
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
 
 
 def _put_hung_scope(opal: OpalServerClient, scope_id: str, url: str) -> None:
@@ -84,7 +81,7 @@ def test_randomized_churn_holds_invariants(opal: OpalServerClient, repo_count: i
     """
     # A reproducible churn: the seed is no secret.
     seed = int(os.environ.get("CHURN_SEED", "0")) or random.randrange(1, 2**31)  # noqa: S311  # see above
-    print(f"\nCHURN_SEED={seed}")  # noqa: T201  # the seed that replays a failure
+    print(f"\nCHURN_SEED={seed}")  # the seed that replays a failure
     rng = random.Random(seed)  # noqa: S311  # see above
     repos = list_seeded_repos(min(repo_count, 6))
     live = {}
@@ -245,7 +242,7 @@ def test_multiworker_churn_drains_every_worker(
         )
 
     assert wait_until(_every_worker_drained, timeout=120), (
-        "a worker kept caches the churn's DELETEs never reached (PR3 gate): "
+        "a worker kept caches the churn's DELETE requests never reached (PR3 gate): "
         f"{_int_stats_by_pid(opal)}"
     )
 
@@ -304,7 +301,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
 
     Measured both ways when the floor still had competition, against the
     pre-cut code: with the floor, 0 dirs left; with the floor removed, 4 of 6
-    survived — the other 2 were DELETEs that happened to land on the leader,
+    survived — the other 2 were DELETE requests that happened to land on the leader,
     where publish() reaches the local subscriber before the dead backbone. Post
     cut, none would survive removal of the floor.
     """

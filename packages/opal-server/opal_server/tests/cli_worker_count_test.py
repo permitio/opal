@@ -6,16 +6,11 @@ to uvicorn, which starts one worker (or WEB_CONCURRENCY), as the configuration g
 uvicorn.run and run_gunicorn are replaced: they would start the server.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 import uvicorn
 from opal_server import cli
 from opal_server.config import opal_server_config
-from typer.testing import CliRunner
-
-if TYPE_CHECKING:
-    from typer.testing import Result
+from typer.testing import CliRunner, Result
 
 
 @pytest.fixture

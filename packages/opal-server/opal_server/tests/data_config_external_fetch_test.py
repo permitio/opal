@@ -21,7 +21,9 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 
 import time
 from base64 import b64encode
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, cast
 from uuid import uuid4
 
 import httpx
@@ -38,6 +40,8 @@ from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data import api as data_api
+from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.tests.conftest import TlsCert
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -46,16 +50,9 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
-
-    from opal_server.data.data_update_publisher import DataUpdatePublisher
-    from opal_server.tests.conftest import TlsCert
-
 CONFIG = {"entries": [{"url": "https://data.example.com/tenant-a", "topics": ["policy_data"]}]}
 #: GET /data/config publishes nothing: the data router's publisher is never called.
-_UNUSED_PUBLISHER = cast("DataUpdatePublisher", object())
+_UNUSED_PUBLISHER = cast(DataUpdatePublisher, object())
 
 
 def _token() -> str:

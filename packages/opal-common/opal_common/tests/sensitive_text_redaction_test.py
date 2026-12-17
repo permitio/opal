@@ -6,7 +6,9 @@ Also the exception rendering used by log lines (``describe_error``).
 import io
 import json
 import time
-from typing import TYPE_CHECKING, Any, Never
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, Never
 
 import aiohttp
 import pytest
@@ -25,10 +27,6 @@ from opal_common.tests.redaction_fixtures import (
     without_log_patcher,
 )
 from pydantic import BaseModel, ValidationError
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 FAKE_KEY = "FAKE-KEY-123"
 # The base64 of "fake-user:FAKE-KEY-123".

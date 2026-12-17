@@ -14,9 +14,9 @@ import asyncio
 import hashlib
 import hmac
 import json
-from typing import TYPE_CHECKING
 
 import httpx
+import httpx2
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -29,9 +29,6 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 from opal_server.tests.git_clone import ManualClock as _Clock
-
-if TYPE_CHECKING:
-    import httpx2
 
 SECRET = "the-right-webhook-secret"
 REPO_URL = "https://github.com/permitio/opal"

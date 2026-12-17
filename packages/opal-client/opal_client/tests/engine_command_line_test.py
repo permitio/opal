@@ -3,15 +3,10 @@
 They are also left out of its options' validation errors.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.engine.runner import redact_engine_arguments
-from pydantic import ValidationError
-
-if TYPE_CHECKING:
-    from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 FAKE_KEY = "FAKE-KEY-123"
 

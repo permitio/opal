@@ -8,8 +8,8 @@ of UTC, where a local clock read as UTC is five hours off.
 
 import os
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jwt
@@ -18,9 +18,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.utils import build_aws_rest_auth_headers
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"

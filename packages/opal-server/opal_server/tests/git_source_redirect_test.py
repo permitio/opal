@@ -20,10 +20,11 @@ import shutil
 import socket
 import ssl
 import tempfile
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import TYPE_CHECKING, Any, Never, TypedDict, cast, override
+from typing import Any, Never, TypedDict, cast, override
 
 import pytest
 from cryptography import x509
@@ -41,12 +42,8 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.source_url import ResolvedHosts
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
-
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -128,7 +125,7 @@ class _RedirectHandler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        server = cast("_Redirector", self.server)
+        server = cast(_Redirector, self.server)
         server.requests.append((self.path, dict(self.headers)))
         location = server.routes.get(self.path)
         if location is None:

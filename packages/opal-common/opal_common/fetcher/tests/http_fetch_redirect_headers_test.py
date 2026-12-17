@@ -14,7 +14,7 @@ as before, and with the list empty (the default) every redirect is.
 """
 
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
@@ -23,9 +23,6 @@ from aiohttp.test_utils import TestServer
 from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.fetcher.tests.conftest import fetch_once
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 ENTRY_HEADERS = {"Authorization": "Bearer entry-token", "X-Api-Key": "entry-key"}
 

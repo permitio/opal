@@ -8,10 +8,8 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 PYPROJECT = Path(__file__).resolve().parents[4] / "pyproject.toml"
 

@@ -11,14 +11,11 @@ start with an IPv6 address in brackets, read comma-separated.
 
 import json
 import logging
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from opal_common.confi import Confi, confi
 from opal_common.tests.keyless_start import print_config
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 FAKE_KEY = "FAKE-KEY-123"
 NOT_JSON_ARRAYS_OF_STRINGS = [

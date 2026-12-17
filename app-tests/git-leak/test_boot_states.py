@@ -1,17 +1,19 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 """Start-state tests: what the server boots INTO (S2-S7 in the design spec).
 
 The cold-empty start (S1) is covered by test_boot.py.
 """
 
 import os
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from helpers import (
     HEALTHY_PROBE_REPO,
     SYNC_PASS_ENDED,
+    OpalServerClient,
     compose,
     gitea_repo_url,
     list_seeded_repos,
@@ -20,14 +22,6 @@ from helpers import (
     wait_until,
 )
 from invariants import clone_dirs, source_id
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from helpers import OpalServerClient
 
 
 def _clone_log_count() -> int:

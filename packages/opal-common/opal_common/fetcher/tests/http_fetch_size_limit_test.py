@@ -17,7 +17,7 @@ import asyncio
 import gzip
 import json
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import aiohttp
 import httpx
@@ -32,9 +32,6 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 )
 from opal_common.fetcher.tests.conftest import fetch_once
 from opal_common.http_utils import redact_url
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
 
 LIMIT = 1000
 AS_TEXT = HttpFetcherConfig(is_json=False)

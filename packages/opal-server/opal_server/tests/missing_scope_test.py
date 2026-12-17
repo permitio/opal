@@ -9,12 +9,15 @@ request logs a WARNING and counts opal_server.scopes.missing_scope.
 """
 
 import re
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, cast
 
 import pygit2
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -25,18 +28,11 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import task as task_module
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.server import OpalServer
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-    from pathlib import Path
-
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 # The default scope's bundle comes from a real clone, made by either backend.
 _METRIC = "opal_server.scopes.missing_scope"
@@ -114,8 +110,8 @@ def _client(scopes: _Scopes) -> AsyncClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", scopes),
-            cast("JWTAuthenticator", _Authenticator()),
+            cast(ScopeRepository, scopes),
+            cast(JWTAuthenticator, _Authenticator()),
             None,
             UNUSED_SCOPES_SERVICE,
         ),

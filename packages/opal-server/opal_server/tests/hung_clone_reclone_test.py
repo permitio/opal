@@ -18,9 +18,11 @@ import sys
 import textwrap
 import threading
 import time
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Never, TypedDict, cast
+from typing import Any, Never, TypedDict, cast
 
 import opal_common.logger as opal_common_logger
 import opal_server.git_fetcher as git_fetcher_module
@@ -37,6 +39,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server.config import opal_server_config
+from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
     GitPolicyFetcher,
@@ -45,12 +48,6 @@ from opal_server.git_fetcher import (
     reclone_hung_scope_clones,
     run_git_cli_op,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Sequence
-    from collections.abc import Set as AbstractSet
-
-    from opal_server.git_cli import OnGone
 
 # The timeout of an op that ends by itself, or that the test ends by moving the
 # loop's clock (LoopClock) on by as much.
@@ -315,7 +312,7 @@ async def test_a_stalled_marker_clear_never_delays_the_ops_result(
     (d / "other-1-0").write_text("")
     clear_started, resume_clear = threading.Event(), threading.Event()
     # The real rmtree, given whatever its caller passed.
-    real_rmtree = cast("Callable[..., None]", git_fetcher_module.shutil.rmtree)
+    real_rmtree = cast(Callable[..., None], git_fetcher_module.shutil.rmtree)
 
     def _stalled_rmtree(path: str | os.PathLike[str], *a: Any, **k: Any) -> None:
         clear_started.set()
@@ -569,7 +566,7 @@ def _hold_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> 
     )
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    popen = cast("Callable[..., subprocess.Popen[bytes]]", git_cli.subprocess.Popen)
+    popen = cast(Callable[..., subprocess.Popen[bytes]], git_cli.subprocess.Popen)
 
     def _once_trapped(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         proc = popen(args, *rest, **kwargs)
@@ -899,7 +896,7 @@ def test_a_failed_delete_keeps_the_marker_for_the_next_start(
     stuck = _clone_dir(tmp_path, _sid(1, 0), hung=True)
     other = _clone_dir(tmp_path, _sid(1, 1), hung=True)
     # The real rmtree, given whatever its caller passed.
-    real = cast("Callable[..., None]", git_fetcher_module.shutil.rmtree)
+    real = cast(Callable[..., None], git_fetcher_module.shutil.rmtree)
 
     def _rmtree(path: str | os.PathLike[str], *a: Any, **k: Any) -> None:
         if Path(path) == stuck:
@@ -1094,7 +1091,7 @@ _REQUIRED_URL = "git@git.example:org/root.git"
 
 def _source_id(source: object) -> str:
     """The source id of a stand-in for a GitPolicyScopeSource, with its url, branch and auth."""
-    return GitPolicyFetcher.source_id(cast("GitPolicyScopeSource", source))
+    return GitPolicyFetcher.source_id(cast(GitPolicyScopeSource, source))
 
 
 def _required_sid(shard: int = 0) -> str:

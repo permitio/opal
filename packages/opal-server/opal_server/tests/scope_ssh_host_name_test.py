@@ -9,11 +9,14 @@ refused at PUT /scopes and before every clone or fetch, whatever the
 settings.
 """
 
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
     NoAuthData,
@@ -21,7 +24,7 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
@@ -32,13 +35,6 @@ from opal_server.scopes.source_url import (
 )
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _LISTS = [
     "ssh://git@a.example,github.com/x.git",
@@ -144,10 +140,10 @@ def test_put_refuses_such_a_host_and_stores_nothing(
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
-    scopes = cast("ScopeRepository", store)
-    endpoint = cast("PubSubEndpoint", pubsub)
+    scopes = cast(ScopeRepository, store)
+    endpoint = cast(PubSubEndpoint, pubsub)
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
-    authenticator = cast("JWTAuthenticator", _Authenticator())
+    authenticator = cast(JWTAuthenticator, _Authenticator())
     app = FastAPI()
     app.include_router(
         init_scope_router(scopes, authenticator, endpoint, service), prefix="/scopes"

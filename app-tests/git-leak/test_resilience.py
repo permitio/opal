@@ -1,12 +1,12 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 import time
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from helpers import (
     BROADCASTER_CONNECTED,
     HEALTHY_PROBE_REPO,
+    OpalServerClient,
     bounce_postgres,
     gitea_repo_url,
     list_seeded_repos,
@@ -15,9 +15,6 @@ from helpers import (
     worker_log_counts,
     worker_pids,
 )
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
 
 # Enough hanging clones to exhaust opal's default fetch executor
 # (run_sync -> run_in_executor(None, ...), a ThreadPoolExecutor of
@@ -111,7 +108,7 @@ def test_offline_repo_does_not_block_healthy_scopes(opal: OpalServerClient) -> N
     finally:
         # The offline clones hang for the blackhole's full duration, occupying
         # executor threads. On the session-scoped stack that would starve every
-        # later test, and per-scope DELETEs would queue behind the hung threads.
+        # later test, and per-scope DELETE requests would queue behind the hung threads.
         # hard_reset stops the server (killing the hung threads), flushes the
         # Redis scope store so preload doesn't re-clone them, and restarts clean.
         opal.hard_reset()

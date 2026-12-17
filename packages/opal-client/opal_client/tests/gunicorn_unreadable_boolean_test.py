@@ -13,13 +13,10 @@ install has both.
 """
 
 import os
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import REPO_ROOT, free_port, keyless_env, run
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _GUNICORN = [
     "-m",

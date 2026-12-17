@@ -16,8 +16,9 @@ hold for the pygit2 it ships.
 
 import ast
 import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import ModuleType
 
 import opal_common
 import opal_server
@@ -28,14 +29,9 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from types import ModuleType
-
-    from opal_server.tests.conftest import GitOrigin
 
 _FETCH_WITH_CLI = "OPAL_SCOPES_GIT_FETCH_WITH_CLI"
 _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"

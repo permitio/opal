@@ -14,12 +14,16 @@ import datetime as dt
 import ipaddress
 import re
 import socket
+import ssl
 import struct
 import warnings
+from collections.abc import Callable, Iterable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, Self, cast
+from pathlib import Path
+from typing import Any, Self, cast
 
 import pytest
+from broadcaster import Broadcast
 from broadcaster._backends.postgres import PostgresBackend
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -27,9 +31,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
+from opal_common.authentication.signer import JWTSigner
 from opal_common.tests.keyless_start import free_port as _free_port
 from opal_common.tests.loop_clock import LoopClock, loop_turns
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_server import broadcast_redis
 from opal_server.broadcast_redis import (
     EndOnLossBroadcast,
@@ -41,20 +47,10 @@ from opal_server.broadcast_redis import (
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
+from opal_server.tests.conftest import TlsCert
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-
-if TYPE_CHECKING:
-    import ssl
-    from collections.abc import Callable, Iterable
-    from pathlib import Path
-
-    from broadcaster import Broadcast
-    from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
-    from opal_common.authentication.signer import JWTSigner
-    from opal_common.tests.redaction_fixtures import CapturedLogs
-    from opal_server.tests.conftest import TlsCert
 
 # Longer than any wait a test expects to end: a step still waiting by then is
 # stuck.
@@ -345,11 +341,11 @@ class _Subscription:
 
 
 def _local_publish(topic: str) -> Subscription:
-    return cast("Subscription", _Subscription(topic))
+    return cast(Subscription, _Subscription(topic))
 
 
 def _signer() -> JWTSigner:
-    return cast("JWTSigner", object())
+    return cast(JWTSigner, object())
 
 
 def _notification(data: object, topic: str = "policy_data") -> str:
@@ -653,7 +649,7 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(
     async with FakeRedis() as fake:
         broadcaster = EventBroadcaster(
             fake.url(),
-            notifier=cast("EventNotifier", notifier),
+            notifier=cast(EventNotifier, notifier),
             channel="EventNotifier",
             broadcast_type=ResubscribingBroadcast,
         )
@@ -722,7 +718,7 @@ async def test_the_resubscribe_attempts_are_counted_one_by_one(
     async with FakeRedis() as fake:
         broadcaster = EventBroadcaster(
             fake.url(),
-            notifier=cast("EventNotifier", _Notifier()),
+            notifier=cast(EventNotifier, _Notifier()),
             channel="EventNotifier",
             broadcast_type=ResubscribingBroadcast,
         )

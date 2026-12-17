@@ -3,16 +3,14 @@ import asyncio
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from git import Repo
+from git.objects import Commit
 from opal_common.git_utils.branch_tracker import last_fetch_time
+from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.sources.git_policy_source import GitPolicySource
-
-if TYPE_CHECKING:
-    from git.objects import Commit
-    from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
@@ -93,14 +91,14 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     repo: Repo = watcher._tracker.repo
     assert repo.head.commit == remote_repo.head.commit
 
-    prev_head = cast("Commit", repo.head.commit)
+    prev_head = cast(Commit, repo.head.commit)
 
     # create new file commit on the remote repo
     helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_dir) / "2.txt")
     # now the remote repo head is different
     assert remote_repo.head.commit != repo.head.commit
 
-    new_expected_head = cast("Commit", remote_repo.head.commit)
+    new_expected_head = cast(Commit, remote_repo.head.commit)
 
     # assert watcher *will* detect the new commits when forced to check
     await watcher.check_for_changes()
@@ -164,14 +162,14 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     repo: Repo = watcher._tracker.repo
     assert repo.head.commit == remote_repo.head.commit
 
-    prev_head = cast("Commit", repo.head.commit)
+    prev_head = cast(Commit, repo.head.commit)
 
     # create new file commit on the remote repo
     helpers.create_new_file_commit(remote_repo, Path(remote_repo.working_dir) / "2.txt")
     # now the remote repo head is different
     assert remote_repo.head.commit != repo.head.commit
 
-    new_expected_head = cast("Commit", remote_repo.head.commit)
+    new_expected_head = cast(Commit, remote_repo.head.commit)
 
     # assert watcher *will* detect the new commits with a few more seconds to wait
     await asyncio.wait_for(detected_new_commits.wait(), 6)
@@ -248,7 +246,7 @@ async def _restart_and_pull(
     async def on_new_policy(old: Commit, new: Commit) -> None:
         updates.append((old, new))
 
-    before = cast("Commit", local_repo.head.commit)
+    before = cast(Commit, local_repo.head.commit)
     restarted = GitPolicySource(remote_source_url=url, local_clone_path=target)
     restarted.add_on_failure_callback(on_failure)
     restarted.add_on_new_policy_callback(on_new_policy)

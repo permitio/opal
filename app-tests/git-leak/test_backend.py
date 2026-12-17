@@ -1,16 +1,11 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 """The server clones a scope's repository with git, without a checkout.
 
 The clone's directory holds only its .git directory.
 """
 
-from typing import TYPE_CHECKING
-
-from helpers import compose, gitea_repo_url, list_seeded_repos, wait_until
+from helpers import OpalServerClient, compose, gitea_repo_url, list_seeded_repos, wait_until
 from invariants import BASE_DIR_IN_CONTAINER, source_id
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
 
 
 def test_a_scope_clone_holds_only_its_git_dir(opal: OpalServerClient) -> None:

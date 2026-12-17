@@ -1,19 +1,16 @@
-from typing import TYPE_CHECKING, Any, Never, cast
+from collections.abc import Iterator
+from functools import partial
+from pathlib import Path
+from typing import Any, Never, cast
 
 import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from functools import partial
-    from pathlib import Path
-
-    from opal_server.tests.conftest import GitOrigin
-    from pygit2 import Repository
+from pygit2 import Repository
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
@@ -157,7 +154,7 @@ async def test_gutted_object_store_triggers_recovery(
     _made_here(fetcher)
     path = str(fetcher._repo_path)
     warm = _WarmHandle(url)
-    GitPolicyFetcher.repos[path] = cast("Repository", warm)
+    GitPolicyFetcher.repos[path] = cast(Repository, warm)
     probes: list[_GuttedProbe] = []
 
     def fake_repository(p: str) -> _GuttedProbe:
@@ -198,7 +195,7 @@ def test_branch_head_does_not_touch_shared_handle(
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
     _made_here(fetcher)
     path = str(fetcher._repo_path)
-    GitPolicyFetcher.repos[path] = cast("Repository", _PoisonRepo())
+    GitPolicyFetcher.repos[path] = cast(Repository, _PoisonRepo())
 
     # _get_current_branch_head must open a FRESH handle (Repository(self._repo_path))
     # and resolve off it — never the poisoned shared cache handle above.
@@ -261,7 +258,7 @@ def test_get_valid_repo_tolerates_branch_not_yet_fetched(
     _made_here(fetcher)
     path = str(fetcher._repo_path)
     cached = _HealthyCachedRepo(url)
-    GitPolicyFetcher.repos[path] = cast("Repository", cached)
+    GitPolicyFetcher.repos[path] = cast(Repository, cached)
     probes: list[_BranchNotFetchedProbe] = []
 
     def fake_repository(p: str) -> _BranchNotFetchedProbe:

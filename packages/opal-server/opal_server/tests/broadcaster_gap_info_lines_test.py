@@ -8,10 +8,11 @@ gap (replayed, failed and dropped counts, the gap's length).
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING, Any, Self, cast
+from collections.abc import Iterable
+from typing import Any, Self, cast
 
 import pytest
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.reconnecting_broadcaster_test import (
     FakeBus,
@@ -19,11 +20,6 @@ from opal_server.tests.reconnecting_broadcaster_test import (
     _noop_listening_context,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from opal_common.tests.log_capture import CapturedRecords
 
 _DOWN = ConnectionError("backbone down")
 
@@ -69,7 +65,7 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
         try:
             await _wait_for(lambda: bus.subscribes >= 1)
             await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
-            await _wait_for(lambda: cast("FakeNotifier", broadcaster._notifier).notified)
+            await _wait_for(lambda: cast(FakeNotifier, broadcaster._notifier).notified)
             assert _info(logs, "Broadcaster listener subscribed") == []
             bus.fail_connect_times = bus.connects + 2
             await bus.drop()
@@ -203,7 +199,7 @@ async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped
     with capture_records() as logs:
         await broadcaster._flush_outbound_buffer()
 
-    assert [cast("dict[str, str | int]", d)["n"] for _, d in broadcaster._outbound_buffer] == [
+    assert [cast(dict[str, str | int], d)["n"] for _, d in broadcaster._outbound_buffer] == [
         "c",
         "d",
         "e",
@@ -257,7 +253,7 @@ async def test_the_replay_line_tells_each_count_apart() -> None:
         )
     ]
     assert backbone.published == sent
-    assert [cast("dict[str, str | int]", d)["n"] for _, d in broadcaster._outbound_buffer] == [
+    assert [cast(dict[str, str | int], d)["n"] for _, d in broadcaster._outbound_buffer] == [
         *range(15, 21),
         *refill,
     ]

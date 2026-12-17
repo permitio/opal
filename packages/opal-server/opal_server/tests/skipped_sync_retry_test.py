@@ -19,7 +19,9 @@ import threading
 import time
 import uuid
 import weakref
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from pathlib import Path
+from typing import Any, cast
 
 import pygit2
 import pytest
@@ -27,13 +29,14 @@ from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliError,
     GitCliTimeoutError,
+    OnGone,
     clone_timeout,
     kill_grace_seconds,
 )
@@ -52,18 +55,11 @@ from opal_server.git_fetcher import (
     wait_for_git_op_gone,
     wait_for_scope_op_gone,
 )
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping
-    from pathlib import Path
-
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.git_cli import OnGone
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitOrigin
 
 # The timeout of an op, or a wait, that must not end by itself: it ends when the
 # test moves the loop's clock (LoopClock) on by as much.
@@ -1100,7 +1096,7 @@ def _service(base: Path, url: str) -> ScopesService:
     # A sync refused at the cap notifies no one: the endpoint is not used.
     return ScopesService(
         base_dir=base,
-        scopes=cast("ScopeRepository", _OneScope(scope)),
+        scopes=cast(ScopeRepository, _OneScope(scope)),
         pubsub_endpoint=PubSubEndpoint(),
     )
 

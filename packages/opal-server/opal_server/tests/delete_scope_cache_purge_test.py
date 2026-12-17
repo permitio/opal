@@ -8,12 +8,16 @@ sync skip — both still hold unchanged.
 
 import asyncio
 import datetime as dt
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Never, cast, override
+from typing import Never, cast, override
 
+import pygit2
 import pytest
 import redis.exceptions
 from fastapi import APIRouter, FastAPI
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
@@ -28,22 +32,14 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
     local_now,
 )
+from opal_server.pubsub import PubSub
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.purge import confined_clone_path
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
-    import pygit2
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.pubsub import PubSub
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 
 class FakeScopeRepository:
@@ -69,8 +65,8 @@ def _service(base_dir: Path, scopes: FakeScopeRepository, pubsub_endpoint: objec
     """A ScopesService on the fakes; a None ``pubsub_endpoint`` is the preload path's."""
     return ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", scopes),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub_endpoint),
+        scopes=cast(ScopeRepository, scopes),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub_endpoint),
     )
 
 
@@ -119,7 +115,7 @@ async def test_delete_publishes_request_without_touching_local_memory(tmp_path: 
 
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[clone_path] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     await svc.delete_scope("only")
 
@@ -157,7 +153,7 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[str(clone)] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     GitPolicyFetcher.pending_branches[sid] = {"main": 1}
     GitPolicyFetcher.branch_attempts[sid] = {"main": (dt.datetime.now(dt.UTC), False)}
@@ -200,7 +196,7 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[str(clone)] = cast(pygit2.Repository, object())
     svc = _service(tmp_path, FakeScopeRepository([scope]), FakePubSubEndpoint())
 
     _mark_git_op_started(sid)
@@ -228,7 +224,7 @@ async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path: P
     svc = _service(tmp_path, repo, None)
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[clone_path] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
 
     await svc.delete_scope("only")
@@ -282,7 +278,7 @@ async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path
     pubsub = FakePubSubEndpoint()
     svc = _service(tmp_path, repo, pubsub)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
-    GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[clone_path] = cast(pygit2.Repository, object())
 
     with pytest.raises(ConnectionError):
         await svc.delete_scope("only")
@@ -490,7 +486,7 @@ async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path: Path) -> 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
-    GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[str(clone)] = cast(pygit2.Repository, object())
     GitPolicyFetcher.repos_last_fetched[sid] = local_now()
     svc = _service(tmp_path, FakeScopeRepository([scope]), _RaisingPubSubEndpoint())
 
@@ -631,7 +627,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
     server = OpalServer.__new__(OpalServer)
     server._scopes_service = None
     server._scopes = cast(
-        "ScopeRepository", FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
+        ScopeRepository, FakeScopeRepository([_scope("only", "https://git/repo-a.git")])
     )
     server.watcher = None
     server.publisher = None
@@ -656,7 +652,7 @@ async def test_shutdown_drains_the_routers_scopes_service(
         pubsub_router = APIRouter()
         api_router = APIRouter()
 
-    server.pubsub = cast("PubSub", _FakePubSub())
+    server.pubsub = cast(PubSub, _FakePubSub())
     app = FastAPI()
     server._configure_api_routes(app)
 

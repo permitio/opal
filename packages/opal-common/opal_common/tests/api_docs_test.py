@@ -13,16 +13,14 @@ check that they do, and that OPAL_API_DOCS_ENABLED switches them.
 
 import re
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, cast, override
+from typing import cast, override
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.api_docs import add_api_docs_pages
-
-if TYPE_CHECKING:
-    import httpx
 
 REDOC_JS = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
 SWAGGER_UI = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
@@ -78,7 +76,7 @@ def _app(openapi_url: str | None = "/openapi.json") -> FastAPI:
 def _page(path: str, root_path: str = "") -> str:
     # starlette types TestClient against httpx2, which is not installed, so ty cannot see its
     # methods; at run time it is an httpx.Client.
-    response = cast("httpx.Response", TestClient(_app(), root_path=root_path).get(path))
+    response = cast(httpx.Response, TestClient(_app(), root_path=root_path).get(path))
     assert response.status_code == 200
     return response.text
 

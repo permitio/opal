@@ -13,13 +13,18 @@ data entries to serve.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, cast
 
 import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.data import (
     DataSourceConfig,
     DataSourceEntry,
@@ -27,27 +32,17 @@ from opal_common.schemas.data import (
 )
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.data_config_external_fetch_test import _fetch_setting
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-    from pathlib import Path
-
-    import httpx2
-    from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.tests.redaction_fixtures import CapturedLogs
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _URL = "http://data.example.test/acme"
 _HEADERS = {"Authorization": "Bearer sentinel-token-value"}
@@ -130,8 +125,8 @@ class _Server:
     ) -> None:
         self.store = _Scopes(scopes)
         self.pubsub = _PubSub()
-        scope_repository = cast("ScopeRepository", self.store)
-        pubsub_endpoint = cast("PubSubEndpoint", self.pubsub)
+        scope_repository = cast(ScopeRepository, self.store)
+        pubsub_endpoint = cast(PubSubEndpoint, self.pubsub)
         service = ScopesService(
             base_dir=tmp_path, scopes=scope_repository, pubsub_endpoint=pubsub_endpoint
         )
@@ -139,7 +134,7 @@ class _Server:
         app.include_router(
             init_scope_router(
                 scope_repository,
-                cast("JWTAuthenticator", _Authenticator(claims)),
+                cast(JWTAuthenticator, _Authenticator(claims)),
                 pubsub_endpoint,
                 service,
             ),

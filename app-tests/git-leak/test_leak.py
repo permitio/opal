@@ -1,16 +1,12 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+# pytest imports these modules from their directory, not a package.
 import time
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 import requests
-from helpers import gitea_repo_url, list_seeded_repos, server_log_count
+from helpers import OpalServerClient, gitea_repo_url, list_seeded_repos, server_log_count
 from invariants import source_id
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from helpers import OpalServerClient
 
 
 def _wait_until(

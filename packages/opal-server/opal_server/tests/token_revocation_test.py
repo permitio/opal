@@ -7,7 +7,8 @@ and at the ``/ws`` handshake (403). The list is empty by default; the
 server reads it when it starts.
 """
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 import websockets
@@ -24,9 +25,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _serving,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 MASTER = "master-token"
 

@@ -15,8 +15,8 @@ server without a secret takes every webhook as before. 0 turns a limit off.
 import hashlib
 import hmac
 import json
-from typing import TYPE_CHECKING
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
@@ -28,9 +28,6 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 from opal_server.tests.git_clone import ManualClock as _Clock
-
-if TYPE_CHECKING:
-    import pytest
 
 SECRET = "the-right-webhook-secret"
 REPO_URL = "https://github.com/permitio/opal"

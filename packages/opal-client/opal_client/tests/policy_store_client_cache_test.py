@@ -8,23 +8,20 @@ unset means the configured value, for ``get`` as for ``create``. The cache key
 holds no URL or credential as written.
 """
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator, Callable
+from typing import Any
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
+from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-
-    from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 
 OPA = PolicyStoreTypes.OPA
 MOCK = PolicyStoreTypes.MOCK

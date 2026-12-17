@@ -3,8 +3,9 @@ import json
 import logging
 import multiprocessing
 import os
+from collections.abc import Iterator
 from multiprocessing import Event, Process
-from typing import TYPE_CHECKING
+from multiprocessing.synchronize import Event as EventType
 
 import pytest
 import uvicorn
@@ -33,10 +34,6 @@ from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from pydantic_core import to_jsonable_python
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from multiprocessing.synchronize import Event as EventType
 
 logger = logging.getLogger(__name__)
 

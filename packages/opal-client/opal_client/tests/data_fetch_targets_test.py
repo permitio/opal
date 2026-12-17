@@ -37,7 +37,8 @@ import asyncio
 import json
 import logging
 import socket
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import AsyncIterator, Iterable
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -65,11 +66,7 @@ from opal_common.schemas.data import (
     UpdateCallback,
 )
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
-
-    from starlette.types import Receive, Scope, Send
+from starlette.types import Receive, Scope, Send
 
 TOPIC = "policy_data"
 LOCAL_SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"

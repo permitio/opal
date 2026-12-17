@@ -6,9 +6,11 @@ meaning what the monitor built on it assumes. Each test names the wrong
 reading it prevents.
 """
 
-from typing import TYPE_CHECKING, TypedDict, cast
+from pathlib import Path
+from typing import TypedDict, cast
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -20,17 +22,12 @@ from opal_server.git_fetcher import (
     run_in_git_executor,
 )
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import NullPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from starlette.testclient import TestClient
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _Tags = dict[str, str] | None
 
@@ -149,8 +146,8 @@ async def test_scope_count_is_the_unfiltered_total(emitted: _Emitted, tmp_path: 
     ]
     service = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", FakePubSubEndpoint()),
+        scopes=cast(ScopeRepository, FakeScopeRepository(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, FakePubSubEndpoint()),
     )
 
     await service.sync_scopes(only_poll_updates=True, notify_on_changes=False)

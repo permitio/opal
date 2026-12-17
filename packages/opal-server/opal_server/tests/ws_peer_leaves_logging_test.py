@@ -13,24 +13,20 @@ send; that is the peer leaving, logged at DEBUG, not a failure to deliver.
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, cast
+from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
-from opal_common.tests.log_capture import capture_records, starting_with
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_rpc import RpcChannel
+from opal_common.authentication.signer import JWTSigner
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.pubsub import PubSub, _PeerNotifier
 from starlette import websockets
+from starlette.types import Message, Scope
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 from uvicorn.protocols.utils import ClientDisconnected
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from fastapi_websocket_rpc import RpcChannel
-    from opal_common.authentication.signer import JWTSigner
-    from opal_common.tests.log_capture import CapturedRecords
-    from starlette.types import Message, Scope
 
 _ADDRESS = ("10.0.0.1", 4242)
 _HANDSHAKE_LEFT = "A pub/sub peer 10.0.0.1:4242 left during the websocket handshake"
@@ -98,7 +94,7 @@ def _scope() -> Scope:
 
 
 def _serve(signer: _NoAuth | _KeysButNoToken) -> tuple[PubSub, FastAPI]:
-    pubsub = PubSub(signer=cast("JWTSigner", signer), broadcaster_uri=None)
+    pubsub = PubSub(signer=cast(JWTSigner, signer), broadcaster_uri=None)
     app = FastAPI()
     app.include_router(pubsub.pubsub_router)
     return pubsub, app
@@ -210,7 +206,7 @@ async def _deliver(channel: _Channel, error: Exception) -> None:
     async def send(_subscription: Subscription, _data: object) -> None:
         raise error
 
-    await notifier.subscribe("subscriber-1", [TOPIC], send, cast("RpcChannel", channel))
+    await notifier.subscribe("subscriber-1", [TOPIC], send, cast(RpcChannel, channel))
     await notifier.notify([TOPIC], {"x": 1})
     while notifier._tasks:
         await asyncio.wait(notifier._tasks)

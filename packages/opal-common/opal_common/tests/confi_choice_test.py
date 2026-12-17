@@ -7,16 +7,13 @@ Any other value ends the process with an error that names the setting's
 environment variable, the value and the accepted values.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from loguru import logger
 from opal_common.confi import Confi, confi
 from opal_common.config import LOG_LEVELS, OpalCommonConfig
 from opal_common.tests.keyless_start import print_config
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 COLOURS = ("red", "GREEN", "Blue")
 

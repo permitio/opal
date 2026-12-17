@@ -31,11 +31,12 @@ three settings.
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import Protocol, cast
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
-from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_rpc.rpc_channel import RpcCaller, RpcChannel, RpcChannelClosedException
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -54,10 +55,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 from opal_server.tests.ws_publish_size_test import _connected_peers
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
-    from fastapi_websocket_rpc.rpc_channel import RpcCaller, RpcChannel
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -90,7 +87,7 @@ class _Channel:
 
 
 def _channel(channel_id: str) -> RpcChannel:
-    return cast("RpcChannel", _Channel(channel_id))
+    return cast(RpcChannel, _Channel(channel_id))
 
 
 # --- the notifier keeps no key for a topic nobody holds ---------------------------
@@ -336,14 +333,14 @@ class _FakePeerChannel:
 def _methods_for(pubsub: PubSub, channel_id: str) -> RpcEventServerMethods:
     """The server's RPC methods as a ``/ws`` peer on a fake channel calls them."""
     # The library's endpoint does not type its methods.
-    methods = cast("RpcEventServerMethods", pubsub.endpoint.methods._copy_())
+    methods = cast(RpcEventServerMethods, pubsub.endpoint.methods._copy_())
     methods._set_channel_(_FakePeerChannel(channel_id))
     return methods
 
 
 def _fake_channel(methods: RpcEventServerMethods) -> _FakePeerChannel:
     """The fake channel ``methods`` were given (see _methods_for)."""
-    return cast("_FakePeerChannel", methods.channel)
+    return cast(_FakePeerChannel, methods.channel)
 
 
 def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
@@ -358,7 +355,7 @@ async def _delivered(pubsub: PubSub, methods: RpcEventServerMethods, topic: str)
     """
     await pubsub.endpoint.publish([topic], {"topic": topic})
     channel = _fake_channel(methods)
-    await _wait_for(lambda: pubsub.notifier.pending(cast("RpcChannel", channel)) == 0)
+    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)) == 0)
     return channel.notified
 
 

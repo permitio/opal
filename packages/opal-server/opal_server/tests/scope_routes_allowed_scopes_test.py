@@ -14,11 +14,15 @@ a token whose claim lists the scope, as before.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
+from httpx2 import Response
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -27,18 +31,10 @@ from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
-    from httpx2 import Response
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _STORED = ["acme", "acme:prod", "other"]
 _TOKEN = "sentinel-token-value"
@@ -101,14 +97,14 @@ class _Server:
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
-        store = cast("ScopeRepository", self.store)
-        endpoint = cast("PubSubEndpoint | None", self.pubsub)
+        store = cast(ScopeRepository, self.store)
+        endpoint = cast(PubSubEndpoint | None, self.pubsub)
         service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=endpoint)
         app = FastAPI()
         app.include_router(
             init_scope_router(
                 store,
-                cast("JWTAuthenticator", _Authenticator(claims)),
+                cast(JWTAuthenticator, _Authenticator(claims)),
                 endpoint,
                 service,
             ),
@@ -308,7 +304,7 @@ def _manage_acted(server: _Server, route: str, scope_id: str, response: Response
             return response.status_code == 204 and scope_id not in server.store.records
         case "POST /scopes/{id}/refresh":
             return response.status_code == 200 and [
-                cast("dict[str, object]", data)["scope_id"] for _, data in published
+                cast(dict[str, object], data)["scope_id"] for _, data in published
             ] == [scope_id]
         case "POST /scopes/{id}/data/update":
             return response.status_code == 200 and [list(topics) for topics, _ in published] == [

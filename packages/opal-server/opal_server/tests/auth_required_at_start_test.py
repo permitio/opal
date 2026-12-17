@@ -31,9 +31,11 @@ import json
 import re
 import threading
 import time
+from collections.abc import Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, override
+from pathlib import Path
+from typing import Any, override
 from uuid import uuid4
 
 import jwt
@@ -59,10 +61,6 @@ from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.webhook_secret_required_test import key_files
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
 
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"

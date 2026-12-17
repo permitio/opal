@@ -1,12 +1,14 @@
 import asyncio
 import os
+from collections.abc import Iterator
 from multiprocessing import Process
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi_websocket_rpc import RpcMethodsBase, WebsocketRPCEndpoint
+from fastapi_websocket_rpc.schemas import RpcResponse
 from opal_common.fetcher import FetchingEngine
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchConfig,
@@ -15,11 +17,6 @@ from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
 )
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.tests.test_utils import wait_for_server
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from fastapi_websocket_rpc.schemas import RpcResponse
 
 # Configurable
 PORT = int(os.environ.get("PORT") or "9110")

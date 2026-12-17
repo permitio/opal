@@ -14,11 +14,12 @@ comes from the UTC clock whatever the local time zone
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 import jwt
 import pytest
+from httpx2 import Response
 from opal_server.config import opal_server_config
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
@@ -30,9 +31,6 @@ from opal_server.tests.token_route_master_token_test import (
     _bearer,
     _client,
 )
-
-if TYPE_CHECKING:
-    from httpx2 import Response
 
 RESERVED = ["peer_type", "sub", "aud", "iss", "exp", "iat", "nbf", "jti"]
 TEN_YEARS = timedelta(days=3653)

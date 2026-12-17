@@ -9,15 +9,12 @@ import os
 import subprocess
 import sys
 import textwrap
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from loguru import logger
 from opal_common.logger import _scrub_record_message
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 INJECTED = "2026-01-01 00:00:00 | opal_server.scopes.api | ERROR | injected line"
 
@@ -96,7 +93,7 @@ def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path: Path) -
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPAL_")}
     env["OPAL_LOG_COLORIZE"] = "false"
-    result = subprocess.run(  # noqa: S603  # this interpreter, running the test's own script
+    result = subprocess.run(  # this interpreter, running the test's own script
         [sys.executable, "-c", script],
         check=False,
         cwd=tmp_path,
