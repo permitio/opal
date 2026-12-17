@@ -11,7 +11,7 @@ stored with one before is still read, listed and served.
 """
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -27,7 +27,13 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticato
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from httpx2 import Response
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.redis_utils import RedisDB
 
 _REFUSED = [
     "x:data:y",
@@ -58,7 +64,7 @@ _TAKEN = [
 
 class _Scopes:
     def __init__(self) -> None:
-        self.records: dict = {}
+        self.records: dict[str, Scope] = {}
 
     async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.records:
@@ -76,13 +82,14 @@ class _PubSub:
     def __init__(self) -> None:
         self.published: list[Any] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: list[str] | str, data: object = None) -> None:
         self.published.append((topics, data))
 
 
-def _record(scope_id: str) -> dict:
-    """A scope as PUT /scopes takes it, and as it is stored, with ``scope_id``,
-    which the Scope model may refuse.
+def _record(scope_id: str) -> dict[str, Any]:
+    """A scope with ``scope_id``, as PUT /scopes takes it and as it is stored.
+
+    The Scope model may refuse ``scope_id``.
     """
     record = Scope(
         scope_id="any",
@@ -97,17 +104,24 @@ def _record(scope_id: str) -> dict:
     return record
 
 
-def _app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store, pubsub) -> TestClient:
+def _app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: _Scopes, pubsub: _PubSub
+) -> TestClient:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
+    scopes = cast("ScopeRepository", store)
+    endpoint = cast("PubSubEndpoint", pubsub)
+    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
     app = FastAPI()
     app.include_router(
-        init_scope_router(store, _Authenticator(), pubsub, service), prefix="/scopes"
+        init_scope_router(scopes, cast("JWTAuthenticator", _Authenticator()), endpoint, service),
+        prefix="/scopes",
     )
     return TestClient(app)
 
 
-def _put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str):
+def _put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str
+) -> tuple[Response, _Scopes, _PubSub]:
     store, pubsub = _Scopes(), _PubSub()
     http = _app(tmp_path, monkeypatch, store, pubsub)
     response = http.put("/scopes", json=_record(scope_id))
@@ -116,7 +130,7 @@ def _put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str):
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
 def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str
 ) -> None:
     response, store, pubsub = _put(tmp_path, monkeypatch, scope_id)
 
@@ -132,7 +146,7 @@ def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
 
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
-def test_the_scope_model_refuses_such_an_id(scope_id) -> None:
+def test_the_scope_model_refuses_such_an_id(scope_id: str) -> None:
     """Code that builds a Scope (opal_common's model) gets the same refusal as PUT /scopes."""
     with pytest.raises(ValidationError, match="another scope's"):
         Scope.model_validate(_record(scope_id))
@@ -143,28 +157,29 @@ def test_the_scope_model_refuses_such_an_id(scope_id) -> None:
 class _RedisDB:
     """What ScopeRepository reads stored scopes from."""
 
-    def __init__(self, records: dict) -> None:
+    def __init__(self, records: dict[str, dict[str, Any]]) -> None:
         self.values = {
             f"permit.io/Scope:{scope_id}": json.dumps(record).encode()
             for scope_id, record in records.items()
         }
 
-    async def get(self, key: str):
+    async def get(self, key: str) -> bytes | None:
         return self.values.get(key)
 
-    async def scan(self, pattern: str):
+    async def scan(self, _pattern: str) -> AsyncIterator[tuple[str, bytes]]:
         for key, value in self.values.items():
             yield key, value
 
 
 @pytest.mark.asyncio
 async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
-    """Refused when it is written, not when it is read: a scope an earlier
-    release stored with such an id is read, so a sync pass, which reads every
+    """A scope id is refused when it is written, not when it is read.
+
+    A scope an earlier release stored with such an id is read, so a sync pass, which reads every
     scope, does not fail on it.
     """
     stored = {"x:data:y": _record("x:data:y"), "acme": _record("acme")}
-    repository = ScopeRepository(_RedisDB(stored))
+    repository = ScopeRepository(cast("RedisDB", _RedisDB(stored)))
 
     assert (await repository.get("x:data:y")).scope_id == "x:data:y"
     assert sorted(s.scope_id for s in await repository.all()) == ["acme", "x:data:y"]
@@ -174,7 +189,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
 async def test_a_scope_stored_with_such_an_id_before_is_still_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repository = ScopeRepository(_RedisDB({"x:data": _record("x:data")}))
+    repository = ScopeRepository(cast("RedisDB", _RedisDB({"x:data": _record("x:data")})))
     store = _Scopes()
     store.records["x:data"] = await repository.get("x:data")
     http = _app(tmp_path, monkeypatch, store, _PubSub())
@@ -190,7 +205,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_listed(
 
 @pytest.mark.parametrize("scope_id", _TAKEN)
 def test_put_takes_any_other_scope_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_id: str
 ) -> None:
     response, store, _ = _put(tmp_path, monkeypatch, scope_id)
 
@@ -202,9 +217,12 @@ def test_put_takes_any_other_scope_id(
     ("scope_id", "refused"),
     [(s, True) for s in _REFUSED] + [(s, False) for s in _TAKEN],
 )
-def test_the_ids_refused_are_those_whose_token_could_not_subscribe(scope_id, refused) -> None:
-    """What the rule is for: a token that lists only the scope may subscribe
-    to the scope's topics exactly when PUT /scopes takes its id.
+def test_the_ids_refused_are_those_whose_token_could_not_subscribe(
+    scope_id: str, *, refused: bool
+) -> None:
+    """A token for the scope may subscribe to its topics exactly when PUT /scopes takes its id.
+
+    That is what the rule is for: the token lists only the scope.
     """
     own_topics = [f"{scope_id}:policy:.", f"{scope_id}:data:policy_data"]
 
