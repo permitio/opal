@@ -262,8 +262,11 @@ class OpaTransactionLogState:
         # the engine is down. The probe loop already logs INFO on
         # transitions, so we don't need a per-evaluation WARNING here.
         logger.debug(
-            f"OPA client health: {is_healthy} (policy: {policy_updater_is_healthy}, "
-            f"data: {data_updater_is_healthy}, engine_reachable: {self._engine_reachable})"
+            "OPA client health: {} (policy: {}, data: {}, engine_reachable: {})",
+            is_healthy,
+            policy_updater_is_healthy,
+            data_updater_is_healthy,
+            self._engine_reachable,
         )
 
         return is_healthy
@@ -495,7 +498,7 @@ def _refuse_unset_settings(auth_name: str, settings: dict[str, str | None]) -> N
     for name, value in settings.items():
         if value is None:
             unset = True
-            logger.error(f"{name} can not be empty")
+            logger.error("{} can not be empty", name)
     if unset:
         msg = f"required variables for {auth_name} are not set"
         raise Exception(msg)  # noqa: TRY002  # the exception type stays as it was
@@ -536,7 +539,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         self._verify_auth_settings()
 
-        logger.info(f"Authentication mode for policy store: {auth_type}")
+        logger.info("Authentication mode for policy store: {}", auth_type)
 
         # custom SSL context
         self._custom_ssl_context = self._get_custom_ssl_context()
@@ -621,7 +624,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
                 ) as oauth_response:
                     response = await oauth_response.json()
-                    logger.info(f"got access_token, expires in {response['expires_in']} seconds")
+                    logger.info("got access_token, expires in {} seconds", response["expires_in"])
 
                     return {
                         # refresh token before it expires, lets subtract 10 seconds
@@ -661,8 +664,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
-                f"Ignoring setting policy - {policy_id}, set in "
-                "POLICY_STORE_POLICY_PATHS_TO_IGNORE."
+                "Ignoring setting policy - {}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE.",
+                policy_id,
             )
             return None
         async with aiohttp.ClientSession(
@@ -742,8 +745,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
-                f"Ignoring deleting policy - {policy_id}, set in "
-                "POLICY_STORE_POLICY_PATHS_TO_IGNORE."
+                "Ignoring deleting policy - {}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE.",
+                policy_id,
             )
             return None
 
@@ -1158,7 +1161,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 # The writes to transaction log in OPA cache are not done a protected
                 # transaction context. If they fail, we do nothing special.
                 transaction_data = json.dumps(transaction, indent=4, sort_keys=True, default=str)
-                logger.error(
+                # No traceback: it would print the raw error describe_error redacts.
+                logger.error(  # noqa: TRY400
                     "Cannot write to OPAL transaction log, transaction id={id}, error={err} "
                     "with data={data}",
                     id=transaction.id,

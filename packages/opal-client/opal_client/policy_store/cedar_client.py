@@ -82,7 +82,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 "OPAL_POLICY_STORE_AUTH_TOKEN set to the agent's token, or to none."
             )
 
-        logger.info(f"Authentication mode for policy store: {auth_type}")
+        logger.info("Authentication mode for policy store: {}", auth_type)
 
     async def _get_auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -102,8 +102,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
-                f"Ignoring setting policy - {policy_id}, set in "
-                "POLICY_STORE_POLICY_PATHS_TO_IGNORE."
+                "Ignoring setting policy - {}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE.",
+                policy_id,
             )
             return None
         async with aiohttp.ClientSession(
@@ -180,8 +180,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
-                f"Ignoring deleting policy - {policy_id}, set in "
-                "POLICY_STORE_POLICY_PATHS_TO_IGNORE."
+                "Ignoring deleting policy - {}, set in POLICY_STORE_POLICY_PATHS_TO_IGNORE.",
+                policy_id,
             )
             return None
 
