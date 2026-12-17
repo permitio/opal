@@ -8,7 +8,7 @@
 # $ ./run-example-with-security.sh
 #
 
-set -e
+set -euo pipefail
 
 if [ ! -f "docker-compose-with-security.yml" ]; then
   echo "did not find compose file - run this script from the 'docker/' directory under opal root!"
@@ -60,7 +60,9 @@ OPAL_CLIENT_TOKEN=$(OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain
 export OPAL_CLIENT_TOKEN
 
 echo "killing opal server..."
-ps -ef | grep opal | grep -v grep | awk '{print $2}' | xargs kill
+if pgrep -f opal >/dev/null; then
+  pgrep -f opal | xargs kill
+fi
 
 sleep 5
 
