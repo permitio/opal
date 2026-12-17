@@ -15,7 +15,7 @@ ARG PYTHON_VERSION=3.14
 # them: a fix to one of them comes with a new digest. app-tests/git-leak/seed/Dockerfile builds on
 # the same digest; move both together (.github/scripts/tests/test_base_image_pin.py checks it).
 # ---------------------------------------------------
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d755c5d7723c17bc9a1baed5b1461ebf50e94a39c7b306dfee2862eeb8ff4dcc AS wolfi-base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:349d1adbd25aa286f696c7b98fecf82e61949dffb6bc10f408958125ef678464 AS wolfi-base
 
 # PYTHON BASE ---------------------------------------
 # ---------------------------------------------------
