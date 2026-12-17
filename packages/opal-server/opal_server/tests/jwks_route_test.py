@@ -16,6 +16,7 @@ names ``OPAL_AUTH_JWKS_STATIC_DIR``.
 """
 
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
@@ -29,9 +30,9 @@ from opal_common.tests.log_capture import capture_records
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.tests.scoped_topic_subscriptions_test import AUDIENCE, ISSUER
 from opal_server.tests.token_route_master_token_test import _signer
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 JWKS_URL = "/.well-known/jwks.json"
@@ -51,10 +52,10 @@ ED_JWKS = (
 )
 
 
-def _client(tmp_path: Path, with_keys: bool = True) -> TestClient:
+def _client(tmp_path: Path, *, with_keys: bool = True) -> TestClient:
     app = FastAPI()
     JwksStaticEndpoint(
-        signer=_signer(with_keys), jwks_url=JWKS_URL, jwks_static_dir=str(tmp_path)
+        signer=_signer(with_keys=with_keys), jwks_url=JWKS_URL, jwks_static_dir=str(tmp_path)
     ).configure_app(app)
     return TestClient(app)
 
@@ -81,7 +82,7 @@ FURTHER_JWK = json.loads(get_default_algorithms()["EdDSA"].to_jwk(ED_KEY.public_
     ids=["signing kid", "further keys only"],
 )
 def test_the_jwks_lists_every_public_key_with_its_kid_and_alg(
-    tmp_path: Path, signing_kid, first_key
+    tmp_path: Path, signing_kid: str | None, first_key: dict[str, str]
 ) -> None:
     signer = JWTSigner(
         private_key=EC_KEY,
@@ -114,7 +115,7 @@ def test_a_head_request_is_answered(tmp_path: Path) -> None:
     "path",
     ["/.well-known/other.json", "/.well-known/", "/.well-known/sub/secret.txt"],
 )
-def test_no_other_file_in_the_directory_is_served(tmp_path: Path, path) -> None:
+def test_no_other_file_in_the_directory_is_served(tmp_path: Path, path: str) -> None:
     client = _client(tmp_path)
     (tmp_path / "other.json").write_text('{"secret": 1}')
     (tmp_path / "sub").mkdir()
@@ -131,7 +132,11 @@ def test_no_other_file_in_the_directory_is_served(tmp_path: Path, path) -> None:
 )
 @pytest.mark.parametrize("unset", [None, ""], ids=["unset", "empty"])
 def test_with_neither_key_setting_the_jwks_is_byte_for_byte_as_before(
-    tmp_path: Path, private_key, algorithm, written, unset
+    tmp_path: Path,
+    private_key: ec.EllipticCurvePrivateKey | ed25519.Ed25519PrivateKey,
+    algorithm: JWTAlgorithm,
+    written: str,
+    unset: str | None,
 ) -> None:
     signer = JWTSigner(
         private_key=private_key,
@@ -170,14 +175,15 @@ def _where_the_file_is_a_directory(tmp_path: Path) -> str:
 
 @pytest.mark.parametrize("static_dir", [_under_a_file, _where_the_file_is_a_directory])
 def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(
-    tmp_path: Path, static_dir
+    tmp_path: Path, static_dir: Callable[[Path], str]
 ) -> None:
-    """A refusal, which opal_server.main ends with exit code 3, as it does
-    every refusal at start: an OSError there ends a uvicorn worker with a
-    Traceback and exit code 1, and uvicorn starts it again without end.
+    """A refusal, which opal_server.main ends with exit code 3, as it does every refusal at start.
+
+    An OSError there ends a uvicorn worker with a Traceback and exit code 1,
+    and uvicorn starts it again without end.
     """
     endpoint = JwksStaticEndpoint(
-        signer=_signer(True), jwks_url=JWKS_URL, jwks_static_dir=static_dir(tmp_path)
+        signer=_signer(with_keys=True), jwks_url=JWKS_URL, jwks_static_dir=static_dir(tmp_path)
     )
 
     with capture_records() as logs, pytest.raises(StartRefused) as refused:

@@ -6,6 +6,8 @@ meaning what the monitor built on it assumes. Each test names the wrong
 reading it prevents.
 """
 
+from typing import TYPE_CHECKING, TypedDict, cast
+
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -23,21 +25,30 @@ from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import NullPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from starlette.testclient import TestClient
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_server.scopes.scope_repository import ScopeRepository
+
+_Tags = dict[str, str] | None
+
+
+class _Emitted(TypedDict):
+    gauge: list[tuple[str, float, _Tags]]
+    increment: list[tuple[str, _Tags]]
+
 
 @pytest.fixture
-def emitted(monkeypatch: pytest.MonkeyPatch):
+def emitted(monkeypatch: pytest.MonkeyPatch) -> _Emitted:
     """Capture calls through the metrics facade.
 
     Patched on the module object rather than per-caller: every emitting
     module does `from opal_common.monitoring import metrics`, so they all
     share this one reference.
     """
-    calls = {"gauge": [], "increment": []}
+    calls: _Emitted = {"gauge": [], "increment": []}
     monkeypatch.setattr(
         metrics,
         "gauge",
@@ -51,15 +62,15 @@ def emitted(monkeypatch: pytest.MonkeyPatch):
     return calls
 
 
-def _values(calls, name):
+def _values(calls: _Emitted, name: str) -> list[tuple[float, _Tags]]:
     return [(value, tags) for metric, value, tags in calls["gauge"] if metric == name]
 
 
-def _counts(calls, name):
+def _counts(calls: _Emitted, name: str) -> list[_Tags]:
     return [tags for metric, tags in calls["increment"] if metric == name]
 
 
-def _scope(scope_id, url, poll_updates=True):
+def _scope(scope_id: str, url: str, *, poll_updates: bool = True) -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -73,7 +84,7 @@ def _scope(scope_id, url, poll_updates=True):
     )
 
 
-def test_in_flight_gauge_carries_the_emitting_pid(emitted) -> None:
+def test_in_flight_gauge_carries_the_emitting_pid(emitted: _Emitted) -> None:
     """Untagged, the pod's 8 workers collapse into one last-write-wins series.
 
     A reader would then see an arbitrary worker's count and take it for
@@ -85,14 +96,15 @@ def test_in_flight_gauge_carries_the_emitting_pid(emitted) -> None:
         readings = _values(emitted, "opal_server.scopes.git_ops_in_flight")
         assert readings, "starting a git op emitted no in-flight gauge"
         _, tags = readings[-1]
-        assert tags and "pid" in tags, f"in-flight gauge is untagged: {tags}"
+        assert tags is not None, f"in-flight gauge is untagged: {tags}"
+        assert "pid" in tags, f"in-flight gauge is untagged: {tags}"
     finally:
         _mark_git_op_done("metrics-pid")
 
 
 @pytest.mark.asyncio
 async def test_zombie_refusal_is_counted_on_every_refusal(
-    emitted, monkeypatch: pytest.MonkeyPatch
+    emitted: _Emitted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ERROR log latches once per episode; the counter must not.
 
@@ -122,7 +134,7 @@ async def test_zombie_refusal_is_counted_on_every_refusal(
 
 
 @pytest.mark.asyncio
-async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path: Path) -> None:
+async def test_scope_count_is_the_unfiltered_total(emitted: _Emitted, tmp_path: Path) -> None:
     """Emitted before the poll-updates filter, so it cannot flap.
 
     `sync_scopes` is called both unfiltered (boot) and with
@@ -137,8 +149,8 @@ async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path: Path) -> N
     ]
     service = ScopesService(
         base_dir=tmp_path,
-        scopes=FakeScopeRepository(scopes),
-        pubsub_endpoint=FakePubSubEndpoint(),
+        scopes=cast("ScopeRepository", FakeScopeRepository(scopes)),
+        pubsub_endpoint=cast("PubSubEndpoint", FakePubSubEndpoint()),
     )
 
     await service.sync_scopes(only_poll_updates=True, notify_on_changes=False)
@@ -150,7 +162,7 @@ async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path: Path) -> N
     )
 
 
-def _build_server():
+def _build_server() -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         broadcaster_uri=None,
@@ -158,7 +170,7 @@ def _build_server():
     )
 
 
-def _wedge(server) -> None:
+def _wedge(server: OpalServer) -> None:
     """Reader wedged: listeners present, reader task gone."""
     broadcaster = ReconnectingBroadcaster(
         "memory://", notifier=server.pubsub.notifier, channel="test"
@@ -173,7 +185,7 @@ def _wedge(server) -> None:
     [(False, 200, 1), (True, 503, 0)],
 )
 def test_healthcheck_publishes_what_the_probe_decided(
-    emitted, wedge, expected_status, expected_gauge
+    emitted: _Emitted, *, wedge: bool, expected_status: int, expected_gauge: int
 ) -> None:
     """The gauge must track the probe's own verdict, in both directions.
 
@@ -197,4 +209,5 @@ def test_healthcheck_publishes_what_the_probe_decided(
     assert readings, "/healthcheck published no reader-health gauge"
     value, tags = readings[-1]
     assert value == expected_gauge
-    assert tags and "pid" in tags, f"reader-health gauge is untagged: {tags}"
+    assert tags is not None, f"reader-health gauge is untagged: {tags}"
+    assert "pid" in tags, f"reader-health gauge is untagged: {tags}"

@@ -6,7 +6,7 @@ test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
 one for the deleted scope's source.
 """
 
-from typing import Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, cast, override
 
 import pytest
 from fastapi import FastAPI
@@ -21,53 +21,63 @@ from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthentic
 from opal_server.tests.scope_fakes import git_scope as _scope
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_common.schemas.scopes import Scope
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes) -> None:
+    def __init__(self, scopes: list[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self._scopes[scope.scope_id] = scope
 
-    async def delete(self, scope_id) -> None:
+    async def delete(self, scope_id: str) -> None:
         self._scopes.pop(scope_id, None)
 
 
 class FakePubSubEndpoint:
     def __init__(self) -> None:
-        self.published = []
+        self.published: list[tuple[TopicList, Any]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: TopicList | Topic, data: object = None) -> None:
         topics = topics if isinstance(topics, list) else [topics]
         self.published.append((topics, data))
 
 
-def _client(repo, pubsub, base_dir):
-    service = ScopesService(base_dir=base_dir, scopes=repo, pubsub_endpoint=pubsub)
+def _client(
+    repo: FakeScopeRepository, pubsub: FakePubSubEndpoint | None, base_dir: Path
+) -> TestClient:
+    scopes = cast("ScopeRepository", repo)
+    endpoint = cast("PubSubEndpoint", pubsub)
+    service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=endpoint)
     app = FastAPI()
     app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), pubsub, service),
+        init_scope_router(scopes, cast("JWTAuthenticator", FakeAuthenticator()), endpoint, service),
         prefix="/scopes",
     )
     return TestClient(app)
 
 
-def _purge_messages(pubsub):
+def _purge_messages(pubsub: FakePubSubEndpoint) -> list[tuple[TopicList, Any]]:
     return [(t, d) for (t, d) in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]]
 
 
 @pytest.fixture(autouse=True)
-def clear_caches():
+def clear_caches() -> Iterator[None]:
     yield from cleared_fetcher_caches()
 
 
@@ -128,7 +138,8 @@ def test_put_new_scope_publishes_no_purge(tmp_path: Path, monkeypatch: pytest.Mo
 class _AmbiguousPutRepository(FakeScopeRepository):
     """Put() commits server-side but the client sees an error."""
 
-    async def put(self, scope) -> Never:
+    @override
+    async def put(self, scope: Scope) -> Never:
         await super().put(scope)
         msg = "connection dropped after the put committed"
         raise ConnectionError(msg)
@@ -137,7 +148,9 @@ class _AmbiguousPutRepository(FakeScopeRepository):
 def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A retry after an ambiguous PUT sees old_source_id == new_source_id
+    """The repoint purge fires from the PUT whose put() raised ambiguously.
+
+    A retry after an ambiguous PUT sees old_source_id == new_source_id
     already (the store was updated) and would never re-trigger the repoint
     purge on its own — the purge must fire from this same call, mirroring
     delete_scope's try/finally.
@@ -171,14 +184,16 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
 def test_put_with_unreadable_old_record_still_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A corrupted/unreadable prior record must not 500 the PUT that overwrites
-    it; the purge is skipped, and the old clone dir then stays on disk until
-    the orphan sweep reclaims it (nothing else will name that source).
+    """A corrupted/unreadable prior record must not 500 the PUT that overwrites it.
+
+    The purge is skipped, and the old clone dir then stays on disk until the
+    orphan sweep reclaims it (nothing else will name that source).
     """
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     class CorruptedReadRepository(FakeScopeRepository):
-        async def get(self, scope_id) -> Never:
+        @override
+        async def get(self, scope_id: str) -> Never:
             msg = "stored record failed to parse"
             raise RuntimeError(msg)
 
@@ -196,8 +211,9 @@ def test_put_with_unreadable_old_record_still_succeeds(
 
 
 def test_delete_route_missing_scope_stays_204(tmp_path: Path) -> None:
-    """Deleting a nonexistent scope was a silent no-op (204) before the purge
-    wiring and must remain one.
+    """Deleting a nonexistent scope stays a silent no-op (204).
+
+    It was one before the purge wiring and must remain one.
     """
     resp = _client(FakeScopeRepository([]), None, tmp_path).delete("/scopes/ghost")
     assert resp.status_code == 204
