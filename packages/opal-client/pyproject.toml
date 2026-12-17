@@ -1,0 +1,69 @@
+[build-system]
+# hatchling, not uv_build: the long description is the repository README, which lives outside
+# this folder, and only a metadata hook can read it in both the repository and the sdist.
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opal-client"
+# Set by the release workflow (on_release.yml) to the PyPI version of the release.
+version = "0.0.0"
+description = "OPAL is an administration layer for Open Policy Agent (OPA), detecting changes to both policy and data and pushing live updates to your agents. The opal-client is deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to an opal-server and subscribing to pub/sub updates for policy and policy data changes."
+dynamic = ["readme"]
+license = "Apache-2.0"
+authors = [{ name = "Permit.io", email = "support@permit.io" }]
+requires-python = ">=3.14"
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Internet :: WWW/HTTP :: WSGI",
+]
+dependencies = [
+    # opal-client's own ranges.
+    "aiofiles>=25.1.0,<26", # below 23.2.0: NamedTemporaryFile(delete=False) fails on Python 3.12+, so the policy store backup is never written; 25.1.0 is the first for Python 3.14
+    "aiohttp>=3.14.4,<4", # below 3.14.4: CVE-2026-69244, CVE-2026-111064, CVE-2026-123817 (and 50 more since 3.9.2)
+    "psutil>=5.9.1",
+    "tenacity>=8.0.1,<10",
+    "dpath>=2.1.5,<3",
+    "jsonpatch>=1.33,<2",
+    # The ranges the three OPAL packages share, the same in each package's pyproject.toml.
+    "idna>=3.15,<4", # below 3.15: CVE-2024-3651, CVE-2026-45409
+    "typer>=0.4.1,<1",
+    "fastapi>=0.135.0,<1",
+    "fastapi_websocket_pubsub[postgres,kafka]>=1.0.1,<2",
+    "fastapi_websocket_rpc>=0.1.29,<1",
+    "websockets>=16.0",
+    "gunicorn>=23.0.0",
+    "pydantic[email]>=2.12.0,<3",
+    "starlette>=1.3.1,<2",
+    "uvicorn[standard]>=0.38.0,<1",
+    "uvicorn-worker==0.4.0",
+    "setuptools>=84.1.0", # not directly required; below 84.1.0: CVE-2026-59890, GHSA-xmj3-9gf7-h52w
+    "anyio>=4.14.2", # not directly required; below 4.14.2: CVE-2026-63374, CVE-2026-64847
+    # The package this one is released with.
+    "opal-common==0.0.0", # set by the release workflow, with the version above
+]
+
+[project.scripts]
+opal-client = "opal_client.cli:cli"
+
+[tool.uv.sources]
+opal-common = { workspace = true }
+
+[tool.hatch.metadata.hooks.custom]
+path = "hatch_readme.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["opal_client"]
+exclude = ["opal_client/**/tests/**", "opal_client/**/*_test.py", "opal_client/**/conftest.py", "opal_client/**/README.md", "opal_client/engine/healthcheck/example-transaction.json"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/opal_client", "/hatch_readme.py", "/pyproject.toml"]
+exclude = ["opal_client/**/tests/**", "opal_client/**/*_test.py", "opal_client/**/conftest.py"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../../README.md" = "README.md"
