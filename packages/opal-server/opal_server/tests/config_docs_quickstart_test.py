@@ -12,11 +12,11 @@ nothing listens.
 import os
 import re
 import shlex
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.tests.keyless_start import run
 from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,7 +56,7 @@ def _block(heading: str) -> dict[str, str]:
         re.MULTILINE | re.DOTALL,
     )
     assert block, f"Essential Configuration has no bash block under {heading}"
-    exports = {}
+    exports: dict[str, str] = {}
     for token in shlex.split(block.group(1), comments=True):
         assignment = re.fullmatch(r"(OPAL_\w+)=(.*)", token, re.DOTALL)
         if assignment:
@@ -77,7 +77,7 @@ def _environment(settings: dict[str, str]) -> dict[str, str]:
     [("OPAL Server", "opal_server"), ("OPAL Client", "opal_client")],
     ids=["server", "client"],
 )
-def test_the_essential_configuration_starts(tmp_path: Path, heading, package) -> None:
+def test_the_essential_configuration_starts(tmp_path: Path, heading: str, package: str) -> None:
     result = run(_cli(package), _environment(_block(heading)), tmp_path)
 
     assert result.returncode == 0, result.stderr

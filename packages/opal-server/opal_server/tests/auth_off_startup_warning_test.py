@@ -10,6 +10,8 @@ unset ``OPAL_AUTH_DISABLED`` as well as to set the keys. With
 browser then lets any web page it opens use ``/ws``.
 """
 
+from typing import Any
+
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records
@@ -25,10 +27,11 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 def _startup_lines(
-    monkeypatch: pytest.MonkeyPatch, with_keys: bool, starting: str = _AUTH_OFF
-) -> list[dict]:
-    """The startup records of a server built from its settings: the keys, or
-    no key and ``OPAL_AUTH_DISABLED``.
+    monkeypatch: pytest.MonkeyPatch, *, with_keys: bool, starting: str = _AUTH_OFF
+) -> list[dict[str, Any]]:
+    """The startup records starting with ``starting`` of a server built from its settings.
+
+    Its settings: the keys, or no key and ``OPAL_AUTH_DISABLED``.
     """
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
@@ -82,7 +85,7 @@ def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
     ids=["origins set", "authentication on"],
 )
 def test_with_keys_or_allowed_origins_there_is_no_origins_warning(
-    monkeypatch: pytest.MonkeyPatch, with_keys, origins
+    monkeypatch: pytest.MonkeyPatch, *, with_keys: bool, origins: list[str]
 ) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", origins)
     assert _startup_lines(monkeypatch, with_keys=with_keys, starting=_NO_ORIGINS) == []

@@ -1,5 +1,6 @@
-"""`opal-server run --help` prints the command's help and exits 0, and names
-uvicorn as the default engine.
+"""`opal-server run --help` prints the command's help and exits 0.
+
+It names uvicorn as the default engine.
 
 OPAL_WS_LOCAL_URL and OPAL_WS_TOKEN are gone: only two functions that
 nothing called read them. The server takes no option for them, and one
@@ -22,9 +23,10 @@ _CLI = [sys.executable, "-c", "from opal_server.cli import cli; cli()"]
 REMOVED = ("OPAL_WS_LOCAL_URL", "OPAL_WS_TOKEN")
 
 
-def _cli(*args: str, **env: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+def _cli(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603  # the test's own opal-server CLI in this interpreter
         [*_CLI, *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=120,
@@ -43,7 +45,7 @@ def test_run_help_exits_zero_without_a_traceback() -> None:
 
 
 @pytest.mark.parametrize("variable", REMOVED)
-def test_a_removed_setting_is_no_option(variable) -> None:
+def test_a_removed_setting_is_no_option(variable: str) -> None:
     option = "--" + variable.removeprefix("OPAL_").lower().replace("_", "-")
 
     result = _cli("--help")
