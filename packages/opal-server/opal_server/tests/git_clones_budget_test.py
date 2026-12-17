@@ -120,7 +120,8 @@ async def test_a_refused_fetch_leaves_the_clone_served(git_origin, tmp_path, mon
 @pytest.mark.asyncio
 async def test_below_the_limit_clones_run_and_count(make_origin, tmp_path, monkeypatch):
     """The second clone fits; it takes the total to the limit, so the third is
-    refused."""
+    refused.
+    """
     origins = [make_origin(tmp_path / f"o{n}.git") for n in range(3)]
     base = tmp_path / "base"
     await _fetcher(base, origins[0].url, "s0").fetch_and_notify_on_changes()
@@ -182,7 +183,8 @@ async def test_a_limit_of_zero_or_less_reads_no_other_clone(
     value, make_origin, tmp_path, monkeypatch, measured
 ):
     """Only the clone an op is on is measured, for SCOPES_GIT_MAX_CLONE_BYTES
-    (on by default)."""
+    (on by default).
+    """
     _limit(monkeypatch, value)
     origins = [make_origin(tmp_path / f"o{n}.git") for n in range(2)]
     base = tmp_path / "base"

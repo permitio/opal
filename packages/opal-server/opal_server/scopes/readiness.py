@@ -22,8 +22,8 @@ that is not the leader runs no pass).
 import os
 import string
 import time
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import pygit2
 from decouple import Csv
@@ -39,7 +39,7 @@ _SETTING = "OPAL_SCOPES_READY_REQUIRED_REPOS"
 
 # (pid, url) for each required URL warn_unmatched_required_repos warned about:
 # once per URL per process, a worker forked after a warning included.
-_unmatched_warned: Set[Tuple[int, str]] = set()
+_unmatched_warned: set[tuple[int, str]] = set()
 
 
 def validate_required_repos() -> None:
@@ -84,10 +84,11 @@ def _malformed(position: int, problem: str) -> ValueError:
     )
 
 
-def _entries_as_written(urls: List[str]) -> List[str]:
+def _entries_as_written(urls: list[str]) -> list[str]:
     """The setting's entries as its value writes them, split on commas alone,
     when it was read from the environment or a settings file; else ``urls`` (a
-    value given another way, such as a command-line option)."""
+    value given another way, such as a command-line option).
+    """
     raw = settings_reader(_SETTING, default=None)
     if not isinstance(raw, str) or not raw.strip():
         return urls
@@ -128,8 +129,8 @@ def warn_unmatched_required_repos(scopes: Sequence[Scope]) -> None:
 
 
 def required_source_ids(
-    scopes_with_ids: Iterable[Tuple[Scope, str]],
-) -> Dict[str, List[str]]:
+    scopes_with_ids: Iterable[tuple[Scope, str]],
+) -> dict[str, list[str]]:
     """Each SCOPES_READY_REQUIRED_REPOS URL a stored scope's policy source uses
     -> the source ids of those scopes' clones, in the scopes' order.
 
@@ -138,7 +139,7 @@ def required_source_ids(
             (GitPolicyFetcher.source_id of its policy).
     """
     required = set(opal_server_config.SCOPES_READY_REQUIRED_REPOS)
-    ids: Dict[str, List[str]] = {}
+    ids: dict[str, list[str]] = {}
     for scope, source_id in scopes_with_ids:
         url = scope.policy.url
         if url not in required:
@@ -156,9 +157,10 @@ def required_source_ids(
 _SCAN_SETTLED_NS = 2_000_000_000
 
 
-def _settled_mtime(clones: Path) -> Optional[int]:
+def _settled_mtime(clones: Path) -> int | None:
     """git_sources' mtime in nanoseconds, while it is at least _SCAN_SETTLED_NS
-    old; None when it is younger or cannot be read."""
+    old; None when it is younger or cannot be read.
+    """
     try:
         stamp = os.stat(clones).st_mtime_ns
     except OSError:
@@ -166,7 +168,7 @@ def _settled_mtime(clones: Path) -> Optional[int]:
     return stamp if time.time_ns() - stamp >= _SCAN_SETTLED_NS else None
 
 
-def clones_on_disk_of(clones: Path, url: str) -> List[str]:
+def clones_on_disk_of(clones: Path, url: str) -> list[str]:
     """The names of the clone directories in ``clones`` whose remote "origin"
     is ``url``, as the scope writes it or as its clone keeps it
     (stored_remote_url), in name order.
@@ -179,7 +181,7 @@ def clones_on_disk_of(clones: Path, url: str) -> List[str]:
         entries = sorted(os.scandir(clones), key=lambda entry: entry.name)
     except OSError:
         return []
-    found: List[str] = []
+    found: list[str] = []
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
             continue
@@ -194,24 +196,25 @@ def clones_on_disk_of(clones: Path, url: str) -> List[str]:
 
 class RequiredClonesLatch:
     """The SCOPES_READY_REQUIRED_REPOS repositories one of whose clones this
-    process has seen landed (git_fetcher.clone_landed), never forgotten."""
+    process has seen landed (git_fetcher.clone_landed), never forgotten.
+    """
 
     def __init__(self) -> None:
         # The required URLs one of whose clones this process has seen landed.
-        self._landed: Set[str] = set()
+        self._landed: set[str] = set()
         # (pid, source id) of each missing clone log_missing named: once per
         # clone per process, a worker forked after a line included.
-        self._logged_missing: Set[Tuple[int, str]] = set()
+        self._logged_missing: set[tuple[int, str]] = set()
         # Required URL -> its stored scopes' source ids, as the last sync pass
         # of this process (or of the master, for a forked worker) read them.
-        self._stored: Dict[str, List[str]] = {}
+        self._stored: dict[str, list[str]] = {}
         # Required URL -> the clones on disk whose remote is it, as the last
         # scan found them (_found_on_disk), and git_sources' settled mtime
         # that scan read (None: none settled).
-        self._on_disk: Dict[str, List[str]] = {}
-        self._scanned: Dict[str, Optional[int]] = {}
+        self._on_disk: dict[str, list[str]] = {}
+        self._scanned: dict[str, int | None] = {}
 
-    def note_stored_sources(self, scopes_with_ids: Iterable[Tuple[Scope, str]]) -> None:
+    def note_stored_sources(self, scopes_with_ids: Iterable[tuple[Scope, str]]) -> None:
         """Take the clones the stored scopes on each required URL use, as a
         sync pass read the scopes: those missing() names for a repository
         none of whose clones has landed.
@@ -221,18 +224,19 @@ class RequiredClonesLatch:
         """
         self._stored = required_source_ids(scopes_with_ids)
 
-    def _found_on_disk(self, url: str, clones: Path) -> List[str]:
+    def _found_on_disk(self, url: str, clones: Path) -> list[str]:
         """The clones on disk whose remote is ``url`` (clones_on_disk_of),
         looked for again only once git_sources' mtime changed
         (_settled_mtime), so a probe reads every clone's config only after a
-        clone came or went."""
+        clone came or went.
+        """
         stamp = _settled_mtime(clones)
         if stamp is None or self._scanned.get(url) != stamp:
             self._on_disk[url] = clones_on_disk_of(clones, url)
             self._scanned[url] = stamp
         return self._on_disk[url]
 
-    def _a_landed_clone(self, url: str, clones: Path) -> Optional[str]:
+    def _a_landed_clone(self, url: str, clones: Path) -> str | None:
         """The source id of a landed clone of ``url``, or None.
 
         The clones the stored scopes on it use and the URL's own are read
@@ -251,11 +255,12 @@ class RequiredClonesLatch:
                 return source_id
         return None
 
-    def _waited_for(self, url: str, clones: Path) -> List[str]:
+    def _waited_for(self, url: str, clones: Path) -> list[str]:
         """The clones of ``url`` missing() names while none of them has landed:
         those the stored scopes on it use; with none known, the URL's own
         while it is on disk, else those on disk whose remote is the URL (as
-        _a_landed_clone has just scanned them), else the URL's own."""
+        _a_landed_clone has just scanned them), else the URL's own.
+        """
         stored = self._stored.get(url)
         if stored:
             return stored
@@ -264,7 +269,7 @@ class RequiredClonesLatch:
             return own
         return self._on_disk.get(url) or own
 
-    def missing(self, base_dir: Path) -> List[str]:
+    def missing(self, base_dir: Path) -> list[str]:
         """The source ids of the clones of each required repository none of
         whose clones this process has seen landed (_waited_for), in the
         setting's order; empty with scopes off.
@@ -280,7 +285,7 @@ class RequiredClonesLatch:
         if not opal_server_config.SCOPES:
             return []
         clones = GitPolicyFetcher.base_dir(base_dir)
-        missing: List[str] = []
+        missing: list[str] = []
         for url in dict.fromkeys(opal_server_config.SCOPES_READY_REQUIRED_REPOS):
             if url in self._landed:
                 continue

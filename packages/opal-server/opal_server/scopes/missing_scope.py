@@ -16,7 +16,6 @@ import time
 from collections import OrderedDict
 from enum import Enum
 from functools import partial
-from typing import Dict, List, Optional, Set
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -42,7 +41,7 @@ _WEBHOOK_TRACKED_MAX = 10_000
 # (validate_missing_scope_settings): `opal-server run` with one worker checks
 # the settings again in the worker, in the same process; a worker forked after
 # the checks logs its own.
-_cleartext_webhook_warned_pids: Set[int] = set()
+_cleartext_webhook_warned_pids: set[int] = set()
 
 
 class MissingScopeMode(str, Enum):
@@ -58,7 +57,8 @@ def _now() -> float:
 
 def missing_scope_mode() -> MissingScopeMode:
     """SCOPES_MISSING_SCOPE, which the settings load reads as one of the
-    modes."""
+    modes.
+    """
     return MissingScopeMode(opal_server_config.SCOPES_MISSING_SCOPE)
 
 
@@ -134,7 +134,8 @@ def validate_missing_scope_settings() -> None:
 
 def _is_loopback(host: str) -> bool:
     """Whether ``host``, as urlsplit gives it, is localhost or a loopback
-    address: a POST to it never leaves this host."""
+    address: a POST to it never leaves this host.
+    """
     if host == "localhost":
         return True
     try:
@@ -162,9 +163,10 @@ def _shown(url: str) -> str:
     return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
-def _after_the_host(url: str) -> List[str]:
+def _after_the_host(url: str) -> list[str]:
     """The parts of ``url`` after its host that are never logged: its path with
-    the query and fragment, and its path alone."""
+    the query and fragment, and its path alone.
+    """
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -183,10 +185,10 @@ class MissingScopeReporter:
 
     def __init__(self) -> None:
         # scope id -> when it was posted, oldest first.
-        self._posted: "OrderedDict[str, float]" = OrderedDict()
+        self._posted: OrderedDict[str, float] = OrderedDict()
         # The POSTs under way. Referenced here until they end: the event
         # loop keeps only weak references to tasks.
-        self._posts: "Set[asyncio.Task[None]]" = set()
+        self._posts: set[asyncio.Task[None]] = set()
 
     def report(self, scope_id: str, route: str) -> None:
         """Count a request of ``route`` (policy or data) for ``scope_id``,
@@ -216,9 +218,7 @@ class MissingScopeReporter:
         body = {
             "scope_id": scope_id,
             "route": route,
-            "seen_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
-                timespec="milliseconds"
-            ),
+            "seen_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds"),
         }
         token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
         post = asyncio.get_running_loop().create_task(_post(url, token, body))
@@ -233,7 +233,7 @@ class MissingScopeReporter:
             del self._posted[scope_id]
 
     def _post_done(
-        self, url: str, token: Optional[str], scope_id: str, post: "asyncio.Task[None]"
+        self, url: str, token: str | None, scope_id: str, post: asyncio.Task[None]
     ) -> None:
         self._posts.discard(post)
         if post.cancelled():
@@ -250,9 +250,10 @@ class MissingScopeReporter:
             )
 
 
-def _describe(error: BaseException, url: str, token: Optional[str]) -> str:
+def _describe(error: BaseException, url: str, token: str | None) -> str:
     """``error`` as text with no credential: of the URL only what ``_shown``
-    shows, no token, no Authorization value."""
+    shows, no token, no Authorization value.
+    """
     text = f"{type(error).__name__}: {error}".replace(url, _shown(url))
     for part in _after_the_host(url):
         text = text.replace(part, "/...")
@@ -262,7 +263,7 @@ def _describe(error: BaseException, url: str, token: Optional[str]) -> str:
     return text
 
 
-async def _post(url: str, token: Optional[str], body: Dict[str, str]) -> None:
+async def _post(url: str, token: str | None, body: dict[str, str]) -> None:
     """POST ``body`` to the webhook once, and count and log how it went."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     shown = _shown(url)

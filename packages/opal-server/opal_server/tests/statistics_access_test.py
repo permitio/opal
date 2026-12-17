@@ -12,8 +12,6 @@ list every scope (``GET /scopes``). With authentication off they answer any
 request, as before.
 """
 
-from typing import Dict
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -63,7 +61,7 @@ def one_cached_repo(monkeypatch):
     monkeypatch.setattr(GitPolicyFetcher, "repos", {SOURCE_ID: object()})
 
 
-def _headers(token: str) -> Dict[str, str]:
+def _headers(token: str) -> dict[str, str]:
     return dict([get_authorization_header(token)])
 
 
@@ -87,9 +85,10 @@ def _stats_with_one_client() -> OpalStatistics:
     return stats
 
 
-def _get(route: str, headers: Dict[str, str], auth_on: bool = True) -> Response:
+def _get(route: str, headers: dict[str, str], auth_on: bool = True) -> Response:
     """GET ``route`` while one client is connected with ``QUERY`` and
-    subscribed to ``A_DATA``, and the git fetcher caches one repository."""
+    subscribed to ``A_DATA``, and the git fetcher caches one repository.
+    """
     app = FastAPI()
     if route == CLIENT_INFO:
         pubsub = _pubsub() if auth_on else _pubsub_without_auth()

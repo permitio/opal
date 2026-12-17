@@ -16,7 +16,6 @@ import contextlib
 import gc
 import threading
 import time
-from typing import List, Optional
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
@@ -32,7 +31,8 @@ def _logging_already_configured(monkeypatch):
     """scripts/gunicorn_conf.py::when_ready configures logging before it calls
     preload_scopes(), so the preload keeps the sinks already in place. Without
     this, the first preload in a session runs the real configure_logs(), whose
-    logger.remove() drops the capture sinks the drain-warning tests add."""
+    logger.remove() drops the capture sinks the drain-warning tests add.
+    """
     monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
 
 
@@ -54,7 +54,7 @@ def _stub_redis_layer(no_redis, preload_sandbox):
 class _StubService:
     """A ScopesService that clones nothing: its sync records that it ran."""
 
-    events: List[str] = []
+    events: list[str] = []
 
     def __init__(self, *args, **kwargs):
         pass
@@ -66,7 +66,7 @@ class _StubService:
 class _StubGPF:
     """A GitPolicyFetcher whose reset_caches records that it ran."""
 
-    events: List[str] = []
+    events: list[str] = []
 
     @classmethod
     def reset_caches(cls):
@@ -74,10 +74,11 @@ class _StubGPF:
 
 
 @pytest.fixture
-def events(monkeypatch) -> List[str]:
+def events(monkeypatch) -> list[str]:
     """The preload's ScopesService and GitPolicyFetcher replaced by the stubs
-    above, which record into this test's own list: what they did, in order."""
-    recorded: List[str] = []
+    above, which record into this test's own list: what they did, in order.
+    """
+    recorded: list[str] = []
     monkeypatch.setattr(_StubService, "events", recorded)
     monkeypatch.setattr(_StubGPF, "events", recorded)
     monkeypatch.setattr(task_module, "ScopesService", _StubService)
@@ -87,7 +88,8 @@ def events(monkeypatch) -> List[str]:
 
 def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
     """Guards the ordering test's premise: with SCOPES off, nothing in the
-    block (including reset_caches) should run at all."""
+    block (including reset_caches) should run at all.
+    """
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
 
@@ -100,7 +102,8 @@ def test_preload_scopes_drains_before_teardown(monkeypatch, events):
     """The preload configures the metrics before its sync emits any, so the
     master's gauges carry the workers' namespace; after the sync it drains the
     git ops, then clears their bookkeeping, then the fetcher caches, so the
-    workers it forks inherit none of them."""
+    workers it forks inherit none of them.
+    """
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: events.append("configure"))
     monkeypatch.setattr(task_module, "drain_git_ops", lambda t: events.append("drain") or True)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
@@ -168,7 +171,7 @@ def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch, events):
     )
 
 
-async def _read_command(reader: asyncio.StreamReader) -> Optional[List[bytes]]:
+async def _read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
     """One RESP command (an array of bulk strings); None at end of file."""
     header = await reader.readline()
     if not header:

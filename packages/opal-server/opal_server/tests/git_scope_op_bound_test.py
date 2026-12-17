@@ -47,7 +47,8 @@ _AN_HOUR = 3600.0
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
     """Timeouts of an hour: neither a name lookup, however slow its thread, nor
-    an op, nor a sync's wait for one runs out by itself."""
+    an op, nor a sync's wait for one runs out by itself.
+    """
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
@@ -65,7 +66,8 @@ def _settings(monkeypatch):
 @pytest.fixture
 def names(monkeypatch):
     """Every name under .example.test resolves to the address this maps it to,
-    _SILENT unless the test says otherwise."""
+    _SILENT unless the test says otherwise.
+    """
     addresses = {}
 
     def _getaddrinfo(host, port, *args, **kwargs):
@@ -93,7 +95,8 @@ class _Clones:
     """Stands in for git_cli.cli_clone: each clone is a git whose remote never
     answers, stopped at its timeout (reached at once here), whose processes
     outlive the stop until the test lets them go (its ``on_gone``). Those
-    taken from ``answering`` on answer at once with a git error instead."""
+    taken from ``answering`` on answer at once with a git error instead.
+    """
 
     def __init__(self, answering: int = 0) -> None:
         self.started = []
@@ -117,7 +120,8 @@ class _Clones:
 @pytest.fixture
 def silent_remote(monkeypatch):
     """Clones that never get an answer, each alive until the test ends; the
-    URLs they were started for."""
+    URLs they were started for.
+    """
     clones = _Clones()
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     yield clones.started
@@ -142,7 +146,8 @@ async def _hang(fetcher):
 @pytest.mark.asyncio
 async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_path):
     """Four names of one silent address take the share (4 of 8); the fifth name
-    is refused, though no name has an op of its own."""
+    is refused, though no name has an op of its own.
+    """
     for n in range(4):
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test", names))
 
@@ -182,7 +187,8 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
     names, silent_remote, tmp_path
 ):
     """Each new name a new address too: no share is reached, and the scope
-    still has one op alive."""
+    still has one op alive.
+    """
     addresses = names
     await _hang(_fetcher(tmp_path, "scope-a", "a0.example.test", names))
 
@@ -256,7 +262,8 @@ async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(names, tmp_path
     hour). A sync of the scope outside a pass, refused for that op, waits
     until the op has taken the slot and ended, then syncs once more: the
     bound counts from when the op took its slot, not from when it was
-    queued."""
+    queued.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     addresses = names
     addresses["moved.example.test"] = "192.0.2.77"

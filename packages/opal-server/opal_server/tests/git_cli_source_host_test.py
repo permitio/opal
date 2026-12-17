@@ -15,7 +15,6 @@ import itertools
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -108,16 +107,18 @@ _URLS = [
 
 def _decoded_as_git_does(text: str) -> str:
     """``text`` percent-decoded as git decodes a URL (url.c's url_decode): a
-    %00 kept, bytes that are not UTF-8 as surrogate escapes."""
+    %00 kept, bytes that are not UTF-8 as surrogate escapes.
+    """
     pieces = text.split("%00")
     return "%00".join(unquote(piece, errors="surrogateescape") for piece in pieces)
 
 
 def _address_python_reads(
     url: str,
-) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """The IP address Python reads as ``url``'s host, cut at a %, which starts
-    an IPv6 address's zone; None for a host name."""
+    an IPv6 address's zone; None for a host name.
+    """
     host = (urlsplit(url).hostname or "").partition("%")[0]
     try:
         return ipaddress.ip_address(host)
@@ -125,7 +126,7 @@ def _address_python_reads(
         return None
 
 
-def _given_and_expected(url: str, address: str) -> Tuple[str, str]:
+def _given_and_expected(url: str, address: str) -> tuple[str, str]:
     """The URL an op gives git for ``url``, and what git is to hand over for it.
 
     git is given ``url`` without its password (git_cli._remote_for_git), and a
@@ -169,10 +170,11 @@ def _hands_over_expected(url: str, handed: str, expected: str) -> bool:
         return False
 
 
-def _handed_over(given: str, bin_dir: Path) -> Optional[str]:
+def _handed_over(given: str, bin_dir: Path) -> str | None:
     """What the git on PATH hands ssh as its destination for ``given``, or a
     git:// proxy as the host to connect to; None when git refuses the URL
-    before it hands anything over."""
+    before it hands anything over.
+    """
     done = subprocess.run(
         ["git", "-c", f"core.gitProxy={bin_dir / 'proxy'}", "ls-remote", given],
         env={
@@ -201,7 +203,8 @@ def _handed_over(given: str, bin_dir: Path) -> Optional[str]:
 @pytest.mark.parametrize("address", ["192.0.2.99", "2001:db8::99"])
 def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path):
     """Each URL the classifier takes is run; one git refuses before it hands
-    anything over is not compared."""
+    anything over is not compared.
+    """
     for name, script in (("ssh", _FAKE_SSH), ("proxy", _FAKE_PROXY)):
         (tmp_path / name).write_text(script)
         (tmp_path / name).chmod(0o755)

@@ -10,7 +10,6 @@ it, a numeric string included.
 
 import asyncio
 import time
-from typing import Optional
 from uuid import uuid4
 
 import jwt
@@ -39,9 +38,10 @@ LIFETIME = 3600
 STUCK_AFTER = 30
 
 
-def _token_expiring_in(seconds: Optional[float], exp_form=float) -> str:
+def _token_expiring_in(seconds: float | None, exp_form=float) -> str:
     """A client token that expires ``seconds`` from now (none for None), its
-    ``exp`` claim written by ``exp_form``."""
+    ``exp`` claim written by ``exp_form``.
+    """
     now = int(time.time())
     claims = {
         "sub": uuid4().hex,
@@ -74,7 +74,8 @@ def _expiry_waits() -> int:
 
 async def _still_open(peer) -> None:
     """Let the server send a close it is due to send, then wait for its answer
-    to a ping, which none comes to after a close."""
+    to a ping, which none comes to after a close.
+    """
     await loop_turns()
     await asyncio.wait_for(await peer.ping(), STUCK_AFTER)
     assert peer.close_code is None

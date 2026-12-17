@@ -49,7 +49,8 @@ def _settings(monkeypatch):
 @pytest.fixture
 def names(monkeypatch):
     """What the check resolves a name to: these names, the test's answers;
-    any other, as the system does."""
+    any other, as the system does.
+    """
     answers = {_NAME: [_ADDRESS]}
 
     def _getaddrinfo(host, port, *args, **kwargs):
@@ -92,7 +93,8 @@ class _GitStopped(git_cli.GitCliError):
 @pytest.fixture
 def git_runs(monkeypatch):
     """Git as the command line would run it, stopped before it starts: its
-    arguments, its ssh command and its http.curloptResolve."""
+    arguments, its ssh command and its http.curloptResolve.
+    """
     runs = []
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None):
@@ -216,7 +218,8 @@ async def test_an_ssh_source_is_fetched_from_the_checked_address(
     loopback_taken, sshd, git_origin, tmp_path
 ):
     """Ssh reaches the local sshd only through the checked address, and records
-    its key under the source's own name and port."""
+    its key under the source's own name and port.
+    """
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     url = f"ssh://{user}@{_NAME}:{sshd.port}{git_origin.path}"
     auth = SSHAuthData(username="git", private_key=sshd.client_key)
@@ -232,7 +235,8 @@ async def test_an_ssh_source_is_fetched_from_the_checked_address(
 @pytest.fixture
 def git_daemon(tmp_path):
     """``git daemon`` on 127.0.0.1, exporting the repositories under its
-    root."""
+    root.
+    """
     root = tmp_path / "daemon"
     root.mkdir()
     with socket.socket() as probe:

@@ -9,8 +9,6 @@ worker; in scopes mode the master's scope preload checks them instead,
 before it clones.
 """
 
-from typing import Optional
-
 from opal_common.authentication.startup_check import (
     SERVER_KEY_SETTINGS,
     auth_settings_refusal,
@@ -42,7 +40,7 @@ def _webhook_secret_is_weak() -> bool:
     answers every git webhook "ignored" and starts no check, so there is
     nothing to check either.
     """
-    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+    if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return False
     # The route's own condition for starting a check (policy/webhook/api.py).
     if not opal_server_config.POLICY_REPO_URL:
@@ -51,7 +49,7 @@ def _webhook_secret_is_weak() -> bool:
     return not secret or len(secret) < WEBHOOK_SECRET_MIN_CHARS
 
 
-def webhook_secret_refusal() -> Optional[str]:
+def webhook_secret_refusal() -> str | None:
     """Why the webhook secret may not start the server.
 
     Without a secret ``POST /webhook`` takes any request; a short one can be
@@ -98,7 +96,7 @@ def refuse_to_start_on_webhook_secret() -> None:
         refuse_to_start(refusal)
 
 
-def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
+def policy_repo_ssh_refusal(init_policy_watcher: bool) -> str | None:
     """Why the SSH settings of the policy repository may not start the server:
     outside scopes mode, with the policy watcher on (``init_policy_watcher``)
     and a git policy source, ssh cannot use GIT_SSH_KNOWN_HOSTS (or the
@@ -112,7 +110,7 @@ def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
     if (
         opal_server_config.SCOPES
         or not init_policy_watcher
-        or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
+        or PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE
     ):
         return None
     try:
@@ -192,7 +190,7 @@ def check_scopes_settings() -> None:
     validate_record_key_settings()
 
 
-def scopes_settings_refusal() -> Optional[str]:
+def scopes_settings_refusal() -> str | None:
     """Why the scope settings may not start the server: the message of the
     first check of ``check_scopes_settings`` that refuses.
 
@@ -215,7 +213,7 @@ def scopes_settings_refusal() -> Optional[str]:
     return None
 
 
-def server_start_refusal() -> Optional[str]:
+def server_start_refusal() -> str | None:
     """Why the server's settings may not start it, asked before a worker
     exists: the first refusal of the checks a worker runs at startup, in the
     order it runs them, so both refuse with the same error first.

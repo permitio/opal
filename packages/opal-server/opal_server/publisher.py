@@ -29,7 +29,8 @@ def password_decodes_to_control_characters(uri: str) -> bool:
 def warn_on_unescaped_percent_in_uri(uri: str) -> None:
     """Log a warning, without the password, when ``uri`` is a Redis URI whose
     password holds a ``%``, or another URI whose password decodes to a control
-    character."""
+    character.
+    """
     if is_redis_url(uri):
         try:
             password = urlsplit(uri).password
@@ -59,7 +60,8 @@ def setup_broadcaster_keepalive_task(
 ) -> PeriodicPublisher:
     """A periodic publisher with the intent to trigger messages on the
     broadcast channel, so that the session to the backbone won't become idle
-    and close on the backbone end."""
+    and close on the backbone end.
+    """
     return PeriodicPublisher(
         publisher, time_interval, topic, task_name="broadcaster keepalive task"
     )

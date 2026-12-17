@@ -53,7 +53,8 @@ import asyncio
 import random
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable, List, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -88,7 +89,8 @@ MIN_HELD_SUBSCRIPTION_SECONDS = 1.0
 
 def backbone_is_postgres(uri) -> bool:
     """Whether the broadcaster backbone at ``uri`` is Postgres, whose NOTIFY
-    takes payloads shorter than ``POSTGRES_NOTIFY_MAX_BYTES``."""
+    takes payloads shorter than ``POSTGRES_NOTIFY_MAX_BYTES``.
+    """
     if not isinstance(uri, str):
         return False
     return uri.split("://", 1)[0].lower() in ("postgres", "postgresql")
@@ -139,7 +141,8 @@ def topic_for_log(topic: Any) -> Any:
     """``topic`` as a log line names it: whole when it is at most
     ``TOPIC_CHARS_SHOWN`` characters long (its ``repr`` for a topic that is not
     a string), else its first ``TOPIC_CHARS_SHOWN`` characters and its
-    length."""
+    length.
+    """
     text = topic if isinstance(topic, str) else repr(topic)
     if len(text) <= TOPIC_CHARS_SHOWN:
         return topic
@@ -173,11 +176,12 @@ def frozen_publish_kind(topics) -> str:
     return "other"
 
 
-def topics_for_log(topics: List[Any]) -> str:
+def topics_for_log(topics: list[Any]) -> str:
     """``topics`` as a log line names them, so that the line stays short
     however many topics, and however long, the list holds: all of them when
     there are at most ``TOPICS_SHOWN``, else the first ``TOPICS_SHOWN`` and
-    how many there are, each cut by ``topic_for_log``."""
+    how many there are, each cut by ``topic_for_log``.
+    """
     shown = [topic_for_log(topic) for topic in topics[:TOPICS_SHOWN]]
     if len(topics) <= TOPICS_SHOWN:
         return repr(shown)
@@ -312,22 +316,22 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # time after that gap's subscription. Until then the replay is due, as
         # above; then a timer replays the buffer, without waiting for the in-flight
         # recovery's resync (see _replay_after_rerun_settle).
-        self._rerun_replay_due_until: Optional[float] = None
+        self._rerun_replay_due_until: float | None = None
         # The replays a new broadcast started, kept until they end (asyncio holds
         # only weak references to tasks).
         self._queued_replays: set = set()
         # (A) single-flight resync hook. Gap detection itself is reader-task-local
         # (see __read_notifications__), not an instance flag.
-        self._recovery_task: Optional[asyncio.Task] = None
+        self._recovery_task: asyncio.Task | None = None
         # Set when a gap arrives while a recovery is already in flight (single-flight),
         # so the in-flight recovery loops once more rather than dropping that gap.
         self._recovery_rerun_requested = False
-        self._on_reconnect: Optional[ReconnectCallback] = None
+        self._on_reconnect: ReconnectCallback | None = None
         # Run after it, in the order added; see add_reconnect_listener.
-        self._reconnect_listeners: List[ReconnectCallback] = []
+        self._reconnect_listeners: list[ReconnectCallback] = []
         # Fired once if the reader gives up (exhausts reconnect retries) and returns,
         # so OPAL can graceful-restart the worker even with statistics disabled.
-        self._on_give_up: Optional[ReconnectCallback] = None
+        self._on_give_up: ReconnectCallback | None = None
         # Live backbone-subscription state; see is_in_backbone_gap(). True only while
         # actively subscribed — i.e. a publish right now would actually reach peer
         # workers. Deliberately a separate signal from is_reader_healthy(): that one
@@ -339,7 +343,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # The reader task whose subscription set _backbone_connected; only it clears
         # the flag. A reader cancelled when the last listener left can still be ending
         # after the next listener's reader has subscribed.
-        self._subscribed_reader: Optional[asyncio.Task] = None
+        self._subscribed_reader: asyncio.Task | None = None
         # Monotonic gap counter, bumped on every connected -> disconnected edge in the
         # reader; see backbone_gap_generation().
         self._gap_generation = 0
@@ -352,14 +356,15 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # monitoring docs): when the subscription was last lost, how long the
         # last gap lasted, and how many buffered broadcasts the full replay
         # buffer dropped since its last replay.
-        self._gap_started_at: Optional[float] = None
-        self._last_gap_seconds: Optional[float] = None
+        self._gap_started_at: float | None = None
+        self._last_gap_seconds: float | None = None
         self._replay_overflowed = 0
         self._replay_full_logged = False
 
-    def set_reconnect_callback(self, callback: Optional[ReconnectCallback]):
+    def set_reconnect_callback(self, callback: ReconnectCallback | None):
         """Register an ``async () -> None`` callback fired once after each gap
-        (a reconnect that follows a previously-established connection)."""
+        (a reconnect that follows a previously-established connection).
+        """
         self._on_reconnect = callback
 
     def add_reconnect_listener(self, listener: ReconnectCallback) -> Callable[[], None]:
@@ -382,7 +387,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
         return _remove
 
-    def set_give_up_callback(self, callback: Optional[ReconnectCallback]):
+    def set_give_up_callback(self, callback: ReconnectCallback | None):
         """Register an ``async () -> None`` callback fired once if the reader
         gives up after exhausting ``reconnect_max_retries``.
 
@@ -579,7 +584,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
     def _replay_may_start(self) -> bool:
         """Whether a replay of the held broadcasts may start now: some are
         held, none is under way, no recovery is due to run one, and no
-        running listener waits to subscribe."""
+        running listener waits to subscribe.
+        """
         reader = self._subscription_task
         listener_waits = reader is not None and not reader.done() and not self._backbone_connected
         rerun_replay_due = (
@@ -594,7 +600,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """Whether a broadcast is too big for a Postgres backbone's NOTIFY,
         which would refuse it: then it is dropped before it is sent, with an
         ERROR naming its size and the limit. Clients of other workers miss
-        it. Other backbones are not checked."""
+        it. Other backbones are not checked.
+        """
         if not backbone_is_postgres(self._broadcast_url):
             return False
         try:
@@ -615,7 +622,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def _drop_refused(self, topic, data, error: Exception):
         """Log a broadcast dropped because publishing it failed for a reason
-        other than transport: its topic and size, never its data."""
+        other than transport: its topic and size, never its data.
+        """
         try:
             size = f"{self._payload_bytes(topic, data)} bytes"
         except Exception:
@@ -631,7 +639,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def _payload(self, topic, data) -> str:
         """The message a broadcast of ``data`` on ``topic`` publishes to the
-        backbone."""
+        backbone.
+        """
         return pydantic_serialize(
             BroadcastNotification(notifier_id=self._id, topics=[topic], data=data)
         )
@@ -761,7 +770,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     async def _read_and_reconnect(self, own_tasks: set) -> None:
         """The reader's loop (see ``__read_notifications__``); it returns
-        once the reader gives up."""
+        once the reader gives up.
+        """
         reader = asyncio.current_task()
         attempt = 0
         had_prior_connection = False
@@ -857,7 +867,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def _log_reconnect(self, attempt: int) -> None:
         """The INFO line of a reconnect after a gap: the failed attempts and
-        how long the backbone subscription was lost."""
+        how long the backbone subscription was lost.
+        """
         gap = None
         if self._gap_started_at is not None:
             gap = time.monotonic() - self._gap_started_at
@@ -872,7 +883,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def _gave_up(self, attempt: int) -> bool:
         """Return whether ``reconnect_max_retries`` is exhausted (0 = retry
-        forever)."""
+        forever).
+        """
         if self._reconnect_max_retries and attempt >= self._reconnect_max_retries:
             logger.error(
                 f"Broadcaster reconnect exhausted after {attempt} attempts; "
@@ -908,7 +920,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """Cancel a reader's ``tasks`` and wait until each has ended, so they
         unwind (releasing a recovery's pinned listening context) before the
         reader's own cancel ends. ``gather`` waits for them even when the
-        reader is cancelled again meanwhile."""
+        reader is cancelled again meanwhile.
+        """
         pending = list(tasks)
         for task in pending:
             task.cancel()
@@ -957,7 +970,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
     async def _replay_after_rerun_settle(self) -> None:
         """Wait until the rerun's replay is due, as a later gap may move that
         time, then replay the buffer unless a replay is under way or planned.
-        A recovery that ends clears the time, and then this waits no more."""
+        A recovery that ends clears the time, and then this waits no more.
+        """
         while self._rerun_replay_due_until is not None:
             wait = self._rerun_replay_due_until - time.monotonic()
             if wait <= 0:
@@ -1020,7 +1034,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             self._replay_due = False
             self._rerun_replay_due_until = None
 
-    async def _flush_outbound_buffer(self, after: Optional[str] = None):
+    async def _flush_outbound_buffer(self, after: str | None = None):
         """Replay buffered broadcasts to the backbone (best-effort), oldest
         first, until the buffer is empty or a transport failure stops it.
 
@@ -1044,7 +1058,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             finally:
                 self._replaying = False
 
-    async def _replay_pass(self, after: Optional[str]) -> bool:
+    async def _replay_pass(self, after: str | None) -> bool:
         """Replay what the buffer holds now; return whether the replay goes
         on to what went behind it meanwhile.
 
@@ -1183,7 +1197,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
     def _note_full_buffer(self) -> None:
         """The INFO line of a full replay buffer, once until the next replay
-        empties it (a line for the 0.10 rollout, see the monitoring docs)."""
+        empties it (a line for the 0.10 rollout, see the monitoring docs).
+        """
         if self._replay_full_logged:
             return
         self._replay_full_logged = True
@@ -1360,7 +1375,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
         # a gap can end and a NEW one open before any out-of-gap publish is delivered
         # (recovery itself never publishes), so publish() flushes the previous gap's
         # pending summary when it sees a frozen publish from a different generation.
-        self._frozen_gap_generation: Optional[int] = None
+        self._frozen_gap_generation: int | None = None
 
     def _is_exempt(self, topics) -> bool:
         if isinstance(topics, str):
@@ -1411,7 +1426,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
                 topics=topics,
                 count=self._frozen_in_episode,
             )
-            return
+            return None
         # Emit the episode summary only once the gap is actually over — an EXEMPT publish
         # mid-gap also reaches this point and must not reset the counter or claim recovery.
         if self._frozen_in_episode and not in_gap:

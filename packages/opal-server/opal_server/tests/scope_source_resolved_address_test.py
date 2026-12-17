@@ -102,7 +102,8 @@ def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, reso
 )
 def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver):
     """The name curl connects to resolves to a local address, and the one
-    Python reads elsewhere."""
+    Python reads elsewhere.
+    """
     answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     answers["repo"] = ["93.184.216.34"]
@@ -171,7 +172,8 @@ _ENCODED_URL = "https://repo%2Eexample.test/org/r.git"
 
 def _two_names(resolver) -> None:
     """The name before the first % of the encoded host, and the name curl
-    decodes it to, resolve to different addresses."""
+    decodes it to, resolve to different addresses.
+    """
     answers, _ = resolver
     answers["repo"] = ["93.184.216.34"]
     answers["repo.example.test"] = ["93.184.216.35"]
@@ -187,8 +189,9 @@ def _two_names(resolver) -> None:
     ],
 )
 def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(url, host, port, resolver):
-    """curl percent-decodes the host it is given and connects to that name:
-    git is given the addresses that name was checked at, under that name."""
+    """Curl percent-decodes the host it is given and connects to that name:
+    git is given the addresses that name was checked at, under that name.
+    """
     _two_names(resolver)
 
     pinned = source_url.pinned_http_addresses(url, check_stored_source(url))
@@ -215,7 +218,8 @@ def test_an_encoded_http_name_is_looked_up_as_curl_decodes_it(resolver):
 def test_an_http_source_on_an_address_gets_no_pin(url, resolver):
     """An IPv6 address with a zone, or a host that decodes to an address:
     curl connects to the address itself, so there is no name to pin or look
-    up."""
+    up.
+    """
     _two_names(resolver)
     _, asked = resolver
 
@@ -230,7 +234,8 @@ def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
     """What git does with the pin given for a percent-encoded host name: it
     connects to the addresses pinned, never resolving the name itself. The
     addresses are the test server's, given as the op's check found them (the
-    check itself refuses a local address)."""
+    check itself refuses a local address).
+    """
     make_origin(git_http.root / "repo.git")
     port = git_http.server_address[1]
     url = f"http://{host}:{port}/repo.git"
@@ -263,7 +268,8 @@ async def test_opal_s_own_request_of_an_encoded_name_asks_no_other_name_s_addres
     """OPAL asks an http(s) source for its redirects itself before git runs
     (_follow_redirects): for a percent-encoded host name it asks no address
     of the name before the first %. It refuses the source there, before git
-    runs."""
+    runs.
+    """
     _two_names(resolver)
     asked = []
 
@@ -312,7 +318,8 @@ async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address
 ):
     """The name was checked before the op, and resolves to a local address by
     the time the op sets git up: refused, before git runs, and the clone's
-    lock released."""
+    lock released.
+    """
     answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     url = "https://repo.example.test/org/r.git"
@@ -347,7 +354,8 @@ def test_only_a_git_that_takes_curlopt_resolve_is_given_the_addresses(
 ):
     """Git before 2.37 takes http.curloptResolve and ignores it: the addresses
     are not given to it, and a WARNING says, once, that its own resolution is
-    not checked."""
+    not checked.
+    """
     from opal_common.tests.log_capture import capture_records
 
     answers, _ = resolver

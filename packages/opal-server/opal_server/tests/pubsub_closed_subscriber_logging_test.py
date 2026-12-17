@@ -11,7 +11,7 @@ minute log at DEBUG.
 
 import asyncio
 import logging
-from typing import Any, List
+from typing import Any
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import Subscription
@@ -35,15 +35,16 @@ class _Channel:
 
 
 @pytest.fixture
-def counted(monkeypatch) -> List[str]:
-    emitted: List[str] = []
+def counted(monkeypatch) -> list[str]:
+    emitted: list[str] = []
     monkeypatch.setattr(metrics, "increment", lambda metric, tags=None: emitted.append(metric))
     return emitted
 
 
-async def _closed(notifier: _PeerNotifier, subscriber: str, topics: List[str]):
+async def _closed(notifier: _PeerNotifier, subscriber: str, topics: list[str]):
     """Subscribe ``subscriber`` to ``topics`` on a channel that closes before
-    it acknowledges, publish on each, and wait for the deliveries to end."""
+    it acknowledges, publish on each, and wait for the deliveries to end.
+    """
 
     async def send(subscription: Subscription, data: Any) -> None:
         raise RpcChannelClosedException("closed before the response")

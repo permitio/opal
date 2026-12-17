@@ -90,14 +90,13 @@ async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(top
     # A token with allowed_scopes may subscribe only to its scopes' topics.
     sentinel = "tenant-a:data:sentinel" if "allowed_scopes" in claims else "sentinel"
     with capture_logs() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(**claims)) as peer:
-                await _closed_on(peer, "subscribe", topics)
-                assert _subscribed(pubsub) == set()
-                await _publish(pubsub, WEBHOOK, "policy_data", sentinel)
-                assert await peer.subscribe(sentinel) is True
-                await _publish(pubsub, sentinel)
-                assert await peer.topics_up_to(sentinel) == [sentinel]
+        async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+            await _closed_on(peer, "subscribe", topics)
+            assert _subscribed(pubsub) == set()
+            await _publish(pubsub, WEBHOOK, "policy_data", sentinel)
+            assert await peer.subscribe(sentinel) is True
+            await _publish(pubsub, sentinel)
+            assert await peer.topics_up_to(sentinel) == [sentinel]
     (line,) = [line for line in logs.text if "not a list of strings" in line]
     assert "WARNING" in line
 
@@ -141,13 +140,12 @@ async def test_an_unsubscribe_whose_topics_are_not_a_list_of_strings_is_refused(
 @pytest.mark.asyncio
 async def test_one_string_is_one_topic():
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client")) as peer:
-            answer = await peer.channel.other.subscribe(topics="policy_data")
-            assert answer.result is True
-            assert _subscribed(pubsub) == {"policy_data"}
-            await _closed_on(peer, "subscribe", WEBHOOK)
-            assert WEBHOOK not in _subscribed(pubsub)
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type="client")) as peer:
+        answer = await peer.channel.other.subscribe(topics="policy_data")
+        assert answer.result is True
+        assert _subscribed(pubsub) == {"policy_data"}
+        await _closed_on(peer, "subscribe", WEBHOOK)
+        assert WEBHOOK not in _subscribed(pubsub)
 
 
 @pytest.mark.asyncio
@@ -156,7 +154,6 @@ async def test_with_authentication_off_the_topics_must_still_be_a_list_of_string
     topics,
 ):
     pubsub = _pubsub_without_auth()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, "not-a-token") as peer:
-            await _closed_on(peer, "subscribe", topics)
-            assert await peer.subscribe(WEBHOOK) is True
+    async with _serving(_app(pubsub)) as host, _peer(host, "not-a-token") as peer:
+        await _closed_on(peer, "subscribe", topics)
+        assert await peer.subscribe(WEBHOOK) is True

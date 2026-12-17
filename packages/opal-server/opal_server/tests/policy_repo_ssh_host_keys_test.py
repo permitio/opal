@@ -87,7 +87,8 @@ async def test_a_host_the_user_s_known_hosts_names_must_match_it(
 ):
     """~/.ssh/known_hosts (the image ships GitHub's keys there) is read, never
     written: a host it names with its key is taken and not recorded; with
-    another key, refused."""
+    another key, refused.
+    """
     origin = make_origin(tmp_path / "served" / "repo.git")
     known = home / ".ssh" / "known_hosts"
     known.parent.mkdir()

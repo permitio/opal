@@ -67,7 +67,8 @@ def _line_index(lines: list[str], heading: str, start: int, page: Path) -> int:
 
 def _section(lines: list[str], heading: int) -> list[str]:
     """The lines after the heading at line ``heading``, up to the next
-    heading of any level outside a fenced code block."""
+    heading of any level outside a fenced code block.
+    """
     section: list[str] = []
     in_fence = False
     for line in lines[heading + 1 :]:
@@ -83,7 +84,8 @@ def _table(lines: list[str], heading: int, page: Path) -> list[str]:
     """Every row, header and separator included, of the table under the
     heading at line ``heading``. Fails when that section holds no table, or
     more than one: rows in a second table would be left out of the
-    comparison."""
+    comparison.
+    """
     section = _section(lines, heading)
     starts = [
         index
@@ -143,7 +145,8 @@ def _cells(row: str) -> list[str]:
 
 def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
     """(setting key without OPAL_, model field or None, value) for each
-    default the cell gives a setting."""
+    default the cell gives a setting.
+    """
     claims = []
     for match in _DEFAULT_CLAIM.finditer(cell):
         keys = re.findall(r"`OPAL_(\w+)`", match.group("settings"))
@@ -161,7 +164,8 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
 
 def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> list[str]:
     """The settings that the cell marks ``(new)``, or follows with a colon and
-    a value, whose default ``_default_claims`` did not read."""
+    a value, whose default ``_default_claims`` did not read.
+    """
     read = {key for key, _, _ in claims}
     marked = re.findall(r"\[`OPAL_(\w+)`\]\([^)]*\)(?= \(new\)|: `)", cell)
     return sorted(set(marked) - read)
@@ -169,7 +173,8 @@ def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> 
 
 def _readers(key: str) -> list[tuple[type, str]]:
     """The config classes that read OPAL_<key>, with the attribute each reads
-    it into."""
+    it into.
+    """
     return [
         (config_class, attribute)
         for config_class in _CONFIG_CLASSES
@@ -231,7 +236,8 @@ def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
 
 def test_no_title_is_given_twice():
     """Titles are compared as sets: a title given twice on one side would
-    hide that one of its two rows has no match on the other."""
+    hide that one of its two rows has no match on the other.
+    """
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     repeated = {
         _RELEASE_NOTES.name: _repeated(_title_list(_release_note_rows())),
@@ -246,7 +252,8 @@ def test_no_title_is_given_twice():
 def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch):
     """A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
-    column gives a setting is the value the setting has when it is unset."""
+    column gives a setting is the value the setting has when it is unset.
+    """
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)

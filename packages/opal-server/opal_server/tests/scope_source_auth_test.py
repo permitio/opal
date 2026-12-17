@@ -52,7 +52,8 @@ def _scope(scope_id: str, url: str, auth=None) -> Scope:
 
 def _assert_refused(tmp_path, monkeypatch, url, auth, error):
     """For a new scope and for an update of a stored one: 422 with ``error``,
-    the stored record unchanged and nothing published."""
+    the stored record unchanged and nothing published.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     stored = _scope("s-stored", "https://git.example.com/org/policy.git")
     store = _Scopes([stored])
@@ -90,7 +91,7 @@ def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(tmp_path, mon
     ids=["ssh-url", "scp-like"],
 )
 def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url):
-    """ssh is given no token: such a scope could never fetch."""
+    """Ssh is given no token: such a scope could never fetch."""
     _assert_refused(
         tmp_path,
         monkeypatch,
@@ -178,8 +179,9 @@ def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, aut
     ids=["https", "git", "file"],
 )
 def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(tmp_path, monkeypatch, url):
-    """git reaches the URL without ssh, so the key is not used. Not refused:
-    such a scope syncs a repository that needs no key, as it did before."""
+    """Git reaches the URL without ssh, so the key is not used. Not refused:
+    such a scope syncs a repository that needs no key, as it did before.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
     scope = _scope("s1", url, SSHAuthData(username="git", private_key=_KEY))

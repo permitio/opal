@@ -2,9 +2,9 @@ import asyncio
 import os
 import time
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import partial
 from pathlib import Path
-from typing import AsyncIterator, Awaitable, Callable, List, Optional, Set
 
 from fastapi import (
     APIRouter,
@@ -46,7 +46,7 @@ _FIRST_HELD_MAX = 10_000
 # When a request on this worker first sent a base_hash the clone had not
 # reached, within _FIRST_HELD_SECONDS before (epoch seconds, as the clone's
 # fetch record is dated). Event-loop only.
-_first_held_at: "OrderedDict[str, float]" = OrderedDict()
+_first_held_at: OrderedDict[str, float] = OrderedDict()
 
 
 class PolicyPullAsker:
@@ -63,9 +63,9 @@ class PolicyPullAsker:
     def __init__(self, publish: Callable[[], Awaitable[object]]):
         self._publish = publish
         # When this worker last asked (monotonic seconds), unless that ask failed.
-        self._asked_at: Optional[float] = None
+        self._asked_at: float | None = None
         # The asks still being sent: kept, so that none is collected before it ends.
-        self._sending: Set["asyncio.Future[object]"] = set()
+        self._sending: set[asyncio.Future[object]] = set()
 
     async def ask(self) -> str:
         """Ask for a pull, unless this worker asked within the last
@@ -91,7 +91,7 @@ class PolicyPullAsker:
             return "the ask for a pull failed"
         return "asked for a pull"
 
-    def _sent(self, sending: "asyncio.Future[object]", *, asked_at: float) -> None:
+    def _sent(self, sending: asyncio.Future[object], *, asked_at: float) -> None:
         self._sending.discard(sending)
         if sending.cancelled():
             error = "it was cancelled"
@@ -108,7 +108,7 @@ class PolicyPullAsker:
         )
 
 
-def policy_pull_asker(request: Request) -> Optional[PolicyPullAsker]:
+def policy_pull_asker(request: Request) -> PolicyPullAsker | None:
     """The app's PolicyPullAsker; None for an app that has none."""
     return getattr(request.app.state, "policy_pull", None)
 
@@ -200,8 +200,8 @@ def normalize_path(path: str) -> Path:
 
 async def get_input_paths_or_throw(
     repo: Repo = Depends(get_repo),
-    paths: Optional[List[str]] = Query(None, alias="path"),
-) -> List[Path]:
+    paths: list[str] | None = Query(None, alias="path"),
+) -> list[Path]:
     """Validates the :path query param, and return valid paths.
 
     if an invalid path is provided, will throw 404.
@@ -226,7 +226,7 @@ async def get_input_paths_or_throw(
 
     # the default of GET /policy (without path params) is to return all
     # the (opa) files in the repo.
-    return input_paths or [Path(".")]
+    return input_paths or [Path()]
 
 
 def _first_held(base_hash: str, now: float) -> float:
@@ -252,7 +252,7 @@ async def _refuse_a_bundle_behind_the_client(
     repo: Repo,
     base_hash: str,
     head: Commit,
-    asker: Optional[PolicyPullAsker],
+    asker: PolicyPullAsker | None,
 ) -> None:
     """The 503 with Retry-After, after asking for a pull (``asker``), when the
     clone has not reached ``base_hash`` (base_hash_not_reached) and its fetch
@@ -280,7 +280,7 @@ async def _refuse_a_bundle_behind_the_client(
     The check starts git processes and reads the record off the event loop:
     the request's own ``repo`` is used by nothing else meanwhile.
     """
-    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+    if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return
     if not await run_sync(base_hash_not_reached, repo, base_hash, head):
         return
@@ -315,8 +315,8 @@ async def _refuse_a_bundle_behind_the_client(
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
     repo: Repo = Depends(get_repo),
-    input_paths: List[Path] = Depends(get_input_paths_or_throw),
-    base_hash: Optional[str] = Query(
+    input_paths: list[Path] = Depends(get_input_paths_or_throw),
+    base_hash: str | None = Query(
         None,
         description=(
             "hash of the previous bundle already downloaded. When it is the full "
@@ -331,7 +331,7 @@ async def get_policy(
             "(an API bundle source included) the full bundle."
         ),
     ),
-    asker: Optional[PolicyPullAsker] = Depends(policy_pull_asker),
+    asker: PolicyPullAsker | None = Depends(policy_pull_asker),
 ):
     maker = BundleMaker(
         repo,

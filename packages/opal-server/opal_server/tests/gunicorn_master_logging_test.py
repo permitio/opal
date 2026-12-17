@@ -57,7 +57,8 @@ class MasterLogs:
     @contextlib.contextmanager
     def streams(self):
         """configure_logs() binds sys.stderr/stdout when it runs; pytest swaps
-        them per test phase, so redirect only around the configuring call."""
+        them per test phase, so redirect only around the configuring call.
+        """
         with (
             contextlib.redirect_stderr(self.stream),
             contextlib.redirect_stdout(self.stream),
@@ -66,7 +67,8 @@ class MasterLogs:
 
     def configured(self):
         """(level, message) of every record the configured sink wrote from this
-        test's thread."""
+        test's thread.
+        """
         records = [
             json.loads(line)["record"]
             for line in self.stream.getvalue().splitlines()
@@ -148,7 +150,8 @@ def master_logs(monkeypatch):
 @pytest.fixture
 def gunicorn_conf():
     """Loads scripts/gunicorn_conf.py (not a package) the way gunicorn's -c
-    does."""
+    does.
+    """
     spec = importlib.util.spec_from_file_location("gunicorn_conf", GUNICORN_CONF)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -266,7 +269,8 @@ def test_default_handler_sees_records_when_configure_logs_is_skipped(
 ):
     """Positive control: the stand-in does record what reaches the default
     handler, so the empty assertions above mean something. preload_scopes'
-    own fallback is skipped too, as in a master where nothing configures."""
+    own fallback is skipped too, as in a master where nothing configures.
+    """
     monkeypatch.setattr(gunicorn_conf, "configure_logs", lambda: None)
     monkeypatch.setattr(task_module, "configure_logs", lambda: None)
 
@@ -341,7 +345,8 @@ def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
 ):
     """configure_logs() also takes over stdlib logging in the master, so a
     third-party library's records, INFO included, land in the configured sink
-    at their level; in a fresh process they never reach loguru at all."""
+    at their level; in a fresh process they never reach loguru at all.
+    """
     monkeypatch.setitem(sys.modules, "opal_server.scopes.task", None)
 
     with master_logs.streams():
@@ -359,7 +364,8 @@ def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
 
 def test_preload_scopes_configures_logging_when_nothing_did(master_logs, stub_preload, monkeypatch):
     """A custom GUNICORN_CONF may call preload_scopes() without when_ready's
-    configure_logs(); the preload then configures logging itself."""
+    configure_logs(); the preload then configures logging itself.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     with master_logs.streams():
@@ -375,7 +381,8 @@ def test_preload_scopes_configures_logging_when_nothing_did(master_logs, stub_pr
 def _logged_git_settings(monkeypatch, tmp_path) -> None:
     """Settings on which the git settings check logs an ERROR (in scopes mode,
     a uid with no entry in the user database, which ssh needs) and starts the
-    server all the same."""
+    server all the same.
+    """
 
     def no_entry(uid):
         raise KeyError(f"getpwuid(): uid not found: {uid}")
@@ -436,7 +443,8 @@ def test_a_server_checks_the_git_settings_once_logging_is_configured(
 
 def test_preload_scopes_keeps_logging_already_configured(master_logs, stub_preload, monkeypatch):
     """Once logging is configured (as when_ready does), preload must not
-    replace the sinks already in place."""
+    replace the sinks already in place.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_logger, "_logs_configured", True)
     task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -455,7 +463,8 @@ def test_preload_scopes_keeps_logging_already_configured(master_logs, stub_prelo
 
 def test_configure_logs_masks_records_for_sinks_added_later(master_logs):
     """configure_logs' own sinks are wrapped; the patcher it installs is what
-    masks the message and str extras for a sink added afterwards."""
+    masks the message and str extras for a sink added afterwards.
+    """
     with master_logs.streams():
         configure_logs()
     later = []
@@ -487,7 +496,8 @@ def test_file_sink_follows_log_traceback_and_log_diagnose(
     enabled, master_logs, monkeypatch, tmp_path
 ):
     """Loguru's own defaults (backtrace and diagnose on) would extend the file
-    sink's tracebacks above the catch point and print frame-local values."""
+    sink's tracebacks above the catch point and print frame-local values.
+    """
     log_file = tmp_path / "opal.log"
     monkeypatch.setattr(opal_common_config, "LOG_TO_FILE", True)
     monkeypatch.setattr(opal_common_config, "LOG_FILE_PATH", str(log_file))

@@ -1,5 +1,6 @@
 """In signature mode the policy repo webhook admits only a body signed with the
-configured secret, and answers any other signature header with 401."""
+configured secret, and answers any other signature header with 401.
+"""
 
 import hashlib
 import hmac

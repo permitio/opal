@@ -20,7 +20,7 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 
 import time
 from base64 import b64encode
-from typing import Any, Dict, List, Optional
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -68,7 +68,7 @@ class _ExternalSource:
     """The external data config source: records what it is sent."""
 
     def __init__(self) -> None:
-        self.requests: List[Dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
         self.answer: Any = JSONResponse(CONFIG)
         self.app = FastAPI()
 
@@ -94,9 +94,10 @@ def _opal(url: str, with_keys: bool = True) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal-server")
 
 
-def _fetch_setting(monkeypatch, written: Optional[str]) -> None:
+def _fetch_setting(monkeypatch, written: str | None) -> None:
     """Sets ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` as the environment
-    gives it, ``None`` for unset, and has the server read it."""
+    gives it, ``None`` for unset, and has the server read it.
+    """
     if written is None:
         monkeypatch.delenv("OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH", raising=False)
     else:
@@ -127,9 +128,8 @@ async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_conf
     _fetch_setting(monkeypatch, written)
     source = _ExternalSource()
     token = _token()
-    async with _serving(source.app) as host:
-        async with _opal(f"http://{host}/config?tenant=a") as opal:
-            response = await _get(opal, token)
+    async with _serving(source.app) as host, _opal(f"http://{host}/config?tenant=a") as opal:
+        response = await _get(opal, token)
     assert response.status_code == 200
     assert "location" not in response.headers
     assert DataSourceConfig.model_validate(response.json()) == (
@@ -184,7 +184,8 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason):
 @pytest.mark.usefixtures("fetch_default")
 async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token():
     """One Authorization header cannot carry both, so the source is not asked;
-    without a token (authentication off) it gets the user and password."""
+    without a token (authentication off) it gets the user and password.
+    """
     source = _ExternalSource()
     token = _token()
     with capture_records() as logs:
@@ -218,10 +219,11 @@ async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
 
 class _Proxy:
     """An HTTP proxy that answers every request itself, with the config, and
-    records the host it was asked for and the Authorization header."""
+    records the host it was asked for and the Authorization header.
+    """
 
     def __init__(self) -> None:
-        self.requests: List[Dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._answer)
         self.server = TestServer(app)
@@ -260,7 +262,8 @@ async def env_proxy(monkeypatch, no_env_proxy):
 @pytest.mark.usefixtures("fetch_default")
 async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy):
     """Mutation: the session opened without the environment's proxy resolves
-    the source's host itself, which does not resolve: a 502."""
+    the source's host itself, which does not resolve: a 502.
+    """
     token = _token()
     async with _opal("http://data-config.example.invalid/config") as opal:
         response = await _get(opal, token)
@@ -282,7 +285,8 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy):
 @pytest.mark.parametrize("with_keys", [True, False], ids=["token", "auth off"])
 async def test_no_netrc_credentials_go_to_the_source(monkeypatch, tmp_path, with_keys):
     """Mutation: aiohttp's trust_env, which also reads ~/.netrc, refuses the
-    request beside the token (a 502) and sends the netrc password without one."""
+    request beside the token (a 502) and sends the netrc password without one.
+    """
     netrc = tmp_path / "netrc"
     netrc.write_text("machine 127.0.0.1 login netrc-user password netrc-password\n")
     netrc.chmod(0o600)
@@ -318,7 +322,8 @@ async def test_the_fetch_trusts_the_custom_ca(tls_source, tls_cert, monkeypatch)
     """The source's certificate is trusted only through the two settings
     (without them, data_config_external_fetch_errors_test sees it fail).
 
-    Mutation: the request sent without the custom context is a 502."""
+    Mutation: the request sent without the custom context is a 502.
+    """
     monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True)
     monkeypatch.setattr(
         opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls_cert.path)

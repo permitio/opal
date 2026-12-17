@@ -1,5 +1,6 @@
 """Scope sources are fetched with git: what a scopes server needs for it at
-start, one clone per repository, and a clone's timeout of its own."""
+start, one clone per repository, and a clone's timeout of its own.
+"""
 
 import asyncio
 import hashlib
@@ -31,7 +32,8 @@ def _source(url: str, branch: str = "master") -> GitPolicyScopeSource:
 
 def _branch_on_shard(index: int, shards: int) -> str:
     """A branch name an earlier release's libgit2 mapped to clone ``index`` of
-    ``shards`` (SCOPES_REPO_CLONES_SHARDS)."""
+    ``shards`` (SCOPES_REPO_CLONES_SHARDS).
+    """
     i = 0
     while hashlib.sha256(f"env-{i}".encode()).digest()[0] % shards != index:
         i += 1
@@ -63,7 +65,8 @@ async def _sync(base: Path, source: GitPolicyScopeSource, scope_id: str = "scope
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     """Fresh fetcher state, scopes on, and the documented defaults for what
-    these tests read."""
+    these tests read.
+    """
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)
@@ -206,7 +209,8 @@ async def test_scopes_are_cloned_and_fetched_by_git_over_protocol_v2(
 @pytest.mark.asyncio
 async def test_the_branches_of_a_repository_share_its_one_clone(git_origin, tmp_path):
     """Branches an earlier release's libgit2 spread over 3 shard clones are all
-    in the repository's one clone."""
+    in the repository's one clone.
+    """
     branches = [_branch_on_shard(i, 3) for i in range(3)]
     heads = {}
     for branch in branches:
@@ -232,7 +236,8 @@ async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
 ):
     """A server restarted in place on a volume that holds an earlier release's
     shard clones (directories ending in -0, -1) fetches the -0 one for every
-    scope, and leaves the others alone."""
+    scope, and leaves the others alone.
+    """
     on_0, on_1 = _branch_on_shard(0, 3), _branch_on_shard(1, 3)
     base = tmp_path / "base"
     for branch in (on_0, on_1):
@@ -303,7 +308,8 @@ class _CloneStarted(Exception):
 
 class _Clock:
     """git_fetcher's ``time`` for a test: its monotonic clock moves only when
-    the test moves it; the rest is the time module's."""
+    the test moves it; the rest is the time module's.
+    """
 
     def __init__(self, now: float) -> None:
         self.now = now
@@ -319,7 +325,8 @@ async def _clone_limits(monkeypatch, tmp_path, source, check_seconds, left, cloc
     """The timeouts a clone of ``source`` gives its git command-line op when
     the source's check takes ``check_seconds`` (on ``clock``, when given) and
     leaves ``left`` of the fetch timeout: the op's timeout, git's, and the
-    op's slot timeout."""
+    op's slot timeout.
+    """
     asked = {}
 
     async def _check(self):
@@ -331,7 +338,7 @@ async def _clone_limits(monkeypatch, tmp_path, source, check_seconds, left, cloc
 
     async def _op(op, **kwargs):
         asked.update(kwargs, git_timeout=op.keywords["timeout"])
-        raise _CloneStarted()
+        raise _CloneStarted
 
     monkeypatch.setattr(GitPolicyFetcher, "_check_source_allowed", _check)
     monkeypatch.setattr(git_fetcher_module, "run_git_cli_op", _op)

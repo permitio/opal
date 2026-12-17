@@ -14,7 +14,7 @@ data entries to serve.
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import httpx
 import pytest
@@ -44,13 +44,13 @@ _URL = "http://data.example.test/acme"
 _HEADERS = {"Authorization": "Bearer sentinel-token-value"}
 
 
-def _entry(topics: List[str], **fields: Any) -> Dict[str, Any]:
+def _entry(topics: list[str], **fields: Any) -> dict[str, Any]:
     return {"url": _URL, "topics": topics, "dst_path": "/acme", **fields}
 
 
 def _scope(
     scope_id: str = "acme",
-    entries: Optional[List[Dict[str, Any]]] = None,
+    entries: list[dict[str, Any]] | None = None,
     branch: str = "main",
 ) -> Scope:
     return Scope(
@@ -79,7 +79,7 @@ class _Scopes:
             raise ScopeNotFoundError(scope_id)
         return self.records[scope_id]
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self.records.values())
 
     async def put(self, scope: Scope) -> None:
@@ -92,7 +92,7 @@ class _Scopes:
 
 class _PubSub:
     def __init__(self) -> None:
-        self.published: List[Any] = []
+        self.published: list[Any] = []
         self.sync_request_fails = False
 
     async def publish(self, topics, data=None) -> None:
@@ -100,7 +100,7 @@ class _PubSub:
             raise ConnectionError("the broadcaster is down")
         self.published.append((topics, data))
 
-    def data_updates(self) -> List[Any]:
+    def data_updates(self) -> list[Any]:
         return [
             (sorted(topics), data)
             for topics, data in self.published
@@ -109,7 +109,7 @@ class _PubSub:
 
 
 class _Server:
-    def __init__(self, tmp_path, scopes=(), claims: Optional[Dict] = None) -> None:
+    def __init__(self, tmp_path, scopes=(), claims: dict | None = None) -> None:
         self.store = _Scopes(scopes)
         self.pubsub = _PubSub()
         service = ScopesService(base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub)
@@ -138,7 +138,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
 
 
-def _entry_topics(data: Dict[str, Any]) -> List[List[str]]:
+def _entry_topics(data: dict[str, Any]) -> list[list[str]]:
     return [sorted(entry["topics"]) for entry in data["entries"]]
 
 
@@ -170,7 +170,8 @@ def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
     tmp_path, claims, topics, published
 ):
     """The channel and the entries' topics are both what the scope's clients
-    subscribe to, so they do not drop the entries."""
+    subscribe to, so they do not drop the entries.
+    """
     server = _Server(tmp_path, [_scope()], claims)
 
     response = server.client.post(
@@ -188,7 +189,8 @@ def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
 def test_a_data_update_on_another_scope_s_topic_gets_this_scope_s_prefix(tmp_path):
     """An update sent for one scope never reaches another scope's clients.
     (A token whose allowed_scopes leaves out ``acme:data:other`` is refused
-    it, as a PUT is below.)"""
+    it, as a PUT is below.)
+    """
     server = _Server(tmp_path, [_scope()])
 
     response = server.client.post(
@@ -234,7 +236,8 @@ def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path):
 
 def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch):
     """Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
-    scope's and whose topics no client of a scope takes."""
+    scope's and whose topics no client of a scope takes.
+    """
     server_entries = DataSourceConfig(entries=[DataSourceEntry(url=_URL, topics=["policy_data"])])
     monkeypatch.setattr(
         opal_server_config,
@@ -251,7 +254,8 @@ def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch):
 
 def _external_source(monkeypatch, url: str) -> str:
     """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server
-    renders it."""
+    renders it.
+    """
     config = ServerDataSourceConfig(external_source_url=url)
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_SOURCES", config)
     return str(config.external_source_url)
@@ -267,7 +271,8 @@ def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
 ):
     """With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, and authentication
     off, a request can come without a bearer token; the redirect then goes to
-    the external source URL as configured, not with ``token=None``."""
+    the external source URL as configured, not with ``token=None``.
+    """
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
     server = _Server(tmp_path)
@@ -299,7 +304,7 @@ class _ExternalSource:
     """The external data config source: records what it is sent."""
 
     def __init__(self, status_code: int = 200) -> None:
-        self.requests: List[Dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
         self.app = FastAPI()
 
         @self.app.get("/config")
@@ -316,7 +321,7 @@ class _ExternalSource:
 _EXTERNAL_CONFIG = {"entries": [{"url": "https://data.example.com/eu", "topics": ["policy_data"]}]}
 
 
-async def _get_ghost(server: "_Server", headers) -> httpx.Response:
+async def _get_ghost(server: _Server, headers) -> httpx.Response:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://opal-server"
     ) as client:
@@ -338,7 +343,8 @@ async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
     """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
     as it does GET /data/config: the server fetches the external config with
     the caller's token in a header (none without one), and serves it; no
-    redirect, no token in a URL."""
+    redirect, no token in a URL.
+    """
     _fetch_setting(monkeypatch, None)
     source = _ExternalSource()
     async with _serving(source.app) as host:
@@ -439,7 +445,7 @@ def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path)
     assert len(server.pubsub.data_updates()) == 1
 
 
-def _not_published_warnings(logs) -> List[str]:
+def _not_published_warnings(logs) -> list[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [
         r["message"]
@@ -465,7 +471,8 @@ def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path):
 def test_a_put_stored_before_its_store_failed_is_not_published_by_its_retry(tmp_path):
     """The store kept the record but answered an error: the retry finds the
     data stored and publishes nothing, so the failed request's WARNING is what
-    says the clients get the entries only at their next connect."""
+    says the clients get the entries only at their next connect.
+    """
     server = _Server(tmp_path)
     server.store.put_stores_then_fails = True
     scope = _scope(entries=[_entry(["policy_data"])])
@@ -499,7 +506,8 @@ def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path):
 def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, topics):
     """``acme:data:other:data:policy_data`` is also a topic of scope
     ``acme:data:other``, which the token's allowed_scopes does not list: the
-    PUT is refused, as POST /scopes/{scope_id}/data/update refuses it."""
+    PUT is refused, as POST /scopes/{scope_id}/data/update refuses it.
+    """
     server = _Server(tmp_path, claims={"peer_type": "datasource", "allowed_scopes": ["acme"]})
 
     response = server.put(_scope(entries=[_entry(topics)]))
@@ -516,7 +524,8 @@ def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, t
 def test_a_scope_not_stored_gets_404_with_the_setting_on(tmp_path, monkeypatch, external):
     """Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
     the caller's token) nor an empty config: 404, for a scope that is not
-    stored."""
+    stored.
+    """
     if external:
         _external_source(monkeypatch, "http://external.test/data")
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)

@@ -14,7 +14,7 @@ a token whose claim lists the scope, as before.
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -59,7 +59,7 @@ def _scope(scope_id: str, branch: str = "main") -> Scope:
 class _Scopes:
     """A scope store on a dict."""
 
-    def __init__(self, scope_ids: List[str]) -> None:
+    def __init__(self, scope_ids: list[str]) -> None:
         self.records = {scope_id: _scope(scope_id) for scope_id in scope_ids}
 
     async def get(self, scope_id: str) -> Scope:
@@ -67,7 +67,7 @@ class _Scopes:
             raise ScopeNotFoundError(scope_id)
         return self.records[scope_id]
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self.records.values())
 
     async def put(self, scope: Scope) -> None:
@@ -79,7 +79,7 @@ class _Scopes:
 
 class _PubSub:
     def __init__(self) -> None:
-        self.published: List[Any] = []
+        self.published: list[Any] = []
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((topics, data))
@@ -88,7 +88,7 @@ class _PubSub:
 class _Server:
     """The scope routes over a store holding ``_STORED``."""
 
-    def __init__(self, tmp_path, claims: Optional[Dict[str, Any]], pubsub=True):
+    def __init__(self, tmp_path, claims: dict[str, Any] | None, pubsub=True):
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
@@ -128,7 +128,7 @@ def _isolated(monkeypatch, tmp_path):
     )
 
 
-def _datasource(**claims: Any) -> Dict[str, Any]:
+def _datasource(**claims: Any) -> dict[str, Any]:
     return {"peer_type": "datasource", **claims}
 
 
@@ -204,12 +204,12 @@ _CASES = [
 ]
 
 
-def _logged(logs: CapturedLogs, level: str) -> List[str]:
+def _logged(logs: CapturedLogs, level: str) -> list[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [r["message"] for r in records if r["level"]["name"] == level]
 
 
-def _warnings(logs: CapturedLogs) -> List[str]:
+def _warnings(logs: CapturedLogs) -> list[str]:
     return _logged(logs, "WARNING")
 
 
@@ -222,7 +222,8 @@ def _assert_refused(
     level: str = "WARNING",
 ):
     """A 403 that changed nothing, logged at ``level`` (and at no higher
-    level)."""
+    level).
+    """
     assert response.status_code == 403, response.text
     assert server.untouched()
     assert "policy" not in response.json()
@@ -376,7 +377,7 @@ def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(
 # --- the routes that list scopes --------------------------------------------
 
 
-def _listed(response: Response) -> List[str]:
+def _listed(response: Response) -> list[str]:
     assert response.status_code == 200, response.text
     return [scope["scope_id"] for scope in response.json()]
 
@@ -484,7 +485,7 @@ def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, c
 # --- POST /scopes/{scope_id}/data/update: the topics it publishes on ---------
 
 
-def _update(server: _Server, scope_id: str, *entry_topics: List[str]) -> Response:
+def _update(server: _Server, scope_id: str, *entry_topics: list[str]) -> Response:
     entries = [
         {"url": "http://data.example.test", "topics": topics, "dst_path": "/x"}
         for topics in entry_topics
@@ -494,7 +495,7 @@ def _update(server: _Server, scope_id: str, *entry_topics: List[str]) -> Respons
     )
 
 
-def _published_topics(server: _Server) -> List[List[str]]:
+def _published_topics(server: _Server) -> list[list[str]]:
     return [sorted(topics) for topics, _ in server.pubsub.published]
 
 

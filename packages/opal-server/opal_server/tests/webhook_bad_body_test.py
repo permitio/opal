@@ -10,7 +10,6 @@ is handled as before.
 """
 
 import json
-from typing import List
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -30,7 +29,7 @@ REPO_URL = "https://github.com/permitio/opal"
 @pytest.fixture
 def server(monkeypatch):
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
-    published: List[str] = []
+    published: list[str] = []
 
     async def publish(topic):
         published.append(topic)
@@ -51,7 +50,7 @@ def server(monkeypatch):
 @pytest.fixture
 def logged_errors():
     """The messages logged at ERROR or above while the test runs."""
-    messages: List[str] = []
+    messages: list[str] = []
     sink = logger.add(lambda m: messages.append(m.record["message"]), level="ERROR")
     yield messages
     logger.remove(sink)
@@ -93,17 +92,9 @@ def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reas
 def test_a_body_naming_every_url_field_is_handled(server):
     """Every URL field the route reads is set, so no field is missing."""
     client, published = server
-    repository = {
-        name: REPO_URL
-        for name in (
-            "git_url",
-            "ssh_url",
-            "clone_url",
-            "git_ssh_url",
-            "git_http_url",
-            "url",
-        )
-    }
+    repository = dict.fromkeys(
+        ("git_url", "ssh_url", "clone_url", "git_ssh_url", "git_http_url", "url"), REPO_URL
+    )
     body = {
         "ref": "refs/heads/master",
         "repository": {**repository, "full_name": "permitio/opal"},

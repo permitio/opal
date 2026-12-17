@@ -15,7 +15,7 @@ nothing is checked.
 """
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -55,7 +55,7 @@ _TOKEN = "sentinel-token-value"
 _HEADERS = {"Authorization": f"Bearer {_TOKEN}"}
 
 
-def _datasource(**claims: Any) -> Dict[str, Any]:
+def _datasource(**claims: Any) -> dict[str, Any]:
     return {"peer_type": "datasource", **claims}
 
 
@@ -68,15 +68,16 @@ SCOPED = _datasource(allowed_scopes=["tenant-a"])
 class _Recorder(TopicPublisher):
     def __init__(self) -> None:
         super().__init__()
-        self.published: List[Tuple[List[str], Any]] = []
+        self.published: list[tuple[list[str], Any]] = []
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((sorted(topics), data))
 
 
-def _post(claims: Optional[Dict[str, Any]], *entry_topics) -> Tuple[Any, _Recorder]:
+def _post(claims: dict[str, Any] | None, *entry_topics) -> tuple[Any, _Recorder]:
     """POST /data/config with one entry per item of ``entry_topics`` (a list of
-    topics, or None to leave the entry's topics out)."""
+    topics, or None to leave the entry's topics out).
+    """
     recorder = _Recorder()
     app = FastAPI()
     app.include_router(
@@ -88,7 +89,7 @@ def _post(claims: Optional[Dict[str, Any]], *entry_topics) -> Tuple[Any, _Record
     )
     entries = []
     for topics in entry_topics:
-        entry: Dict[str, Any] = {"url": "https://data.example.test/x", "dst_path": "/x"}
+        entry: dict[str, Any] = {"url": "https://data.example.test/x", "dst_path": "/x"}
         if topics is not None:
             entry["topics"] = topics
         entries.append(entry)
@@ -100,7 +101,7 @@ def _post(claims: Optional[Dict[str, Any]], *entry_topics) -> Tuple[Any, _Record
     return response, recorder
 
 
-def _warnings(logs: CapturedLogs) -> List[str]:
+def _warnings(logs: CapturedLogs) -> list[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [r["message"] for r in records if r["level"]["name"] == "WARNING"]
 
@@ -143,7 +144,8 @@ def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
 ):
     """Each publish goes to topics of the token's scopes, with only the
     entries on all of them; an entry without topics goes to no topic, as no
-    client applies it."""
+    client applies it.
+    """
     response, recorder = _post(claims, *entry_topics)
 
     assert response.status_code == 200, response.text
@@ -283,9 +285,8 @@ def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topi
     ids=repr,
 )
 def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, claims):
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized):
-            _refuse_publishes_outside_peer_topics(topics, claims)
+    with capture_logs() as logs, pytest.raises(Unauthorized):
+        _refuse_publishes_outside_peer_topics(topics, claims)
     (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
     assert "WARNING" in line
 
@@ -299,7 +300,7 @@ async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws():
     datasource token without the claim still requests a sync.
     """
     pubsub = _pubsub()
-    syncs: List[Any] = []
+    syncs: list[Any] = []
 
     async def record_sync(subscription, data):
         syncs.append(data)

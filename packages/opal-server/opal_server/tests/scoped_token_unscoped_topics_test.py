@@ -44,13 +44,12 @@ UNSCOPED_TOPICS = ["policy_data", "policy:.", "policy:some/dir", "policy_data/us
 @pytest.mark.parametrize("topic", UNSCOPED_TOPICS)
 async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(claims, topic):
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            await _refused_subscribe(peer, [topic])
-            assert topic not in _subscribed(pubsub)
-            assert await peer.subscribe(A_DATA) is True
-            await _publish(pubsub, topic, A_DATA)
-            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        await _refused_subscribe(peer, [topic])
+        assert topic not in _subscribed(pubsub)
+        assert await peer.subscribe(A_DATA) is True
+        await _publish(pubsub, topic, A_DATA)
+        assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio

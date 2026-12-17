@@ -14,9 +14,9 @@ hold for the pygit2 it ships.
 
 import ast
 import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import Callable, Iterator, List
 
 import opal_common
 import opal_server
@@ -37,7 +37,8 @@ _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 @pytest.fixture(autouse=True)
 def _scopes_server(monkeypatch):
     """Scopes on, fresh fetcher state, neither variable set, and no process
-    that has given the WARNING yet."""
+    that has given the WARNING yet.
+    """
     fresh_fetcher_state(monkeypatch)
     monkeypatch.delenv(_FETCH_WITH_CLI, raising=False)
     monkeypatch.delenv(_SHARDS, raising=False)
@@ -47,8 +48,8 @@ def _scopes_server(monkeypatch):
 
 
 @pytest.fixture
-def warnings() -> Callable[[], List[str]]:
-    records: List[str] = []
+def warnings() -> Callable[[], list[str]]:
+    records: list[str] = []
     sink = logger.add(
         lambda m: records.append(m.record["message"]),
         level="WARNING",
@@ -62,7 +63,8 @@ def _start_with_the_environment(monkeypatch) -> None:
     """What a server started now reads: every setting the environment sets,
     read as a fresh config reads it, then the start-up check of the scope git
     settings, run twice (the pre-fork preload and the worker of one
-    process)."""
+    process).
+    """
     fresh = OpalServerConfig(prefix="OPAL_")
     for name, entry in fresh.entries.items():
         if f"OPAL_{entry.key}" in os.environ:
@@ -71,7 +73,7 @@ def _start_with_the_environment(monkeypatch) -> None:
     validate_git_cli_settings()
 
 
-def _named(lines: List[str], variable: str) -> List[str]:
+def _named(lines: list[str], variable: str) -> list[str]:
     return [line for line in lines if variable in line]
 
 
@@ -179,7 +181,7 @@ def _imports_pygit2(tree: ast.Module) -> bool:
     return False
 
 
-def _pygit2_network_uses(source: str, filename: str) -> List[str]:
+def _pygit2_network_uses(source: str, filename: str) -> list[str]:
     """Each place in ``source`` where pygit2 could reach a remote, as
     ``<filename>:<line>: <name>``.
 
@@ -192,7 +194,7 @@ def _pygit2_network_uses(source: str, filename: str) -> List[str]:
     tree = ast.parse(source, filename)
     if not _imports_pygit2(tree):
         return []
-    uses: List[str] = []
+    uses: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and _from_pygit2(node):
             names = [a.name for a in node.names if a.name in _NETWORK_NAMES | {"*"}]
@@ -208,7 +210,8 @@ def _pygit2_network_uses(source: str, filename: str) -> List[str]:
 
 def _package_modules(package: ModuleType) -> Iterator[Path]:
     """The package's modules, its tests left out: the server runs none of
-    them."""
+    them.
+    """
     root = Path(package.__file__).parent
     for path in sorted(root.rglob("*.py")):
         if "tests" not in path.relative_to(root).parts:
@@ -226,8 +229,8 @@ def test_pygit2_bundles_libgit2_1_9_7_or_later():
 
 
 def test_opal_opens_no_connection_through_pygit2():
-    walked: List[str] = []
-    uses: List[str] = []
+    walked: list[str] = []
+    uses: list[str] = []
     for package in (opal_server, opal_common):
         root = Path(package.__file__).parent
         for path in _package_modules(package):

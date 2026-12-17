@@ -18,8 +18,8 @@ import datetime
 import hashlib
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
 
 import pygit2
 import pytest
@@ -66,14 +66,14 @@ class _Fetches:
     """
 
     def __init__(self) -> None:
-        self.calls: List[dict] = []
-        self.started: List[float] = []
-        self.hold_at: Optional[int] = None
+        self.calls: list[dict] = []
+        self.started: list[float] = []
+        self.hold_at: int | None = None
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.refuse: set = set()
-        self.refuse_from: Optional[int] = None
-        self.raise_at: Dict[int, BaseException] = {}
+        self.refuse_from: int | None = None
+        self.raise_at: dict[int, BaseException] = {}
 
 
 @pytest.fixture
@@ -158,13 +158,15 @@ def _service(tmp_path: Path, scopes) -> ScopesService:
 
 async def _refresh(service: ScopesService, scope_id: str) -> None:
     """What POST /scopes/{id}/refresh has the leader do (the watcher's
-    trigger)."""
+    trigger).
+    """
     await service.sync_scope(scope_id=scope_id, force_fetch=True, req_time=datetime.datetime.now())
 
 
 async def _missing_branch_sync(service: ScopesService, scope_id: str) -> None:
     """The sync a policy bundle request asks for when the scope's branch is not
-    in its clone."""
+    in its clone.
+    """
     await service.sync_scope(
         scope_id=scope_id, req_time=datetime.datetime.now(), honor_backoff=True
     )
@@ -178,9 +180,10 @@ def _source_id(url: str) -> str:
     return GitPolicyFetcher.source_id(_source(url, "master"))
 
 
-def _pkt_lines(body: bytes) -> List[bytes]:
+def _pkt_lines(body: bytes) -> list[bytes]:
     """The data of each pkt-line of ``body`` (flush and delimiter packets left
-    out)."""
+    out).
+    """
     lines, at = [], 0
     while at + 4 <= len(body):
         length = int(body[at : at + 4], 16)
@@ -192,9 +195,10 @@ def _pkt_lines(body: bytes) -> List[bytes]:
     return lines
 
 
-def _listings(server) -> List[List[str]]:
+def _listings(server) -> list[list[str]]:
     """The ref prefixes of each ls-refs request the server got, in order: one
-    per fetch over protocol v2."""
+    per fetch over protocol v2.
+    """
     listings = []
     for body in server.bodies:
         lines = _pkt_lines(body)
@@ -210,11 +214,11 @@ def _listings(server) -> List[List[str]]:
     return listings
 
 
-def _heads(branches) -> List[str]:
+def _heads(branches) -> list[str]:
     return [f"refs/heads/{b}" for b in sorted(branches)]
 
 
-def _remote_heads(clone: Path) -> Dict[str, str]:
+def _remote_heads(clone: Path) -> dict[str, str]:
     repo = pygit2.Repository(str(clone))
     try:
         prefix = "refs/remotes/origin/"
@@ -261,7 +265,8 @@ def records():
 
 async def _cloned(tmp_path, url, git_http, branches=("master",)):
     """A service for scopes on ``branches`` whose clone exists; the server's
-    log of request bodies starts empty after it."""
+    log of request bodies starts empty after it.
+    """
     service = _service(tmp_path, [_scope_on(url, b) for b in branches])
     await service.sync_scope(scope_id=_scope_on(url, branches[0]).scope_id)
     assert _clone_path(tmp_path, url).is_dir()
@@ -269,7 +274,7 @@ async def _cloned(tmp_path, url, git_http, branches=("master",)):
     return service
 
 
-def _push(origin, *branches) -> Dict[str, str]:
+def _push(origin, *branches) -> dict[str, str]:
     """A new commit on each branch (made when missing); its new head."""
     heads = {}
     for branch in branches:
@@ -312,7 +317,8 @@ async def test_a_burst_of_syncs_for_a_branch_the_remote_lacks_costs_one_fetch(
     tmp_path, url, origin, git_http, fetches
 ):
     """A fetch that asked for the branch and started after a request stands in
-    for that request's own fetch."""
+    for that request's own fetch.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "nope"))
     asked = datetime.datetime.now()
     await _missing_branch_sync(service, "s-nope")
@@ -327,7 +333,8 @@ async def test_a_recent_fetch_of_another_branch_does_not_stand_in(
     tmp_path, url, origin, git_http, fetches
 ):
     """b1's fetch started after b2's refresh was asked for, but did not ask for
-    b2: b2's refresh still fetches."""
+    b2: b2's refresh still fetches.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "b1", "b2"))
     pushed = _push(origin, "b1", "b2")
     asked = datetime.datetime.now()
@@ -345,7 +352,8 @@ async def test_a_branch_gone_from_the_remote_does_not_fail_the_fetch(
 ):
     """An exact refspec for a branch the remote lacks would fail the whole
     fetch, and with it every scope that shares the fetch; a pattern matches
-    nothing."""
+    nothing.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "dev", "gone"))
     fetches.hold_at = 0
     pushed = _push(origin, "dev")
@@ -369,7 +377,8 @@ async def test_a_branch_that_cannot_be_a_ref_is_not_asked_for(
     tmp_path, url, origin, git_http, fetches, records
 ):
     """No narrow fetch for it: the sync goes on to the change check on what the
-    clone holds."""
+    clone holds.
+    """
     service = _service(tmp_path, [_scope("s-master", url, "master"), _scope("s-tilde", url, "x~1")])
     await service.sync_scope(scope_id="s-master")
 
@@ -421,7 +430,8 @@ def test_a_cap_of_1_names_a_lone_branch(tmp_path, monkeypatch):
 @pytest.mark.parametrize("length, can", [(1003, True), (1004, False)])
 def test_a_branch_whose_tracking_ref_is_1024_bytes_cannot_be_asked_for(length, can, tmp_path):
     """Refs/remotes/origin/ is 20 bytes: libgit2 looks up a ref of 1,023 bytes,
-    and refuses one of 1,024 (ValueError)."""
+    and refuses one of 1,024 (ValueError).
+    """
     url = "https://git.example/repo.git"
     fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "b" * length))
 
@@ -435,7 +445,8 @@ async def test_a_stored_branch_too_long_to_look_up_does_not_stop_its_clone(
 ):
     """A scope stored with such a branch before PUT refused it: its refresh
     fetches nothing and reports the branch missing, and the next refresh of
-    another scope on the clone fetches as before."""
+    another scope on the clone fetches as before.
+    """
     long_name = "x" * 1004
     service = _service(
         tmp_path, [_scope("s-master", url, "master"), _scope("s-long", url, long_name)]
@@ -460,7 +471,6 @@ def test_a_branch_whose_ref_cannot_be_looked_up_is_left_out_with_one_warning(tmp
         def get(self, name):
             if name.endswith("/bad"):
                 raise ValueError("reference name too long")
-            return None
 
     class _Repo:
         references = _References()
@@ -483,7 +493,8 @@ async def test_a_fetch_with_no_branch_left_to_ask_for_is_a_local_failure(
 ):
     """Every requested branch's ref failed to look up: the fetch is not run (it
     would fetch no ref), and the sync counts a failure on this server, with
-    git's status for a fatal error."""
+    git's status for a fatal error.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     monkeypatch.setattr(
         GitPolicyFetcher,
@@ -538,7 +549,7 @@ _NOT_REACHED = {
 }
 
 
-def _scope_heads(clone: Path) -> Dict[str, str]:
+def _scope_heads(clone: Path) -> dict[str, str]:
     """Scope id -> the head its last change check told its clients."""
     repo = pygit2.Repository(str(clone))
     try:
@@ -556,7 +567,8 @@ async def _behind_a_held_fetch(service, url, fetches, waiting) -> list:
     """Refresh s-master with its fetch held, then the scopes on ``waiting``,
     which join the clone's batch and wait; release the held fetch, and wait for
     every refresh to end. What each refresh returned or raised, s-master's
-    first."""
+    first.
+    """
     fetches.hold_at = 0
     first = asyncio.create_task(_refresh(service, "s-master"))
     await asyncio.wait_for(fetches.entered.wait(), _WAIT)
@@ -624,7 +636,8 @@ async def test_refreshes_a_fetch_stopped_at_the_size_limit_carried_fetch_once_mo
     """A fetch git_cli stops at SCOPES_GIT_MAX_CLONE_BYTES (CloneTooLargeError)
     reached the remote and failed there: the refreshes whose branches it
     carried fetch once more, in one fetch, when the source's backoff allows,
-    rather than each at once, each downloading up to the limit again."""
+    rather than each at once, each downloading up to the limit again.
+    """
     backoff = 0.4
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff)
     waiting = ("b1", "b2", "b3")
@@ -651,7 +664,8 @@ async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
     branches, and the remote refuses that fetch. The other refresh does not
     fetch for itself (a fetch that started after its request asked for its
     branch), so without a retry its scope would stay on its old head until its
-    next refresh."""
+    next refresh.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.2)
     monkeypatch.setattr(git_fetcher, "_op_gone_waiters", {})
     monkeypatch.setattr(git_fetcher, "_git_op_bounds", {})
@@ -725,7 +739,8 @@ async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand
 ):
     """A forced sync whose commit hint the clone lacks fetches for itself, even
     though a fetch that started after its request failed at the remote: once,
-    and not once more for that failure."""
+    and not once more for that failure.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     _push(origin, "b1")
     await _refresh(service, "s-b1")
@@ -766,7 +781,8 @@ async def test_a_sync_that_does_not_fetch_leaves_no_branch_in_the_batch(
 ):
     """An unforced sync of a branch the clone has (a PUT that moves nothing), a
     hinted refresh whose commit is there: the next refresh asks only for its
-    own branch."""
+    own branch.
+    """
     origin.branch("b1")
     origin.branch("b2")
     service = await _cloned(tmp_path, url, git_http, ("master", "b1", "b2", "dev"))
@@ -838,7 +854,8 @@ async def test_a_poll_only_pass_asks_for_the_branches_of_scopes_it_does_not_poll
     tmp_path, url, origin, git_http, fetches
 ):
     """The pass's branches come from every scope, before the poll-only
-    filter."""
+    filter.
+    """
     polled = _scope("s-polled", url, "master")
     polled.policy.poll_updates = True
     service = ScopesService(
@@ -896,7 +913,8 @@ async def test_with_a_cap_of_0_a_branch_that_cannot_be_a_ref_still_fetches(
     tmp_path, url, origin, git_http, fetches, monkeypatch
 ):
     """Every fetch takes the whole refspec, as before 0.10, a refresh of a
-    scope whose branch no fetch can bring included."""
+    scope whose branch no fetch can bring included.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     service = _service(tmp_path, [_scope("s-master", url, "master"), _scope("s-tilde", url, "x~1")])
     await service.sync_scope(scope_id="s-master")
@@ -912,7 +930,8 @@ async def test_a_pass_s_fetch_takes_the_waiting_refreshes_branches(
     tmp_path, url, origin, git_http, fetches
 ):
     """A refresh waiting for the clone while the pass's fetch is about to start
-    rides it."""
+    rides it.
+    """
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     GitPolicyFetcher.pending_branches[_source_id(url)] = {"waiting": 1}
 
@@ -949,7 +968,8 @@ async def test_a_fetch_that_fails_at_the_remote_marks_what_it_asked_for(
     cap, tmp_path, url, origin, git_http, fetches, monkeypatch
 ):
     """A failed narrow fetch marks each branch it asked for, not the whole
-    clone; a failed fetch of every branch writes FAILED."""
+    clone; a failed fetch of every branch writes FAILED.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", cap)
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     clone = _clone_path(tmp_path, url)
@@ -1038,7 +1058,7 @@ async def test_cli_fetch_gives_git_the_refspecs_and_tips_it_is_given(
     await git_cli.cli_clone(git_origin.url, clone, source, remote="origin", timeout=30)
     master = git_origin.commit("master")
     dev = git_origin.commit("dev")
-    seen: List[List[str]] = []
+    seen: list[list[str]] = []
     real = git_cli._run_git
 
     async def spy(args, **kwargs):

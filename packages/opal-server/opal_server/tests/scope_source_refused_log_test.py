@@ -65,7 +65,8 @@ def names(monkeypatch):
     """_RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
     nothing, _UNANSWERED gets no answer from the resolver (EAI_AGAIN), any
     other name as the system resolves it. Local addresses are refused, so a
-    source's host name is resolved and checked before git runs."""
+    source's host name is resolved and checked before git runs.
+    """
 
     def _getaddrinfo(host, port, *args, **kwargs):
         if host == _RESOLVED:
@@ -86,7 +87,8 @@ def names(monkeypatch):
 async def _fetcher_for(op: str, base: Path, origin_url: str, url: str) -> GitPolicyFetcher:
     """The fetcher of scope _SCOPE with a source at ``url``. With ``op``
     "fetch", the clone it syncs is there already: one of ``origin_url`` whose
-    remote is ``url``."""
+    remote is ``url``.
+    """
     if op == "fetch":
         clone = GitPolicyFetcher.repo_clone_path(base, _source(url))
         await cli_clone(origin_url, clone, _source(origin_url), remote="origin", timeout=60)
@@ -162,7 +164,8 @@ async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
     the source is not refused. One ERROR naming the host and the resolver's
     error, counted as local, and neither a backoff nor a failure counted
     against the source (repo_fetch_failures), as for the other failures on
-    the server's own side: the next sync looks the name up again."""
+    the server's own side: the next sync looks the name up again.
+    """
     fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
 
     with capture_records() as logs:

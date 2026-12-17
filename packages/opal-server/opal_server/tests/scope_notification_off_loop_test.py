@@ -40,7 +40,8 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 @pytest.fixture
 def scope_clone(tmp_path):
     """The scope's clone, where NewCommitsCallbacks looks for it, with two
-    commits that change one policy file."""
+    commits that change one policy file.
+    """
     source = GitPolicyScopeSource(
         source_type="git",
         url="https://git.example.com/org/policy.git",
@@ -78,7 +79,8 @@ async def test_building_the_notification_never_stalls_the_event_loop(
     tmp_path, scope_clone, build_threads, change
 ):
     """Mutation: building the notification on the loop (no run_in_executor in
-    on_update) fails here."""
+    on_update) fails here.
+    """
     source, old, new = scope_clone
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(
@@ -98,7 +100,8 @@ async def test_building_the_notification_never_stalls_the_event_loop(
 @pytest.mark.asyncio
 async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch):
     """Every pass checks every scope: one whose head did not move opens no
-    clone and publishes nothing."""
+    clone and publishes nothing.
+    """
     source, _, new = scope_clone
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)

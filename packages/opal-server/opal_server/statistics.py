@@ -1,10 +1,10 @@
 import asyncio
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib.metadata import version as module_version
 from random import uniform
-from typing import Any, Dict, List, Optional, Set, Type, TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 import opal_server
@@ -40,11 +40,11 @@ class ChannelStats(BaseModel):
 class ServerStats(BaseModel):
     uptime: datetime = Field(..., description="uptime for this opal server worker")
     version: str = Field(..., description="opal server version")
-    clients: Dict[str, List[ChannelStats]] = Field(
+    clients: dict[str, list[ChannelStats]] = Field(
         ...,
         description="connected opal clients, each client can have multiple subscriptions",
     )
-    servers: Set[str] = Field(
+    servers: set[str] = Field(
         ...,
         description="list of all connected opal server replicas",
     )
@@ -63,8 +63,8 @@ class SyncRequest(BaseModel):
 
 class SyncResponse(BaseModel):
     requesting_worker_id: str
-    clients: Dict[str, List[ChannelStats]]
-    rpc_id_to_client_id: Dict[str, str]
+    clients: dict[str, list[ChannelStats]]
+    rpc_id_to_client_id: dict[str, str]
 
 
 class ServerKeepalive(BaseModel):
@@ -76,7 +76,7 @@ logger = get_logger("opal.statistics")
 _Message = TypeVar("_Message", bound=BaseModel)
 
 
-def _parsed(model: Type[_Message], message: Any, refusal: str) -> Optional[_Message]:
+def _parsed(model: type[_Message], message: Any, refusal: str) -> _Message | None:
     """``message`` as a ``model``, or None after a WARNING that starts with
     ``refusal``.
 
@@ -126,7 +126,8 @@ def _without_input(error: pydantic.ValidationError) -> str:
 
 def _shortened(where: str) -> str:
     """``where`` whole when it is at most ``WHERE_CHARS_SHOWN`` characters
-    long, else its first ``WHERE_CHARS_SHOWN`` characters and its length."""
+    long, else its first ``WHERE_CHARS_SHOWN`` characters and its length.
+    """
     if len(where) <= WHERE_CHARS_SHOWN:
         return where
     return f"{where[:WHERE_CHARS_SHOWN]}...({len(where)} chars)"
@@ -171,7 +172,7 @@ class OpalStatistics:
     def __init__(self, endpoint):
         self._endpoint: PubSubEndpoint = endpoint
         # Naive UTC, as the statistics have always reported it.
-        self._uptime = datetime.now(timezone.utc).replace(tzinfo=None)
+        self._uptime = datetime.now(UTC).replace(tzinfo=None)
         self._workers_count = (lambda envar: int(envar) if envar.isdigit() else 1)(
             os.environ.get("UVICORN_NUM_WORKERS", "1")
         )
@@ -192,18 +193,18 @@ class OpalStatistics:
 
         # rpc_id_to_client_id:
         # dict to help us get client id without another loop
-        self._rpc_id_to_client_id: Dict[str, str] = {}
+        self._rpc_id_to_client_id: dict[str, str] = {}
         # The memory each channel's record holds (held_bytes), and their total,
         # which STATISTICS_MAX_BYTES bounds.
-        self._record_bytes: Dict[str, int] = {}
+        self._record_bytes: dict[str, int] = {}
         self._state_bytes = 0
         # Set when a record is dropped for want of room, until a record goes.
         self._full = False
         self._lock = asyncio.Lock()
         self._synced_after_wakeup = asyncio.Event()
-        self._received_sync_messages: Set[str] = set()
+        self._received_sync_messages: set[str] = set()
         self._publish_tasks = TasksPool()
-        self._seen_servers: Dict[str, datetime] = {}
+        self._seen_servers: dict[str, datetime] = {}
         self._periodic_keepalive_task: asyncio.Task | None = None
 
     @property
@@ -225,7 +226,7 @@ class OpalStatistics:
 
     async def _expire_old_servers(self):
         async with self._lock:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
             still_alive = {}
             for server_id, last_seen in self._seen_servers.items():
@@ -237,7 +238,8 @@ class OpalStatistics:
     async def _periodic_server_keepalive(self):
         """Send this worker's keepalive every half of
         STATISTICS_SERVER_KEEPALIVE_TIMEOUT, until cancelled; a round that
-        fails is logged, and the next one still waits the interval."""
+        fails is logged, and the next one still waits the interval.
+        """
         try:
             while True:
                 interval = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT / 2
@@ -262,7 +264,8 @@ class OpalStatistics:
 
     async def run(self):
         """Subscribe to two channels to be able to sync add and delete of
-        clients."""
+        clients.
+        """
         await self._endpoint.subscribe(
             [opal_server_config.STATISTICS_WAKEUP_CHANNEL],
             self._receive_other_worker_wakeup_message,
@@ -399,7 +402,7 @@ class OpalStatistics:
         if keepalive is None:
             return
         async with self._lock:
-            self._seen_servers[keepalive.worker_id] = datetime.now(timezone.utc)
+            self._seen_servers[keepalive.worker_id] = datetime.now(UTC)
             self._state.servers.add(keepalive.worker_id)
 
     async def _add_client(self, subscription: Subscription, stats_message: Any):
@@ -465,7 +468,8 @@ class OpalStatistics:
 
     def _drop_for_room(self, size: int, max_bytes: int) -> None:
         """Log a record dropped because the table is full: a WARNING the first
-        time, DEBUG until a record goes."""
+        time, DEBUG until a record goes.
+        """
         if self._full:
             logger.debug(
                 "Statistics table full; dropped a client record of {size} bytes",
@@ -515,7 +519,7 @@ class OpalStatistics:
                 if rpc_id in self._rpc_id_to_client_id:
                     self._forget(rpc_id)
         except Exception as err:
-            logger.warning(f"Remove client from server statistics failed: {repr(err)}")
+            logger.warning(f"Remove client from server statistics failed: {err!r}")
         # publish removed client so each server worker and server instance would get it
         if publish:
             logger.info(
@@ -528,7 +532,7 @@ class OpalStatistics:
             )
 
 
-def init_statistics_router(stats: Optional[OpalStatistics], authenticator: JWTAuthenticator):
+def init_statistics_router(stats: OpalStatistics | None, authenticator: JWTAuthenticator):
     """Initializes the routes where a datasource peer can inquire what opal
     clients are currently connected to the server and on what topics they are
     registered.
@@ -546,7 +550,7 @@ def init_statistics_router(stats: Optional[OpalStatistics], authenticator: JWTAu
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get {route}: {repr(ex)}")
+            logger.error(f"Unauthorized to get {route}: {ex!r}")
             raise
 
     def require_statistics_enabled():
@@ -555,7 +559,7 @@ def init_statistics_router(stats: Optional[OpalStatistics], authenticator: JWTAu
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
                 detail={
                     "error": "This OPAL server does not have statistics turned on."
-                    + " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
+                    " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
                 },
             )
 

@@ -12,8 +12,8 @@ verbatim. Both capture with the patcher ``configure_logs`` installs disabled,
 so they see what the call site itself emits.
 """
 
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator, List, Tuple
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -41,7 +41,7 @@ GITHUB_PARAMS = GitWebhookRequestParams(
 
 
 @contextmanager
-def _captured_logs() -> Iterator[Tuple[List[str], List[str]]]:
+def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 

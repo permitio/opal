@@ -1,7 +1,8 @@
 import asyncio
 import os
 import signal
-from typing import Any, Coroutine, List, Optional
+from collections.abc import Coroutine
+from typing import Any
 
 from fastapi_websocket_pubsub import Topic
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
@@ -15,10 +16,10 @@ class BasePolicyWatcherTask:
     """Manages the asyncio tasks of the policy watcher."""
 
     def __init__(self, pubsub_endpoint: PubSubEndpoint):
-        self._tasks: List[asyncio.Task] = []
-        self._should_stop: Optional[asyncio.Event] = None
+        self._tasks: list[asyncio.Task] = []
+        self._should_stop: asyncio.Event | None = None
         self._pubsub_endpoint = pubsub_endpoint
-        self._webhook_tasks: List[asyncio.Task] = []
+        self._webhook_tasks: list[asyncio.Task] = []
 
     async def __aenter__(self):
         await self.start()
@@ -72,7 +73,8 @@ class BasePolicyWatcherTask:
 
     async def start(self):
         """Starts the policy watcher and registers a failure callback to
-        terminate gracefully."""
+        terminate gracefully.
+        """
         logger.info("Launching policy watcher")
         self._tasks.append(asyncio.create_task(self._listen_to_webhook_notifications()))
         self._init_should_stop()
@@ -87,8 +89,9 @@ class BasePolicyWatcherTask:
 
     async def trigger(self, topic: Topic, data: Any):
         """Triggers the policy watcher from outside to check for changes (git
-        pull)"""
-        raise NotImplementedError()
+        pull)
+        """
+        raise NotImplementedError
 
     def wait_until_should_stop(self) -> Coroutine:
         """Waits until self.signal_stop() is called on the watcher.
@@ -136,10 +139,11 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
         run.add_done_callback(self._on_run_done)
         self._tasks.append(run)
 
-    def _on_run_done(self, run: "asyncio.Task") -> None:
+    def _on_run_done(self, run: asyncio.Task) -> None:
         """A watcher's run that raised (anything its own failure callbacks did
         not take) goes down the failure path too: an ERROR, and the worker
-        stops, rather than a task nobody looks at until shutdown."""
+        stops, rather than a task nobody looks at until shutdown.
+        """
         if run.cancelled() or run.exception() is None:
             return
         failing = asyncio.ensure_future(self._fail(run.exception()))

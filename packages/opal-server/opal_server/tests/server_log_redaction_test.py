@@ -14,8 +14,9 @@ import json
 import logging
 import re
 import socket
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -67,7 +68,7 @@ PATCHER_STATES = pytest.mark.parametrize("scrub", [False, True], ids=["patcher-o
 
 
 @contextmanager
-def _captured_logs() -> Iterator[Tuple[List[str], List[str]]]:
+def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
@@ -85,20 +86,21 @@ def _captured_logs_with_patcher(scrub: bool) -> Iterator[CapturedLogs]:
         yield logs
 
 
-def _records(serialized: List[str], prefix: str) -> List[Dict[str, Any]]:
+def _records(serialized: list[str], prefix: str) -> list[dict[str, Any]]:
     return starting_with([json.loads(line)["record"] for line in serialized], prefix)
 
 
-def _single_record(logs: CapturedLogs, phrase: str) -> Dict[str, Any]:
+def _single_record(logs: CapturedLogs, phrase: str) -> dict[str, Any]:
     """The one record holding ``phrase``, which each sink must have
-    received."""
+    received.
+    """
     assert sum(phrase in line for line in logs.text) == 1, logs.text
     records = _records(logs.serialized, phrase)
     assert len(records) == 1, logs.serialized
     return records[0]
 
 
-def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: List[int]) -> None:
+def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: list[int]) -> None:
     """None of the given sinks failed (loguru prints the failure to stderr and
     drops the record).
 
@@ -111,7 +113,7 @@ def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: List[int]
         assert f"Logging error in Loguru Handler #{sink_id} ---" not in err, err
 
 
-def _assert_absent(values, *outputs: List[str]):
+def _assert_absent(values, *outputs: list[str]):
     for output in outputs:
         joined = "\n".join(output)
         for value in values:
@@ -130,7 +132,7 @@ def _client(data_sources_config: ServerDataSourceConfig) -> TestClient:
     return TestClient(app)
 
 
-def _report_payload(*urls: str) -> Dict[str, Any]:
+def _report_payload(*urls: str) -> dict[str, Any]:
     return {
         "update_id": "fake-update",
         "policy_hash": "fake-policy-hash",
@@ -152,7 +154,7 @@ def _report_payload(*urls: str) -> Dict[str, Any]:
     }
 
 
-def _rendered_urls(*urls: str) -> List[str]:
+def _rendered_urls(*urls: str) -> list[str]:
     report = DataUpdateReport.model_validate(_report_payload(*urls))
     rendered = data_api._report_for_log(report)
     return [entry_report["entry"]["url"] for entry_report in rendered["reports"]]
@@ -180,7 +182,8 @@ async def test_redis_connect_log_masks_password():
 def redirect_mode(monkeypatch):
     """GET /data/config redirects to the external source, as it does with
     OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
-    fetches the config instead (data_config_external_fetch_test.py)."""
+    fetches the config instead (data_config_external_fetch_test.py).
+    """
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
 
 
@@ -188,7 +191,8 @@ def redirect_mode(monkeypatch):
 @pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
     """With the patcher on, it also masks this line's ``str`` extra, so only
-    the patcher-off arm depends on the call site's ``redact_url``."""
+    the patcher-off arm depends on the call site's ``redact_url``.
+    """
     external_url = (
         f"https://{FAKE_USER}:{FAKE_PASSWORD}@config.example.com/sources?api_key={FAKE_KEY}"
     )
@@ -247,7 +251,8 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
 @pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
     """With authentication off a request without a bearer token is redirected
-    to the external source as configured, with no token added."""
+    to the external source as configured, with no token added.
+    """
     client = _client(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
 
     with capture_logs() as logs:
@@ -348,7 +353,8 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
 )
 def test_default_callback_report_log_masks_a_token_in_an_odd_url(capfd, scrub, url, expected):
     """The report sits in a dict extra, which the patcher leaves alone, so only
-    ``redact_url`` masks its entry URLs."""
+    ``redact_url`` masks its entry URLs.
+    """
     client = _client(ServerDataSourceConfig(config=DataSourceConfig(entries=[])))
 
     with _captured_logs_with_patcher(scrub) as logs:
@@ -520,7 +526,7 @@ WATCHER_ERRORS = pytest.mark.parametrize(
     ],
     ids=["url-userinfo", "url-query-param", "request-headers", "auth-header-text"],
 )
-WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.split()[-1]]
+WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.rsplit(maxsplit=1)[-1]]
 
 
 @WATCHER_ERRORS
@@ -579,7 +585,8 @@ async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
 ):
     """A source whose URL carries GitLab's private_token, or a password in
     git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
-    both URLs before git runs)."""
+    both URLs before git runs).
+    """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     if form == "private_token":
@@ -604,7 +611,8 @@ async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
 @pytest.fixture
 def stdlib_logs_to_loguru():
     """Route stdlib logging into loguru the way configure_logs() does (root
-    handler = InterceptHandler, root level 0), and restore everything after."""
+    handler = InterceptHandler, root level 0), and restore everything after.
+    """
     root = logging.getLogger()
     rpc_logger = logging.getLogger(server_module.RPC_LIBRARY_LOGGER_NAME)
     saved_root_level = root.level
@@ -623,7 +631,8 @@ def stdlib_logs_to_loguru():
 
 def _emit_rpc_library_records():
     """One DEBUG record shaped like RpcChannel's request log (payload included)
-    and one INFO lifecycle record, both from the libraries' own loggers."""
+    and one INFO lifecycle record, both from the libraries' own loggers.
+    """
     channel_logger = get_rpc_library_logger("RPC_CHANNEL")
     pubsub_logger = get_rpc_library_logger("pubsub.EventNotifier")
     channel_logger.debug(
@@ -651,7 +660,8 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_log
 
 def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(monkeypatch, stdlib_logs_to_loguru):
     """The inverse, so the test above cannot pass because the records never
-    reach loguru in the first place."""
+    reach loguru in the first place.
+    """
     monkeypatch.setattr(opal_server_config, "NO_RPC_LOGS", False)
     server_module.configure_rpc_library_logs()
 

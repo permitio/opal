@@ -20,7 +20,6 @@ payload limit emulated; no Postgres is contacted.
 """
 
 import json
-from typing import List, Optional
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -120,16 +119,17 @@ class _Backbone:
     """
 
     def __init__(self):
-        self.error: Optional[Exception] = None
-        self.fail_after: Optional[int] = None
-        self.published: List[dict] = []
+        self.error: Exception | None = None
+        self.fail_after: int | None = None
+        self.published: list[dict] = []
 
     def channel(self, url: str) -> Broadcast:
         return _PgLikeChannel(url, self)
 
-    def numbers(self) -> List[int]:
+    def numbers(self) -> list[int]:
         """The numbers of the broadcasts that reached the backbone, in
-        order."""
+        order.
+        """
         return [note["data"]["n"] for note in self.published]
 
 
@@ -178,7 +178,7 @@ async def _publish(pubsub: PubSub, number: int, size: int = SMALL, topic: str = 
     await pubsub.endpoint.publish([topic], _data(number, size))
 
 
-def _held(pubsub: PubSub) -> List[int]:
+def _held(pubsub: PubSub) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
     return [data["n"] for _, data in pubsub.broadcaster._outbound_buffer]
 
@@ -187,14 +187,15 @@ async def _replay(pubsub: PubSub):
     await pubsub.broadcaster._flush_outbound_buffer()
 
 
-def _lines(logs, text: str) -> List[str]:
+def _lines(logs, text: str) -> list[str]:
     return [line for line in logs.text if text in line]
 
 
 def _names(line: str, error: Exception) -> bool:
     """Whether ``line`` names ``error``'s class and gives its message. From
     redis-py 7.2 on, a Redis error's repr is its kind and class alone
-    (``network:ConnectionError``), without the message."""
+    (``network:ConnectionError``), without the message.
+    """
     return type(error).__name__ in line and str(error) in line
 
 
@@ -321,7 +322,8 @@ async def test_the_count_bound_still_drops_the_oldest(bounds):
 async def test_what_a_failed_replay_puts_back_stays_within_the_byte_bound(bounds):
     """A replay stopped by a transport failure puts back what it did not send,
     ahead of what was buffered meanwhile, and drops the oldest past the
-    bound."""
+    bound.
+    """
     bounds(max_bytes=4000)
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
@@ -442,16 +444,16 @@ async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error
 async def test_a_client_publish_the_backbone_refuses_is_not_kept():
     """A scoped client's publish on its own scope's topic that the backbone
     refuses for its size is not kept, while the client is connected or after it
-    has gone."""
+    has gone.
+    """
     backbone = _Backbone()
     pubsub = _server(backbone)
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token) as publisher:
-            for number in range(3):
-                accepted = await publisher.client.publish([A_DATA], _data(number, BIG))
-                assert accepted.result is True
-            assert _held(pubsub) == []
+    async with _serving(_app(pubsub)) as host, _peer(host, token) as publisher:
+        for number in range(3):
+            accepted = await publisher.client.publish([A_DATA], _data(number, BIG))
+            assert accepted.result is True
+        assert _held(pubsub) == []
     assert _held(pubsub) == []
     assert backbone.published == []
 

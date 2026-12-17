@@ -148,7 +148,8 @@ async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
     monkeypatch, heartbeat, tmp_path
 ):
     """A deleted scope is an expected case: no failed trigger on the next
-    webhook, no failed attempt on the leader's heartbeat, no repack."""
+    webhook, no failed attempt on the leader's heartbeat, no repack.
+    """
     watcher = _scopes_watcher(monkeypatch, _DeletedScopes())
     repacks = []
 

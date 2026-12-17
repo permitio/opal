@@ -22,7 +22,7 @@ import datetime
 import json
 import socket
 import time
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 import aiohttp
 import pytest
@@ -47,7 +47,7 @@ class _Receiver:
     """Records each POST, then answers it ``status`` once ``answers`` is set."""
 
     def __init__(self) -> None:
-        self.posts: List[dict] = []
+        self.posts: list[dict] = []
         self.answers = asyncio.Event()
         self.answers.set()
         self.status = 204
@@ -92,7 +92,8 @@ class _Receiver:
 @pytest_asyncio.fixture
 async def receiver(monkeypatch):
     """A receiver at the webhook URL. A POST to it has an hour: one times out
-    only when a test says so (_the_timeout_passes)."""
+    only when a test says so (_the_timeout_passes).
+    """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TIMEOUT_SECONDS", 3600.0)
     server = _Receiver()
     await server.start()
@@ -126,13 +127,14 @@ def clock(monkeypatch):
     return now
 
 
-def _outcomes(counted) -> List[str]:
+def _outcomes(counted) -> list[str]:
     return [tags["outcome"] for metric, tags in counted if metric == _OUTCOMES]
 
 
 async def _until(condition: Callable[[], bool], timeout: float = 30.0) -> None:
     """Wait for ``condition``; the timeout only turns a wait for something that
-    never comes into a failure."""
+    never comes into a failure.
+    """
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, "timed out"
@@ -141,7 +143,8 @@ async def _until(condition: Callable[[], bool], timeout: float = 30.0) -> None:
 
 async def _posts_end() -> None:
     """Wait for the POSTs under way. A request starts its POST before it is
-    answered, so none of the requests answered so far posts after this."""
+    answered, so none of the requests answered so far posts after this.
+    """
     posts = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_post"]
     async with asyncio.timeout(30):
         await asyncio.gather(*posts)
@@ -149,7 +152,8 @@ async def _posts_end() -> None:
 
 def _the_timeout_passes() -> None:
     """The event loop's clock jumps past the timeout of the POSTs under way
-    (aiohttp ends a long one on a whole second)."""
+    (aiohttp ends a long one on a whole second).
+    """
     LoopClock().advance(missing_scope._WEBHOOK_TIMEOUT_SECONDS + 1.0)
 
 
@@ -174,11 +178,11 @@ def _closed_port_url() -> str:
 
 @pytest.mark.asyncio
 async def test_the_webhook_gets_the_scope_the_route_and_when_with_the_token(receiver, counted):
-    before = datetime.datetime.now(datetime.timezone.utc)
+    before = datetime.datetime.now(datetime.UTC)
     async with _client() as client:
         response = await client.get("/scopes/ghost/policy")
         await _until(lambda: _outcomes(counted))
-    after = datetime.datetime.now(datetime.timezone.utc)
+    after = datetime.datetime.now(datetime.UTC)
 
     assert response.status_code == 404
     [post] = receiver.posts
@@ -357,7 +361,8 @@ def test_the_cap_is_a_hundred():
 
 def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypatch):
     """A URL's path can hold its secret, which no credential pattern finds, so
-    the configuration prints both settings as <redacted>."""
+    the configuration prints both settings as <redacted>.
+    """
     monkeypatch.setenv(
         "OPAL_PRINT_TEST_SCOPES_MISSING_SCOPE_WEBHOOK_URL",
         f"https://backend.example.test{_SECRET_PATH}",
@@ -376,7 +381,8 @@ def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypat
 @pytest.mark.asyncio
 async def test_the_scopes_remembered_are_bounded(receiver, counted, monkeypatch, clock):
     """The oldest scope is forgotten first, and may then be posted again inside
-    its window."""
+    its window.
+    """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 2)
 
     async with _client() as client:
@@ -392,7 +398,7 @@ _SECRET_PATH = "/hooks/path-secret-value"
 _SECRET_QUERY = "?token=url-secret-value&key=other-secret-value"
 
 
-def _secrets_logged(logs) -> List[str]:
+def _secrets_logged(logs) -> list[str]:
     return [
         secret
         for secret in (
@@ -479,9 +485,10 @@ async def test_an_error_s_text_is_logged_without_the_token_or_the_url_s_secret(
 # --- the start-up check: a credential over plain http:// ----------------------
 
 
-def _start_up_warnings(monkeypatch, url: str, token: Optional[str]) -> List[str]:
+def _start_up_warnings(monkeypatch, url: str, token: str | None) -> list[str]:
     """The WARNING lines the start-up check of a scopes server logs for
-    ``url`` and ``token``; asserts that nothing logged holds a secret."""
+    ``url`` and ``token``; asserts that nothing logged holds a secret.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", token)
@@ -526,8 +533,9 @@ def test_a_token_over_plain_http_to_another_host_is_warned_once(monkeypatch, ori
     ids=["user-and-password", "password-only", "user-only"],
 )
 def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(monkeypatch, userinfo):
-    """aiohttp sends a URL's user info as a Basic Authorization header,
-    which plain http:// carries unencrypted too."""
+    """Aiohttp sends a URL's user info as a Basic Authorization header,
+    which plain http:// carries unencrypted too.
+    """
     url = f"http://{userinfo}@backend.example.test{_SECRET_PATH}"
 
     [warning] = _start_up_warnings(monkeypatch, url, None)
@@ -601,7 +609,7 @@ def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential):
 def test_a_url_with_a_user_name_or_a_password_and_the_token_does_not_start(
     monkeypatch, userinfo, scheme
 ):
-    """aiohttp does not send a URL's user info beside the token's
+    """Aiohttp does not send a URL's user info beside the token's
     Authorization header, so every POST would fail.
 
     Mutation: refusing a password only, user-only, user-and-empty-password

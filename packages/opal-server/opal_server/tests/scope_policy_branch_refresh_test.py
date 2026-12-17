@@ -96,7 +96,8 @@ class RecordingPubSub:
 
 class SlowPubSub(RecordingPubSub):
     """A publish that suspends, as a real broadcaster's does: other requests
-    run between a request's claim and the end of its publish."""
+    run between a request's claim and the end of its publish.
+    """
 
     def __init__(self, delay=0.05, fail=False):
         super().__init__(fail=False)
@@ -237,7 +238,8 @@ def _script(monkeypatch, *outcomes):
 
 def _gate(monkeypatch):
     """make_bundle reports a missing branch until the gate opens: keyed on the
-    clone's state, so concurrent requests all see the same thing."""
+    clone's state, so concurrent requests all see the same thing.
+    """
     gate = {"open": False, "calls": 0}
 
     def fake(self, base_hash=None):
@@ -259,7 +261,8 @@ def test_a_branch_fetched_while_held_is_served(monkeypatch, emitted):
     the route requested brings it, and the client gets its bundle.
 
     Mutation: answering BranchHeadNotFoundError straight away (as before)
-    returns 409 and fails here."""
+    returns 409 and fails here.
+    """
     pubsub = RecordingPubSub()
     calls = _script(monkeypatch, _missing, _missing, _ready)
 
@@ -276,7 +279,8 @@ def test_a_branch_fetched_while_held_is_served(monkeypatch, emitted):
 
 def test_a_branch_that_never_arrives_gets_the_409_after_the_hold(monkeypatch, emitted):
     """Mutation: logging the 409 without the exception's waited_seconds says
-    "after waiting 0.0s" for a request that was held."""
+    "after waiting 0.0s" for a request that was held.
+    """
     pubsub = RecordingPubSub()
     calls = _script(monkeypatch, _missing)
 
@@ -330,7 +334,8 @@ def test_after_a_requested_sync_has_had_its_chance_a_miss_is_answered_at_once(
 ):
     """A branch that really does not exist must not hold every request: once
     the hold of the first request has run out, misses within the interval get
-    the old, immediate 409."""
+    the old, immediate 409.
+    """
     pubsub = RecordingPubSub()
     client = _client(pubsub)
     _script(monkeypatch, _missing)
@@ -346,7 +351,8 @@ def test_after_a_requested_sync_has_had_its_chance_a_miss_is_answered_at_once(
 
 def test_a_new_interval_requests_again(monkeypatch):
     """An interval shorter than the hold: by the time the first hold runs out
-    the interval is over, so the next miss requests a sync of its own."""
+    the interval is over, so the next miss requests a sync of its own.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
     pubsub = RecordingPubSub()
     client = _client(pubsub)
@@ -474,7 +480,8 @@ def test_with_the_interval_off_a_full_cap_sheds_nothing(
 
 def test_the_defaults_are_the_wait_off_and_no_prune():
     """Read from the declaration, which the fixture's values do not touch: a
-    deployment gets neither without opting in."""
+    deployment gets neither without opting in.
+    """
     assert OpalServerConfig.SCOPES_POLICY_BRANCH_REFRESH_INTERVAL.default == 0.0
     assert OpalServerConfig.SCOPES_GIT_FETCH_PRUNE.default is False
 
@@ -541,7 +548,8 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(monkeyp
 def test_a_clone_that_lands_without_the_branch_is_waited_for(monkeypatch, emitted):
     """The in-loop arm: the clone was still being populated, then lands
     without the scope's branch. The request asks for the sync once and keeps
-    holding."""
+    holding.
+    """
     pubsub = RecordingPubSub()
     _script(monkeypatch, _populating, _missing, _missing, _ready)
 
@@ -580,7 +588,8 @@ async def test_a_client_that_hangs_up_during_a_branch_wait_is_not_reported(
 ):
     """The 409, or a missing clone's 503, is shaped for a socket nobody is
     reading: no ERROR or WARNING line and no unavailable event for it, as on
-    the clone wait's 503."""
+    the clone wait's 503.
+    """
     polls = {"n": 0}
 
     async def hung_up_after_two_polls(self):
@@ -613,7 +622,8 @@ def test_the_claims_are_bounded(monkeypatch):
 
 def test_a_re_recorded_claim_is_the_newest(monkeypatch):
     """Mutation: dropping `move_to_end` evicts a, the scope just claimed again,
-    instead of b."""
+    instead of b.
+    """
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_TRACKED_MAX", 2)
     for n, scope_id in enumerate("abac"):
         scopes_api._record_branch_refresh(scope_id, float(n))
@@ -650,7 +660,8 @@ def _put(client, scope):
 def test_put_marks_a_changed_or_unknown_source_as_a_repoint(monkeypatch):
     """A changed source, and a scope with no previous record (a sibling may
     have left the scope's old ref in a surviving clone), notify and force the
-    fetch; an unchanged source keeps the caller's force_fetch."""
+    fetch; an unchanged source keeps the caller's force_fetch.
+    """
     monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
     pubsub = RecordingPubSub()
     client = _client(pubsub, _scope(url="https://git/a.git"))
@@ -680,7 +691,6 @@ async def test_the_trigger_passes_the_repoint_on():
     class Service:
         async def sync_scope(self, **kwargs):
             seen.append(kwargs)
-            return None
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = Service()
@@ -743,7 +753,8 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
     move back to an earlier repository finds), so only a repoint notifies.
 
     Mutation: dropping `notify_all=notify_all` where sync_scope builds its
-    callbacks makes the repoint case publish once."""
+    callbacks makes the repoint case publish once.
+    """
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     source = GitPolicyScopeSource(
@@ -774,7 +785,8 @@ async def test_on_update_names_every_directory_only_for_a_repoint(tmp_path, noti
     repository in between.
 
     Mutation: changing `previous_head is None or self._notify_all` back to
-    `previous_head is None` fails the repoint case."""
+    `previous_head is None` fails the repoint case.
+    """
     source = GitPolicyScopeSource(source_type="git", url="https://git/a.git", auth=NoAuthData())
     repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
     _commit(repo, "one/a.rego", "package one\n")
@@ -952,7 +964,8 @@ async def test_a_slow_publish_holds_its_slot_while_it_publishes(monkeypatch, emi
 
 def _shared_bed(tmp_path):
     """An origin with `main`, and a service whose clone of it is shared by
-    every scope on it (the default single shard)."""
+    every scope on it (the default single shard).
+    """
     origin = git.Repo.init(tmp_path / "origin", initial_branch="main")
     _commit(origin, "policy/app.rego", 'package app\n\nmarker := "main"\n')
     return origin, str(tmp_path / "origin")
@@ -967,7 +980,8 @@ def _git_scope(scope_id, url, branch):
 
 def _push_branch(origin, branch, marker):
     """Create ``branch`` on the origin from main, with its own marker; return
-    its head."""
+    its head.
+    """
     origin.git.checkout("-b", branch, "main")
     head = _commit(origin, "policy/app.rego", f'package app\n\nmarker := "{marker}"\n').hexsha
     origin.git.checkout("main")
@@ -980,7 +994,8 @@ def _rego(bundle):
 
 class SyncingPubSub(RecordingPubSub):
     """Delivers the webhook topic to a watcher task, as the broadcaster does on
-    every leader, and records everything."""
+    every leader, and records everything.
+    """
 
     def __init__(self, task):
         super().__init__()
@@ -1065,7 +1080,8 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     branch is there; treating any earlier fetch as an answer fails the second;
     recording a fetch's completion time instead of its start fails the third.
     Dropping the coalescing is
-    test_a_burst_for_a_missing_branch_costs_one_fetch's."""
+    test_a_burst_for_a_missing_branch_costs_one_fetch's.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     origin, url = _shared_bed(tmp_path)
     scopes = FakeScopeRepository([_git_scope("warm", url, "main")])
@@ -1136,7 +1152,8 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path, clear_fetcher_
     does not move: a client is not sent back to whatever the clone held from
     the last time the scope used this repository.
 
-    Mutation: notifying before the fetch, or on its failure, publishes."""
+    Mutation: notifying before the fetch, or on its failure, publishes.
+    """
     origin, url = _shared_bed(tmp_path)
     scope = _git_scope("s", url, "main")
     pubsub = RecordingPubSub()
@@ -1164,7 +1181,8 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path, clear_fetcher_
 def test_put_stores_the_record_exactly_as_sent(monkeypatch):
     """The change adds keys to the sync message PUT /scopes publishes, and
     nothing else: the stored record, its data entries included, is the request
-    body, and the repoint purge names the old source as before."""
+    body, and the repoint purge names the old source as before.
+    """
     monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
     old = _scope(url="https://git/a.git")
     new = Scope(
@@ -1297,7 +1315,8 @@ async def test_a_pod_without_the_clone_answers_503_once_the_hold_runs_out(
     tmp_path, emitted, clear_fetcher_caches
 ):
     """The sync is requested but no clone appears: the request gets the
-    retryable 503 it got before, after the hold."""
+    retryable 503 it got before, after the hold.
+    """
     pubsub = RecordingPubSub()
     scopes = FakeScopeRepository([_git_scope("moved", str(tmp_path / "none"), "main")])
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
@@ -1603,7 +1622,8 @@ async def _not_asked():
 async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(monkeypatch, emitted):
     """Mutation: only retrieving the exception (as before) leaves the claim for
     the whole interval, with every miss riding a sync that was never sent, and
-    nothing counted or logged."""
+    nothing counted or logged.
+    """
     release = asyncio.Event()
 
     async def fails_late():
@@ -1652,7 +1672,8 @@ async def test_a_clone_repair_asks_for_no_sync_while_the_publishes_are_at_the_bo
     monkeypatch, emitted
 ):
     """As for a missing branch: with as many publishes pending as the bound,
-    a clone that lacks its branch's commit starts none and claims nothing."""
+    a clone that lacks its branch's commit starts none and claims nothing.
+    """
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 1)
     release = asyncio.Event()
     first = asyncio.ensure_future(release.wait())
@@ -1676,7 +1697,8 @@ async def test_a_clone_repair_asks_for_no_sync_while_the_publishes_are_at_the_bo
 @pytest.mark.asyncio
 async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(monkeypatch, emitted):
     """Mutation: dropping the bound starts one more publish per scope per
-    interval, for the life of the worker."""
+    interval, for the life of the worker.
+    """
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 1)
     release = asyncio.Event()
     first = asyncio.ensure_future(release.wait())
@@ -1732,7 +1754,8 @@ async def test_a_failed_publish_does_not_put_back_a_claim_whose_publish_failed(e
 )
 def test_only_a_written_ref_says_the_clone_has_refs(tmp_path, layout, expected):
     """Mutation: answering on the directory's first entry turns a clone still
-    being populated into a permanent 409."""
+    being populated into a permanent 409.
+    """
     (tmp_path / "refs" / "remotes").mkdir(parents=True)
     for name, content in layout.items():
         path = tmp_path / "refs" / "remotes" / name
@@ -1804,7 +1827,8 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(monkeypatch, emitted):
     """Mutation: `wait_for` (as before) takes it for the hold running out: the
-    claim is kept and the request held for a sync never sent."""
+    claim is kept and the request held for a sync never sent.
+    """
 
     async def times_out():
         raise TimeoutError("the broadcast backend timed out")
@@ -1900,7 +1924,8 @@ async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one
 @pytest.mark.asyncio
 async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(monkeypatch, emitted):
     """Mutation: passing a later deadline to the in-loop `_branch_wait_claim`
-    holds the request past the clone wait's budget."""
+    holds the request past the clone wait's budget.
+    """
     stuck = asyncio.Event()
 
     async def never_returns():
@@ -2045,7 +2070,8 @@ async def test_a_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, e
 @pytest.mark.asyncio
 async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, emitted):
     """Mutation: skipping a cancelled publish in the done callback keeps the
-    claim for the interval."""
+    claim for the interval.
+    """
     stuck = asyncio.Event()
 
     async def never_returns():
@@ -2080,7 +2106,8 @@ def test_a_request_that_finds_a_clone_just_starting_is_held(monkeypatch, emitted
 
 def test_a_hold_that_ends_in_an_unclassified_error_reports_its_wait(monkeypatch):
     """Mutation: not carrying the hold in the wait's `except Exception` arm
-    logs "after waiting 0.0s" next to the line that says how long it held."""
+    logs "after waiting 0.0s" next to the line that says how long it held.
+    """
 
     def tree_walk_failed():
         raise OSError("tree walk failed")

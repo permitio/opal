@@ -22,7 +22,8 @@ import base64
 import json
 import os
 import re
-from typing import Dict, Optional, Sequence, Tuple, Union
+from collections.abc import Sequence
+from typing import Union
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -59,7 +60,7 @@ class ScopeRecordError(Exception):
     holds.
     """
 
-    def __init__(self, scope_id: str, key_id: Optional[str], reason: str) -> None:
+    def __init__(self, scope_id: str, key_id: str | None, reason: str) -> None:
         super().__init__(f"The stored record of scope {scope_id!r} {reason}")
         self.scope_id = scope_id
         self.key_id = key_id
@@ -67,10 +68,11 @@ class ScopeRecordError(Exception):
 
 class UnknownRecordKeyError(ScopeRecordError):
     """A stored scope record sealed with a key id that neither
-    OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives."""
+    OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives.
+    """
 
 
-def _parse_key(spec: str, setting: str, where: str) -> Tuple[str, bytes]:
+def _parse_key(spec: str, setting: str, where: str) -> tuple[str, bytes]:
     """The key id and the key ``spec`` writes.
 
     Raises:
@@ -117,7 +119,7 @@ def _envelope_bytes(scope_id: str, envelope: dict, field: str) -> bytes:
     raise ScopeRecordError(scope_id, envelope["kid"], f"has a {field} that is not base64")
 
 
-def _envelope(scope_id: str, stored: StoredValue) -> Optional[dict]:
+def _envelope(scope_id: str, stored: StoredValue) -> dict | None:
     """The envelope ``stored`` is, None when it is a plain record.
 
     Raises:
@@ -154,9 +156,10 @@ def _envelope(scope_id: str, stored: StoredValue) -> Optional[dict]:
 
 class RecordKeys:
     """The keys scope records are sealed and opened with: the key records are
-    sealed with, if any, and every key they are opened with."""
+    sealed with, if any, and every key they are opened with.
+    """
 
-    def __init__(self, key: Optional[str], old_keys: Sequence[str]) -> None:
+    def __init__(self, key: str | None, old_keys: Sequence[str]) -> None:
         """Read the keys as the two settings write them.
 
         Args:
@@ -169,8 +172,8 @@ class RecordKeys:
                 a key id is given twice. The message names the setting, and
                 never a key.
         """
-        self._ciphers: Dict[str, AESGCM] = {}
-        self._sealing_key_id: Optional[str] = None
+        self._ciphers: dict[str, AESGCM] = {}
+        self._sealing_key_id: str | None = None
         if key is not None and key.strip():
             self._sealing_key_id = self._add(key, KEY_SETTING, "the key")
         for index, spec in enumerate(old_keys):
@@ -178,7 +181,7 @@ class RecordKeys:
                 self._add(spec, OLD_KEYS_SETTING, f"entry {index + 1}")
 
     @classmethod
-    def from_settings(cls) -> "RecordKeys":
+    def from_settings(cls) -> RecordKeys:
         """The keys OPAL_SCOPES_SECRETS_KEY and OPAL_SCOPES_SECRETS_OLD_KEYS
         give.
 
@@ -202,9 +205,10 @@ class RecordKeys:
         return key_id
 
     @property
-    def sealing_key_id(self) -> Optional[str]:
+    def sealing_key_id(self) -> str | None:
         """The id of the key records are sealed with; None when they are
-        stored plain."""
+        stored plain.
+        """
         return self._sealing_key_id
 
     def seal(self, scope_id: str, record: bytes) -> str:
@@ -272,7 +276,7 @@ class RecordKeys:
                 "altered, or it was sealed with other key bytes under that key id",
             ) from None
 
-    def rewrite(self, scope_id: str, stored: StoredValue) -> Optional[StoredValue]:
+    def rewrite(self, scope_id: str, stored: StoredValue) -> StoredValue | None:
         """What to store in place of ``stored``, the stored value of scope
         ``scope_id``, for it to be in the form these keys store a record in:
         sealed with the key of ``sealing_key_id``, or, with none, the

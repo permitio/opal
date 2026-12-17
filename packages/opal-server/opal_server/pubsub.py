@@ -3,21 +3,13 @@ import hashlib
 import json
 import random
 import time
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from threading import Lock
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Generator,
-    Iterable,
-    List,
-    Optional,
-    Set,
-    Tuple,
-    Union,
 )
 from uuid import uuid4
 
@@ -96,18 +88,18 @@ class ClientInfo(BaseModel):
     # ``Optional[X]`` annotation implied a ``None`` default; under v2 it is a
     # REQUIRED field. Without them these two become required and the model (and
     # its OpenAPI contract) changes behaviour.
-    source_host: Optional[str] = None
-    source_port: Optional[int] = None
+    source_host: str | None = None
+    source_port: int | None = None
     connect_time: float
-    subscribed_topics: Set[str] = set()
+    subscribed_topics: set[str] = set()
     refcount: int = 0  # Only change this while locking ClientTracker._client_lock
-    query_params: Dict[str, str]
+    query_params: dict[str, str]
 
 
 current_client: ContextVar[ClientInfo] = ContextVar("current_client")
 
 
-def _mask_sensitive_query_params(query_params: QueryParams) -> Dict[str, str]:
+def _mask_sensitive_query_params(query_params: QueryParams) -> dict[str, str]:
     """Copy a client's websocket query params, masking sensitive values.
 
     The copy is what ``ClientInfo`` keeps and ``/pubsub_client_info``
@@ -121,19 +113,19 @@ def _mask_sensitive_query_params(query_params: QueryParams) -> Dict[str, str]:
 
 class ClientTracker:
     def __init__(self):
-        self._clients_by_ids: Dict[str, ClientInfo] = {}
+        self._clients_by_ids: dict[str, ClientInfo] = {}
         self._client_lock = Lock()
 
-    def clients(self) -> Dict[str, ClientInfo]:
+    def clients(self) -> dict[str, ClientInfo]:
         return dict(self._clients_by_ids)
 
     @contextmanager
     def new_client(
         self,
-        source_host: Optional[str],
-        source_port: Optional[int],
+        source_host: str | None,
+        source_port: int | None,
         query_params: QueryParams,
-    ) -> Generator[ClientInfo, None, None]:
+    ) -> Generator[ClientInfo]:
         client_id = f"opal:{uuid4().hex}"
         if OPAL_CLIENT_INFO_CLIENT_ID in query_params:
             client_id = query_params.get(OPAL_CLIENT_INFO_CLIENT_ID)
@@ -161,7 +153,7 @@ class ClientTracker:
     async def on_subscribe(
         self,
         subscriber_id: SubscriberId,
-        topics: Union[TopicList, ALL_TOPICS],
+        topics: TopicList | ALL_TOPICS,
     ):
         if not isinstance(topics, list):
             topics = [topics]
@@ -175,7 +167,7 @@ class ClientTracker:
     async def on_unsubscribe(
         self,
         subscriber_id: SubscriberId,
-        topics: Union[TopicList, ALL_TOPICS],
+        topics: TopicList | ALL_TOPICS,
     ):
         if not isinstance(topics, list):
             topics = [topics]
@@ -187,16 +179,17 @@ class ClientTracker:
             client_info.subscribed_topics.difference_update(topics)
 
 
-def _is_topic_of_scopes(topic: Any, allowed_scopes: List[Any]) -> bool:
+def _is_topic_of_scopes(topic: Any, allowed_scopes: list[Any]) -> bool:
     """Whether ``topic`` belongs to a scope, and every scope it may belong to
-    (``scope_ids_in``) is in ``allowed_scopes``, compared whole."""
+    (``scope_ids_in``) is in ``allowed_scopes``, compared whole.
+    """
     if not isinstance(topic, str):
         return False
     scope_ids = scope_ids_in(topic)
     return bool(scope_ids) and all(scope_id in allowed_scopes for scope_id in scope_ids)
 
 
-def foreign_topics_for_log(topics: List[Any], allowed_scopes: List[Any]) -> Optional[str]:
+def foreign_topics_for_log(topics: list[Any], allowed_scopes: list[Any]) -> str | None:
     """The topics of ``topics`` that are not topics of the scopes
     ``allowed_scopes`` lists (``<scope_id>:policy:...`` and
     ``<scope_id>:data:...``), named as a refusal names them; None when every
@@ -210,9 +203,10 @@ def foreign_topics_for_log(topics: List[Any], allowed_scopes: List[Any]) -> Opti
     return topics_for_log(foreign)
 
 
-def _may_publish_on(topic: Any, allowed_scopes: List[Any]) -> bool:
+def _may_publish_on(topic: Any, allowed_scopes: list[Any]) -> bool:
     """Whether a token that the publish check holds to its own topics, with
-    ``allowed_scopes``, may publish on ``topic``."""
+    ``allowed_scopes``, may publish on ``topic``.
+    """
     if topic == opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL:
         return True
     return _is_topic_of_scopes(topic, allowed_scopes)
@@ -271,7 +265,7 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
 
 
 def _refuse_large_publishes(
-    topics: List[str], data: Any, claims: JWTClaims, max_bytes: Optional[int]
+    topics: list[str], data: Any, claims: JWTClaims, max_bytes: int | None
 ) -> None:
     """Refuse a ``/ws`` publish whose data is more than ``max_bytes`` bytes as
     JSON, unless the token is a ``datasource`` token without an
@@ -364,10 +358,11 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
     )
 
 
-def _server_topics() -> List[str]:
+def _server_topics() -> list[str]:
     """The topics opal-server publishes on for its own workers, by their
     configured names: the git webhook trigger and scope refreshes, the
-    broadcaster keepalive, and the statistics channels."""
+    broadcaster keepalive, and the statistics channels.
+    """
     return [
         opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
         opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
@@ -466,7 +461,7 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(topics: Any, claims: JWTClaims)
 
 
 async def _restrict_scope_topics_to_scoped_tokens(
-    topics: Union[TopicList, ALL_TOPICS],
+    topics: TopicList | ALL_TOPICS,
     channel: RpcChannel,
     authenticator: WebsocketJWTAuthenticator,
 ) -> None:
@@ -579,10 +574,10 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 
     def __init__(
         self,
-        reply_timeout: Optional[float],
-        max_pending: Optional[int],
+        reply_timeout: float | None,
+        max_pending: int | None,
         clock: Callable[[], float] = time.monotonic,
-        max_pending_bytes: Optional[int] = None,
+        max_pending_bytes: int | None = None,
     ):
         """Start with no delivery pending and no closed subscriber remembered.
 
@@ -600,40 +595,40 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self._reply_timeout = reply_timeout or None
         self._max_pending = max_pending or None
         self._max_pending_bytes = max_pending_bytes or None
-        self._tasks: Set[asyncio.Task] = set()
-        self._pending: Dict[str, int] = {}
-        self._pending_bytes: Dict[str, int] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._pending: dict[str, int] = {}
+        self._pending_bytes: dict[str, int] = {}
         # A /ws peer's channel id -> when it last acknowledged a message, or
         # was sent the first of its pending ones if it has acknowledged none
         # of them; kept while it has messages pending.
-        self._silent_since: Dict[str, float] = {}
+        self._silent_since: dict[str, float] = {}
         # The channel ids of /ws peers past a limit or the reply timeout whose
         # connection is closing; each goes when its peer's connection is gone.
-        self._closing: Set[str] = set()
+        self._closing: set[str] = set()
         # The last data sized, and its size: a publish hands every subscriber
         # the same object, so it is serialized once, not once per peer.
-        self._sized: Tuple[Any, int] = (None, 0)
+        self._sized: tuple[Any, int] = (None, 0)
         self._clock = clock
         # Subscriber id -> when its WARNING was logged, oldest first.
-        self._closed_subscribers: Dict[SubscriberId, float] = {}
+        self._closed_subscribers: dict[SubscriberId, float] = {}
         # Subscriber id -> the topics it is subscribed to.
-        self._subscriber_topics: Dict[SubscriberId, Set[str]] = {}
+        self._subscriber_topics: dict[SubscriberId, set[str]] = {}
         # A /ws peer's channel id -> the subscriber ids it subscribed as.
-        self._channel_subscribers: Dict[str, Set[SubscriberId]] = {}
+        self._channel_subscribers: dict[str, set[SubscriberId]] = {}
         # A subscriber id -> the channel id of the /ws peer it subscribed for.
-        self._subscriber_channel: Dict[SubscriberId, str] = {}
+        self._subscriber_channel: dict[SubscriberId, str] = {}
         # A /ws peer's channel id -> each topic its subscriber ids hold, and how
         # many of them hold it: the peer's topic count, kept as they subscribe
         # and unsubscribe, so counting costs nothing per topic held.
-        self._channel_topics: Dict[str, Dict[str, int]] = {}
+        self._channel_topics: dict[str, dict[str, int]] = {}
 
     async def subscribe(
         self,
         subscriber_id: SubscriberId,
-        topics: Union[TopicList, ALL_TOPICS],
+        topics: TopicList | ALL_TOPICS,
         callback: EventCallback,
-        channel: Optional[RpcChannel] = None,
-    ) -> List[Subscription]:
+        channel: RpcChannel | None = None,
+    ) -> list[Subscription]:
         if channel is not None:
             callback = self._delivered_apart(callback, channel)
         subscriptions = await super().subscribe(subscriber_id, topics, callback, channel)
@@ -648,7 +643,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 counts[topic] = counts.get(topic, 0) + 1
         return subscriptions
 
-    async def unsubscribe(self, subscriber_id: SubscriberId, topics: Optional[TopicList] = None):
+    async def unsubscribe(self, subscriber_id: SubscriberId, topics: TopicList | None = None):
         """Unsubscribe ``subscriber_id`` from ``topics``, or from every topic
         it is subscribed to when None.
 
@@ -676,7 +671,8 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 
     def _uncount(self, subscriber_id: SubscriberId, topic: str) -> None:
         """Take a topic ``subscriber_id`` no longer holds off its peer's topic
-        count."""
+        count.
+        """
         channel_id = self._subscriber_channel.get(subscriber_id)
         counts = self._channel_topics.get(channel_id)
         if counts is None:
@@ -687,9 +683,10 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         if not counts:
             del self._channel_topics[channel_id]
 
-    def held_topics(self, subscriber_id: SubscriberId) -> Set[str]:
+    def held_topics(self, subscriber_id: SubscriberId) -> set[str]:
         """The topics ``subscriber_id`` is subscribed to (the live set; do not
-        change it)."""
+        change it).
+        """
         return self._subscriber_topics.get(subscriber_id, set())
 
     def channel_topic_count(self, channel: RpcChannel, more: Iterable[str] = ()) -> int:
@@ -792,14 +789,16 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         WARNING for, as closing: deliveries to it are dropped until it is
         gone. Its subscribers count as logged in the memory of closed
         subscribers, so a delivery in flight that then fails on the close
-        logs at DEBUG, even once the peer is forgotten."""
+        logs at DEBUG, even once the peer is forgotten.
+        """
         self._closing.add(channel.id)
         for subscriber_id in self._channel_subscribers.get(channel.id, set()):
             self._remember_closed(subscriber_id)
 
     def _size_of(self, data: Any) -> int:
         """How many bytes ``data`` takes as compact JSON, measured once for the
-        data of a publish."""
+        data of a publish.
+        """
         sized, size = self._sized
         if data is not sized:
             text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, default=str)
@@ -816,7 +815,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     ) -> None:
         try:
             await asyncio.wait_for(callback(subscription, data), self._reply_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             if channel.isClosed() or channel.id in self._closing:
                 return
             self._start_closing(channel)
@@ -848,7 +847,8 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     def _note_channel_closed(self, subscriber_id: SubscriberId, topic: Any) -> None:
         """Count a message whose subscriber's connection closed before it was
         acknowledged, and log it: a WARNING the first time for the subscriber,
-        DEBUG while it is remembered."""
+        DEBUG while it is remembered.
+        """
         metrics.increment(NOTIFY_CHANNEL_CLOSED_METRIC)
         if self._remember_closed(subscriber_id):
             logger.warning(
@@ -903,7 +903,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         return task
 
 
-def _topics_argument(topics: Any) -> List[str]:
+def _topics_argument(topics: Any) -> list[str]:
     """The ``topics`` a ``/ws`` peer sent, as a list of strings.
 
     The library iterates whatever it is given: a JSON object would be
@@ -950,10 +950,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self,
         event_notifier: EventNotifier,
         authenticator: WebsocketJWTAuthenticator,
-        max_publish_bytes: Optional[int] = None,
-        max_topics_per_subscribe: Optional[int] = None,
-        max_topics: Optional[int] = None,
-        max_topic_length: Optional[int] = None,
+        max_publish_bytes: int | None = None,
+        max_topics_per_subscribe: int | None = None,
+        max_topics: int | None = None,
+        max_topic_length: int | None = None,
     ):
         super().__init__(event_notifier)
         self._authenticator = authenticator
@@ -962,7 +962,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._max_topics = max_topics
         self._max_topic_length = max_topic_length
 
-    async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
+    async def subscribe(self, topics: TopicList | None = None) -> bool:
         """Subscribe the peer to ``topics``, de-duplicated, once every check
         has passed on all of them; the topics the peer holds already are then
         left out, and with none left nothing is subscribed.
@@ -988,7 +988,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
             return True
         return await super().subscribe(topics=topics)
 
-    async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
+    async def unsubscribe(self, topics: TopicList | None = None) -> bool:
         """Unsubscribe the peer from ``topics``, de-duplicated and held to the
         limits of a subscribe: the topics one call may name, and their
         length.
@@ -1016,7 +1016,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
             await self.event_notifier.unsubscribe(subscriber_id, dropped)
         return True
 
-    def _refuse_long_topics(self, topics: List[str]) -> None:
+    def _refuse_long_topics(self, topics: list[str]) -> None:
         """Refuse a subscribe, unsubscribe or publish that names a topic longer
         than ``max_topic_length`` characters.
 
@@ -1044,7 +1044,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
             )
             raise Unauthorized(description=f"A topic is {len(topic)} characters; at most {limit}")
 
-    def _refuse_too_many_topics(self, topics: List[str], call: str = "subscribe") -> None:
+    def _refuse_too_many_topics(self, topics: list[str], call: str = "subscribe") -> None:
         """Refuse a call that names more topics than one call may, or a
         subscribe that would leave the peer with more topics than it may hold.
 
@@ -1092,10 +1092,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
     async def publish(
         self,
-        topics: Optional[TopicList] = None,
+        topics: TopicList | None = None,
         data: Any = None,
         sync: bool = True,
-        notifier_id: Optional[str] = None,
+        notifier_id: str | None = None,
     ) -> bool:
         """Publish ``data`` on ``topics``, de-duplicated, once every check has
         passed, to this worker's subscribers and through the broadcaster.
@@ -1165,7 +1165,8 @@ def _reporter(claims: JWTClaims) -> str:
     """The ``reporter`` of a peer's statistics records: the first 16 hex
     digits of the SHA-256 of its token's ``sub`` claim, so the statistics
     tell tokens apart without showing their ids. Empty with authentication
-    off, where every peer's claims are empty."""
+    off, where every peer's claims are empty.
+    """
     subject = claims.get("sub")
     if not subject:
         return ""
@@ -1173,7 +1174,7 @@ def _reporter(claims: JWTClaims) -> str:
 
 
 async def _close_unless_gone(
-    websocket: WebSocket, code: int = 1000, reason: Optional[str] = None
+    websocket: WebSocket, code: int = 1000, reason: str | None = None
 ) -> None:
     """Close a ``/ws`` connection, unless it is gone already.
 
@@ -1208,7 +1209,7 @@ async def _close_when_expired(websocket: WebSocket, expires_at: float) -> None:
     await _close_unless_gone(websocket, code=1008, reason="token expired")
 
 
-def _expiry_of(claims: JWTClaims) -> Optional[int]:
+def _expiry_of(claims: JWTClaims) -> int | None:
     """The token's ``exp`` as the verifier reads it, ``int(exp)``: a number or
     a numeric string, in whole seconds since the epoch. None for a token
     without one.
@@ -1229,29 +1230,29 @@ def _expiry_of(claims: JWTClaims) -> Optional[int]:
 
 class PubSub:
     """Wrapper for the Pub/Sub channel used for both policy and data
-    updates."""
+    updates.
+    """
 
     def __init__(
         self,
         signer: JWTSigner,
         broadcaster_uri: str = None,
-        client_reply_timeout: Optional[float] = None,
-        client_max_pending: Optional[int] = None,
-        client_max_pending_bytes: Optional[int] = None,
+        client_reply_timeout: float | None = None,
+        client_max_pending: int | None = None,
+        client_max_pending_bytes: int | None = None,
     ):
-        """
-        Args:
-            broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting. Defaults to BROADCAST_URI.
-            None means no broadcasting.
-            client_reply_timeout (float, optional): Seconds a /ws peer has to acknowledge
-                a message before its connection is closed; 0 waits without a limit.
-                Defaults to PUBSUB_CLIENT_REPLY_TIMEOUT.
-            client_max_pending (int, optional): How many messages a /ws peer may leave
-                unacknowledged before its connection is closed; 0 for no limit.
-                Defaults to PUBSUB_CLIENT_MAX_PENDING.
-            client_max_pending_bytes (int, optional): How many bytes of data (as JSON)
-                a /ws peer may leave unacknowledged before its connection is closed;
-                0 for no limit. Defaults to PUBSUB_CLIENT_MAX_PENDING_BYTES.
+        """Args:
+        broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting. Defaults to BROADCAST_URI.
+        None means no broadcasting.
+        client_reply_timeout (float, optional): Seconds a /ws peer has to acknowledge
+            a message before its connection is closed; 0 waits without a limit.
+            Defaults to PUBSUB_CLIENT_REPLY_TIMEOUT.
+        client_max_pending (int, optional): How many messages a /ws peer may leave
+            unacknowledged before its connection is closed; 0 for no limit.
+            Defaults to PUBSUB_CLIENT_MAX_PENDING.
+        client_max_pending_bytes (int, optional): How many bytes of data (as JSON)
+            a /ws peer may leave unacknowledged before its connection is closed;
+            0 for no limit. Defaults to PUBSUB_CLIENT_MAX_PENDING_BYTES.
         """
         broadcaster_uri = load_conf_if_none(broadcaster_uri, opal_server_config.BROADCAST_URI)
         if broadcaster_uri is not None:
@@ -1259,24 +1260,24 @@ class PubSub:
         client_reply_timeout = load_conf_if_none(
             client_reply_timeout, opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT
         )
-        self.client_reply_timeout: Optional[float] = client_reply_timeout or None
+        self.client_reply_timeout: float | None = client_reply_timeout or None
         client_max_pending = load_conf_if_none(
             client_max_pending, opal_server_config.PUBSUB_CLIENT_MAX_PENDING
         )
-        self.client_max_pending: Optional[int] = client_max_pending or None
+        self.client_max_pending: int | None = client_max_pending or None
         client_max_pending_bytes = load_conf_if_none(
             client_max_pending_bytes, opal_server_config.PUBSUB_CLIENT_MAX_PENDING_BYTES
         )
-        self.client_max_pending_bytes: Optional[int] = client_max_pending_bytes or None
+        self.client_max_pending_bytes: int | None = client_max_pending_bytes or None
         client_max_publish_bytes = opal_server_config.PUBSUB_CLIENT_MAX_PUBLISH_BYTES
-        self.client_max_publish_bytes: Optional[int] = (
+        self.client_max_publish_bytes: int | None = (
             client_max_publish_bytes if client_max_publish_bytes > 0 else None
         )
-        self.client_max_topics_per_subscribe: Optional[int] = (
+        self.client_max_topics_per_subscribe: int | None = (
             opal_server_config.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE or None
         )
-        self.client_max_topics: Optional[int] = opal_server_config.PUBSUB_CLIENT_MAX_TOPICS or None
-        self.client_max_topic_length: Optional[int] = (
+        self.client_max_topics: int | None = opal_server_config.PUBSUB_CLIENT_MAX_TOPICS or None
+        self.client_max_topic_length: int | None = (
             opal_server_config.PUBSUB_CLIENT_MAX_TOPIC_LENGTH or None
         )
         self.pubsub_router = APIRouter()
@@ -1443,7 +1444,7 @@ class PubSub:
 
         http_authenticator = JWTAuthenticator(signer)
 
-        @self.api_router.get("/pubsub_client_info", response_model=Dict[str, ClientInfo])
+        @self.api_router.get("/pubsub_client_info", response_model=dict[str, ClientInfo])
         async def client_info(claims: JWTClaims = Depends(http_authenticator)):
             """Every connected client's topics and connection query params.
 
@@ -1454,13 +1455,13 @@ class PubSub:
             try:
                 require_unscoped_datasource(http_authenticator, claims)
             except Unauthorized as ex:
-                logger.error(f"Unauthorized to get pub/sub client info: {repr(ex)}")
+                logger.error(f"Unauthorized to get pub/sub client info: {ex!r}")
                 raise
             return self.client_tracker.clients()
 
         @self.pubsub_router.websocket("/ws")
         async def websocket_rpc_endpoint(
-            websocket: WebSocket, claims: Optional[JWTClaims] = Depends(authenticator)
+            websocket: WebSocket, claims: JWTClaims | None = Depends(authenticator)
         ):
             """This is the main websocket endpoint the sidecar uses to register
             on policy updates.
@@ -1519,7 +1520,8 @@ class PubSub:
     def _origin_allowed(websocket: WebSocket) -> bool:
         """Whether a ``/ws`` handshake's ``Origin``, when it has one, is one of
         ``OPAL_WS_ALLOWED_ORIGINS``; every handshake is when the setting is
-        empty."""
+        empty.
+        """
         allowed = opal_server_config.WS_ALLOWED_ORIGINS
         origin = websocket.headers.get("origin")
         if not allowed or origin is None or origin in allowed:
@@ -1573,7 +1575,7 @@ class PubSub:
         broadcaster.set_reconnect_callback(_on_broadcaster_reconnect)
 
     @staticmethod
-    async def _verify_permitted_topics(topics: Union[TopicList, ALL_TOPICS], channel: RpcChannel):
+    async def _verify_permitted_topics(topics: TopicList | ALL_TOPICS, channel: RpcChannel):
         if "permitted_topics" not in channel.context.get("claims", {}):
             return
         unauthorized_topics = set(topics).difference(channel.context["claims"]["permitted_topics"])
@@ -1581,9 +1583,7 @@ class PubSub:
             raise Unauthorized(description=f"Invalid 'topics' to subscribe {unauthorized_topics}")
 
     @staticmethod
-    async def _reject_external_purge_channel(
-        topics: Union[TopicList, ALL_TOPICS], channel: RpcChannel
-    ):
+    async def _reject_external_purge_channel(topics: TopicList | ALL_TOPICS, channel: RpcChannel):
         """Forbid external RPC peers from touching the scope-purge channel.
 
         ``SCOPES_PURGE_CHANNEL`` is a server-internal control channel: a purge
@@ -1629,7 +1629,7 @@ class PubSub:
 
     @staticmethod
     async def _restrict_scope_topics_to_allowed_scopes(
-        topics: Union[TopicList, ALL_TOPICS], channel: RpcChannel
+        topics: TopicList | ALL_TOPICS, channel: RpcChannel
     ):
         """Keep a peer whose token lists its scopes to those scopes' topics.
 

@@ -66,7 +66,8 @@ def _fresh_fetcher_state(monkeypatch):
 async def _pass_over(base_dir: Path, url: str, branches: list, waiting=None):
     """A clone of ``url`` made by one scope's sync, a fetch by its refresh,
     then a sync pass over a scope on each of ``branches``, with ``waiting``
-    (branch -> syncs) in the clone's batch when it starts; what they logged."""
+    (branch -> syncs) in the clone's batch when it starts; what they logged.
+    """
     scopes = [_scope(f"s-{i}", url, b) for i, b in enumerate(branches)]
     svc = ScopesService(base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=_PubSub())
     with capture_records() as logs:
@@ -214,7 +215,8 @@ async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tm
 @pytest.fixture
 def preload(monkeypatch, preload_sandbox, no_redis):
     """preload_scopes() with no scopes, logging already configured (as
-    scripts/gunicorn_conf.py leaves it), and SCOPES on."""
+    scripts/gunicorn_conf.py leaves it), and SCOPES on.
+    """
     monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     return task_module.ScopesPolicyWatcherTask.preload_scopes
@@ -272,7 +274,8 @@ def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, mo
 
 def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch):
     """0 is no limit for SCOPES_GIT_FETCH_TIMEOUT and so for the clone timeout
-    it defaults from."""
+    it defaults from.
+    """
     if shutil.which("git") is None:
         pytest.skip("needs git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -288,7 +291,8 @@ def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch):
 
 def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload):
     """In this order: the close, before the fork; then the time from the
-    preload's start to the fork, the sync's share included."""
+    preload's start to the fork, the sync's share included.
+    """
     with capture_records() as logs:
         preload()
 

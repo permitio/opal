@@ -272,7 +272,8 @@ async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path
 @pytest.mark.asyncio
 async def test_lock_source_waiter_retries_after_delete_pops_entry():
     """A waiter queued on the old lock must not proceed under it once a holder
-    popped the entry — it retries on the freshly-minted lock."""
+    popped the entry — it retries on the freshly-minted lock.
+    """
     sid = "some-source-id"
     events = []
 
@@ -322,7 +323,8 @@ async def test_sync_scopes_skips_scope_deleted_after_snapshot(tmp_path, monkeypa
 
 async def _pass_with_stubbed_syncs(svc, monkeypatch, **sync_scopes_kwargs):
     """Run a sync pass whose scope syncs do nothing, so that what is left in
-    scope_branches is what the pass itself kept."""
+    scope_branches is what the pass itself kept.
+    """
 
     async def no_sync(**_):
         return None
@@ -613,7 +615,7 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
     server.signer = JWTSigner(
         private_key=None,
         public_key=None,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         audience="test",
         issuer="test",
     )

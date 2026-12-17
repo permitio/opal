@@ -1,4 +1,4 @@
-from typing import AsyncIterator, List, Optional, Sequence, Tuple, Union
+from collections.abc import AsyncIterator, Sequence
 
 import redis.asyncio as redis
 from opal_common.http_utils import redact_url
@@ -28,7 +28,7 @@ return 0
 """
 
 #: A key, the value read from it, and the value to store in its place.
-Replacement = Tuple[Union[bytes, str], bytes, Union[bytes, str]]
+Replacement = tuple[bytes | str, bytes, bytes | str]
 
 
 class RedisDB:
@@ -79,7 +79,7 @@ class RedisDB:
         """Store ``value`` under ``key`` as it is."""
         await self._redis.set(key, value)
 
-    async def replace_many(self, replacements: Sequence[Replacement]) -> List[bool]:
+    async def replace_many(self, replacements: Sequence[Replacement]) -> list[bool]:
         """For each ``(key, expected, value)``, store ``value`` under ``key``
         only while ``key`` holds ``expected``: up to _SCAN_COUNT of them per
         pipeline (one round trip), each one script on one key.
@@ -88,7 +88,7 @@ class RedisDB:
             For each, whether it was stored: False when another write
             changed or deleted ``key`` since ``expected`` was read.
         """
-        stored: List[bool] = []
+        stored: list[bool] = []
         for start in range(0, len(replacements), _SCAN_COUNT):
             async with self._redis.pipeline(transaction=False) as pipe:
                 for key, expected, value in replacements[start : start + _SCAN_COUNT]:
@@ -100,7 +100,7 @@ class RedisDB:
     async def get(self, key: str) -> bytes:
         return await self._redis.get(key)
 
-    async def get_many(self, keys: Sequence[Union[bytes, str]]) -> List[Optional[bytes]]:
+    async def get_many(self, keys: Sequence[bytes | str]) -> list[bytes | None]:
         """The value of each of ``keys``, in their order, None for a key
         Redis does not hold: up to _SCAN_COUNT GETs per pipeline (one round
         trip), as scan() reads a page.
@@ -108,7 +108,7 @@ class RedisDB:
         Single-key commands only, as in scan(): an MGET would span hash
         slots, which a Redis in cluster mode refuses.
         """
-        values: List[Optional[bytes]] = []
+        values: list[bytes | None] = []
         for start in range(0, len(keys), _SCAN_COUNT):
             async with self._redis.pipeline(transaction=False) as pipe:
                 for key in keys[start : start + _SCAN_COUNT]:
@@ -116,7 +116,7 @@ class RedisDB:
                 values.extend(await pipe.execute())
         return values
 
-    async def scan(self, pattern: str) -> AsyncIterator[Tuple[bytes, Optional[bytes]]]:
+    async def scan(self, pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
         """Every key that matches ``pattern``, with its value: a SCAN page of
         up to _SCAN_COUNT keys at a time, each page's values read with one
         pipeline of GETs (one round trip).
@@ -159,7 +159,8 @@ class RedisDB:
 
     async def close(self) -> None:
         """Close every connection the client's pool opened: the client
-        from_url builds owns its pool, and aclose() closes it too."""
+        from_url builds owns its pool, and aclose() closes it too.
+        """
         await self._redis.aclose()
 
     def _serialize(self, value: BaseModel) -> str:

@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-from typing import List, Optional
 
 import httpx
 import pytest
@@ -66,13 +65,13 @@ class _Server:
         self,
         monkeypatch,
         params: GitWebhookRequestParams = SIGNATURE,
-        secret: Optional[str] = SECRET,
+        secret: str | None = SECRET,
     ) -> None:
         monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
         self.params = params
         self.clock = _Clock()
-        self.published: List[str] = []
-        self.hold_first_publish: Optional[asyncio.Event] = None
+        self.published: list[str] = []
+        self.hold_first_publish: asyncio.Event | None = None
         self.first_publish_started = asyncio.Event()
         self.fail_first_publish = False
 
@@ -137,7 +136,8 @@ def test_a_different_body_starts_its_own_check(monkeypatch):
 
 def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatch):
     """The event header is not signed: a signed ping sent again as a push is
-    still the ping, and starts no check."""
+    still the ping, and starts no check.
+    """
     server = _Server(monkeypatch)
     body = _body("a1")
 
@@ -220,7 +220,8 @@ def test_without_a_secret_every_webhook_starts_a_check(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch):
     """The second delivery arrives while the first one's publish is still
-    under way."""
+    under way.
+    """
     server = _Server(monkeypatch)
     server.hold_first_publish = asyncio.Event()
     body = _body("a1")
@@ -243,7 +244,8 @@ async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch):
 
 def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch):
     """A publish that fails answers 500, and a redelivery of the same body
-    starts the check."""
+    starts the check.
+    """
     server = _Server(monkeypatch)
     server.fail_first_publish = True
     body = _body("a1")

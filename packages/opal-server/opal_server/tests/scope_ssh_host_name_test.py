@@ -60,7 +60,8 @@ _PATTERNS = [
 def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(url, monkeypatch):
     """Whatever the settings: with every refusal that a setting decides
     switched off, and without SCOPES_GIT_ALLOWED_HOSTS. (A few of these URLs
-    do not parse as URLs either, which is the reason given for them.)"""
+    do not parse as URLs either, which is the reason given for them.)
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
 
     assert classify_source_url(url).kind is SourceKind.UNSUPPORTED

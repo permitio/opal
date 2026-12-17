@@ -24,7 +24,7 @@ refused whole, with nothing published on any of its topics.
 """
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -66,7 +66,7 @@ _HEADERS = {"Authorization": "Bearer token"}
 class _Recorder(TopicPublisher):
     def __init__(self) -> None:
         super().__init__()
-        self.published: List[Tuple[List[str], Any]] = []
+        self.published: list[tuple[list[str], Any]] = []
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((sorted(topics), data))
@@ -74,7 +74,8 @@ class _Recorder(TopicPublisher):
 
 def _update(inline_bytes: int) -> dict:
     """A data update whose one entry carries ``inline_bytes`` of inline
-    data."""
+    data.
+    """
     return {
         "entries": [
             {
@@ -88,9 +89,10 @@ def _update(inline_bytes: int) -> dict:
     }
 
 
-def _on_topics(inline_bytes: Dict[str, int]) -> dict:
+def _on_topics(inline_bytes: dict[str, int]) -> dict:
     """A data update with an entry on each topic of ``inline_bytes``, at
-    ``/<topic>``, carrying that many bytes of inline data."""
+    ``/<topic>``, carrying that many bytes of inline data.
+    """
     return {
         "entries": [
             {
@@ -105,7 +107,7 @@ def _on_topics(inline_bytes: Dict[str, int]) -> dict:
     }
 
 
-def _dst_paths_by_topics(published: List[Tuple[List[str], Any]]) -> list:
+def _dst_paths_by_topics(published: list[tuple[list[str], Any]]) -> list:
     """Each publish's topics and the destinations of the entries it holds."""
     return sorted(
         (topics, [entry["dst_path"] for entry in data["entries"]]) for topics, data in published
@@ -120,9 +122,10 @@ def _published_size(update: dict) -> int:
     return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode())
 
 
-def _post(update: dict, auth: bool = True, recorder: Optional[_Recorder] = None):
+def _post(update: dict, auth: bool = True, recorder: _Recorder | None = None):
     """POST /data/config with a datasource token, or with authentication
-    off."""
+    off.
+    """
     recorder = recorder if recorder is not None else _Recorder()
     app = FastAPI()
     app.include_router(
@@ -144,9 +147,10 @@ def _sized(target: int) -> dict:
     return _update(target - overhead)
 
 
-def _load(monkeypatch, value: Optional[int]) -> None:
+def _load(monkeypatch, value: int | None) -> None:
     """Set ``OPAL_DATA_UPDATE_MAX_BYTES`` to ``value`` (None: unset it), and
-    give the server the setting as it reads it from the environment."""
+    give the server the setting as it reads it from the environment.
+    """
     if value is None:
         monkeypatch.delenv("OPAL_DATA_UPDATE_MAX_BYTES", raising=False)
     else:
@@ -306,7 +310,8 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
     """413 naming the size of the part that is too big; the WARNING names
     its topics, not the others'. Both orders: a part checked only as it is
     published, or only the first part checked, publishes the small part
-    first; only the last part checked misses the big one first."""
+    first; only the last part checked misses the big one first.
+    """
     too_big = _published_size(_on_topics({"y": 6000}))
     max_bytes(5000)
 
@@ -322,7 +327,8 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
 
 def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes):
     """The parent topic is sent every entry under it: its part is the whole
-    update."""
+    update.
+    """
     max_bytes(5000)
     update = _on_topics({"policy_data/users": 3000, "policy_data/groups": 3000})
 
@@ -398,7 +404,7 @@ async def test_at_0_a_big_ws_publish_goes_out_with_a_warning():
 # --- at startup -----------------------------------------------------------------
 
 
-def _start_server(monkeypatch) -> List[str]:
+def _start_server(monkeypatch) -> list[str]:
     """Start the real server app; the startup log's messages."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     with capture_records() as logs:

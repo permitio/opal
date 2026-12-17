@@ -74,7 +74,8 @@ _ROUNDING = 1e-6
 
 async def _on_the_loops_executor(func, *args, **kwargs):
     """What FastAPI runs on anyio's threads (a dependency that is no coroutine),
-    on the event loop's own executor, where IdleClock sees it."""
+    on the event loop's own executor, where IdleClock sees it.
+    """
     run = contextvars.copy_context().run
     return await asyncio.get_running_loop().run_in_executor(None, run, func, *args)
 
@@ -170,7 +171,8 @@ async def on_idle_clock():
 
 async def until(condition, timeout=30.0):
     """Wait for ``condition``; the timeout only turns a wait for something that
-    never comes into a failure."""
+    never comes into a failure.
+    """
     async with asyncio.timeout(timeout):
         while not condition():
             await asyncio.sleep(0.001)
@@ -178,7 +180,8 @@ async def until(condition, timeout=30.0):
 
 class ClaimsAuthenticator:
     """Mimics a JWTAuthenticator with authentication on: the caller's claims
-    are the JSON of its X-Test-Claims header."""
+    are the JSON of its X-Test-Claims header.
+    """
 
     enabled = True
 
@@ -354,7 +357,8 @@ def bed(tmp_path, monkeypatch):
 @pytest.fixture
 def emitted(monkeypatch):
     """Capture the metrics facade, patched on the module object: every emitter
-    does `from opal_common.monitoring import metrics`, so they share it."""
+    does `from opal_common.monitoring import metrics`, so they share it.
+    """
     calls = {"increment": [], "event": [], "gauge": []}
     monkeypatch.setattr(
         metrics,
@@ -508,7 +512,7 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
         try:
             resp = await asyncio.wait_for(client.get("/scopes/live/policy"), 30.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pytest.fail(
                 "the deadline loop never terminated on a NaN budget: the "
                 "request polls forever, holding a capped slot for the life of "
@@ -802,7 +806,8 @@ def test_no_wait_when_the_first_attempt_is_not_a_clone_in_progress(
 class _CliClone:
     """A scope on ``origin``, and its clone as a git command-line clone leaves
     it just before it is put in place: complete, in the directory beside the
-    clone's path, with the clone's lock held."""
+    clone's path, with the clone's lock held.
+    """
 
     def __init__(self, origin, base_dir):
         source = GitPolicyScopeSource(
@@ -824,13 +829,15 @@ class _CliClone:
 
     def put_in_place(self):
         """What git_cli does once the clone is complete: rename it into place,
-        then release the clone's lock."""
+        then release the clone's lock.
+        """
         os.rename(self.beside, self.repo_path)
         self.release()
 
     def release(self):
         """What a clone whose process died leaves: its directory, with the
-        clone's lock free."""
+        clone's lock free.
+        """
         if self._lock is not None:
             drop_clone_lock(self._lock)
             self._lock = None
@@ -839,7 +846,8 @@ class _CliClone:
 @pytest.fixture
 def cli_clone(git_origin, tmp_path, monkeypatch):
     """The clone of a scope ``live`` that a git command-line clone is making,
-    under the BASE_DIR the route reads."""
+    under the BASE_DIR the route reads.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     clone = _CliClone(git_origin, tmp_path)
     yield clone
@@ -1167,7 +1175,8 @@ async def test_one_scope_holds_at_most_its_share_of_the_cap(tmp_path, monkeypatc
 async def _held_and_shed(tmp_path, monkeypatch, emitted, requests):
     """Send ``requests`` ((scope id, claims) pairs) at once to a server with
     authentication on, a cap of 8 and so a share of 2, while every clone is
-    still being populated; the status codes they got, in order."""
+    still being populated; the status codes they got, in order.
+    """
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
@@ -1241,7 +1250,8 @@ async def test_two_tokens_of_one_scope_each_hold_their_own_share(tmp_path, monke
 async def test_tokens_without_a_sub_share_by_the_scopes_they_list(tmp_path, monkeypatch, emitted):
     """A token with no sub claim (not one POST /token makes) is counted by
     the scopes its allowed_scopes lists: two such tokens that list the same
-    scopes share one share, whichever of them they name."""
+    scopes share one share, whichever of them they name.
+    """
     first = {"allowed_scopes": ["a", "b"]}
     same_scopes = {"allowed_scopes": ["b", "a"]}
     other = {"allowed_scopes": ["a"]}

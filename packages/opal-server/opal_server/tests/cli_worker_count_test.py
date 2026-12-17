@@ -24,7 +24,8 @@ def uvicorn_options(monkeypatch):
 @pytest.fixture(autouse=True)
 def gunicorn_starts(monkeypatch):
     """Replaced in every test, so that a run that picks gunicorn fails the
-    test instead of starting a server."""
+    test instead of starting a server.
+    """
     started = []
     monkeypatch.setattr(cli, "run_gunicorn", lambda *args, **kwargs: started.append(args))
     return started

@@ -11,8 +11,6 @@ unset ``OPAL_AUTH_DISABLED`` as well as to set the keys. With
 browser then lets any web page it opens use ``/ws``.
 """
 
-from typing import List
-
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records
@@ -27,9 +25,10 @@ _NO_ORIGINS = "Authentication is off and OPAL_WS_ALLOWED_ORIGINS is empty"
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
-def _startup_lines(monkeypatch, with_keys: bool, starting: str = _AUTH_OFF) -> List[dict]:
+def _startup_lines(monkeypatch, with_keys: bool, starting: str = _AUTH_OFF) -> list[dict]:
     """The startup records of a server built from its settings: the keys, or
-    no key and ``OPAL_AUTH_DISABLED``."""
+    no key and ``OPAL_AUTH_DISABLED``.
+    """
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,

@@ -54,8 +54,9 @@ def test_a_removed_setting_is_no_option(variable):
 
 def test_settings_load_with_the_removed_variables_still_set():
     """A deployment that still sets them is not stopped: the values are
-    ignored."""
-    result = _cli("print-config", **{name: "left-over" for name in REMOVED})
+    ignored.
+    """
+    result = _cli("print-config", **dict.fromkeys(REMOVED, "left-over"))
 
     assert result.returncode == 0, result.stderr
     printed = set()

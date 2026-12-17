@@ -1,5 +1,6 @@
 """In token mode the policy repo webhook admits only the configured secret, and
-compares it in constant time."""
+compares it in constant time.
+"""
 
 import hmac
 
@@ -36,7 +37,8 @@ def _client() -> TestClient:
 
 def _request(secret: bytes) -> Request:
     """A request carrying ``secret`` in the token header, as the server
-    receives it (header bytes are decoded as latin-1)."""
+    receives it (header bytes are decoded as latin-1).
+    """
     return Request(
         {
             "type": "http",
@@ -82,7 +84,8 @@ def test_a_missing_token_is_rejected(headers):
 @pytest.mark.asyncio
 async def test_non_ascii_tokens_compare_without_error():
     """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
-    values in constant time raises ``TypeError``."""
+    values in constant time raises ``TypeError``.
+    """
     validate = validate_git_secret_or_throw_factory("sécret-é", TOKEN_MODE)
 
     assert await validate(_request("sécret-é".encode("latin-1"))) is True

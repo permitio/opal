@@ -27,7 +27,8 @@ CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_pat
 @pytest.fixture
 def configured(monkeypatch, tmp_path) -> Path:
     """The clone's location in the server's configuration, a fixed path; no
-    repository is there yet."""
+    repository is there yet.
+    """
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)
@@ -38,14 +39,16 @@ def configured(monkeypatch, tmp_path) -> Path:
 @pytest.fixture
 def head(configured) -> str:
     """The head commit of the policy repo at the configured location, which
-    has ``root.rego`` and ``team/team.rego``."""
+    has ``root.rego`` and ``team/team.rego``.
+    """
     return _repo(configured)
 
 
 @pytest.fixture
 def client(head) -> TestClient:
     """A client of the route, whose policy repo has ``root.rego`` and
-    ``team/team.rego``."""
+    ``team/team.rego``.
+    """
     return _route()
 
 
@@ -57,7 +60,8 @@ def _route() -> TestClient:
 
 def _repo(path: Path, name: str = "root") -> str:
     """A non-bare repository at ``path``, with one commit, of ``{name}.rego``
-    and ``team/team.rego``; the commit's hash."""
+    and ``team/team.rego``; the commit's hash.
+    """
     repo = pygit2.init_repository(str(path))
     signature = pygit2.Signature("opal-test", "opal-test@example.com")
     blob_mode = pygit2.enums.FileMode.BLOB
@@ -98,7 +102,8 @@ def test_a_path_the_repo_does_not_have_gets_404(client):
 @pytest.fixture(params=["fixed path", "random suffix"])
 def other_location(request, tmp_path) -> dict:
     """Query parameters naming another repository, with its own ``.git``, of
-    ``decoy.rego``."""
+    ``decoy.rego``.
+    """
     folder = tmp_path / "elsewhere"
     if request.param == "fixed path":
         _repo(folder / "decoy", "decoy")
@@ -171,7 +176,8 @@ def opened(monkeypatch):
 def test_each_request_closes_the_repo_it_opened(client, opened, params, status):
     """An open git.Repo keeps `git cat-file` processes, and the packs they
     read, until it is closed: every request closes its own, the 404
-    included."""
+    included.
+    """
     for _ in range(3):
         assert client.get("/policy", params=params).status_code == status
 

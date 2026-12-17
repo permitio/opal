@@ -74,7 +74,8 @@ def test_daemon_worker_is_daemon_and_not_joined_at_exit():
 
 def test_daemon_worker_runs_the_initializer():
     """The worker context carries the executor's initializer, as the stdlib's
-    workers do."""
+    workers do.
+    """
     ran = threading.Event()
     ex = _DaemonThreadPoolExecutor(
         max_workers=1, thread_name_prefix="test-init", initializer=ran.set
@@ -117,7 +118,8 @@ async def test_zero_timeout_means_no_limit():
 @pytest.mark.asyncio
 async def test_busy_key_stays_in_flight_until_call_returns():
     """A timed-out op must remain 'in flight' until its blocking call actually
-    returns, so a second op for the same repo is not started concurrently."""
+    returns, so a second op for the same repo is not started concurrently.
+    """
     call = _Blocking()
     key = "busy-source-id"
 
@@ -149,7 +151,8 @@ async def test_zombie_does_not_consume_capacity(monkeypatch):
     """A timed-out (lingering) op must not starve the next op — the bed's
     offline-repo gate: N hung > pool size permanently exhausted the old
     fixed pool. With max workers = 1, a zombie plus a healthy op is the
-    minimal starvation scenario."""
+    minimal starvation scenario.
+    """
     from opal_server.config import opal_server_config
     from opal_server.git_fetcher import shutdown_git_executor
 
@@ -266,7 +269,8 @@ async def test_semaphore_bounds_live_ops(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_op_given_a_slot_as_it_is_cancelled_passes_the_slot_on():
     """The slot a waiting op is given in the same step its task is cancelled
-    goes back, so the cancellation costs no slot."""
+    goes back, so the cancellation costs no slot.
+    """
     from opal_server.git_fetcher import HostReserveSemaphore
 
     slots = HostReserveSemaphore(1)
@@ -357,7 +361,8 @@ from opal_common import logger as opal_common_logger
 @pytest.fixture
 def stdlib_fallback(monkeypatch):
     """The stdlib's _adjust_thread_count, replaced by a recorder, and the
-    WARNING lines logged while the test runs."""
+    WARNING lines logged while the test runs.
+    """
     monkeypatch.setattr(git_fetcher_module, "_non_daemon_workers_logged", False)
     calls = []
     monkeypatch.setattr(ThreadPoolExecutor, "_adjust_thread_count", lambda self: calls.append(self))
@@ -420,7 +425,8 @@ def test_adjust_thread_count_falls_back_without_the_global_join_queue(monkeypatc
 
 class _LoopKey:
     """A weakly referenceable key, as the event loops keying
-    _live_ops_semaphores are."""
+    _live_ops_semaphores are.
+    """
 
 
 class _ForkHandlerStandIns:
@@ -467,7 +473,8 @@ class _ForkHandlerStandIns:
 
     def close(self) -> None:
         """Close the fd the handler did not; never one it closed, whose number
-        may since belong to another open file."""
+        may since belong to another open file.
+        """
         if self.lock_fd in self.lock_fds:
             os.close(self.lock_fd)
 
@@ -475,7 +482,8 @@ class _ForkHandlerStandIns:
 @pytest.fixture
 def real_fork_handler_state():
     """What the rest of the session holds across these tests: a busy marker,
-    and the real globals themselves. Checked untouched afterwards."""
+    and the real globals themselves. Checked untouched afterwards.
+    """
     import opal_server.git_fetcher as gf
 
     real = {
@@ -625,7 +633,8 @@ def test_drain_git_ops_times_out_while_op_in_flight():
 
 def test_drain_git_ops_returns_as_soon_as_last_op_clears(monkeypatch):
     """The op ends while the drain sleeps between two looks: the next look ends
-    it, long before its timeout, and the sleeps are short."""
+    it, long before its timeout, and the sleeps are short.
+    """
     from opal_server.git_fetcher import (
         _mark_git_op_done,
         _mark_git_op_started,
@@ -653,7 +662,8 @@ def test_drain_git_ops_returns_as_soon_as_last_op_clears(monkeypatch):
 async def test_a_good_op_clears_stale_hung_markers_on_one_thread(tmp_path, monkeypatch):
     """An op that succeeds within its timeout clears the hung-op markers an
     earlier hang left on the one housekeeping thread it starts: at the
-    process's thread limit, a second start would leave them in place."""
+    process's thread limit, a second start would leave them in place.
+    """
     real_start = threading.Thread.start
     housekeeping = []
 

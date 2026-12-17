@@ -49,14 +49,17 @@ _CONFIG_PY = _CONFIG_PY_PATH
 
 def _normalize(text: str) -> str:
     """Collapse whitespace: config.py wraps its descriptions across source
-    lines, the .mdx keeps each on one line."""
+    lines, the .mdx keeps each on one line.
+    """
     return " ".join(text.split())
 
 
 def _declared_description(source: str, key: str) -> str:
-    decl = re.search(r"\n    %s = confi\.\w+\(\n(.*?)\n    \)\n" % re.escape(key), source, re.S)
+    decl = re.search(
+        r"\n    %s = confi\.\w+\(\n(.*?)\n    \)\n" % re.escape(key), source, re.DOTALL
+    )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
-    described = re.search(r"description=(.*)$", decl.group(1), re.S)
+    described = re.search(r"description=(.*)$", decl.group(1), re.DOTALL)
     assert described, f"{key} has no description= in {_CONFIG_PY.name}"
     # Concatenate the implicitly-joined string literals that make up the value.
     literals = re.findall(r'"((?:[^"\\]|\\.)*)"', described.group(1))
@@ -66,12 +69,13 @@ def _declared_description(source: str, key: str) -> str:
 
 def _declared_default(source: str, key: str) -> str:
     """The default literal as written in config.py, rendered the way the docs
-    write it."""
+    write it.
+    """
     decl = re.search(
         r"\n    %s = confi\.(\w+)\(\n\s*\"%s\",\n(.*?)\n    \)\n"
         % (re.escape(key), re.escape(key)),
         source,
-        re.S,
+        re.DOTALL,
     )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
     method, body = decl.group(1), decl.group(2)
@@ -96,7 +100,8 @@ def _declared_default(source: str, key: str) -> str:
 
 def _section_for(mdx: str, key: str) -> str:
     """The `#### OPAL_<key>` section only, so a description found under some
-    OTHER key's heading cannot satisfy this key's assertion."""
+    OTHER key's heading cannot satisfy this key's assertion.
+    """
     # Anchored with the trailing newline: `#### OPAL_FOO` is a prefix of
     # `#### OPAL_FOO_BAR`, so an unanchored find() would happily hand back a
     # DIFFERENT key's section (and a renamed heading would still "exist").

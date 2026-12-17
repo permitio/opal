@@ -9,7 +9,7 @@ burst of webhooks costs at most two checks, not one each.
 """
 
 import asyncio
-from typing import Any, List
+from typing import Any
 
 import pytest
 from opal_server.config import opal_server_config
@@ -43,7 +43,7 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-async def _drain(tasks: List[asyncio.Task]) -> None:
+async def _drain(tasks: list[asyncio.Task]) -> None:
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
 
 
@@ -68,7 +68,8 @@ async def test_a_burst_of_webhooks_costs_at_most_two_pulls():
 @pytest.mark.asyncio
 async def test_a_webhook_after_the_queued_pull_started_gets_one_of_its_own():
     """A webhook that arrives once the queued check has started (and so may
-    have read the repository before its push) queues one more."""
+    have read the repository before its push) queues one more.
+    """
     source = _BlockingSource()
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
@@ -89,7 +90,7 @@ class _BlockingService:
     """A ScopesService whose sync pass blocks until released."""
 
     def __init__(self) -> None:
-        self.passes: List[Any] = []
+        self.passes: list[Any] = []
         self.release = asyncio.Event()
 
     async def sync_scopes(self, only_poll_updates=False, honor_backoff=True):

@@ -84,7 +84,8 @@ _TAGS_BUILT_AT_RUN_TIME = {
 @dataclass
 class _Sent:
     """What the code sends under one name: the types of its calls, and the
-    tag names of all of them together."""
+    tag names of all of them together.
+    """
 
     kinds: set[str] = field(default_factory=set)
     tags: set[str] = field(default_factory=set)
@@ -115,7 +116,8 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
 def _facade_bindings(tree: ast.Module) -> tuple[set[str], dict[str, str]]:
     """The expressions that name the metrics module in this file, and the local
     names bound to its functions (with the function each names), whatever form
-    its import takes."""
+    its import takes.
+    """
     modules = {_FACADE_MODULE}
     functions: dict[str, str] = {}
     for node in ast.walk(tree):
@@ -149,7 +151,8 @@ def _argument(call: ast.Call, position: int, keyword: str) -> ast.expr | None:
 
 def _tag_names(tags: ast.expr | None) -> frozenset[str] | None:
     """The keys of a call's `tags` argument; None when the scan cannot read
-    them (not a dict literal with string keys)."""
+    them (not a dict literal with string keys).
+    """
     if tags is None or (isinstance(tags, ast.Constant) and tags.value is None):
         return frozenset()
     if isinstance(tags, ast.Dict) and all(
@@ -218,7 +221,8 @@ class _MetricCalls(ast.NodeVisitor):
 class _Scan:
     """What the packages' code sends, by metric name, with the
     "<file>:<function>" of each call whose name, or whose tags, are built at
-    run time."""
+    run time.
+    """
 
     sent: dict[str, _Sent] = field(default_factory=dict)
     built_at_run_time: set[str] = field(default_factory=set)
@@ -251,7 +255,8 @@ class _Row:
 
 def _metric_rows(mdx: str) -> dict[str, _Row]:
     """The rows of the page's metric and event tables, by each name in their
-    first column, with their Type (`event` in an event table) and Tags cells."""
+    first column, with their Type (`event` in an event table) and Tags cells.
+    """
     rows: dict[str, _Row] = {}
     header: list[str] | None = None
     for line in mdx.splitlines():
@@ -276,7 +281,8 @@ def _documented_metrics(mdx: str) -> set[str]:
 
 def _documented_tags(name: str, rows: dict[str, _Row]) -> set[str]:
     """The tag names a row's Tags cell gives: the name each `<br/>`-separated
-    part starts with, and those of the row an `as for `<metric>`` names."""
+    part starts with, and those of the row an `as for `<metric>`` names.
+    """
     tags: set[str] = set()
     for part in rows[name].tags.split("<br/>"):
         part = part.strip()
@@ -332,7 +338,8 @@ def _recording(sent: dict, function: str, kind: str):
 
 def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
     """_BUILT_AT_RUN_TIME is written by hand: a name the function stopped
-    sending would keep its row on the page, and pass the tests above."""
+    sending would keep its row on the page, and pass the tests above.
+    """
     sent: dict[str, tuple[str, frozenset[str]]] = {}
     for function, kind in _FACADE_FUNCTIONS.items():
         monkeypatch.setattr(metrics, function, _recording(sent, function, kind))

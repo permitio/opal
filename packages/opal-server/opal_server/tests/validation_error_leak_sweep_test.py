@@ -165,7 +165,8 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path):
 
 def test_the_token_route_reaches_body_validation():
     """POST /token, whose body names the claims of a token, is swept through
-    body validation like every other route, not skipped."""
+    body validation like every other route, not skipped.
+    """
     assert ("server", "POST", "/token") in BODY_ROUTES
     response = CLIENTS["server"].post(
         "/token", json=MALFORMED_BODIES["entries_missing_url"], headers=HEADERS

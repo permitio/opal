@@ -16,7 +16,6 @@ still serves them in full.
 
 import asyncio
 import json
-from typing import Dict, List
 
 import pytest
 from fastapi import FastAPI
@@ -128,7 +127,7 @@ MASKED_DB_CONFIG = {
 
 class InMemoryScopeRepository:
     def __init__(self):
-        self._scopes: Dict[str, Scope] = {}
+        self._scopes: dict[str, Scope] = {}
 
     async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes:
@@ -138,7 +137,7 @@ class InMemoryScopeRepository:
     async def put(self, scope: Scope):
         self._scopes[scope.scope_id] = scope
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
 

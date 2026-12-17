@@ -4,18 +4,11 @@ import os
 import pathlib
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Hashable
 from functools import partial
 from typing import (
     Any,
-    Awaitable,
-    Callable,
-    Dict,
-    Hashable,
-    List,
     NoReturn,
-    Optional,
-    Set,
-    Tuple,
     cast,
 )
 
@@ -120,11 +113,12 @@ class _RefusalLog:
     def __init__(self, interval: float) -> None:
         self._interval = interval
         # key -> (when its last line was logged, refusals since that line)
-        self._keys: Dict[Hashable, Tuple[float, int]] = {}
+        self._keys: dict[Hashable, tuple[float, int]] = {}
 
-    def due(self, key: Hashable) -> Optional[int]:
+    def due(self, key: Hashable) -> int | None:
         """Count a refusal of ``key``: the refusals since its last line, this
-        one included, when a line is due now; None when it is not."""
+        one included, when a line is due now; None when it is not.
+        """
         now = time.monotonic()
         logged_at, since = self._keys.get(key, (None, 0))
         if logged_at is not None and now - logged_at < self._interval:
@@ -168,12 +162,12 @@ _CLONE_WAIT_MAX_SECONDS = 55.0
 _clone_wait_inflight = 0
 # Who holds requests in the wait (_wait_holder): what it is told by, and
 # its value.
-_WaitHolder = Tuple[str, Hashable]
+_WaitHolder = tuple[str, Hashable]
 # The same count per holder (_wait_holder: a token, or a scope while
 # authentication is off -> requests held), so that one token's requests cannot
 # take every slot of the cap (_share_of_wait_cap). A holder is in it only
 # while it holds a request.
-_clone_wait_inflight_by_holder: Dict[_WaitHolder, int] = {}
+_clone_wait_inflight_by_holder: dict[_WaitHolder, int] = {}
 
 # The clamp warning latches: on a misconfigured fleet it would otherwise be one
 # identical line per request.
@@ -187,19 +181,19 @@ _clone_wait_clamp_logged = False
 # early allows an extra request, and releases the requests held for it with
 # their 409 at their next poll, as a failed publish does; that takes this many
 # scopes missing their branch within one hold.
-_branch_refresh_requested: "OrderedDict[Tuple[str, ...], float]" = OrderedDict()
+_branch_refresh_requested: OrderedDict[tuple[str, ...], float] = OrderedDict()
 _BRANCH_REFRESH_TRACKED_MAX = 10_000
 
 # Sync requests being published, some after the request that made them stopped
 # waiting (its hold ran out, or it was cancelled). Referenced here until they
 # end: the event loop keeps only weak references to tasks.
-_branch_refresh_publishes: "Set[asyncio.Future[None]]" = set()
+_branch_refresh_publishes: set[asyncio.Future[None]] = set()
 # Publishes can outlive their requests; a stuck broadcast backend must not pile
 # one up per scope per interval for the life of the worker.
 _BRANCH_REFRESH_PUBLISHES_MAX = 1_000
 # Claims whose publish failed after a newer claim replaced them (key, claim):
 # when that newer publish fails too, they are not put back.
-_branch_refresh_failed_claims: "OrderedDict[Tuple[Tuple[str, ...], float], None]" = OrderedDict()
+_branch_refresh_failed_claims: OrderedDict[tuple[tuple[str, ...], float], None] = OrderedDict()
 
 _CLONE_WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _BRANCH_REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
@@ -220,20 +214,20 @@ _FRESH_FETCH_NO_BRANCH_WAIT = frozenset({"fetched", "failed", "timeout", "shed"}
 _fresh_fetch_clamp_logged = False
 # What a fresh-fetch claim is for: the scope, its clone and its branch, so a
 # scope that a PUT has moved since its last claim asks again.
-_FreshClaimKey = Tuple[str, str, str]
+_FreshClaimKey = tuple[str, str, str]
 # When this worker last asked every server to fetch a scope's branch for a
 # client with no policy, or one ahead of this server's clone (its
 # _FreshClaimKey -> loop time), for _fresh_fetch_wait: a request while it is
 # younger than the wait rides it.
 # Bounded as the branch claims are, apart from them so that neither pushes the
 # other's out.
-_fresh_fetch_claims: "OrderedDict[_FreshClaimKey, float]" = OrderedDict()
+_fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # When a request on this worker first sent a base_hash the clone had not
 # reached, within the wait before (its _FreshClaimKey and the base_hash ->
 # epoch seconds), for _first_held: a fetch of the branch that started after it
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
-_ahead_first_held: "OrderedDict[Tuple[_FreshClaimKey, str], float]" = OrderedDict()
+_ahead_first_held: OrderedDict[tuple[_FreshClaimKey, str], float] = OrderedDict()
 
 # When GET /scopes/:scope_id/data answers from the external source of
 # OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
@@ -372,7 +366,7 @@ def _bounded_branch_refresh_interval() -> float:
     return interval
 
 
-def _claim_key(scope_id: str, fetcher: GitPolicyFetcher, miss: Exception) -> Tuple[str, ...]:
+def _claim_key(scope_id: str, fetcher: GitPolicyFetcher, miss: Exception) -> tuple[str, ...]:
     """What a miss's sync request is claimed for, so what the interval limits.
 
     A clone without the scope's branch: the scope, the clone and the
@@ -393,7 +387,7 @@ _MISSING = {
 }
 
 
-def _branch_hold(key: Tuple[str, ...], now: float, wait: float) -> Optional[Tuple[float, bool]]:
+def _branch_hold(key: tuple[str, ...], now: float, wait: float) -> tuple[float, bool] | None:
     """The claim a miss at ``now`` would hold for (the time the sync ``key``
     names was requested; the hold ends ``wait`` after it), and whether it must
     request the sync itself, without the side effects: None for the immediate
@@ -417,7 +411,7 @@ def _branch_hold(key: Tuple[str, ...], now: float, wait: float) -> Optional[Tupl
     return None
 
 
-def _record_branch_refresh(key: Tuple[str, ...], now: float) -> Optional[float]:
+def _record_branch_refresh(key: tuple[str, ...], now: float) -> float | None:
     """Claim ``key``'s sync at ``now``; returns the claim it replaced."""
     previous = _branch_refresh_requested.get(key)
     _branch_refresh_requested[key] = now
@@ -428,9 +422,9 @@ def _record_branch_refresh(key: Tuple[str, ...], now: float) -> Optional[float]:
 
 
 def _branch_refresh_failed(
-    key: Tuple[str, ...],
+    key: tuple[str, ...],
     claim: float,
-    previous: Optional[float],
+    previous: float | None,
     exc: BaseException,
     *,
     scope_id: str,
@@ -460,7 +454,7 @@ def _branch_refresh_failed(
     )
 
 
-def _publish_error(publish: "asyncio.Future[None]") -> Optional[BaseException]:
+def _publish_error(publish: asyncio.Future[None]) -> BaseException | None:
     """Why an ended publish did not go out, if it did not.
 
     A publish can end cancelled without its request being cancelled.
@@ -469,10 +463,10 @@ def _publish_error(publish: "asyncio.Future[None]") -> Optional[BaseException]:
 
 
 def _abandoned_publish_done(
-    key: Tuple[str, ...],
+    key: tuple[str, ...],
     claim: float,
-    previous: Optional[float],
-    publish: "asyncio.Future[None]",
+    previous: float | None,
+    publish: asyncio.Future[None],
     *,
     scope_id: str,
 ) -> None:
@@ -483,14 +477,14 @@ def _abandoned_publish_done(
 
 
 async def _branch_wait_claim(
-    key: Tuple[str, ...],
+    key: tuple[str, ...],
     request_refresh: Callable[[], Awaitable[None]],
     now: float,
     wait: float,
     deadline: float,
     *,
     scope_id: str,
-) -> Optional[float]:
+) -> float | None:
     """The scope's ref, or its clone, is missing from this server's disk:
     request a sync of the scope when this worker has not requested one for
     ``key`` (see _claim_key) within the interval, and return the claim the
@@ -570,7 +564,7 @@ async def _branch_wait_claim(
 
 
 async def _request_clone_repair(
-    key: Tuple[str, ...],
+    key: tuple[str, ...],
     request_refresh: Callable[[], Awaitable[None]],
     now: float,
     wait: float,
@@ -630,7 +624,8 @@ def _record_fresh_claim(key: _FreshClaimKey, now: float) -> None:
 def _fresh_publish_failed(key: _FreshClaimKey, claim: float, exc: BaseException) -> None:
     """A fresh-fetch sync request did not go out: drop its claim, unless a
     newer request replaced it, so that the next request asks again, and the
-    requests riding it stop waiting."""
+    requests riding it stop waiting.
+    """
     if _fresh_fetch_claims.get(key) == claim:
         del _fresh_fetch_claims[key]
     logger.warning(
@@ -642,7 +637,7 @@ def _fresh_publish_failed(key: _FreshClaimKey, claim: float, exc: BaseException)
 
 
 def _abandoned_fresh_publish_done(
-    key: _FreshClaimKey, claim: float, publish: "asyncio.Future[None]"
+    key: _FreshClaimKey, claim: float, publish: asyncio.Future[None]
 ) -> None:
     """A fresh-fetch publish nobody is waiting for any more ended."""
     error = _publish_error(publish)
@@ -652,7 +647,8 @@ def _abandoned_fresh_publish_done(
 
 def _claim_wall_time(claim: float) -> float:
     """A fresh-fetch claim's loop time as epoch seconds, which fetch marks are
-    dated in."""
+    dated in.
+    """
     return time.time() - (asyncio.get_running_loop().time() - claim)
 
 
@@ -661,7 +657,7 @@ async def _fresh_fetch_claim(
     request_fetch: Callable[[], Awaitable[None]],
     now: float,
     wait: float,
-) -> Tuple[float, Optional[str]]:
+) -> tuple[float, str | None]:
     """The sync request a fresh-fetch wait holds for: this worker's claim for
     ``key`` (the scope, its clone and its branch) while it is younger than
     ``wait``, whatever the fetch it asked for has done since, else a new one,
@@ -727,12 +723,12 @@ async def _fresh_fetch_wait(
     fetcher: GitPolicyFetcher,
     repo_path: pathlib.Path,
     scope_id: str,
-    request: Optional[Request],
+    request: Request | None,
     request_fetch: Callable[[], Awaitable[None]],
     *,
-    holder: Optional[_WaitHolder] = None,
+    holder: _WaitHolder | None = None,
     ahead: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """For a bundle request with no base_hash (a client that holds no policy
     yet), or, when ``ahead``, with a base_hash this server's clone has not
     reached (GitPolicyFetcher.branch_behind: a client that holds a newer
@@ -796,13 +792,13 @@ async def _fresh_fetch_wait(
         holder = ("scope", scope_id)
     held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
     share = _share_of_wait_cap(cap) if cap > 0 else 0
-    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
+    if cap > 0 and (cap <= _clone_wait_inflight or share <= held_for_holder):
         _count_fresh_fetch("shed", 0.0, scope_id, ahead=ahead)
         return "shed"
 
     key = (scope_id, fetcher.clone_source_id, fetcher.branch)
     # None until the wait has ended one of the ways it counts.
-    outcome: Optional[str] = None
+    outcome: str | None = None
     # With no await since the cap check, as in _make_bundle_waiting_for_clone.
     _clone_wait_inflight += 1
     _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
@@ -871,7 +867,7 @@ def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: floa
 async def _refuse_a_bundle_behind_the_client(
     fetcher: GitPolicyFetcher,
     repo_path: pathlib.Path,
-    base_hash: Optional[str],
+    base_hash: str | None,
     *,
     scope_id: str,
     fresh: str,
@@ -921,7 +917,7 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
-def _make_bundle(fetcher: GitPolicyFetcher, base_hash: Optional[str]) -> PolicyBundle:
+def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
     """``fetcher.make_bundle``, with no clone while a clone of it is under way
     taken for a clone not populated yet.
 
@@ -970,12 +966,12 @@ def _cli_clone_running(repo_path: pathlib.Path) -> bool:
 
 async def _make_bundle_waiting_for_clone(
     fetcher: GitPolicyFetcher,
-    base_hash: Optional[str],
+    base_hash: str | None,
     scope_id: str,
-    request: Optional[Request] = None,
-    request_refresh: Optional[Callable[[], Awaitable[None]]] = None,
+    request: Request | None = None,
+    request_refresh: Callable[[], Awaitable[None]] | None = None,
     *,
-    holder: Optional[_WaitHolder] = None,
+    holder: _WaitHolder | None = None,
     max_wait: float = _CLONE_WAIT_MAX_SECONDS,
 ) -> PolicyBundle:
     """Build the bundle, holding the request while the clone is populated.
@@ -1090,7 +1086,7 @@ async def _make_bundle_waiting_for_clone(
         holder = ("scope", scope_id)
     held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
     share = _share_of_wait_cap(cap) if cap > 0 else 0
-    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
+    if cap > 0 and (cap <= _clone_wait_inflight or share <= held_for_holder):
         logger.info(
             "Scope {scope_id} {waiting_for} wait is at {limit}; answering {status} without waiting",
             scope_id=scope_id,
@@ -1113,7 +1109,7 @@ async def _make_bundle_waiting_for_clone(
     # The time of the sync request a branch wait holds for.
     claim = started
     # None: not a wait after all, so not counted as one.
-    outcome: Optional[str] = "error"
+    outcome: str | None = "error"
 
     # Taken before the publish below, with no await since the cap check: a slow
     # publish holds its request as long as any poll does, so it must count.
@@ -1163,7 +1159,7 @@ async def _make_bundle_waiting_for_clone(
                 _note_wait(pending, loop.time() - started, client_disconnected=True)
                 raise pending
 
-            bundle: Optional[PolicyBundle] = None
+            bundle: PolicyBundle | None = None
             if waiting_for == "branch":
                 # One ref lookup per poll once the clone is known to lack the
                 # branch; the bundle is built once the ref is there. A miss of
@@ -1298,7 +1294,7 @@ def _note_wait(exc: Exception, waited_seconds: float, client_disconnected: bool 
     exc.client_disconnected = client_disconnected  # type: ignore[attr-defined]
 
 
-def _scoped_data_topics(scope_id: str, topics: List[str]) -> List[str]:
+def _scoped_data_topics(scope_id: str, topics: list[str]) -> list[str]:
     """Each topic as a client of the scope subscribes to it.
 
     That is ``{scope_id}:data:{topic}``; a topic already in that form is
@@ -1338,7 +1334,7 @@ def _masked_strings(value: Any) -> Any:
     return value
 
 
-def _masked_entry_config(config: Optional[dict]) -> Optional[dict]:
+def _masked_entry_config(config: dict | None) -> dict | None:
     """A data entry's fetcher ``config`` with every string value masked.
 
     Any of them can be a credential (a header, a connection string, a nested
@@ -1388,8 +1384,8 @@ def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> boo
 
 def verify_private_key_or_throw(scope_in: Scope):
     if isinstance(scope_in.policy.auth, SSHAuthData):
-        auth = cast(SSHAuthData, scope_in.policy.auth)
-        if not "\n" in auth.private_key:
+        auth = cast("SSHAuthData", scope_in.policy.auth)
+        if "\n" not in auth.private_key:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={"error": "private key is expected to contain newlines!"},
@@ -1560,7 +1556,7 @@ def init_scope_router(
     # This router's, so that each app (a worker's, a test's) counts its own.
     refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
 
-    def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> Optional[List[Any]]:
+    def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> list[Any] | None:
         """The scopes the caller's token is confined to: its ``allowed_scopes``
         claim.
 
@@ -1625,7 +1621,7 @@ def init_scope_router(
             _refuse_scope(scope_id, action, "it is not in the token's allowed_scopes", level=level)
 
     def _require_topics_of_allowed_scopes(
-        claims: JWTClaims, scope_id: str, topics: List[str], action: str
+        claims: JWTClaims, scope_id: str, topics: list[str], action: str
     ) -> None:
         """Answer 403 when a topic a scope's data entries are published on also
         belongs to a scope that the token's ``allowed_scopes`` claim leaves
@@ -1695,7 +1691,7 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to PUT scope: {repr(ex)}")
+            logger.error(f"Unauthorized to PUT scope: {ex!r}")
             raise
         _require_allowed_scope(claims, scope_in.scope_id, "store")
         scoped_data = _scoped_data_config(scope_in.scope_id, scope_in.data)
@@ -1867,7 +1863,7 @@ def init_scope_router(
 
     @router.get(
         "",
-        response_model=List[Scope],
+        response_model=list[Scope],
         # The response is a list, so the exclude must address every item;
         # a bare {"policy": {"auth"}} is silently ignored for a list.
         response_model_exclude={"__all__": {"policy": {"auth"}}},
@@ -1876,7 +1872,7 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get scopes: {repr(ex)}")
+            logger.error(f"Unauthorized to get scopes: {ex!r}")
             raise
         allowed_scopes = _token_allowed_scopes(claims)
 
@@ -1887,15 +1883,16 @@ def init_scope_router(
         ]
 
     # Ahead of GET /{scope_id}, which would take "ids" for a scope id.
-    @router.get("/ids", response_model=List[str])
+    @router.get("/ids", response_model=list[str])
     async def get_scope_ids(*, claims: JWTClaims = Depends(authenticator)):
         """The id of every stored scope, sorted, read from the store's keys
         without reading the records: for a token with an allowed_scopes
-        claim, those of its scopes only, as GET /scopes lists them."""
+        claim, those of its scopes only, as GET /scopes lists them.
+        """
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get scope ids: {repr(ex)}")
+            logger.error(f"Unauthorized to get scope ids: {ex!r}")
             raise
 
         allowed_scopes = _token_allowed_scopes(claims)
@@ -1914,7 +1911,7 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get scope: {repr(ex)}")
+            logger.error(f"Unauthorized to get scope: {ex!r}")
             raise
         _require_allowed_scope(claims, scope_id, "read")
 
@@ -1932,7 +1929,7 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to delete scope: {repr(ex)}")
+            logger.error(f"Unauthorized to delete scope: {ex!r}")
             raise
         _require_allowed_scope(claims, scope_id, "delete")
 
@@ -1952,18 +1949,18 @@ def init_scope_router(
     @router.post("/{scope_id}/refresh", status_code=status.HTTP_200_OK)
     async def refresh_scope(
         scope_id: str,
-        hinted_hash: Optional[str] = Query(
+        hinted_hash: str | None = Query(
             None,
             description="Commit hash that should exist in the repo. "
-            + "If the commit is missing from the local clone, OPAL "
-            + "understands it as a hint that the repo should be fetched from remote.",
+            "If the commit is missing from the local clone, OPAL "
+            "understands it as a hint that the repo should be fetched from remote.",
         ),
         claims: JWTClaims = Depends(authenticator),
     ):
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to refresh scope: {repr(ex)}")
+            logger.error(f"Unauthorized to refresh scope: {ex!r}")
             raise
         _require_allowed_scope(claims, scope_id, "refresh")
 
@@ -1997,7 +1994,7 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to refresh all scopes: {repr(ex)}")
+            logger.error(f"Unauthorized to refresh all scopes: {ex!r}")
             raise
         # A pass syncs every scope, so a token confined to some scopes refreshes
         # each of its own with POST /scopes/{scope_id}/refresh instead.
@@ -2028,7 +2025,7 @@ def init_scope_router(
         *,
         request: Request,
         scope_id: str = Path(..., title="Scope ID"),
-        base_hash: Optional[str] = Query(
+        base_hash: str | None = Query(
             None,
             description="hash of previous bundle already downloaded, server will return a diff bundle.",
         ),
@@ -2061,7 +2058,7 @@ def init_scope_router(
         fetcher = GitPolicyFetcher(
             pathlib.Path(opal_server_config.BASE_DIR),
             scope.scope_id,
-            cast(GitPolicyScopeSource, scope.policy),
+            cast("GitPolicyScopeSource", scope.policy),
         )
 
         async def _request_fresh_fetch() -> None:
@@ -2095,7 +2092,7 @@ def init_scope_router(
         repo_path = GitPolicyFetcher.repo_clone_path(
             pathlib.Path(opal_server_config.BASE_DIR), scope.policy
         )
-        fresh: Optional[str] = None
+        fresh: str | None = None
         fresh_started = asyncio.get_running_loop().time()
         # Dated as the clone's fetch marks date a fetch.
         asked_at = time.time()
@@ -2115,7 +2112,7 @@ def init_scope_router(
             # see when a client held this commit.
             held_since = _first_held(
                 (scope_id, fetcher.clone_source_id, fetcher.branch),
-                cast(str, base_hash),
+                cast("str", base_hash),
                 asked_at,
                 _bounded_fresh_fetch_wait(),
             )
@@ -2338,8 +2335,8 @@ def init_scope_router(
 
     async def _generate_default_scope_bundle(
         scope_id: str,
-        request: Optional[Request] = None,
-        holder: Optional[_WaitHolder] = None,
+        request: Request | None = None,
+        holder: _WaitHolder | None = None,
     ) -> PolicyBundle:
         metrics.event(
             "ScopeNotFound",
@@ -2353,7 +2350,7 @@ def init_scope_router(
             fetcher = GitPolicyFetcher(
                 pathlib.Path(opal_server_config.BASE_DIR),
                 scope.scope_id,
-                cast(GitPolicyScopeSource, scope.policy),
+                cast("GitPolicyScopeSource", scope.policy),
             )
             # run_sync, like the primary path at the top of this route. Without
             # it a full bundle build — open the repo, walk the commit tree, read
@@ -2480,7 +2477,7 @@ def init_scope_router(
     async def get_scope_data_config(
         *,
         scope_id: str = Path(..., title="Scope ID"),
-        authorization: Optional[str] = Header(None),
+        authorization: str | None = Header(None),
     ):
         logger.info("Serving source configuration for scope {scope_id}", scope_id=scope_id)
         try:
@@ -2515,14 +2512,13 @@ def init_scope_router(
                         str(config.external_source_url),
                         get_token_from_header(authorization),
                     )
-                else:
-                    # The server's own entries are not the scope's, and their
-                    # topics are none its clients take.
-                    logger.warning(
-                        "Requested scope {scope_id} not found, serving an empty data-source config",
-                        scope_id=scope_id,
-                    )
-                    return DataSourceConfig(entries=[])
+                # The server's own entries are not the scope's, and their
+                # topics are none its clients take.
+                logger.warning(
+                    "Requested scope {scope_id} not found, serving an empty data-source config",
+                    scope_id=scope_id,
+                )
+                return DataSourceConfig(entries=[])
             except ScopeNotFoundError:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(ex))
 
@@ -2551,7 +2547,7 @@ def init_scope_router(
             frozen = publisher.would_freeze(update)
             await publisher.publish_data_updates(update)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to publish update: {repr(ex)}")
+            logger.error(f"Unauthorized to publish update: {ex!r}")
             raise
         # null, as before, unless a broadcaster backbone gap froze the update
         # (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got it.

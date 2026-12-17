@@ -1,6 +1,6 @@
 import json
 import os
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from fastapi import HTTPException, status
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -59,7 +59,8 @@ class TooBigForTheBackbone(HTTPException):
 
 def _broadcast_bytes(topic: str, payload: Any) -> int:
     """How many bytes the broadcast of ``payload`` on ``topic`` takes, as the
-    broadcaster sends it to the backbone (with a notifier id of its own)."""
+    broadcaster sends it to the backbone (with a notifier id of its own).
+    """
     notification = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=payload)
     return len(notification.model_dump_json().encode())
 
@@ -67,7 +68,8 @@ def _broadcast_bytes(topic: str, payload: Any) -> int:
 def largest_broadcast_bytes(update: DataUpdate) -> int:
     """The size of the biggest broadcast publishing ``update`` sends to the
     backbone: one per topic, its topics expanded, with that topic's part
-    (see ``_parts_by_topic``). ``update`` is not changed."""
+    (see ``_parts_by_topic``). ``update`` is not changed.
+    """
     parts = _parts_by_topic(update.model_copy(deep=True))
     return max(
         (_broadcast_bytes(topic, payload) for topics, payload in parts for topic in topics),
@@ -77,14 +79,15 @@ def largest_broadcast_bytes(update: DataUpdate) -> int:
 
 def broadcast_too_big(update: DataUpdate) -> int:
     """The size of ``update``'s biggest broadcast when the backbone is Postgres
-    and its NOTIFY would refuse it; 0 otherwise."""
+    and its NOTIFY would refuse it; 0 otherwise.
+    """
     if not backbone_is_postgres(opal_server_config.BROADCAST_URI):
         return 0
     size = largest_broadcast_bytes(update)
     return size if size >= POSTGRES_NOTIFY_MAX_BYTES else 0
 
 
-def check_data_update_size(topics: List[str], size: int) -> None:
+def check_data_update_size(topics: list[str], size: int) -> None:
     """Hold a data update of ``size`` bytes (as compact JSON) on ``topics`` to
     ``OPAL_DATA_UPDATE_MAX_BYTES``.
 
@@ -130,7 +133,8 @@ PREFIX_DELIMITER = ":"
 def _expand_topics(update: DataUpdate) -> set:
     """Expand each entry's topics, in place, to include their sub topic combos
     (publish 'a/b/c' as 'a', 'a/b' and 'a/b/c'), so a client does not have to
-    expand them again; return every topic of the update."""
+    expand them again; return every topic of the update.
+    """
     all_topic_combos = set()
     for entry in update.entries:
         if entry.topics:
@@ -142,7 +146,7 @@ def _expand_topics(update: DataUpdate) -> set:
     return all_topic_combos
 
 
-def _parts_by_topic(update: DataUpdate) -> List[Tuple[List[str], Any]]:
+def _parts_by_topic(update: DataUpdate) -> list[tuple[list[str], Any]]:
     """Expand ``update``'s topics, in place (see ``_expand_topics``), and split
     it into what each topic is sent: the update, with its id, reason and
     callback, holding only the entries on that topic, so that no subscriber
@@ -160,11 +164,11 @@ def _parts_by_topic(update: DataUpdate) -> List[Tuple[List[str], Any]]:
     # time but v2 does not - leaving a payload that any downstream
     # ``json.dumps`` rejects.
     payload = update.model_dump(by_alias=True, mode="json")
-    entries_on_topic: Dict[str, List[int]] = {}
+    entries_on_topic: dict[str, list[int]] = {}
     for index, entry in enumerate(update.entries):
         for topic in dict.fromkeys(entry.topics or []):
             entries_on_topic.setdefault(topic, []).append(index)
-    topics_of_entries: Dict[Tuple[int, ...], List[str]] = {}
+    topics_of_entries: dict[tuple[int, ...], list[str]] = {}
     for topic, indexes in entries_on_topic.items():
         topics_of_entries.setdefault(tuple(indexes), []).append(topic)
     return [
@@ -192,7 +196,7 @@ def refuse_oversized_data_update(update: DataUpdate) -> None:
         check_data_update_size(topics, json_size(payload))
 
 
-def refuse_too_big_for_the_backbone(topics: List[str], payload: Any) -> None:
+def refuse_too_big_for_the_backbone(topics: list[str], payload: Any) -> None:
     """Refuse a data update whose broadcast Postgres's NOTIFY would refuse, on
     a Postgres backbone, before anything is published: it would reach this
     worker's clients and no other's.
@@ -226,7 +230,7 @@ class DataUpdatePublisher:
         self._publisher = publisher
 
     @staticmethod
-    def get_topic_combos(topic: str) -> List[str]:
+    def get_topic_combos(topic: str) -> list[str]:
         """Get the The combinations of sub topics for the given topic e.g.
         "policy_data/users/keys" -> ["policy_data", "policy_data/users",
         "policy_data/users/keys"]

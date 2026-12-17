@@ -63,7 +63,8 @@ def test_the_value_is_read_as_seconds(monkeypatch, value, seconds):
 class _FailingEndpoint:
     """A pub/sub endpoint whose publish fails _FAILED_ROUNDS times, then
     cancels the keepalive task as OpalStatistics.stop() would (which also ends
-    a task that never sleeps)."""
+    a task that never sleeps).
+    """
 
     def __init__(self, events):
         self._events = events

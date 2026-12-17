@@ -1,5 +1,6 @@
 """The sshd fixture skips a test where no sshd can run, and fails it instead
-where TESTS_REQUIRE_SSHD=1 says one must."""
+where TESTS_REQUIRE_SSHD=1 says one must.
+"""
 
 import os
 import shutil

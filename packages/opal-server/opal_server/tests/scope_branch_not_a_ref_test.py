@@ -249,7 +249,8 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
 @pytest.mark.parametrize("branch", _BRANCHES_PUT_REFUSES)
 def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, branch):
     """For a new scope and for an update of a stored one: 422, the stored
-    record is unchanged and no sync is asked for."""
+    record is unchanged and no sync is asked for.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     url = "https://git.example.com/org/policy.git"
     stored = _scope("s-stored", url)
@@ -286,7 +287,8 @@ def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
 def stretched_passwords(monkeypatch):
     """The salts of the userpass passwords this process stretched for a clone
     id (a PBKDF2 of 7 to 50 ms, run on the event loop in a PUT), with one
-    clone per set of credentials."""
+    clone per set of credentials.
+    """
     salts = []
     real = git_fetcher.hashlib.pbkdf2_hmac
 
@@ -336,7 +338,8 @@ def test_put_scope_refuses_a_url_without_hashing_the_password(
     tmp_path, monkeypatch, stretched_passwords
 ):
     """A PUT whose URL this server refuses, on a branch git takes: 422 for the
-    URL, and no clone id of its source is computed."""
+    URL, and no clone id of its source is computed.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["git.example.com"])
     store = _Scopes([])
@@ -352,7 +355,8 @@ def test_put_scope_refuses_a_url_without_hashing_the_password(
 
 def test_put_scope_takes_a_userpass_source(tmp_path, monkeypatch, stretched_passwords):
     """A PUT that is stored computes its source's clone id: the two tests
-    above would pass with a fixture that saw no PBKDF2 at all."""
+    above would pass with a fixture that saw no PBKDF2 at all.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
     scope = _userpass_scope("https://git.example.com/org/policy.git", "main")
@@ -389,7 +393,8 @@ def test_the_branch_check_passes_a_policy_that_is_not_on_git():
 def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refused):
     """The names above are the ones ``git check-ref-format --branch`` refuses
     and takes, outside any repository (where ``@{-1}`` names no branch); git
-    takes the one too long for libgit2, which PUT /scopes refuses."""
+    takes the one too long for libgit2, which PUT /scopes refuses.
+    """
     git_path = shutil.which("git")
     if git_path is None:
         pytest.skip("no git on PATH")
@@ -430,7 +435,8 @@ async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(tmp_path, h
 
 def _origin_with_branch_x(path: Path) -> git.Repo:
     """An origin with main and a branch x two commits ahead of it, so that
-    ``x~1`` read as a revision names a commit: the first of the two."""
+    ``x~1`` read as a revision names a commit: the first of the two.
+    """
     repo = _origin(path)
     repo.git.checkout("-b", "x")
     _commit(repo, "policy/x1.rego", "package x1\n")
@@ -547,7 +553,8 @@ async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_on
 
 def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:
     """A tag in the scope's clone, as a fetch that follows tags brings one from
-    the remote."""
+    the remote.
+    """
     clone = pygit2.Repository(str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)))
     try:
         clone.create_reference(f"refs/tags/{name}", pygit2.Oid(hex=target))

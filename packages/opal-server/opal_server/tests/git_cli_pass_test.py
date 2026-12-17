@@ -146,7 +146,8 @@ async def test_lanes_passes_and_refreshes_never_find_a_clone_locked_by_each_othe
     side by side, and refreshes of single scopes during them: every git op of
     one process on a clone runs under that clone's lock_source, so none finds
     the clone's lock held (which would skip its scope), and every scope on an
-    existing branch is synced."""
+    existing branch is synced.
+    """
     origin = _origin(tmp_path / "origin")
     pubsub = _PubSub()
     svc = _service(tmp_path, _scopes(origin, 12, 12), pubsub)
@@ -200,7 +201,8 @@ def _logged(records) -> list:
 
 def _lines_of_one_attempt(failure, backed_off: bool, backoff: str) -> int:
     """What one op that ends in ``failure`` logs at WARNING or above: its
-    failure, and the backoff's own line for a source it backs off."""
+    failure, and the backoff's own line for a source it backs off.
+    """
     if failure is None:
         return 0
     return 1 + (1 if backed_off and backoff != "off" else 0)
@@ -244,7 +246,8 @@ async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
 ):
     """No clone on disk: each of the source's 21 scopes would clone it, one
     after another, and log its failure. A pass tries once, and logs what
-    one attempt logs."""
+    one attempt logs.
+    """
     origin = _origin(tmp_path / "origin")
     svc = _service(tmp_path, _scopes(origin, 21, 0))
     ops.fail_clone = failure
@@ -266,7 +269,8 @@ async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
 async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(what, tmp_path, emitted):
     """The delete before a clone (an invalid clone's, or what is in the way of
     one), skipped while a git op holds the clone, is tried once a pass, not
-    once for each scope of the source."""
+    once for each scope of the source.
+    """
     origin = _origin(tmp_path / "origin")
     svc = _service(tmp_path, _scopes(origin, 6, 0))
     clone = GitPolicyFetcher.repo_clone_path(
@@ -368,9 +372,10 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     ]
 
 
-async def _out_one_timeout(synced: "asyncio.Future", git_runs) -> None:
+async def _out_one_timeout(synced: asyncio.Future, git_runs) -> None:
     """Once ``git_runs()``, let an hour go by, the timeout of the hung git, and
-    wait for ``synced``: a second hung git op would hold it for another hour."""
+    wait for ``synced``: a second hung git op would hold it for another hour.
+    """
     clock = LoopClock()
     deadline = time.monotonic() + 30
     while not git_runs():
@@ -388,7 +393,8 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
 ):
     """The refresh-all pass does not honour the backoff: without the pass's
     record of the clones it fetched, each scope of a hung source whose branch
-    its clone lacks would fetch it again in phase 2, to its timeout."""
+    its clone lacks would fetch it again in phase 2, to its timeout.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     origin = _origin(tmp_path / "origin")
@@ -424,7 +430,8 @@ async def test_a_fetch_that_fails_on_this_server_still_checks_the_clone_for_chan
     failure, tmp_path, ops
 ):
     """What the clone already holds (a fetch of another process, say) is not
-    held back from the scope because this sync's own fetch could not run."""
+    held back from the scope because this sync's own fetch could not run.
+    """
     origin = _origin(tmp_path / "origin")
     pubsub = _PubSub()
     svc = _service(tmp_path, _scopes(origin, 1, 0), pubsub)
@@ -540,7 +547,8 @@ async def test_a_fetch_that_fails_on_this_server_marks_no_repack(
 
 def _branch_file(clone: Path, scope_id: str) -> tuple:
     """The scope's branch file in the clone, as (inode, mtime, content): a
-    write of the branch replaces the file."""
+    write of the branch replaces the file.
+    """
     path = clone / ".git" / "refs" / "heads" / "scopes" / scope_id
     stat = path.stat()
     return stat.st_ino, stat.st_mtime_ns, path.read_text().strip()
@@ -586,7 +594,8 @@ async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
 ):
     """A hung clone of one source holds phase 1, and with it every other
     clone's phase-2 scopes, until its timeout plus the kill grace: no
-    longer."""
+    longer.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)

@@ -17,7 +17,7 @@ own app.
 
 import json
 import logging
-from typing import Iterator, List, Optional
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -45,9 +45,7 @@ LIMIT = "2 per minute"
 PER_TOKEN_SETTING = "OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION"
 
 
-def _server(
-    notation: Optional[str], with_keys: bool, per_token: Optional[str] = None
-) -> OpalServer:
+def _server(notation: str | None, with_keys: bool, per_token: str | None = None) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -59,9 +57,7 @@ def _server(
     )
 
 
-def _client(
-    notation: Optional[str], with_keys: bool, per_token: Optional[str] = None
-) -> TestClient:
+def _client(notation: str | None, with_keys: bool, per_token: str | None = None) -> TestClient:
     return TestClient(_server(notation, with_keys, per_token).app)
 
 
@@ -79,7 +75,7 @@ def logs(monkeypatch) -> Iterator[CapturedLogs]:
         yield captured
 
 
-def _naming_a_load_limit_setting(logs: CapturedLogs, level: str) -> List[str]:
+def _naming_a_load_limit_setting(logs: CapturedLogs, level: str) -> list[str]:
     """The messages logged at ``level`` that name either load limit setting."""
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [
@@ -98,7 +94,7 @@ def _with_a_client_token() -> dict:
     return _bearer(_token(peer_type="client"))
 
 
-def _statuses(client: TestClient, headers: dict, times: int) -> List[int]:
+def _statuses(client: TestClient, headers: dict, times: int) -> list[int]:
     return [client.get("/loadlimit", headers=headers).status_code for _ in range(times)]
 
 

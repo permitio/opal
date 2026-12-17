@@ -8,7 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple, cast
+from typing import cast
 
 import git
 from ddtrace import tracer
@@ -60,14 +60,15 @@ from opal_server.scopes.scope_repository import (
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
 
-def _scope_hosts(scope: Scope) -> Tuple[str, ...]:
+def _scope_hosts(scope: Scope) -> tuple[str, ...]:
     """The host a sync pass takes a scope's slot for (share_host), before
-    any lookup: its source's host name, or none."""
+    any lookup: its source's host name, or none.
+    """
     host = share_host(scope.policy.url)
     return () if host is None else (host,)
 
 
-def is_rego_source_file(f: VersionedFile, extensions: Optional[List[str]] = None) -> bool:
+def is_rego_source_file(f: VersionedFile, extensions: list[str] | None = None) -> bool:
     """Filters only rego files or data.json files."""
     REGO = ".rego"
     JSON = ".json"
@@ -111,7 +112,8 @@ def _notification_builds_per_host(threads: int) -> int:
     """How many of the ``threads`` one source host's builds may hold:
     SCOPES_GIT_HOST_SHARE of them, rounded down and at least 1, or all of
     them with a share that sets no limit per host (1 or more, 0 or less, nan
-    or inf)."""
+    or inf).
+    """
     share = opal_server_config.SCOPES_GIT_HOST_SHARE
     if not 0 < share < 1:
         return threads
@@ -142,7 +144,7 @@ class _NotificationBuilds:
         self.pool = ThreadPoolExecutor(
             max_workers=self._threads, thread_name_prefix="scope-notification"
         )
-        self._slots: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+        self._slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
     def slots(self) -> HostReserveSemaphore:
         """The running loop's slots for this pool's threads."""
@@ -154,7 +156,7 @@ class _NotificationBuilds:
         return slots
 
 
-_notification_builds: Optional[_NotificationBuilds] = None
+_notification_builds: _NotificationBuilds | None = None
 
 
 def _notification_builds_of_process() -> _NotificationBuilds:
@@ -169,9 +171,10 @@ def _notification_builds_of_process() -> _NotificationBuilds:
     return _notification_builds
 
 
-async def _wait_out(work: "asyncio.Future") -> Optional[BaseException]:
+async def _wait_out(work: asyncio.Future) -> BaseException | None:
     """Wait until ``work`` (on a thread, which no cancel stops) is done,
-    whatever cancels come meanwhile, and return what it raised, if anything."""
+    whatever cancels come meanwhile, and return what it raised, if anything.
+    """
     while not work.done():
         try:
             await asyncio.wait({work})
@@ -195,7 +198,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         host = share_host(source.url)
         # What the notification build counts for in its host's share of the
         # build threads (_NotificationBuilds).
-        self._hosts: Tuple[str, ...] = () if host is None else (host,)
+        self._hosts: tuple[str, ...] = () if host is None else (host,)
         self._pubsub_endpoint = pubsub_endpoint
         # A repoint's sync (see ScopesService.sync_scope): notify the scope's
         # clients of every directory even when the head has not moved.
@@ -249,8 +252,8 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         self.told = notification is not None or not self._notify_all
 
     def _build_notification(
-        self, previous_head: Optional[str], head: str
-    ) -> Optional[PolicyUpdateMessageNotification]:
+        self, previous_head: str | None, head: str
+    ) -> PolicyUpdateMessageNotification | None:
         """Build the notification of the scope's change to ``head``; blocking.
 
         Returns None when there is nothing to publish, or when the clone
@@ -270,7 +273,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
             )
             return None
 
-        notification: Optional[PolicyUpdateMessageNotification] = None
+        notification: PolicyUpdateMessageNotification | None = None
         predicate = partial(is_rego_source_file, extensions=self._source.extensions)
         # Closed once the notification is built, as in make_bundle: an open
         # Repo's `git cat-file` processes would hold the packs they read open
@@ -283,7 +286,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 if self._notify_all and not notification.topics:
                     # A repoint to a head with no policy files: no directory to
                     # name, but the clients must still drop the old repo's.
-                    root = Path(".")
+                    root = Path()
                     notification.topics = policy_topics([root])
                     notification.update.changed_directories = [str(root)]
             else:
@@ -316,7 +319,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
 # no other record of the service has, so that a sync can tell whether another
 # sync recorded since it read the record, and the source and branch whose head
 # they were told of, or None while a notification of every directory is owed.
-_Told = Tuple[int, Optional[Tuple[str, str]]]
+_Told = tuple[int, tuple[str, str] | None]
 
 
 class ScopesService:
@@ -331,13 +334,13 @@ class ScopesService:
         self._pubsub_endpoint = pubsub_endpoint
         # Strong refs to the best-effort local clone purges delete_scope spawns
         # (create_task results are otherwise GC-able); discarded on completion.
-        self._local_purges: Set[asyncio.Task] = set()
+        self._local_purges: set[asyncio.Task] = set()
         # Per stored scope this service synced, its last record of what the
         # scope's clients were told (_Told; see sync_scope).
-        self._told: Dict[str, _Told] = {}
+        self._told: dict[str, _Told] = {}
         self._told_numbers = itertools.count(1)
 
-    def _record_told(self, scope_id: str, told: Optional[Tuple[str, str]]) -> _Told:
+    def _record_told(self, scope_id: str, told: tuple[str, str] | None) -> _Told:
         record = (next(self._told_numbers), told)
         self._told[scope_id] = record
         return record
@@ -356,16 +359,16 @@ class ScopesService:
         self,
         scope_id: str = None,
         scope: Scope = None,
-        hinted_hash: Optional[str] = None,
+        hinted_hash: str | None = None,
         force_fetch: bool = False,
         notify_on_changes: bool = True,
         req_time: datetime.datetime = None,
         honor_backoff: bool = False,
         notify_all: bool = False,
         *,
-        expected_source_id: Optional[str] = None,
-        fresh_within: Optional[float] = None,
-    ) -> Optional[str]:
+        expected_source_id: str | None = None,
+        fresh_within: float | None = None,
+    ) -> str | None:
         """Sync one scope's policy source.
 
         ``fresh_within`` is set by the sync a policy bundle request with no
@@ -422,7 +425,7 @@ class ScopesService:
             if not isinstance(scope.policy, GitPolicyScopeSource):
                 logger.warning("Non-git scopes are currently not supported!")
                 return None
-            source = cast(GitPolicyScopeSource, scope.policy)
+            source = cast("GitPolicyScopeSource", scope.policy)
             source_id = GitPolicyFetcher.source_id(source)
             if expected_source_id is not None and source_id != expected_source_id:
                 logger.debug(
@@ -770,7 +773,7 @@ class ScopesService:
 
     @staticmethod
     def _forget_unstored_scope_branches(
-        scopes_with_ids: List[Tuple[Scope, str]],
+        scopes_with_ids: list[tuple[Scope, str]],
     ) -> None:
         """Drop the GitPolicyFetcher.scope_branches entry of every scope that
         is not stored on that source: a deleted scope, and a repointed scope

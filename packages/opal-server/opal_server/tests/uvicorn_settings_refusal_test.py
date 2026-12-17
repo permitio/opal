@@ -55,7 +55,8 @@ def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
     """Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the
     run times out; without OPAL's logging configured before a settings
-    model's error is logged, loguru's default handler adds its Traceback."""
+    model's error is logged, loguru's default handler adds its Traceback.
+    """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{setting: value})
     engine = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
 

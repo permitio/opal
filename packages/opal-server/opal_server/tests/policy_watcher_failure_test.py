@@ -40,7 +40,8 @@ def _keys(tmp_path, monkeypatch):
 
 async def _run_watcher(source, monkeypatch):
     """Start a watcher on ``source``; what its failure path got, once the run
-    task ended."""
+    task ended.
+    """
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     failed = []
     real_fail = watcher._fail
@@ -76,7 +77,8 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
     ssh_key, tmp_path, monkeypatch
 ):
     """The setting applies to every SSH policy repository, with
-    POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's)."""
+    POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's).
+    """
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     source = GitPolicySource(
         remote_source_url=_SSH_URL,
@@ -95,7 +97,8 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
 @pytest.mark.asyncio
 async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(tmp_path, monkeypatch):
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
-    the branch is not in it."""
+    the branch is not in it.
+    """
     origin = tmp_path / "origin"
     _git("init", "-q", "-b", "main", str(origin))
     (origin / "p.rego").write_text("package p\n")
@@ -120,7 +123,8 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(tmp
 async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(tmp_path, monkeypatch):
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
     its remote is another repository's: the ERROR names the clone's remote,
-    without the password in its URL."""
+    without the password in its URL.
+    """
     origin = tmp_path / "origin"
     _git("init", "-q", "-b", "main", str(origin))
     (origin / "p.rego").write_text("package p\n")

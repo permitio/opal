@@ -133,7 +133,8 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
     tmp_path, clear_fetcher_caches
 ):
     """End to end from sync_scope on the incremental force-fetch path (repo
-    found, fetched, new commits): a new INFO anywhere on it would show up."""
+    found, fetched, new commits): a new INFO anywhere on it would show up.
+    """
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     pubsub = RecordingPubSub()
@@ -166,7 +167,8 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
 ):
     """Refresh-all and the periodic poll go through sync_scopes: one per-pass
     INFO line, the pass's fetch of the clone (a line kept for the 0.10
-    rollout), then one "Triggering policy update" per pushed scope."""
+    rollout), then one "Triggering policy update" per pushed scope.
+    """
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     source = _source(url=str(tmp_path / "remote"), poll_updates=True)
@@ -316,7 +318,8 @@ async def test_a_coalesced_sync_of_a_missing_branch(
 
 def test_missing_branch_error_names_the_source_without_its_credential(tmp_path):
     """Branches of two clones can share a name: the ERROR names the source,
-    redacted."""
+    redacted.
+    """
     source = _source(url="https://user:s3cret@git.example.com/org/policy.git")
     source.branch = "no-such-branch"
     fetcher = GitPolicyFetcher(tmp_path, SCOPE_ID, source)

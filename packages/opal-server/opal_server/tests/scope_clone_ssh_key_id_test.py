@@ -46,7 +46,8 @@ def _ssh_keygen(tmp_path, key_type: str, name: str = "key") -> str:
 
 def _loader_form(key: str) -> str:
     """The key as OPAL_POLICY_REPO_SSH_KEY's loader gives it: ``_`` for each
-    newline in the setting, and a final newline."""
+    newline in the setting, and a final newline.
+    """
     key = key.replace("_", "\n")
     return key if key.endswith("\n") else key + "\n"
 
@@ -98,7 +99,8 @@ def _der_length(n: int) -> bytes:
 
 def _pkcs1(*numbers: int) -> str:
     """A PEM RSA key of these numbers (n, e, d, p, q, dmp1, dmq1, iqmp), as
-    given: nothing checks they make one key."""
+    given: nothing checks they make one key.
+    """
     body = b"".join(_der_int(v) for v in (0, *numbers))
     der = b"\x30" + _der_length(len(body)) + body
     text = base64.b64encode(der).decode()
@@ -111,7 +113,8 @@ def _pkcs1(*numbers: int) -> str:
 def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own():
     """An RSA key with another key's modulus and primes of its own parses (its
     numbers are not checked against each other), and its public half is the
-    other key's: it must not share that key's clone."""
+    other key's: it must not share that key's clone.
+    """
     victim = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_numbers()
     forged = _pkcs1(

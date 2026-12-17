@@ -73,14 +73,16 @@ def _source(url: str, auth=None) -> GitPolicyScopeSource:
 
 def _rc69_id(url: str) -> str:
     """The id rc.6.9 and earlier gave every source of ``url``, with one clone
-    per repository (their default)."""
+    per repository (their default).
+    """
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
 def _earlier_release_clone(origin, url: str) -> pathlib.Path:
     """A clone of ``origin`` where rc.6.9 put the clone of every source of
     ``url``, made with another scope's credentials: no marker, and a file only
-    that scope could read."""
+    that scope could read.
+    """
     clone = GitPolicyFetcher.base_dir(_base()) / _rc69_id(url)
     clone.parent.mkdir(parents=True, exist_ok=True)
     _git("clone", "-q", "--no-checkout", str(origin.path), str(clone))
@@ -152,7 +154,8 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
 async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(git_origin, tmp_path):
     """The scope's own clone fails (the repository moved, or its credentials
     cannot read it): the old clone is removed all the same, and nothing is
-    served from it."""
+    served from it.
+    """
     url = git_origin.url
     source = _source(url)
     clone = _earlier_release_clone(git_origin, url)
@@ -173,7 +176,8 @@ async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(git_o
 @pytest.mark.asyncio
 async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(git_origin, emitted):
     """A git op of another process holds the clone's lock: the clone is not
-    removed under it, and stays unserved."""
+    removed under it, and stays unserved.
+    """
     source = _source(git_origin.url)
     clone = _earlier_release_clone(git_origin, git_origin.url)
     fd = git_cli.take_clone_lock(clone)
@@ -213,7 +217,8 @@ def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_
 
 def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(tmp_path, monkeypatch):
     """Clones are shared whatever the credentials then, as in earlier releases;
-    a marker of either scheme is taken too."""
+    a marker of either scheme is taken too.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     clone = tmp_path / ("a" * 64 + "-0")
     (clone / ".git").mkdir(parents=True)
@@ -257,7 +262,8 @@ async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_y
 ):
     """The serving calls answer for a clone whose marker the server cannot
     read for a reason of its own (too many open files) as for a clone they
-    cannot use yet."""
+    cannot use yet.
+    """
     fetcher = await _sync(_source(git_origin.url))
     assert fetcher.has_branch_ref()
 

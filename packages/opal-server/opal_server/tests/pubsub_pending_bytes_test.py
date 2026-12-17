@@ -9,8 +9,6 @@ the count. One message is always let through to a peer with nothing pending,
 so a message bigger than the bound does not cut a peer off. 0 sets no limit.
 """
 
-from typing import Optional
-
 import pytest
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig
@@ -38,7 +36,7 @@ pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:
 KB = "x" * 998
 
 
-def _pubsub(max_pending_bytes: Optional[int]) -> PubSub:
+def _pubsub(max_pending_bytes: int | None) -> PubSub:
     return PubSub(
         signer=_signer(),
         client_reply_timeout=NEVER,
@@ -55,13 +53,12 @@ async def _publish(pubsub: PubSub, data) -> None:
 async def test_a_peer_past_the_bound_is_disconnected():
     pubsub = _pubsub(3000)
     with capture_logs() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _scoped_peer(host, _NeverAcknowledges()):
-                for _ in range(3):
-                    await _publish(pubsub, KB)
-                assert A_DATA in _subscribed(pubsub)
+        async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+            for _ in range(3):
                 await _publish(pubsub, KB)
-                await _wait_for(lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER)
+            assert A_DATA in _subscribed(pubsub)
+            await _publish(pubsub, KB)
+            await _wait_for(lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER)
     (line,) = [line for line in logs.text if "bytes it has not acknowledged" in line]
     assert "WARNING" in line
     assert "3000 bytes" in line
@@ -92,11 +89,10 @@ async def test_a_peer_that_acknowledges_stays_connected():
 @pytest.mark.asyncio
 async def test_zero_sets_no_limit():
     pubsub = _pubsub(0)
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
-            for _ in range(20):
-                await _publish(pubsub, KB)
-            assert A_DATA in _subscribed(pubsub)
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+        for _ in range(20):
+            await _publish(pubsub, KB)
+        assert A_DATA in _subscribed(pubsub)
 
 
 def test_the_bound_is_64_mib_by_default(monkeypatch):

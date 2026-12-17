@@ -8,7 +8,7 @@ checked against the UTC clock is then five hours off, one way or the other.
 """
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from opal_server import statistics
@@ -19,7 +19,8 @@ from opal_server.statistics import OpalStatistics
 @pytest.fixture
 def clock(monkeypatch):
     """The time of day the statistics read. It stands still until the test
-    moves ``seconds``, the time since the epoch, on."""
+    moves ``seconds``, the time since the epoch, on.
+    """
 
     class _Clock(datetime):
         seconds = time.time()
@@ -54,9 +55,9 @@ async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(local_time_
 
 
 def test_the_uptime_is_naive_utc_from_the_start(local_time_off_utc):
-    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    before = datetime.now(UTC).replace(tzinfo=None)
     stats = OpalStatistics(endpoint=None)
-    after = datetime.now(timezone.utc).replace(tzinfo=None)
+    after = datetime.now(UTC).replace(tzinfo=None)
 
     assert stats.state.uptime.tzinfo is None
     assert before <= stats.state.uptime <= after

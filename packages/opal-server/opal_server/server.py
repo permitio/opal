@@ -6,7 +6,6 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import List, Optional
 
 from fastapi import Depends, FastAPI
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
@@ -106,48 +105,47 @@ class OpalServer:
         init_policy_watcher: bool = None,
         policy_remote_url: str = None,
         init_publisher: bool = None,
-        data_sources_config: Optional[ServerDataSourceConfig] = None,
+        data_sources_config: ServerDataSourceConfig | None = None,
         broadcaster_uri: str = None,
-        signer: Optional[JWTSigner] = None,
+        signer: JWTSigner | None = None,
         enable_jwks_endpoint=True,
         jwks_url: str = None,
         jwks_static_dir: str = None,
         master_token: str = None,
-        loadlimit_notation: Optional[str] = None,
-        loadlimit_per_token_notation: Optional[str] = None,
+        loadlimit_notation: str | None = None,
+        loadlimit_per_token_notation: str | None = None,
     ) -> None:
-        """
-        Args:
-            policy_remote_url (str, optional): the url of the repo watched by policy watcher.
-            init_publisher (bool, optional): whether or not to launch a publisher pub/sub client.
-                this publisher is used by the server processes to publish data to the client.
-            data_sources_config (ServerDataSourceConfig, optional): base data configuration, that opal
-                clients should get the data from.
-            broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting.
-                Defaults to BROADCAST_URI.
-            loadlimit_notation (str, optional): The rate limit of GET /loadlimit, which
-                opal-client with WAIT_ON_SERVER_LOAD asks before it connects, in `limits`
-                notation (e.g. '10 per second'). Defaults to CLIENT_LOAD_LIMIT_NOTATION;
-                with neither, the route is not limited. /ws is never limited.
-            loadlimit_per_token_notation (str, optional): The rate limit of GET
-                /loadlimit for each token, checked before loadlimit_notation, in the
-                same notation. Defaults to CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION; with
-                neither, or with authentication off, there is no per-token limit.
+        """Args:
+        policy_remote_url (str, optional): the url of the repo watched by policy watcher.
+        init_publisher (bool, optional): whether or not to launch a publisher pub/sub client.
+            this publisher is used by the server processes to publish data to the client.
+        data_sources_config (ServerDataSourceConfig, optional): base data configuration, that opal
+            clients should get the data from.
+        broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting.
+            Defaults to BROADCAST_URI.
+        loadlimit_notation (str, optional): The rate limit of GET /loadlimit, which
+            opal-client with WAIT_ON_SERVER_LOAD asks before it connects, in `limits`
+            notation (e.g. '10 per second'). Defaults to CLIENT_LOAD_LIMIT_NOTATION;
+            with neither, the route is not limited. /ws is never limited.
+        loadlimit_per_token_notation (str, optional): The rate limit of GET
+            /loadlimit for each token, checked before loadlimit_notation, in the
+            same notation. Defaults to CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION; with
+            neither, or with authentication off, there is no per-token limit.
 
-            The server can run in multiple workers (by gunicorn or uvicorn).
+        The server can run in multiple workers (by gunicorn or uvicorn).
 
-            Every worker of the server launches the following internal components:
-                publisher (PubSubClient): a client that is used to publish updates to the client.
-                data_update_publisher (DataUpdatePublisher): a specialized publisher for data updates.
+        Every worker of the server launches the following internal components:
+            publisher (PubSubClient): a client that is used to publish updates to the client.
+            data_update_publisher (DataUpdatePublisher): a specialized publisher for data updates.
 
-            Besides the components above, the works are also deciding among themselves
-            on a *leader* worker (the first worker to obtain a file-lock) that also
-            launches the following internal components:
+        Besides the components above, the works are also deciding among themselves
+        on a *leader* worker (the first worker to obtain a file-lock) that also
+        launches the following internal components:
 
-                watcher (PolicyWatcherTask): run by the leader, monitors the policy git repository
-                by polling on it or by being triggered by the callback subscribed on the "webhook"
-                topic. upon being triggered, will detect updates to the policy (new commits) and
-                will update the opal client via pubsub.
+            watcher (PolicyWatcherTask): run by the leader, monitors the policy git repository
+            by polling on it or by being triggered by the callback subscribed on the "webhook"
+            topic. upon being triggered, will detect updates to the policy (new commits) and
+            will update the opal client via pubsub.
         """
         # load defaults
         init_publisher: bool = load_conf_if_none(
@@ -162,10 +160,10 @@ class OpalServer:
         self._init_policy_watcher: bool = load_conf_if_none(
             init_policy_watcher, opal_server_config.REPO_WATCHER_ENABLED
         )
-        self.loadlimit_notation: Optional[str] = load_conf_if_none(
+        self.loadlimit_notation: str | None = load_conf_if_none(
             loadlimit_notation, opal_server_config.CLIENT_LOAD_LIMIT_NOTATION
         )
-        self.loadlimit_per_token_notation: Optional[str] = load_conf_if_none(
+        self.loadlimit_per_token_notation: str | None = load_conf_if_none(
             loadlimit_per_token_notation,
             opal_server_config.CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION,
         )
@@ -263,8 +261,8 @@ class OpalServer:
         self.pubsub = PubSub(signer=self.signer, broadcaster_uri=broadcaster_uri)
         self._wire_broadcaster_give_up()
 
-        self.publisher: Optional[TopicPublisher] = None
-        self.broadcast_keepalive: Optional[PeriodicPublisher] = None
+        self.publisher: TopicPublisher | None = None
+        self.broadcast_keepalive: PeriodicPublisher | None = None
         if init_publisher:
             self.publisher = ServerSideTopicPublisher(self.pubsub.endpoint)
 
@@ -296,7 +294,7 @@ class OpalServer:
         #     stale repo_locks entries for the life of the process.
         # So the "global" listening context is held whenever either is on and a
         # broadcaster exists (single-process deployments have nothing to read).
-        self.broadcast_listening_context: Optional[EventBroadcasterContextManager] = None
+        self.broadcast_listening_context: EventBroadcasterContextManager | None = None
         wants_reader_for_scopes = False
         if self.broadcaster_uri is not None:
             # Legacy EventBroadcaster (BROADCAST_RECONNECT_ENABLED=false): its
@@ -329,7 +327,7 @@ class OpalServer:
                 )
 
         self.watcher: PolicyWatcherTask = None
-        self.leadership_lock: Optional[NamedLock] = None
+        self.leadership_lock: NamedLock | None = None
 
         if opal_server_config.SCOPES:
             self._redis_db = RedisDB(opal_server_config.REDIS_URL)
@@ -372,7 +370,7 @@ class OpalServer:
 
         # Set BEFORE _init_fast_api_app(): _configure_api_routes assigns it,
         # and it must exist even when SCOPES is off (shutdown reads it).
-        self._scopes_service: Optional[ScopesService] = None
+        self._scopes_service: ScopesService | None = None
 
         # Started with the background tasks of each worker, stopped at shutdown.
         self._loop_watchdog = LoopWatchdog(opal_server_config.EVENT_LOOP_STALL_DUMP_SECONDS)
@@ -398,10 +396,10 @@ class OpalServer:
         app = FastAPI(
             title="Opal Server",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
-            + " to both policy and data and pushing live updates to your agents. The opal server creates"
-            + " a pub/sub channel clients can subscribe to (i.e: acts as coordinator). The server also"
-            + " tracks a git repository (via webhook) for updates to policy (or static data) and accepts"
-            + " continuous data update notifications via REST api, which are then pushed to clients.",
+            " to both policy and data and pushing live updates to your agents. The opal server creates"
+            " a pub/sub channel clients can subscribe to (i.e: acts as coordinator). The server also"
+            " tracks a git repository (via webhook) for updates to policy (or static data) and accepts"
+            " continuous data update notifications via REST api, which are then pushed to clients.",
             version="0.1.0",
             docs_url=None,
             redoc_url=None,
@@ -430,7 +428,7 @@ class OpalServer:
         """Mounts the api routes on the app object."""
         authenticator = JWTAuthenticator(self.signer)
 
-        data_update_publisher: Optional[DataUpdatePublisher] = None
+        data_update_publisher: DataUpdatePublisher | None = None
         if self.publisher is not None:
             data_update_publisher = DataUpdatePublisher(self.publisher)
 
@@ -523,7 +521,8 @@ class OpalServer:
     async def _ask_repo_watchers_to_pull(self) -> None:
         """Publish POLICY_REPO_WEBHOOK_TOPIC, as a push webhook does: the
         leader's repo watcher pulls the policy repo, and, through the
-        broadcaster, every other server's leader's."""
+        broadcaster, every other server's leader's.
+        """
         await self.pubsub.endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
 
     def _configure_lifecycle_callbacks(self, app: FastAPI):
@@ -708,7 +707,7 @@ class OpalServer:
     async def stop_server_background_tasks(self):
         logger.info("stopping background tasks...")
 
-        tasks: List[asyncio.Task] = []
+        tasks: list[asyncio.Task] = []
 
         if self._scopes_service is not None:
             # Bounded: a floor task's first act is to take lock_source, which a
@@ -743,7 +742,7 @@ class OpalServer:
         """
         try:
             await asyncio.wait_for(self._scopes_service.stop(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "Abandoned in-flight scope clone purges at shutdown after "
                 "{timeout}s; their clone dirs stay on disk until the orphan "

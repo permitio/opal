@@ -6,7 +6,8 @@ an empty clone where a scope fetcher looks for its source's.
 Also the plain helpers that several modules of git tests share, and the event
 loop and clock helpers they share with other modules. A fixture that tests ask
 for by name is in conftest.py; a module that needs a variant of a helper
-defines it next to its tests."""
+defines it next to its tests.
+"""
 
 import asyncio
 import errno
@@ -50,7 +51,8 @@ def git_clone(url: str, dest: Path) -> None:
 def unpack_refs(git_dir: Path) -> None:
     """Move every ref of ``git_dir``'s packed-refs into a file of its own, and
     remove packed-refs: how an earlier release, which cloned with libgit2,
-    left a clone's refs until its first repack."""
+    left a clone's refs until its first repack.
+    """
     packed = git_dir / "packed-refs"
     for line in packed.read_text().splitlines():
         if line.startswith(("#", "^")):
@@ -65,7 +67,8 @@ def unpack_refs(git_dir: Path) -> None:
 def empty_scope_clone(fetcher: GitPolicyFetcher) -> None:
     """A clone with no commit where ``fetcher`` looks for its source's,
     recorded as this server records the clones it made, so that a sync of it
-    fetches rather than clones again."""
+    fetches rather than clones again.
+    """
     path = fetcher._repo_path
     repo = pygit2.init_repository(str(path))
     try:
@@ -79,7 +82,8 @@ def empty_scope_clone(fetcher: GitPolicyFetcher) -> None:
 def land_git_op(op: partial) -> None:
     """What a scope fetcher's git op (``op``, as run_git_cli_op is given it)
     leaves when it succeeds: for a clone, a clone with no commit of its
-    source; for a fetch, nothing new. For tests that stand in for git."""
+    source; for a fetch, nothing new. For tests that stand in for git.
+    """
     if op.func is cli_clone:
         url, path = op.args[0], op.args[1]
         repo = pygit2.init_repository(str(path))
@@ -152,20 +156,23 @@ class RecordedUpdates(PolicyFetcherCallbacks):
 
 def git_op_failures(calls):
     """The tags of each git op failure counted in ``calls``, what conftest.py's
-    ``emitted`` captured."""
+    ``emitted`` captured.
+    """
     return [tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"]
 
 
 def fresh_fetcher_state(monkeypatch) -> None:
     """No clone open, fetched, locked or backed off in this process, for the
-    test. For a module's own autouse fixture to call."""
+    test. For a module's own autouse fixture to call.
+    """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
 
 
 def cleared_fetcher_caches():
     """No clone open, fetched or locked in this process, before the test and
-    after it. For a module's own autouse fixture to ``yield from``."""
+    after it. For a module's own autouse fixture to ``yield from``.
+    """
     GitPolicyFetcher.repos.clear()
     GitPolicyFetcher.repos_last_fetched.clear()
     GitPolicyFetcher.repo_locks.clear()
@@ -177,7 +184,8 @@ def cleared_fetcher_caches():
 
 def run_on_loop(loop: str, main):
     """Run ``main()`` on a new event loop of this kind, then end the loop as
-    asyncio.run does: cancel every task left, let them finish, close it."""
+    asyncio.run does: cancel every task left, let them finish, close it.
+    """
     if loop == "uvloop":
         new_loop = pytest.importorskip("uvloop").new_event_loop()
     else:
@@ -199,7 +207,8 @@ def run_on_loop(loop: str, main):
 
 def ignore_sigterm(started: Path) -> str:
     """The body (sh) of an ``ssh`` that ignores SIGTERM, then makes ``started``;
-    on each SIGTERM it makes sigterm_seen(started), and goes on for an hour."""
+    on each SIGTERM it makes sigterm_seen(started), and goes on for an hour.
+    """
     return (
         f'exec "{sys.executable}" -c "import signal, sys, time; '
         "signal.signal(signal.SIGTERM, "
@@ -210,7 +219,8 @@ def ignore_sigterm(started: Path) -> str:
 
 def sigterm_seen(started: Path) -> Path:
     """The file an ignore_sigterm ssh makes once it got SIGTERM: the op's group
-    is then in its SIGTERM grace."""
+    is then in its SIGTERM grace.
+    """
     return started.with_name(f"{started.name}.term")
 
 
@@ -218,7 +228,8 @@ def out_of_reach(started: Path, release: Path) -> str:
     """The body (sh) of an ``ssh`` that moves to a session of its own (out of
     the group's reach, as a process in uninterruptible I/O is out of SIGKILL's),
     keeps the op's stderr and lock, then makes ``started``, and exits once
-    ``release`` exists (two minutes at most)."""
+    ``release`` exists (two minutes at most).
+    """
     script = (
         "import os, sys, time\n"
         "os.setsid()\n"
@@ -262,7 +273,8 @@ class ManualClock:
 
 class TimeWith:
     """The ``time`` module with another ``monotonic``: for the ``time`` of a
-    module whose waits a test counts itself."""
+    module whose waits a test counts itself.
+    """
 
     def __init__(self, monotonic) -> None:
         self.monotonic = monotonic

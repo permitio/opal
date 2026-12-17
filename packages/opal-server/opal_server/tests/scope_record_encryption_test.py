@@ -21,17 +21,11 @@ import base64
 import json
 import secrets
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
-    AsyncIterator,
-    Callable,
-    Dict,
-    Iterator,
-    List,
-    Optional,
-    Sequence,
 )
 
 import opal_server.scopes.task as task_module
@@ -84,9 +78,7 @@ class _Store:
     prefix: str
     monkeypatch: pytest.MonkeyPatch
 
-    def repository(
-        self, key: Optional[str] = None, old_keys: Sequence[str] = ()
-    ) -> ScopeRepository:
+    def repository(self, key: str | None = None, old_keys: Sequence[str] = ()) -> ScopeRepository:
         """A ScopeRepository on this store, made with these settings."""
         self.monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
         self.monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", list(old_keys))
@@ -106,7 +98,8 @@ class _Store:
 @pytest_asyncio.fixture
 async def store(monkeypatch) -> AsyncIterator[_Store]:
     """A Redis store under a key prefix of its own, its keys deleted at the
-    end."""
+    end.
+    """
     prefix = f"opal-test:{uuid.uuid4().hex}/Scope"
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")
     admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
@@ -215,7 +208,8 @@ async def test_a_clone_through_git_cli_gets_the_key_the_record_holds(
     store, sshd, make_origin, tmp_path, monkeypatch
 ):
     """The sshd takes only its client key: the clone works only with the key
-    the sealed record holds."""
+    the sealed record holds.
+    """
     from opal_server import git_cli
 
     key_files = tmp_path / "shm"
@@ -329,7 +323,8 @@ async def test_an_altered_record_does_not_open(store):
 @pytest.mark.asyncio
 async def test_two_seals_of_one_record_differ(store):
     """A nonce of its own per seal: the same record sealed twice is two
-    different values."""
+    different values.
+    """
     scope = _scope("a", _auth("userpass", _secret()))
     repository = store.repository(key=_key("k1"))
 
@@ -391,19 +386,20 @@ _REWROTE = "Rewrote "
 def first_start(monkeypatch) -> None:
     """A process in which no start has rewritten the stored records yet, as
     a server's first leader with no preload before it. (conftest says one
-    has, for every other test.)"""
+    has, for every other test.)
+    """
     monkeypatch.setattr(scope_repository_module, "_resealed_at_start", False)
 
 
-def _messages(records: List[Dict[str, Any]], level: str) -> List[str]:
+def _messages(records: list[dict[str, Any]], level: str) -> list[str]:
     return [r["message"] for r in records if r["level"].name == level]
 
 
-async def _source_ids(repository: ScopeRepository) -> List[str]:
+async def _source_ids(repository: ScopeRepository) -> list[str]:
     return sorted(GitPolicyFetcher.source_id(s.policy) for s in await repository.all())
 
 
-def _by_id(scopes: List[Scope]) -> List[Scope]:
+def _by_id(scopes: list[Scope]) -> list[Scope]:
     return sorted(scopes, key=lambda scope: scope.scope_id)
 
 
@@ -730,11 +726,12 @@ def test_a_scopes_server_refuses_to_start_on_a_key_setting_that_cannot_work(
 @dataclass
 class _Preload:
     """A preload's scope store on the test Redis, and the stored values its
-    sync found, one dict per sync."""
+    sync found, one dict per sync.
+    """
 
     prefix: str
     admin: Any
-    synced: List[Dict[str, bytes]] = field(default_factory=list)
+    synced: list[dict[str, bytes]] = field(default_factory=list)
 
     def store_plain(self, scope: Scope) -> None:
         self.admin.set(f"{self.prefix}:{scope.scope_id}", scope.model_dump_json())
@@ -743,13 +740,14 @@ class _Preload:
         sealed = RecordKeys(key, []).seal(scope.scope_id, scope.model_dump_json().encode())
         self.admin.set(f"{self.prefix}:{scope.scope_id}", sealed)
 
-    def stored(self) -> Dict[str, bytes]:
+    def stored(self) -> dict[str, bytes]:
         keys = self.admin.scan_iter(match=f"{self.prefix}:*")
         return {key.decode()[len(self.prefix) + 1 :]: self.admin.get(key) for key in keys}
 
     def leader_start(self) -> None:
         """load_scopes, as a worker forked from this preload runs it when it
-        becomes the leader."""
+        becomes the leader.
+        """
 
         async def start() -> None:
             db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")
@@ -767,7 +765,8 @@ class _Preload:
 def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
     """preload_scopes() in scopes mode on a store of its own on the test Redis,
     with logging configured (as gunicorn_conf leaves it) and its sync
-    recorded instead of run; the store's keys deleted at the end."""
+    recorded instead of run; the store's keys deleted at the end.
+    """
     import redis as sync_redis
 
     admin = sync_redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
@@ -808,7 +807,7 @@ def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
 def test_the_preload_refuses_a_record_of_a_lost_key_before_its_sync(
     preload, first_start, monkeypatch
 ):
-    """gunicorn's master then ends with exit code 3 (gunicorn_conf.py).
+    """Gunicorn's master then ends with exit code 3 (gunicorn_conf.py).
 
     Mutation: without the rewrite at the start of the preload, the sync runs.
     """

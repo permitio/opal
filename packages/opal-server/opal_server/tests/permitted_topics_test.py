@@ -9,7 +9,7 @@ token permitted ``policy_data/users`` sends on ``policy_data/users``.
 """
 
 import asyncio
-from typing import Any, List, Tuple
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -34,7 +34,8 @@ pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:
 @pytest.fixture(autouse=True)
 def publish_within_the_request(monkeypatch):
     """The route publishes in a task of its own; publish within the request
-    instead, so that an update that went out (or did not) is seen."""
+    instead, so that an update that went out (or did not) is seen.
+    """
 
     async def publish_now(self, topics, data=None):
         await self._publish_impl(topics, data)
@@ -42,7 +43,7 @@ def publish_within_the_request(monkeypatch):
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
 
 
-async def _post_to_a_subscriber(topics: List[str], subscribed: str) -> Tuple[int, List[Any]]:
+async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int, list[Any]]:
     """POST /data/config an update with one entry on ``topics``, with a token
     permitted only ``policy_data/users``, to a server where one subscriber
     listens on ``subscribed``.
@@ -50,7 +51,7 @@ async def _post_to_a_subscriber(topics: List[str], subscribed: str) -> Tuple[int
     Returns the status and what it got.
     """
     pubsub = _pubsub()
-    received: List[Any] = []
+    received: list[Any] = []
 
     async def on_update(subscription, data):
         received.append(data)

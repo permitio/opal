@@ -90,7 +90,8 @@ async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch)
 class _ExplodingFetcher:
     """Stands in for GitPolicyFetcher: the sync raises the way a broken remote
     with a bad credential type does (an exception the clone path does not
-    swallow itself)."""
+    swallow itself).
+    """
 
     calls = 0
 
@@ -110,7 +111,8 @@ class _ExplodingFetcher:
 def captured_logs():
     """Capture loguru RECORDS at DEBUG: each carries its level, message and
     whether an exception (traceback) is attached — which is exactly the
-    property under test, and one that a text sink cannot attribute reliably."""
+    property under test, and one that a text sink cannot attribute reliably.
+    """
     records = []
     sink_id = logger.add(lambda m: records.append(m.record), level="DEBUG")
     yield records
@@ -163,7 +165,8 @@ async def test_sync_scopes_pass_wrapper_also_stays_traceback_free(
     monkeypatch, tmp_path, captured_logs
 ):
     """The per-pass wrapper (_sync_one) catches anything sync_scope lets
-    escape; make it explode there and check the same rule holds."""
+    escape; make it explode there and check the same rule holds.
+    """
 
     async def _boom(self, *a, **k):
         raise RuntimeError("store hiccup")

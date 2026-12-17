@@ -16,8 +16,8 @@ its scopes.
 
 import asyncio
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Callable, Dict, List, Optional
 
 import pytest
 import pytest_asyncio
@@ -85,10 +85,11 @@ _keys = iter(range(1_000_000))
 
 class _Release:
     """What ends an op of _hang: its git, which outlived the op's stop, exits
-    at ``set``, and the op leaves flight."""
+    at ``set``, and the op leaves flight.
+    """
 
     def __init__(self) -> None:
-        self.on_gone: Optional[Callable[[Optional[bool]], None]] = None
+        self.on_gone: Callable[[bool | None], None] | None = None
 
     def set(self) -> None:
         on_gone, self.on_gone = self.on_gone, None
@@ -100,7 +101,8 @@ async def _hang(releases, host=_HOST, timeout=0.05):
     """One git command-line op of ``host`` that runs past its timeout and
     raises it, as cli_fetch does once it has stopped git, while its git, which
     outlived the stop, keeps it in flight until released (at the latest when
-    the test ends); what releases it, and its busy key."""
+    the test ends); what releases it, and its busy key.
+    """
     release = _Release()
     releases.append(release)
     key = f"hung-{next(_keys)}"
@@ -125,7 +127,8 @@ async def _hang_and_return(releases):
 
 async def _together(n, host=_HOST):
     """``n`` ops of ``host`` in flight at once, then answering; raises the
-    refusal of one."""
+    refusal of one.
+    """
     answer = asyncio.Event()
 
     async def _op(*, on_gone, on_started):
@@ -199,7 +202,8 @@ async def test_below_its_share_a_host_is_not_limited(releases):
 async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch):
     """Twelve ops of the host at once, past its share and the git slots. Each
     counts toward SCOPES_GIT_MAX_ZOMBIES while in flight, so the ceiling is
-    raised here, with the share kept at 2."""
+    raised here, with the share kept at 2.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 40)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.05)
     await _together(12)
@@ -234,7 +238,8 @@ async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot
     releases, monkeypatch
 ):
     """An op that waited for a git slot while its host reached its share is
-    refused once it gets the slot, instead of adding to the host's hung ops."""
+    refused once it gets the slot, instead of adding to the host's hung ops.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
     clock = LoopClock()
@@ -300,7 +305,8 @@ async def test_the_share_rounds_up(releases, monkeypatch):
 
 def _cli_op(*, hang: bool, timeout: float):
     """A git command-line op that, like cli_fetch, stops itself at its timeout,
-    or answers at once."""
+    or answers at once.
+    """
 
     async def _op(*, on_gone, on_started):
         on_started()
@@ -353,7 +359,8 @@ def _clone(
     gives its slot back after ``slot_timeout`` seconds, as a clone does at
     SCOPES_GIT_FETCH_TIMEOUT: it answers after ``answer_after`` seconds, or
     else stops itself at its timeout, its git gone ``gone_after`` seconds
-    after it began (by default 0.02 seconds past its timeout)."""
+    after it began (by default 0.02 seconds past its timeout).
+    """
 
     async def _op(*, on_gone, on_started):
         on_started()
@@ -378,7 +385,8 @@ def _clone(
 
 async def _let_pass(clock: LoopClock, seconds: float) -> None:
     """Let ``seconds`` go by on the loop's clock for the ops started so far,
-    and what they were the timeout of run."""
+    and what they were the timeout of run.
+    """
     await _settle()
     clock.advance(seconds)
     await _settle()
@@ -455,7 +463,8 @@ async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once():
 @pytest.mark.asyncio
 async def test_a_local_failure_does_not_lift_the_limit():
     """An op that failed on the server's side (GitCliLocalError: a busy clone,
-    say) says nothing about its host."""
+    say) says nothing about its host.
+    """
     for n in range(2):
         with pytest.raises(TimeoutError):
             await _cli(True, f"local-{n}")
@@ -505,7 +514,8 @@ def _forked_here():
 async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
     """A worker forked from a master whose preload saw a host's ops hang: the
     master's threads are not the worker's, so its first op of that host runs
-    (one at a time), and the timeouts still count."""
+    (one at a time), and the timeouts still count.
+    """
     first, first_key = await _hang(releases)
     second, second_key = await _hang(releases)
 
@@ -634,7 +644,8 @@ async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved
 @pytest.mark.asyncio
 async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkeypatch):
     """POLICY_REPO_URL, which the operator sets, is cloned whatever the state
-    of its host, and its own timeouts do not count against that host."""
+    of its host, and its own timeouts do not count against that host.
+    """
     url = "http://127.0.0.1:9/policy.git"  # discard: refused at once
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
     await _hang(releases, host="127.0.0.1")
@@ -657,9 +668,9 @@ class _HeldOps:
     """
 
     def __init__(self) -> None:
-        self.started: List[str] = []
-        self._ends: Dict[str, asyncio.Event] = {}
-        self._ops: Dict[str, asyncio.Future] = {}
+        self.started: list[str] = []
+        self._ends: dict[str, asyncio.Event] = {}
+        self._ops: dict[str, asyncio.Future] = {}
 
     def start(self, name: str, *hosts: str) -> None:
         end = asyncio.Event()
@@ -688,7 +699,8 @@ class _HeldOps:
 
     async def end_all(self) -> None:
         """End every op that started, and cancel those still waiting for a
-        slot, which a broken reserve might never give them."""
+        slot, which a broken reserve might never give them.
+        """
         for name, end in self._ends.items():
             end.set()
             if name not in self.started:
@@ -699,7 +711,8 @@ class _HeldOps:
 @pytest_asyncio.fixture
 async def held(monkeypatch):
     """Held ops, with no SCOPES_GIT_MAX_ZOMBIES ceiling, so that they wait for
-    nothing but a slot; every one is ended when the test ends."""
+    nothing but a slot; every one is ended when the test ends.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 0)
     ops = _HeldOps()
     yield ops
@@ -722,7 +735,7 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-def _named(prefix: str, count: int) -> List[str]:
+def _named(prefix: str, count: int) -> list[str]:
     return [f"{prefix}{n}" for n in range(count)]
 
 
@@ -763,7 +776,8 @@ async def test_one_host_holds_all_but_a_tenth_of_the_workers(
 ):
     """Once two hosts are seen, one host's live ops hold at most
     max(1, workers - max(1, workers // 10)) slots, and its next op waits for
-    one of them to end."""
+    one of them to end.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", workers)
     shutdown_git_executor()
     await _seen(_OTHER)
@@ -807,7 +821,8 @@ async def test_the_addresses_of_one_name_are_one_host(held):
 async def test_the_names_of_one_address_hold_its_slots_together(held):
     """Two names at one address are two hosts seen, and their ops count for
     that address as well: together they hold all but the slot an op of
-    another address takes."""
+    another address takes.
+    """
     for n in range(5):
         held.start(f"x{n}", "x.example.test", "192.0.2.1")
         held.start(f"y{n}", "y.example.test", "192.0.2.1")
@@ -842,7 +857,8 @@ async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held):
 @pytest.mark.asyncio
 async def test_with_one_worker_nothing_is_capped(held, monkeypatch):
     """Mutation: a cap of all but one slot leaves one worker's host no slot
-    at all."""
+    at all.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
     await _seen(_OTHER)
@@ -960,9 +976,10 @@ def _scope_at(scope_id: str, url: str) -> Scope:
 def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
     """A sync pass of ``scopes`` whose syncs, but those of ``ends_at_once``,
     hold their slot until the event returned is set; the scope ids in the
-    order their syncs started."""
+    order their syncs started.
+    """
     svc = ScopesService(base_dir=tmp_path, scopes=_Store(scopes), pubsub_endpoint=None)
-    started: List[str] = []
+    started: list[str] = []
     end = asyncio.Event()
 
     async def _sync_scope(*, scope_id, **_kwargs):
@@ -977,12 +994,13 @@ def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
 
 async def _stop(sync_pass: asyncio.Future) -> None:
     """Cancel a pass whose test failed, whose scopes a broken reserve might
-    never give a slot."""
+    never give a slot.
+    """
     sync_pass.cancel()
     await asyncio.gather(sync_pass, return_exceptions=True)
 
 
-def _on(host: str, prefix: str, count: int) -> List[Scope]:
+def _on(host: str, prefix: str, count: int) -> list[Scope]:
     return [_scope_at(name, f"https://{host}/org/{name}.git") for name in _named(prefix, count)]
 
 

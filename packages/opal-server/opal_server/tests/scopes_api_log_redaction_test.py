@@ -7,8 +7,8 @@ read. Git errors can quote the remote verbatim
 checks a text sink and a ``serialize=True`` sink.
 """
 
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator, List, Tuple
 
 import pytest
 import redis.exceptions
@@ -59,7 +59,7 @@ class FakePubSub:
 
 
 @contextmanager
-def _captured_logs() -> Iterator[Tuple[List[str], List[str]]]:
+def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
@@ -176,7 +176,8 @@ def test_policy_bundle_error_logs_redact_remote_auth(
 
 def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch):
     """The wait logs the exception that ended it when a later attempt fails for
-    a reason other than the clone still being empty."""
+    a reason other than the clone still being empty.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5)
     monkeypatch.setattr(scopes_api_module, "_CLONE_WAIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(
@@ -207,7 +208,8 @@ def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
     tmp_path,
 ):
     """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
-    (``network:ConnectionError``), without the message."""
+    (``network:ConnectionError``), without the message.
+    """
     error = redis.exceptions.ConnectionError("Connection closed by server.")
     repo = FakeScopeRepository([], get_error=error)
 

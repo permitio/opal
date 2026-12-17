@@ -22,7 +22,7 @@ connect to it with ``PubSubClient``, opal-client's transport.
 
 import contextlib
 import json
-from typing import Any, List
+from typing import Any
 
 import pytest
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
@@ -72,10 +72,11 @@ def limit(monkeypatch):
 
 
 @contextlib.asynccontextmanager
-async def _connected_peers(pubsub: PubSub, publisher_token: str, topics: List[str]):
+async def _connected_peers(pubsub: PubSub, publisher_token: str, topics: list[str]):
     """A listener with a datasource token, subscribed to ``topics`` and to
     ``sentinel``, and a publishing peer with ``publisher_token``, both on
-    ``pubsub``'s ``/ws``."""
+    ``pubsub``'s ``/ws``.
+    """
     async with _serving(_app(pubsub)) as host:
         listener_token = _token(peer_type="datasource")
         async with _peer(host, listener_token, [*topics, "sentinel"]) as listener:
@@ -94,7 +95,8 @@ async def _accepted(listener: _Peer, publisher: _Peer, topic: str, data: Any):
 async def _refused(publisher: _Peer, topic: str, data: Any):
     """Publish ``data`` on ``topic`` and expect the server to close the
     connection without delivering it; wait until the peer has connected
-    again."""
+    again.
+    """
     connections = publisher.connections
     with pytest.raises(RpcChannelClosedException):
         await publisher.channel.other.publish(topics=[topic], data=data, sync=True)
@@ -114,7 +116,8 @@ async def _refused(publisher: _Peer, topic: str, data: Any):
 )
 async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(claims, topic):
     """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py)."""
+    (ws_listener_token_test.py).
+    """
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _connected_peers(pubsub, _token(**claims), [topic]) as (
@@ -167,7 +170,8 @@ async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
 )
 async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(allowed_scopes, topic):
     """Its publishes are limited as any token's but an unscoped datasource
-    token's are: one within the limit goes out, a bigger one is refused."""
+    token's are: one within the limit goes out, a bigger one is refused.
+    """
     pubsub = _pubsub()
     token = _token(peer_type="datasource", allowed_scopes=allowed_scopes)
     with capture_logs() as logs:
@@ -256,7 +260,8 @@ async def test_the_biggest_publish_the_default_allows_reaches_a_default_client(t
 @pytest.mark.asyncio
 async def test_data_just_under_1_mib_does_not_fit_a_default_client():
     """Why the default leaves room: the message around the data is what
-    takes it over the client's limit, and the client drops its connection."""
+    takes it over the client's limit, and the client drops its connection.
+    """
     pubsub = _pubsub()
     async with _connected_peers(pubsub, _token(peer_type="client"), [STATS]) as (
         listener,

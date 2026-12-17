@@ -31,7 +31,7 @@ three settings.
 import asyncio
 import logging
 import time
-from typing import Any, List, Optional
+from typing import Any
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
@@ -66,7 +66,7 @@ PDP_SHARD_TOPIC = (
 )
 
 
-def _peer_topics(pubsub: PubSub) -> List[str]:
+def _peer_topics(pubsub: PubSub) -> list[str]:
     """The topics the notifier holds a key for, apart from the server's own."""
     return sorted(topic for topic in pubsub.notifier._topics if topic != ALL_TOPICS)
 
@@ -128,7 +128,8 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless():
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
 async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics):
     """The server forgets a peer's subscriptions by its connection, with
-    statistics on or off."""
+    statistics on or off.
+    """
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", statistics)
     pubsub = _pubsub()
     topics = [f"policy_data/{number}" for number in range(50)]
@@ -159,9 +160,9 @@ def limits(monkeypatch):
     """Set the topic limits a test names; the others keep their values."""
 
     def set_limits(
-        per_subscribe: Optional[int] = None,
-        per_peer: Optional[int] = None,
-        length: Optional[int] = None,
+        per_subscribe: int | None = None,
+        per_peer: int | None = None,
+        length: int | None = None,
     ) -> None:
         settings = {
             "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE": per_subscribe,
@@ -175,14 +176,15 @@ def limits(monkeypatch):
     return set_limits
 
 
-def _numbered(prefix: str, count: int) -> List[str]:
+def _numbered(prefix: str, count: int) -> list[str]:
     return [f"{prefix}{number}" for number in range(count)]
 
 
-async def _refused(peer, call: str, topics: List[str]) -> None:
+async def _refused(peer, call: str, topics: list[str]) -> None:
     """Make a ``/ws`` ``call`` naming ``topics`` that the server refuses: the
     call fails as the server closes the connection; wait until the peer has
-    connected again."""
+    connected again.
+    """
     connections = peer.connections
     arguments = {"data": {"x": 1}, "sync": True} if call == "publish" else {}
     with pytest.raises(RpcChannelClosedException):
@@ -276,13 +278,14 @@ async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits):
 
 class _FakePeerChannel:
     """What the server's RPC methods read of a ``/ws`` peer's channel; it
-    records the topic of each message the server sends the peer."""
+    records the topic of each message the server sends the peer.
+    """
 
     def __init__(self, channel_id: str) -> None:
         self.id = channel_id
         self.context = {"claims": {}}
         self.other = self
-        self.notified: List[str] = []
+        self.notified: list[str] = []
 
     async def notify(self, subscription: Subscription, data: Any) -> None:
         self.notified.append(subscription.topic)
@@ -293,7 +296,8 @@ class _FakePeerChannel:
 
 def _methods_for(pubsub: PubSub, channel_id: str):
     """The server's RPC methods as a ``/ws`` peer on a fake channel calls
-    them."""
+    them.
+    """
     methods = pubsub.endpoint.methods._copy_()
     methods._set_channel_(_FakePeerChannel(channel_id))
     return methods
@@ -301,13 +305,15 @@ def _methods_for(pubsub: PubSub, channel_id: str):
 
 def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
     """How many subscriptions the notifier keeps for ``subscriber_id`` on
-    ``topic``."""
+    ``topic``.
+    """
     return len(pubsub.notifier._topics.get(topic, {}).get(subscriber_id, []))
 
 
-async def _delivered(pubsub: PubSub, methods, topic: str) -> List[str]:
+async def _delivered(pubsub: PubSub, methods, topic: str) -> list[str]:
     """Publish once on ``topic``; the topics the peer was sent, once every
-    message is acknowledged."""
+    message is acknowledged.
+    """
     await pubsub.endpoint.publish([topic], {"topic": topic})
     await _wait_for(lambda: pubsub.notifier.pending(methods.channel) == 0)
     return methods.channel.notified
@@ -316,7 +322,8 @@ async def _delivered(pubsub: PubSub, methods, topic: str) -> List[str]:
 async def _cpu_seconds_of_subscribes(methods, prefix: str, calls: int) -> float:
     """The least CPU time this thread took for ``calls`` one-topic subscribes,
     of three runs: time the process is stopped or waits for a CPU is not in
-    it."""
+    it.
+    """
     runs = []
     for run in range(3):
         started = time.thread_time()
@@ -333,7 +340,8 @@ async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limi
 
     Mutation: counting the topics in a set of those the peer holds and those
     of the call takes the peer that holds 60,000 about 50 times the CPU time
-    of the one that holds a few hundred."""
+    of the one that holds a few hundred.
+    """
     limits(per_subscribe=1000, per_peer=100_000)
     pubsub = _pubsub_without_auth()
     few = _methods_for(pubsub, "holds-few")
@@ -393,7 +401,8 @@ async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again():
 @pytest.mark.asyncio
 async def test_a_topic_the_peer_holds_is_still_checked_against_its_token():
     """The checks of the peer's token run on every topic a subscribe names,
-    before the topics it holds already are left out."""
+    before the topics it holds already are left out.
+    """
     pubsub = _pubsub()
     peer = _methods_for(pubsub, "peer")
     peer.channel.context["claims"] = {"peer_type": "client"}
@@ -509,7 +518,8 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog):
     """One line for the call, not one for each topic, which held the event
     loop while it wrote them.
 
-    Mutation: the library's own unsubscribe logs a WARNING for each."""
+    Mutation: the library's own unsubscribe logs a WARNING for each.
+    """
     limits(per_subscribe=0)
     pubsub = _pubsub()
     topics = [f"never/{n}" for n in range(20_000)]

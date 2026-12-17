@@ -7,7 +7,6 @@ returns.
 """
 
 import fnmatch
-from typing import Dict, List, Optional
 
 import pytest
 from fastapi import FastAPI
@@ -28,10 +27,10 @@ class _Redis:
     """
 
     def __init__(self, page: int = 3) -> None:
-        self.values: Dict[bytes, bytes] = {}
+        self.values: dict[bytes, bytes] = {}
         self.page = page
-        self.gets: List[bytes] = []
-        self.scan_counts: List[Optional[int]] = []
+        self.gets: list[bytes] = []
+        self.scan_counts: list[int | None] = []
 
     async def scan(self, cursor, match=None, count=None):
         self.scan_counts.append(count)
@@ -61,7 +60,7 @@ class _Pipeline:
 
     def __init__(self, redis: _Redis) -> None:
         self._redis = redis
-        self._keys: List[bytes] = []
+        self._keys: list[bytes] = []
 
     async def __aenter__(self):
         return self

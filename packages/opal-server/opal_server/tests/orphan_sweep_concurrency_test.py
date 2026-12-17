@@ -20,7 +20,6 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import List
 
 import git
 import pygit2
@@ -177,8 +176,8 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     path = clones / ("9" * 64 + "-0")
-    holders: List[int] = []
-    overlaps: List[int] = []
+    holders: list[int] = []
+    overlaps: list[int] = []
     tries = [0, 0]  # finished, per op
     guard = threading.Lock()
     stop = threading.Event()
@@ -226,7 +225,8 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
 async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypatch):
     """What reads git_sources on every worker or every heartbeat (the bundle
     route's clone-under-way check, the fetch marks, the fetch metrics,
-    readiness) never fails on a clone the sweep removes under it."""
+    readiness) never fails on a clone the sweep removes under it.
+    """
     url = "https://git.example/required.git"
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
@@ -238,7 +238,7 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
         (git_dir / "opal-fetched").mkdir(parents=True)
         (git_dir / "FETCH_HEAD").write_text("0" * 40 + "\t\tbranch 'main'\n")
         (git_dir / "opal-fetched" / "ALL").write_text("")
-    errors: List[BaseException] = []
+    errors: list[BaseException] = []
     stop = threading.Event()
 
     def walk():
@@ -270,8 +270,9 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
 def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(tmp_path, monkeypatch):
     """The reflog removal thread deletes a clone's set-aside reflogs outside
     every lock; the sweep removing that clone at the same time never fails, and
-    neither does the thread."""
-    failed_steps: List[str] = []
+    neither does the thread.
+    """
+    failed_steps: list[str] = []
     monkeypatch.setattr(git_fetcher, "_emit_ref_step_failed", failed_steps.append)
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()

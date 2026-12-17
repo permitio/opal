@@ -14,7 +14,6 @@ Real git: a bare remote the test pushes to, and a scope fetcher syncing it
 """
 
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import pygit2
 import pytest
@@ -38,9 +37,9 @@ def _clean_fetcher_state(monkeypatch):
 
 
 @pytest.fixture
-def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+def counted(monkeypatch) -> list[tuple[str, dict | None]]:
     """The history_rewritten counts sent through the metrics facade."""
-    calls: List[Tuple[str, Optional[dict]]] = []
+    calls: list[tuple[str, dict | None]] = []
     real = metrics.increment
 
     def _increment(name, tags=None):
@@ -53,7 +52,7 @@ def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
     return calls
 
 
-def _rewritten(captured) -> List[str]:
+def _rewritten(captured) -> list[str]:
     return [
         r["message"]
         for r in captured.deployed
@@ -82,7 +81,8 @@ def _local_head(scope: _ScopeRepo) -> str:
 async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_commit):
     """A force push that replaces the scope's head with a new commit on an
     earlier one, or drops it: the scope follows the new head, one WARNING
-    names the scope and both heads, and the rewrite is counted once."""
+    names the scope and both heads, and the rewrite is counted once.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()  # the clone
     base = scope.tip
@@ -125,9 +125,10 @@ async def test_pushes_that_follow_the_head_are_no_rewrite(tmp_path, counted):
     assert counted == []
 
 
-def _fetcher_on(scope: _ScopeRepo, branch: str) -> Tuple[GitPolicyFetcher, list]:
+def _fetcher_on(scope: _ScopeRepo, branch: str) -> tuple[GitPolicyFetcher, list]:
     """A fetcher for the same scope on another branch of its repository: the
-    sync of a repoint."""
+    sync of a repoint.
+    """
     notified: list = []
 
     class _Recorder(PolicyFetcherCallbacks):
@@ -153,7 +154,8 @@ def _fetcher_on(scope: _ScopeRepo, branch: str) -> Tuple[GitPolicyFetcher, list]
 async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted):
     """The scope's local branch holds the head of the branch it was on; the
     first sync on its new branch moves it to a head that does not follow
-    that one, and is no rewrite. A force push of the new branch later is."""
+    that one, and is no rewrite. A force push of the new branch later is.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()
     master_tip = await scope.push_and_sync()

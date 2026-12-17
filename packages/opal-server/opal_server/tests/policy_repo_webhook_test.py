@@ -274,10 +274,11 @@ def setup_server(event, webhook_config):
     uvicorn.run(server_app, port=PORT)
 
 
-@pytest.fixture()
+@pytest.fixture
 def webhook_server(request):
     """A webhook server, in its own process, reading webhooks with the
-    GitWebhookRequestParams the test passes (indirect parametrization)."""
+    GitWebhookRequestParams the test passes (indirect parametrization).
+    """
     event = Event()
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(event, request.param), daemon=True)
@@ -321,20 +322,22 @@ def webhook_server(request):
 @pytest.mark.asyncio
 async def test_webhook_mock(webhook_server, body, headers):
     """The webhook route publishes a provider's push webhook (GitHub's with
-    the server's default webhook settings)."""
+    the server's default webhook settings).
+    """
     # simulate a webhook
-    async with ClientSession() as session:
-        async with session.post(
+    async with (
+        ClientSession() as session,
+        session.post(
             WEBHOOK_URL,
             data=json.dumps(body),
             headers=headers,
-        ) as resp:
-            pass
+        ) as resp,
+    ):
+        pass
     # Use the special test route, to check that an event was published successfully
-    async with ClientSession() as session:
-        async with session.get(PUBLISHED_EVENTS_URL) as resp:
-            json_body = await resp.json()
-            assert "webhook" in json_body
+    async with ClientSession() as session, session.get(PUBLISHED_EVENTS_URL) as resp:
+        json_body = await resp.json()
+        assert "webhook" in json_body
 
 
 def test_webhook_url_matcher():

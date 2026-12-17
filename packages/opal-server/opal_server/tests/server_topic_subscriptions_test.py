@@ -11,8 +11,6 @@ publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``; it never
 subscribes to it. With authentication off nothing is checked.
 """
 
-from typing import List
-
 import pytest
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.authentication.verifier import Unauthorized
@@ -112,9 +110,8 @@ def test_a_datasource_token_with_allowed_scopes_is_left_its_other_topics(claims)
 def test_a_scoped_datasource_tokens_refusal_names_its_claim():
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     claims = {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]}
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refused:
-            _refuse_server_topic_subscribes([webhook], claims)
+    with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
+        _refuse_server_topic_subscribes([webhook], claims)
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert "'datasource'" in line and "['tenant-a']" in line
@@ -151,9 +148,8 @@ def test_the_server_topics_are_the_configured_ones(monkeypatch):
 
 def test_a_refusal_is_logged_with_the_server_topics_refused():
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized):
-            _refuse_server_topic_subscribes(["policy_data", webhook], {"peer_type": "client"})
+    with capture_logs() as logs, pytest.raises(Unauthorized):
+        _refuse_server_topic_subscribes(["policy_data", webhook], {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert f"[{webhook!r}]" in line
@@ -163,9 +159,8 @@ def test_a_refusal_is_logged_with_the_server_topics_refused():
 
 def test_a_refusal_names_at_most_ten_of_the_topics_refused():
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refused:
-            _refuse_server_topic_subscribes([webhook] * 12, {"peer_type": "client"})
+    with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
+        _refuse_server_topic_subscribes([webhook] * 12, {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "(the first 10 of 12)" in line
     assert "(the first 10 of 12)" in refused.value.detail["error"]
@@ -174,9 +169,10 @@ def test_a_refusal_names_at_most_ten_of_the_topics_refused():
 # --- end to end, on the server's /ws route --------------------------------------
 
 
-async def _refused_subscribe(peer: _Peer, topics: List[str]):
+async def _refused_subscribe(peer: _Peer, topics: list[str]):
     """Subscribe to ``topics`` and expect the server to close the connection;
-    wait until the peer has connected again."""
+    wait until the peer has connected again.
+    """
     connections = peer.connections
     with pytest.raises(RpcChannelClosedException):
         await peer.channel.other.subscribe(topics=topics)
@@ -196,17 +192,17 @@ async def _refused_subscribe(peer: _Peer, topics: List[str]):
 )
 async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic, claims):
     """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py)."""
+    (ws_listener_token_test.py).
+    """
     pubsub = _pubsub()
     # A token with allowed_scopes may subscribe only to its scopes' topics.
     usable = A_DATA if "allowed_scopes" in claims else "policy_data"
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            await _refused_subscribe(peer, [topic])
-            assert topic not in _subscribed(pubsub)
-            assert await peer.subscribe(usable) is True
-            await _publish(pubsub, topic, usable)
-            assert await peer.topics_up_to(usable) == [usable]
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        await _refused_subscribe(peer, [topic])
+        assert topic not in _subscribed(pubsub)
+        assert await peer.subscribe(usable) is True
+        await _publish(pubsub, topic, usable)
+        assert await peer.topics_up_to(usable) == [usable]
 
 
 @pytest.mark.asyncio
@@ -228,13 +224,12 @@ async def test_a_subscribe_naming_one_server_topic_is_refused_whole():
 async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
     pubsub = _pubsub()
     token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token) as peer:
-            await _refused_subscribe(peer, [topic])
-            assert topic not in _subscribed(pubsub)
-            assert await peer.subscribe(A_DATA) is True
-            await _publish(pubsub, topic, A_DATA)
-            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+    async with _serving(_app(pubsub)) as host, _peer(host, token) as peer:
+        await _refused_subscribe(peer, [topic])
+        assert topic not in _subscribed(pubsub)
+        assert await peer.subscribe(A_DATA) is True
+        await _publish(pubsub, topic, A_DATA)
+        assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio
@@ -258,8 +253,7 @@ async def test_with_authentication_off_any_peer_may_subscribe_to_a_server_topic(
 ):
     pubsub = _pubsub_without_auth()
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token) as peer:
-            assert await peer.subscribe(webhook) is True
-            await _publish(pubsub, webhook)
-            assert await peer.topics_up_to(webhook) == [webhook]
+    async with _serving(_app(pubsub)) as host, _peer(host, token) as peer:
+        assert await peer.subscribe(webhook) is True
+        await _publish(pubsub, webhook)
+        assert await peer.topics_up_to(webhook) == [webhook]

@@ -44,7 +44,8 @@ def _settings(monkeypatch):
 class _Resolver:
     """Names resolve to what the test says, once ``gate`` is set, if there is
     one, and ``meanwhile()`` has returned; any other name does not resolve, or,
-    with ``unanswered``, gets no answer (EAI_AGAIN)."""
+    with ``unanswered``, gets no answer (EAI_AGAIN).
+    """
 
     def __init__(self) -> None:
         self.answers = {_NAME: [_ADDRESS]}
@@ -86,7 +87,8 @@ class _GitStopped(git_cli.GitCliError):
 @pytest.fixture
 def git_runs(monkeypatch):
     """Git as the command line would run it, stopped before it starts: the
-    timeout and the http.curloptResolve each run was given."""
+    timeout and the http.curloptResolve each run was given.
+    """
     runs = []
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None):
@@ -150,7 +152,8 @@ async def test_only_the_host_the_op_connects_to_is_looked_up(
     resolver, git_runs, tmp_path, monkeypatch
 ):
     """Not a piece of the password: a resolver that gets no answer for one
-    fails nothing, and git is given the host's addresses."""
+    fails nothing, and git is given the host's addresses.
+    """
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
     resolver.unanswered = True
 
@@ -166,7 +169,8 @@ async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_passwor
     resolver, tmp_path, monkeypatch
 ):
     """One ERROR, counted as local, that names the source's URL redacted and
-    the resolver's error."""
+    the resolver's error.
+    """
     from opal_common.monitoring import metrics
     from opal_common.tests.log_capture import capture_records
 
@@ -210,7 +214,8 @@ async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
 @pytest.mark.asyncio
 async def test_the_lookup_does_not_wait_for_the_default_executor(resolver, git_runs, tmp_path):
     """The loop's default executor, which builds policy bundles, is busy: the
-    source's lookup does not queue behind it."""
+    source's lookup does not queue behind it.
+    """
     loop = asyncio.get_running_loop()
     busy = ThreadPoolExecutor(max_workers=1)
     loop.set_default_executor(busy)
@@ -244,7 +249,8 @@ async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(resolver, tmp_pat
 @pytest.mark.asyncio
 async def test_a_hung_lookup_fails_the_sync_as_a_timeout(resolver, tmp_path, monkeypatch):
     """The sync of a scope whose lookup hangs: counted and logged as a
-    timeout, naming the lookup, and backed off as one."""
+    timeout, naming the lookup, and backed off as one.
+    """
     from opal_common.monitoring import metrics
     from opal_common.tests.log_capture import capture_records
 

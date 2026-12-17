@@ -67,7 +67,8 @@ class FakeScopeRepository:
     """Minimal ScopeRepository stand-in: ``get`` always returns whatever
     scope was configured, regardless of the id passed in — enough to
     simulate a repoint (the stored record now differs from the one the
-    caller started syncing)."""
+    caller started syncing).
+    """
 
     def __init__(self, scope):
         self._scope = scope
@@ -95,7 +96,8 @@ async def test_repointed_scope_is_not_cloned_against_stale_source(tmp_path, monk
     """A sync that captured source A before a PUT repoints the scope to source
     B must not re-clone A — the repoint already purged A's cache entries, so
     cloning it again would strand a dir that only the orphan sweep reclaims (no
-    later purge names that source)."""
+    later purge names that source).
+    """
     stale = _git_scope("scope-1", "https://git/repo-a.git")
     repointed = _git_scope("scope-1", "https://git/repo-b.git")
     svc = ScopesService(
@@ -111,7 +113,8 @@ async def test_repointed_scope_is_not_cloned_against_stale_source(tmp_path, monk
 @pytest.mark.asyncio
 async def test_unrepointed_scope_still_clones(tmp_path, monkeypatch):
     """Control: an unchanged source must still clone — the probe must not
-    over-reject."""
+    over-reject.
+    """
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     svc = ScopesService(
         base_dir=tmp_path,
@@ -129,7 +132,8 @@ async def test_deleted_scope_is_not_cloned_through_real_closure(tmp_path, monkey
     test_repointed_scope_is_not_cloned_against_stale_source: a delete landing
     mid-sync must not let the REAL ScopesService closure (not the hand-rolled
     probe above) clone a deleted scope's repo — ``_scope_still_exists``'s
-    ``except ScopeNotFoundError: return False`` branch must actually fire."""
+    ``except ScopeNotFoundError: return False`` branch must actually fire.
+    """
     stale = _git_scope("scope-1", "https://git/repo-a.git")
     svc = ScopesService(
         base_dir=tmp_path,
@@ -145,7 +149,8 @@ class _StoreWithDelete(FakeScopeRepository):
     """The store ``ScopesService.delete_scope`` and its local purge need: get,
     all and delete. ``all`` waits for ``read_gate`` when one is set, so a test
     can hold the purge inside its lock_source. ``gets`` counts the reads of
-    one scope: the sync's liveness check is one."""
+    one scope: the sync's liveness check is one.
+    """
 
     def __init__(self, scope):
         super().__init__(scope)
@@ -200,7 +205,8 @@ async def test_sync_after_the_delete_purge_leaves_no_repo_lock(tmp_path, monkeyp
     """A sync that started before a DELETE (it holds the scope it read) and
     reaches lock_source after the delete's purge dropped the source's lock
     must not leave a lock behind: no purge names the source again, so that
-    entry would stay for the life of the process."""
+    entry would stay for the life of the process.
+    """
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
     svc = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=None)
@@ -223,7 +229,8 @@ async def test_sync_after_the_delete_purge_leaves_no_repo_lock(tmp_path, monkeyp
 async def test_sync_after_the_fleet_purge_leaves_no_repo_lock(tmp_path, monkeypatch):
     """The same on a worker that did not serve the DELETE: the leader's
     confirmed purge reaches it, its handler drops the lock, and a sync of the
-    deleted scope that runs there afterwards must not add one back."""
+    deleted scope that runs there afterwards must not add one back.
+    """
     monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
@@ -257,7 +264,8 @@ async def test_sync_queued_behind_the_delete_purge_leaves_no_repo_lock(tmp_path,
     """The same, for a sync already waiting for the source's lock while the
     delete's purge holds it: the purge drops that lock as it ends, the sync
     takes a new one on its retry, finds the scope gone, and must drop the
-    new one too."""
+    new one too.
+    """
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
     store.read_gate = asyncio.Event()
@@ -288,7 +296,8 @@ async def test_dead_scope_sync_keeps_a_lock_it_did_not_mint(tmp_path, monkeypatc
     """A lock already in the table when the sync took it is left there: the
     sync drops only the entry it added. Whoever added that one owns it: a
     live sibling scope's sync, or the deleted scope's own, whose purge then
-    waits behind this sync for the lock and drops it."""
+    waits behind this sync for the lock and drops it.
+    """
 
     async def probe():
         return False

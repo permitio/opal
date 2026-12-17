@@ -72,7 +72,8 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(tmp_path, monkeypa
     """A stored scope whose clone dir is gone before the repository opens or
     during the tree walk, or whose object store fails, answers 503
     Retry-After 5: never the default scope's bundle, which is stored and
-    builds."""
+    builds.
+    """
     live = _scope("live", "https://git/live.git")
     default = _scope("default", "https://git/default.git")
     repo = FakeScopeRepository([live, default])
@@ -152,7 +153,8 @@ _FETCHED = "0" * 40 + "\tnot-for-merge\tbranch 'some-other-branch' of origin\n"
 
 class _FakeRef:
     """A remote-tracking ref whose peel to a commit gives _FakeRepo's
-    outcome."""
+    outcome.
+    """
 
     def __init__(self, resolve):
         self._resolve = resolve
@@ -170,7 +172,8 @@ def _raise(exc):
 
 def _branch_head_fetcher(tmp_path, branch="main"):
     """A fetcher whose clone this release made (its CLONE_ID_MARKER is there);
-    the tests stand in for its repository."""
+    the tests stand in for its repository.
+    """
     src = GitPolicyScopeSource(
         source_type="git",
         url="https://git/live.git",
@@ -199,7 +202,8 @@ def test_branch_head_transient_giterror_propagates(tmp_path, monkeypatch):
 
 def _clone_as_the_server_does(url, path):
     """A git clone with the CLONE_ID_MARKER the server writes in its clones,
-    so the bundle route serves it."""
+    so the bundle route serves it.
+    """
     git_clone(url, path)
     write_clone_id_marker(path / ".git", path.name)
 
@@ -207,7 +211,8 @@ def _clone_as_the_server_does(url, path):
 def _as_an_earlier_release_left_it_mid_clone(git_dir):
     """What an earlier release, which cloned in place, left before its clone
     finished: loose remote-tracking refs, an empty FETCH_HEAD, and neither
-    packed-refs nor an index."""
+    packed-refs nor an index.
+    """
     unpack_refs(git_dir)
     (git_dir / "FETCH_HEAD").write_text("")
 
@@ -255,7 +260,8 @@ def test_branch_head_with_no_remote_refs_is_transient_not_permanent(tmp_path, mo
 def test_packed_remote_refs_count_as_a_populated_clone(tmp_path, monkeypatch):
     """The split reads the loose ref directory first and falls back to
     packed-refs: a clone whose refs were packed is populated, so its missing
-    branch is the 409, not a clone in progress."""
+    branch is the 409, not a clone in progress.
+    """
     git_dir = tmp_path / "g"
     git_dir.mkdir()
     (git_dir / "packed-refs").write_text(
@@ -357,7 +363,8 @@ def _local_origin(path, branches, rego=b"package p\n"):
 
 def _origin_whose_head_names_no_branch(path):
     """A bare remote whose HEAD names master while only main and dev were
-    pushed: a clone of it checks nothing out."""
+    pushed: a clone of it checks nothing out.
+    """
     origin = _local_origin(path, ["dev", "main"])
     (path / "HEAD").write_text("ref: refs/heads/master\n")
     return origin
@@ -400,7 +407,8 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(tmp_path, monkeypa
 def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(tmp_path, monkeypatch):
     """End to end on a real clone whose origin lacks the scope's branch: as
     an earlier release left it mid-clone, the route answers 503 Retry-After
-    30; once it finished (its checkout written), the 409."""
+    30; once it finished (its checkout written), the 409.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     _local_origin(tmp_path / "origin", ["aaa"])
@@ -426,7 +434,8 @@ async def test_a_cli_clone_in_progress_never_answers_409(
 ):
     """With the git command line the clone is made beside its path and renamed
     into place complete, so the route polled through a real clone answers only
-    503 (in progress) or 200 (landed)."""
+    503 (in progress) or 200 (landed).
+    """
     import httpx
 
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -573,7 +582,8 @@ _OTHER_CREDENTIALS = {
 
 def _clone_where_a_sync_puts_it(base_dir, scope, origin_path, rego):
     """A clone of a local repository holding ``rego``, made as the server makes
-    it where a sync of ``scope`` keeps it; the head commit's hash."""
+    it where a sync of ``scope`` keeps it; the head commit's hash.
+    """
     origin = _local_origin(origin_path, ["main"], rego=rego)
     clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
     _clone_as_the_server_does(str(origin_path), clone)
@@ -593,7 +603,8 @@ def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials
 ):
     """Mutation: building the fallback's fetcher from the default scope's
     source without its credentials looks where the URL alone names a clone,
-    finds none, and answers 503."""
+    finds none, and answers 503.
+    """
     _serve_clones_from(tmp_path, monkeypatch)
     url, auth = _DEFAULT_SOURCES[credentials]
     default = _scope("default", url, auth=auth)

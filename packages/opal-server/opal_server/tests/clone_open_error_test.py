@@ -266,7 +266,8 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path):
 
 def _pack_everything(clone: Path) -> None:
     """Repack the clone into one pack, no object left loose: its branch's
-    head object is then read from a pack, which libgit2 has to open."""
+    head object is then read from a pack, which libgit2 has to open.
+    """
     subprocess.run(
         ["git", "-C", str(clone), "repack", "-a", "-d", "-q"],
         check=True,
@@ -381,7 +382,8 @@ _READ_AT_THE_LIMIT_SCRIPT = textwrap.dedent(
 def _sync_with_reads_at_the_limit(tmp_path, limited: str):
     """One sync of the clone in tmp_path/base, in a process of its own whose
     probe reads meet its limit of open files as ``limited`` says
-    (_READ_AT_THE_LIMIT_SCRIPT): what it printed, and its stderr."""
+    (_READ_AT_THE_LIMIT_SCRIPT): what it printed, and its stderr.
+    """
     env = dict(
         os.environ,
         DD_TRACE_ENABLED="false",
@@ -469,7 +471,8 @@ async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path):
 async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(tmp_path, emitted):
     """A config git cannot parse: pygit2 says the repository is unusable
     (GitError). The clone is deleted, counted with its reason, and cloned
-    again."""
+    again.
+    """
     origin, fetcher = await _cloned(tmp_path)
     (fetcher._repo_path / ".git" / "config").write_text("[core\nbroken")
     GitPolicyFetcher.repos.clear()
@@ -539,7 +542,8 @@ def _mark_written_as_its_directory_goes(monkeypatch, clone: Path, *, every_try: 
     writes the FAILED fetch mark (_mark_sync_skipped): just after the delete
     removes .git/opal-fetched, the mark writer makes it again. Once, or on
     each removal with ``every_try``. Returns the list of the marks written,
-    one entry each."""
+    one entry each.
+    """
     marks = clone / ".git" / git_fetcher._FETCH_MARKS_DIR
     assert marks.is_dir(), "the clone has no fetch marks: the case proves nothing"
     real_rmdir = os.rmdir

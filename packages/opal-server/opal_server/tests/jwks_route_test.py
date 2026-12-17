@@ -166,7 +166,8 @@ def _where_the_file_is_a_directory(tmp_path) -> str:
 def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(tmp_path, static_dir):
     """A refusal, which opal_server.main ends with exit code 3, as it does
     every refusal at start: an OSError there ends a uvicorn worker with a
-    Traceback and exit code 1, and uvicorn starts it again without end."""
+    Traceback and exit code 1, and uvicorn starts it again without end.
+    """
     endpoint = JwksStaticEndpoint(
         signer=_signer(True), jwks_url=JWKS_URL, jwks_static_dir=static_dir(tmp_path)
     )

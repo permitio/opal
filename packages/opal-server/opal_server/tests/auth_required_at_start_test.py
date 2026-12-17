@@ -31,9 +31,9 @@ import base64
 import json
 import threading
 import time
+from collections.abc import Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Iterator, Optional
 from uuid import uuid4
 
 import jwt
@@ -171,9 +171,7 @@ def test_a_signer_passed_in_is_not_checked(monkeypatch):
     assert not _server(signer=_signer(with_keys=False)).signer.enabled
 
 
-def _key_set_settings(
-    monkeypatch, signing_kid: Optional[str], verification_keys: Optional[str]
-) -> None:
+def _key_set_settings(monkeypatch, signing_kid: str | None, verification_keys: str | None) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
     monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
 
@@ -211,7 +209,8 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
 ):
     """The start check refuses, with one ERROR, before the signer is built:
     the signer's own refusal would be logged a second time where an engine
-    starts the server (opal_server.main)."""
+    starts the server (opal_server.main).
+    """
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, verification_keys)
 
@@ -324,7 +323,8 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
 def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
     """Mutation: without the exit in opal_server.main, the worker ends with a
     Traceback (and uvicorn with exit code 1); logging the refusal there again
-    puts it in the log twice."""
+    puts it in the log twice.
+    """
     port = str(free_port())
     bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
 

@@ -1,6 +1,5 @@
 from functools import partial
 from pathlib import Path
-from typing import List, Optional
 
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from git import Repo
@@ -31,9 +30,9 @@ from opal_server.pubsub_resilience import (
 def create_update_all_directories_in_repo(
     old_commit: Commit,
     new_commit: Commit,
-    file_extensions: Optional[List[str]] = None,
-    bundle_ignore: Optional[List[str]] = None,
-    predicate: Optional[FileFilter] = None,
+    file_extensions: list[str] | None = None,
+    bundle_ignore: list[str] | None = None,
+    predicate: FileFilter | None = None,
 ) -> PolicyUpdateMessageNotification:
     """Publishes policy topics matching all relevant directories in tracked
     repo, prompting the client to ask for *all* contents of these directories
@@ -67,12 +66,13 @@ def create_update_all_directories_in_repo(
 def create_policy_update(
     old_commit: Commit,
     new_commit: Commit,
-    file_extensions: Optional[List[str]] = None,
-    bundle_ignore: Optional[List[str]] = None,
-    predicate: Optional[FileFilter] = None,
-) -> Optional[PolicyUpdateMessageNotification]:
+    file_extensions: list[str] | None = None,
+    bundle_ignore: list[str] | None = None,
+    predicate: FileFilter | None = None,
+) -> PolicyUpdateMessageNotification | None:
     """The notification of what changed between two commits; blocking: it diffs
-    them (or walks the tree, for one commit) through git processes."""
+    them (or walks the tree, for one commit) through git processes.
+    """
     if new_commit == old_commit:
         return create_update_all_directories_in_repo(
             old_commit,
@@ -87,7 +87,7 @@ def create_policy_update(
         def is_path_affected(path: Path) -> bool:
             if not file_extensions:
                 return True
-            if not path.suffix in file_extensions:
+            if path.suffix not in file_extensions:
                 return False
             return find_ignore_match(path, bundle_ignore) is None
 
@@ -116,14 +116,15 @@ def create_policy_update(
 
 def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
     """How many bytes the broadcast of ``update`` on ``topic`` takes, as the
-    broadcaster sends it to the backbone (with a notifier id of its own)."""
+    broadcaster sends it to the backbone (with a notifier id of its own).
+    """
     note = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=update.model_dump())
     return len(note.model_dump_json().encode())
 
 
 def publications_of(
     notification: PolicyUpdateMessageNotification, topic_prefix: str = ""
-) -> List[PolicyUpdateMessageNotification]:
+) -> list[PolicyUpdateMessageNotification]:
     """What to publish for ``notification``: itself, each of its topics with
     every changed directory, unless the backbone is Postgres and its NOTIFY
     would refuse those broadcasts. Then one notification per topic, with that
@@ -173,11 +174,12 @@ def _policy_update_in_a_repo_of_its_own(
     git_dir: str,
     old_sha: str,
     new_sha: str,
-    file_extensions: Optional[List[str]],
-    bundle_ignore: Optional[List[str]],
-) -> Optional[PolicyUpdateMessageNotification]:
+    file_extensions: list[str] | None,
+    bundle_ignore: list[str] | None,
+) -> PolicyUpdateMessageNotification | None:
     """create_policy_update on a Repo opened for this call alone, closed once
-    the notification is built."""
+    the notification is built.
+    """
     with Repo(git_dir) as repo:
         return create_policy_update(
             repo.commit(old_sha), repo.commit(new_sha), file_extensions, bundle_ignore
@@ -188,12 +190,13 @@ async def publish_changed_directories(
     old_commit: Commit,
     new_commit: Commit,
     publisher: TopicPublisher,
-    file_extensions: Optional[List[str]] = None,
-    bundle_ignore: Optional[List[str]] = None,
+    file_extensions: list[str] | None = None,
+    bundle_ignore: list[str] | None = None,
 ):
     """Publishes policy topics matching all relevant directories in tracked
     repo, prompting the client to ask for *all* contents of these directories
-    (and not just diffs)."""
+    (and not just diffs).
+    """
     # On a thread: it diffs the commits (or walks the tree) through git
     # processes for as long as the diff or the tree is large. On a Repo of its
     # own: the watcher's (and its git cat-file processes) stays the loop's,

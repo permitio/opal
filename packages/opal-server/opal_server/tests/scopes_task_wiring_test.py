@@ -1,7 +1,8 @@
 """ScopesPolicyWatcherTask wiring: what start(), stop() and trigger() must
 actually do — the periodic-polling timer, the fire-and-forget sync wrapper, the
 boot and refresh-all sync paths, and the leader purge subscription's separate
-subscriber id. Unit-pins them so a refactor can't silently drop one."""
+subscriber id. Unit-pins them so a refactor can't silently drop one.
+"""
 
 import asyncio
 
@@ -72,7 +73,8 @@ class _IdleSweep:
 
 def _task(service, purger=None, endpoint=None):
     """Construct without __init__ (it needs Redis); wire only what the methods
-    under test use. The purger is the service unless one is given."""
+    under test use. The purger is the service unless one is given.
+    """
     t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     t._pubsub_endpoint = _FakeEndpoint() if endpoint is None else endpoint
     t._service = service
@@ -100,7 +102,8 @@ def _noop_base_start(monkeypatch):
 async def test_single_scope_trigger_does_not_sync_all():
     """A single-scope refresh must dispatch to sync_scope, never fall through
     to the refresh-all branch (which would re-sync every scope on every
-    webhook)."""
+    webhook).
+    """
     events = []
     await _task(_Recorder(events)).trigger(topic=None, data={"scope_id": "s1"})
     assert events == ["sync_one"]
@@ -110,7 +113,8 @@ async def test_single_scope_trigger_does_not_sync_all():
 async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values():
     """A single-scope refresh published without a scope_id: the warning names
     the missing key and the keys it had, not their values (clients may publish
-    on the topic too)."""
+    on the topic too).
+    """
     events = []
     task = _task(_Recorder(events))
 
@@ -311,7 +315,8 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     """A leader purge still waiting for its source's lock at the drain's
     bound has published no confirmation, so the other workers keep their
     cache entries for the source. It touches no clone dir, and the WARNING
-    names none."""
+    names none.
+    """
     monkeypatch.setattr(task_module, "_PURGE_DRAIN_TIMEOUT", 0.05)
 
     sid = "e" * 64 + "-0"
@@ -349,7 +354,8 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
 async def test_stop_is_idempotent(monkeypatch):
     """Stop() runs twice on the normal path — BasePolicyWatcherTask.__aexit__
     and stop_server_background_tasks both call it — so the second pass must be
-    a clean no-op (the old comment claimed it ran exactly once)."""
+    a clean no-op (the old comment claimed it ran exactly once).
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
 
     stops = []
@@ -422,7 +428,8 @@ class _BlockingService:
 
 async def _until(predicate):
     """Wait for ``predicate``; the timeout only turns a wait for something that
-    never comes into a failure."""
+    never comes into a failure.
+    """
     async with asyncio.timeout(30):
         while not predicate():
             await asyncio.sleep(0)
@@ -523,7 +530,8 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
 
 class _GapBroadcaster:
     """A ReconnectingBroadcaster whose reconnect listeners the test fires by
-    hand; nothing else of it is used."""
+    hand; nothing else of it is used.
+    """
 
     def __init__(self):
         from opal_server.pubsub_resilience import ReconnectingBroadcaster
@@ -593,7 +601,8 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
 async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
     """The gap resync goes through the pass queue: gaps during a pass join
     the one pass that starts after it, and the listener does not wait for
-    that pass, so the broadcaster's recovery is not held for it."""
+    that pass, so the broadcaster's recovery is not held for it.
+    """
     service = _BlockingService()
     broadcaster = _GapBroadcaster()
     t = _gap_task(monkeypatch, service, broadcaster.real)

@@ -14,7 +14,6 @@ The tests run the real OpalServer app with a small limit.
 """
 
 import json
-from typing import List, Optional, Tuple
 
 import pytest
 import starlette.requests
@@ -64,7 +63,7 @@ def _datasource_headers() -> dict:
     }
 
 
-def _server(monkeypatch, tmp_path, limit: Optional[int] = LIMIT) -> OpalServer:
+def _server(monkeypatch, tmp_path, limit: int | None = LIMIT) -> OpalServer:
     """The real server, with scopes on so that their routes are mounted."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
@@ -88,12 +87,13 @@ def _server(monkeypatch, tmp_path, limit: Optional[int] = LIMIT) -> OpalServer:
 
 class _Calls:
     """Counts what runs behind the limit: body reads, token checks and
-    published updates."""
+    published updates.
+    """
 
     def __init__(self, monkeypatch):
         self.body_reads = 0
         self.token_checks = 0
-        self.published: List[object] = []
+        self.published: list[object] = []
         real_body = starlette.requests.Request.body
         real_verify = authentication_deps.verify_logged_in
 
@@ -129,8 +129,8 @@ def calls(monkeypatch) -> _Calls:
 
 
 async def _send_in_chunks(
-    app, path: str, chunks: List[bytes], headers: Tuple = ()
-) -> Tuple[int, bytes, int]:
+    app, path: str, chunks: list[bytes], headers: tuple = ()
+) -> tuple[int, bytes, int]:
     """POSTs ``chunks`` to ``app`` as the server hands a chunked body to it:
 
     one ``http.request`` message per chunk, no Content-Length unless given in
@@ -255,7 +255,8 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
 @pytest.mark.asyncio
 async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(server, calls):
     """The Content-Length alone refuses the request: none of the body is read,
-    however little of it follows."""
+    however little of it follows.
+    """
     status, body, chunks_read = await _send_in_chunks(
         server.app,
         "/data/config",
@@ -272,7 +273,8 @@ async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read
 @pytest.mark.asyncio
 async def test_a_body_longer_than_its_content_length_is_still_counted(server, calls):
     """The server frames the body by its Content-Length, so this does not
-    happen behind uvicorn; the count does not depend on it."""
+    happen behind uvicorn; the count does not depend on it.
+    """
     body = _update(LIMIT + 1)
     status, _, _ = await _send_in_chunks(
         server.app,
@@ -386,7 +388,8 @@ def test_a_negative_limit_stops_the_server_from_starting(monkeypatch, tmp_path):
 
 def test_a_websocket_connection_is_not_limited(client):
     """Neither its handshake, though it declares a Content-Length over the
-    limit, nor a message larger than the limit."""
+    limit, nor a message larger than the limit.
+    """
     call_id = "x" * (LIMIT * 4)
     headers = {
         "Authorization": f"Bearer {_token(peer_type='client')}",
@@ -451,7 +454,8 @@ async def test_a_request_whose_response_has_started_is_aborted_at_the_limit():
 @pytest.mark.asyncio
 async def test_a_response_started_before_the_limit_is_not_cut_short():
     """When the app handles the failed read itself, its response goes out as it
-    writes it, with no 413 after it."""
+    writes it, with no 413 after it.
+    """
 
     async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": []})

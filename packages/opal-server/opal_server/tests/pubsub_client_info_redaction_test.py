@@ -56,7 +56,7 @@ def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")) as client_info:
         assert client_info.query_params == {
-            **{name: "***" for name in SECRET_WORD_PARAMS},
+            **dict.fromkeys(SECRET_WORD_PARAMS, "***"),
             "region": "eu-1",
         }
         for value in values.values():

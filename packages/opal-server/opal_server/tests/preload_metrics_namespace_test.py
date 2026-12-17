@@ -23,7 +23,8 @@ def statsd_reset():
     """Isolate the process-wide DogStatsD client: snapshot namespace, host,
     port, socket and the aggregation toggle before, restore all of them after
     (configure_metrics re-initialises the global client; one test disables
-    aggregation) so no global state leaks into other tests."""
+    aggregation) so no global state leaks into other tests.
+    """
     client = datadog.statsd
     saved = {
         "namespace": client.namespace,

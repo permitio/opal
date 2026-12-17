@@ -13,7 +13,6 @@ opal-client.
 
 import os
 from pathlib import Path
-from typing import Dict
 
 import pytest
 from opal_common.tests.keyless_start import (
@@ -41,7 +40,8 @@ _STRONG_SECRET = "w" * 16
 def _without_opal_client(directory: Path) -> str:
     """A PYTHONPATH on which ``opal_client`` cannot be imported, as in the
     server image: ``directory``, which hides it, then this process's
-    PYTHONPATH."""
+    PYTHONPATH.
+    """
     package = directory / "opal_client"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
@@ -50,14 +50,15 @@ def _without_opal_client(directory: Path) -> str:
     return os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))
 
 
-def _no_key(tmp_path: Path) -> Dict[str, str]:
+def _no_key(tmp_path: Path) -> dict[str, str]:
     """No key, in the server image. Where opal-client is installed too, the
     master's client check runs first and refuses a missing key in its own
-    words, before the server's check."""
+    words, before the server's check.
+    """
     return {"PYTHONPATH": _without_opal_client(tmp_path / "without-opal-client")}
 
 
-def _weak_webhook_secret(tmp_path: Path) -> Dict[str, str]:
+def _weak_webhook_secret(tmp_path: Path) -> dict[str, str]:
     return {
         **key_files(tmp_path),
         "OPAL_POLICY_REPO_URL": REPO_URL,
@@ -65,7 +66,7 @@ def _weak_webhook_secret(tmp_path: Path) -> Dict[str, str]:
     }
 
 
-def _unreadable_known_hosts(tmp_path: Path) -> Dict[str, str]:
+def _unreadable_known_hosts(tmp_path: Path) -> dict[str, str]:
     return {
         **key_files(tmp_path),
         "OPAL_POLICY_REPO_URL": "git@git.example.test:org/policy.git",
@@ -74,7 +75,7 @@ def _unreadable_known_hosts(tmp_path: Path) -> Dict[str, str]:
     }
 
 
-def _data_sources_topics_not_a_list(tmp_path: Path) -> Dict[str, str]:
+def _data_sources_topics_not_a_list(tmp_path: Path) -> dict[str, str]:
     return {
         "OPAL_AUTH_DISABLED": "true",
         "OPAL_DATA_CONFIG_SOURCES": (
@@ -113,7 +114,8 @@ def _data_sources_topics_not_a_list(tmp_path: Path) -> Dict[str, str]:
 def test_gunicorn_with_four_workers_outside_scopes_logs_a_refusal_once(settings, refusal, tmp_path):
     """Mutation: without the checks in ``when_ready``, each of the four
     workers logs the refusal; without the exit on the settings model's
-    error there, the master ends with a Traceback and exit code 1."""
+    error there, the master ends with a Traceback and exit code 1.
+    """
     env = keyless_env(**settings(tmp_path))
     env.pop("OPAL_SCOPES", None)
     bind = ["-b", f"127.0.0.1:{free_port()}", "opal_server.main:app"]

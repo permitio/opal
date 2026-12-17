@@ -25,7 +25,8 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 def captured_warnings():
     """Capture loguru records: OPAL scrubs URL credentials out of every log
     message (redact_url_in_text), so URI arguments must not be asserted on
-    verbatim from the record text."""
+    verbatim from the record text.
+    """
     records = []
     sink_id = logger.add(lambda m: records.append(m.record), level="DEBUG")
     yield records
@@ -58,7 +59,8 @@ def test_password_decodes_to_control_characters(uri, expected):
 
 def test_warning_logged_for_raw_percent_password(captured_warnings):
     """PubSub must surface the encoding pitfall at startup instead of letting
-    the broadcaster fail invisibly."""
+    the broadcaster fail invisibly.
+    """
     uri = "postgres://opal:s3cretPw%071lS@db:5432/opal"
     pubsub = PubSub(signer=object(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
@@ -89,7 +91,8 @@ def test_no_warning_for_plain_or_escaped_password(captured_warnings, uri):
 )
 def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(captured_warnings, uri):
     """A Redis password is not percent-decoded, as before 0.10, so a ``%`` in
-    it reaches Redis as written; the server says so at startup."""
+    it reaches Redis as written; the server says so at startup.
+    """
     PubSub(signer=object(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert len(warnings) == 1

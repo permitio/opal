@@ -12,7 +12,7 @@ stored with one before is still read, listed and served.
 """
 
 import json
-from typing import Any, List
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -66,13 +66,13 @@ class _Scopes:
     async def put(self, scope: Scope) -> None:
         self.records[scope.scope_id] = scope
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self.records.values())
 
 
 class _PubSub:
     def __init__(self) -> None:
-        self.published: List[Any] = []
+        self.published: list[Any] = []
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((topics, data))
@@ -80,7 +80,8 @@ class _PubSub:
 
 def _record(scope_id: str) -> dict:
     """A scope as PUT /scopes takes it, and as it is stored, with ``scope_id``,
-    which the Scope model may refuse."""
+    which the Scope model may refuse.
+    """
     record = Scope(
         scope_id="any",
         policy=GitPolicyScopeSource(
@@ -127,7 +128,8 @@ def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(tmp_path, monke
 @pytest.mark.parametrize("scope_id", _REFUSED)
 def test_the_scope_model_refuses_such_an_id(scope_id):
     """Code that builds a Scope (opal_common's model) gets the same refusal as
-    PUT /scopes."""
+    PUT /scopes.
+    """
     with pytest.raises(ValidationError, match="another scope's"):
         Scope.model_validate(_record(scope_id))
     with pytest.raises(ValidationError, match="another scope's"):
@@ -155,7 +157,8 @@ class _RedisDB:
 async def test_a_scope_stored_with_such_an_id_before_is_still_read():
     """Refused when it is written, not when it is read: a scope an earlier
     release stored with such an id is read, so a sync pass, which reads every
-    scope, does not fail on it."""
+    scope, does not fail on it.
+    """
     stored = {"x:data:y": _record("x:data:y"), "acme": _record("acme")}
     repository = ScopeRepository(_RedisDB(stored))
 
@@ -193,7 +196,8 @@ def test_put_takes_any_other_scope_id(tmp_path, monkeypatch, scope_id):
 )
 def test_the_ids_refused_are_those_whose_token_could_not_subscribe(scope_id, refused):
     """What the rule is for: a token that lists only the scope may subscribe
-    to the scope's topics exactly when PUT /scopes takes its id."""
+    to the scope's topics exactly when PUT /scopes takes its id.
+    """
     own_topics = [f"{scope_id}:policy:.", f"{scope_id}:data:policy_data"]
 
     assert (foreign_topics_for_log(own_topics, [scope_id]) is not None) == refused

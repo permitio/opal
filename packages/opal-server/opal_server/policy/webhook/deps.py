@@ -4,7 +4,8 @@ import math
 import re
 import time
 from collections import OrderedDict, deque
-from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException, Request, status
 from opal_common.logger import logger
@@ -40,16 +41,16 @@ class _AuthFailures:
 
     def __init__(
         self,
-        per_address: Optional[int],
-        total: Optional[int],
+        per_address: int | None,
+        total: int | None,
         clock: Callable[[], float],
     ):
         self._per_address = per_address or None
         self._total = total or None
         self._clock = clock
         # (when, address), oldest first; and each address's times, oldest first.
-        self._all: Deque[Tuple[float, str]] = deque()
-        self._by_address: Dict[str, Deque[float]] = {}
+        self._all: deque[tuple[float, str]] = deque()
+        self._by_address: dict[str, deque[float]] = {}
 
     def _forget_old(self, now: float) -> None:
         while self._all and self._all[0][0] <= now - AUTH_FAILURE_WINDOW_SECONDS:
@@ -59,9 +60,10 @@ class _AuthFailures:
             if not times:
                 del self._by_address[address]
 
-    def retry_after(self, address: str) -> Optional[int]:
+    def retry_after(self, address: str) -> int | None:
         """Seconds until a webhook from ``address`` is checked again; None when
-        it is checked now."""
+        it is checked now.
+        """
         now = self._clock()
         self._forget_old(now)
         times = self._by_address.get(address)
@@ -74,7 +76,8 @@ class _AuthFailures:
 
     def failed(self, address: str) -> None:
         """Count a failed authentication from ``address``; log a WARNING when
-        it reaches a limit."""
+        it reaches a limit.
+        """
         now = self._clock()
         self._all.append((now, address))
         times = self._by_address.setdefault(address, deque())
@@ -114,7 +117,7 @@ class _AcceptedBodies:
     def __init__(self, clock: Callable[[], float]):
         self._clock = clock
         # digest: (when, first answer), oldest first.
-        self._answers: OrderedDict[bytes, Tuple[float, FirstAnswer]] = OrderedDict()
+        self._answers: OrderedDict[bytes, tuple[float, FirstAnswer]] = OrderedDict()
 
     def _forget_old(self) -> float:
         """Drops the bodies that are out of the window; returns the time now."""
@@ -126,7 +129,7 @@ class _AcceptedBodies:
             self._answers.popitem(last=False)
         return now
 
-    def first_answer(self, digest: bytes) -> Optional[FirstAnswer]:
+    def first_answer(self, digest: bytes) -> FirstAnswer | None:
         self._forget_old()
         remembered = self._answers.get(digest)
         return None if remembered is None else remembered[1]
@@ -153,9 +156,10 @@ class SignedDelivery:
         self._accepted = accepted
         self._digest = hashlib.sha256(body).digest()
 
-    def first_answer(self) -> Optional[FirstAnswer]:
+    def first_answer(self) -> FirstAnswer | None:
         """The answer to this body's first delivery in the window; None when
-        the worker has not accepted the body in the window."""
+        the worker has not accepted the body in the window.
+        """
         return self._accepted.first_answer(self._digest)
 
     def remember(self, answer: Any) -> None:
@@ -167,17 +171,18 @@ class SignedDelivery:
         self._accepted.forget(self._digest)
 
 
-def signed_delivery(request: Request) -> Optional[SignedDelivery]:
+def signed_delivery(request: Request) -> SignedDelivery | None:
     """The request's delivery when its body's signature verified; None with a
-    secret of the token type, without a secret, or before the check."""
+    secret of the token type, without a secret, or before the check.
+    """
     return getattr(request.state, _SIGNED_DELIVERY, None)
 
 
 def validate_git_secret_or_throw_factory(
-    webhook_secret: Optional[str] = opal_server_config.POLICY_REPO_WEBHOOK_SECRET,
+    webhook_secret: str | None = opal_server_config.POLICY_REPO_WEBHOOK_SECRET,
     webhook_params: GitWebhookRequestParams = opal_server_config.POLICY_REPO_WEBHOOK_PARAMS,
-    failures_per_address: Optional[int] = None,
-    failures_total: Optional[int] = None,
+    failures_per_address: int | None = None,
+    failures_total: int | None = None,
     clock: Callable[[], float] = time.monotonic,
 ):
     """Factory function to create secret validator dependency according to
@@ -309,23 +314,23 @@ class GitChanges(BaseModel):
     branch - the branch the event affected
     """
 
-    urls: List[str] = []
-    branch: Optional[str] = None
-    names: List[str] = []
+    urls: list[str] = []
+    branch: str | None = None
+    names: list[str] = []
 
 
-def _object(payload: Dict[str, Any], key: str) -> Dict[str, Any]:
+def _object(payload: dict[str, Any], key: str) -> dict[str, Any]:
     """``payload[key]`` when it is a JSON object, else an empty one."""
     value = payload.get(key)
     return value if isinstance(value, dict) else {}
 
 
-def _strings(*values: Any) -> List[str]:
+def _strings(*values: Any) -> list[str]:
     """The distinct strings among ``values``; anything else is left out."""
     return list({value for value in values if isinstance(value, str)})
 
 
-async def _json_object(request: Request) -> Dict[str, Any]:
+async def _json_object(request: Request) -> dict[str, Any]:
     """The request's body as a JSON object.
 
     Raises:

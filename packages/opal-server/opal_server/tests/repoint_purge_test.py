@@ -159,7 +159,8 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, mon
 def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
     """A corrupted/unreadable prior record must not 500 the PUT that overwrites
     it; the purge is skipped, and the old clone dir then stays on disk until
-    the orphan sweep reclaims it (nothing else will name that source)."""
+    the orphan sweep reclaims it (nothing else will name that source).
+    """
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     class CorruptedReadRepository(FakeScopeRepository):
@@ -181,7 +182,8 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
 
 def test_delete_route_missing_scope_stays_204(tmp_path):
     """Deleting a nonexistent scope was a silent no-op (204) before the purge
-    wiring and must remain one."""
+    wiring and must remain one.
+    """
     resp = _client(FakeScopeRepository([]), None, tmp_path).delete("/scopes/ghost")
     assert resp.status_code == 204
 

@@ -18,7 +18,6 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional
 
 import pygit2
 import pytest
@@ -46,7 +45,8 @@ _TIMEOUT = 3600.0
 
 class _Listener:
     """A TCP endpoint on localhost that takes connections, never answers, and
-    notes when the first one came."""
+    notes when the first one came.
+    """
 
     def __init__(self) -> None:
         self._sock = socket.socket()
@@ -56,7 +56,7 @@ class _Listener:
         self.port = self._sock.getsockname()[1]
         self.connected = threading.Event()
         self.connected_at = 0.0
-        self._conns: List[socket.socket] = []
+        self._conns: list[socket.socket] = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -99,12 +99,13 @@ def _settings(monkeypatch):
 
 class _SizeRead:
     """The read of a clone's size, held until the test sets ``go``: whether
-    one has begun, and when each ended."""
+    one has begun, and when each ended.
+    """
 
     def __init__(self) -> None:
         self.begun = threading.Event()
         self.go = threading.Event()
-        self.ended: List[float] = []
+        self.ended: list[float] = []
 
 
 def _hold_size_reads(monkeypatch) -> _SizeRead:
@@ -142,7 +143,8 @@ async def _until(predicate, timeout: float = 30.0) -> None:
 
 async def _pass(clock: LoopClock, seconds: float) -> None:
     """Let ``seconds`` go by on the loop's clock, and what they were the timeout
-    of run."""
+    of run.
+    """
     clock.advance(seconds)
     await asyncio.sleep(0.01)  # a timer that ran out by now runs before this one
 
@@ -164,7 +166,7 @@ async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_ta
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
     clock = LoopClock()
-    started: List[float] = []
+    started: list[float] = []
 
     fetch = asyncio.ensure_future(
         cli_fetch(
@@ -207,7 +209,7 @@ async def test_a_clone_says_once_when_git_starts_after_the_size_read(
 
     Mutation: saying it as the op starts, before the read, fails it.
     """
-    started: List[float] = []
+    started: list[float] = []
     clone = tmp_path / "clones" / "src"
     clone.parent.mkdir(parents=True)
 
@@ -242,7 +244,7 @@ async def test_an_op_cancelled_while_the_size_is_read_never_starts_git(
     """
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
-    started: List[float] = []
+    started: list[float] = []
     fetch = asyncio.ensure_future(
         cli_fetch(
             clone,
@@ -295,7 +297,7 @@ async def test_an_on_started_that_raises_stops_git_and_lets_go_of_the_clone(
 # --- run_git_cli_op: the op's timeout counts from git's start ------------------
 
 
-def _markers(marker_dir: Path) -> List[str]:
+def _markers(marker_dir: Path) -> list[str]:
     """The hung-op markers in ``marker_dir``, once each one being written is."""
     for thread in threading.enumerate():
         if thread.name == "opal-git-hung-marker":
@@ -361,9 +363,10 @@ class _GitOp:
     """A fake git op for run_git_cli_op: what it does before git (until
     ``start_git``) takes as long as the test wants, and its git runs until
     ``end`` (on_gone False, as a stopped git's, after ``raises``).
-    ``begun`` is set once it runs."""
+    ``begun`` is set once it runs.
+    """
 
-    def __init__(self, raises: Optional[BaseException] = None) -> None:
+    def __init__(self, raises: BaseException | None = None) -> None:
         self.begun = asyncio.Event()
         self.start_git = asyncio.Event()
         self.started = asyncio.Event()
@@ -451,7 +454,8 @@ async def test_once_git_starts_an_op_counts_as_stuck_only_past_its_bound_from_th
     monkeypatch,
 ):
     """Mutation: leaving the op's deadline at its start counts a git that
-    started late as stuck within its bound."""
+    started late as stuck within its bound.
+    """
     op = _GitOp()
     clock = ManualClock()
     monkeypatch.setattr(git_fetcher_module, "time", TimeWith(clock))

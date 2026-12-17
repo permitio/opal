@@ -49,7 +49,8 @@ class _FakeReaderTask:
 
     def complete(self, cancelled):
         """Finish the task the way asyncio would: mark the state, then run
-        the done callbacks with the task as the argument."""
+        the done callbacks with the task as the argument.
+        """
         self._cancelled = cancelled
         for cb in list(self.callbacks):
             cb(self)
@@ -67,7 +68,8 @@ class _FakeListeningContext:
     """Stands in for EventBroadcasterContextManager: counts enters/exits AND
     mirrors the library's shared ``_listen_count`` — incremented in __aenter__
     BEFORE the reader is started, decremented in __aexit__ — because that
-    ordering is what the failed-enter unwind is about."""
+    ordering is what the failed-enter unwind is about.
+    """
 
     def __init__(self):
         self.entered = 0
@@ -96,7 +98,8 @@ class _FakeListeningContext:
 
 class _RaisingListeningContext(_FakeListeningContext):
     """The eager-connect failure of the legacy broadcaster: the reader start
-    inside __aenter__ raises — AFTER the shared count was incremented."""
+    inside __aenter__ raises — AFTER the shared count was incremented.
+    """
 
     async def _start_reader(self):
         raise ConnectionRefusedError("backbone down at boot")
@@ -112,7 +115,8 @@ class _FakePublisher:
 
 class _BlockingLock:
     """A leadership lock that never grants: the worker under test is a NON-leader
-    (the case that matters — leaders always listen for their own reasons)."""
+    (the case that matters — leaders always listen for their own reasons).
+    """
 
     def __init__(self, *a, **k):
         pass
@@ -126,7 +130,8 @@ class _BlockingLock:
 
 class _GrantingLock:
     """A leadership lock that grants immediately: the worker under test becomes
-    the leader, runs the (stubbed) leader block and reaches the exit path."""
+    the leader, runs the (stubbed) leader block and reaches the exit path.
+    """
 
     acquired = 0
 
@@ -177,7 +182,8 @@ def log_calls(monkeypatch):
 
     OpalServer.__init__ reconfigures loguru (removes every sink), so a sink
     added by the test does not survive construction; the logger's methods are
-    replaced instead, as the tests below do for single levels."""
+    replaced instead, as the tests below do for single levels.
+    """
     calls = []
     levels = (
         "trace",
@@ -209,7 +215,8 @@ def _build(broadcaster_uri, init_policy_watcher=False):
 
 async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
     """Drive start_server_background_tasks on a non-leader worker until the
-    listening context is entered (or the timeout), then cancel it."""
+    listening context is entered (or the timeout), then cancel it.
+    """
     monkeypatch.setattr(server_module, "NamedLock", _BlockingLock)
     monkeypatch.setattr(server_module, "load_scopes", _never_called)
     subscribed = []
@@ -223,7 +230,7 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
     task = asyncio.create_task(server.start_server_background_tasks())
     try:
         await asyncio.wait_for(ctx.entered_event.wait(), timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass
     finally:
         task.cancel()
@@ -237,7 +244,8 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
 async def _run_to_completion(server, monkeypatch, timeout=5.0):
     """Drive start_server_background_tasks on a worker that WINS leadership,
     with no keepalive and no watcher, so the whole background task returns and
-    the exit path (listening-context __aexit__) actually executes."""
+    the exit path (listening-context __aexit__) actually executes.
+    """
     _GrantingLock.acquired = 0
     monkeypatch.setattr(server_module, "NamedLock", _GrantingLock)
 
@@ -300,7 +308,8 @@ def test_legacy_broadcaster_does_not_get_a_scopes_reader(scopes_config, statisti
     whose reader connects EAGERLY in __aenter__ and re-raises: with the
     backbone down at boot that would abort the background task before the
     purge subscription and the leadership lock. The scopes reason therefore
-    applies only to the ReconnectingBroadcaster."""
+    applies only to the ReconnectingBroadcaster.
+    """
     statistics(False)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     infos = []
@@ -317,7 +326,8 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
 ):
     """Belt and braces: if entering the context raises anyway, the worker must
     still subscribe the purge handler and take the leadership lock; the failure
-    is one WARNING and the context is dropped (so exit does not touch it)."""
+    is one WARNING and the context is dropped (so exit does not touch it).
+    """
     statistics(False)
     server = _build("postgres://localhost/test")
     ctx = _RaisingListeningContext()
@@ -348,7 +358,8 @@ def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
 ):
     """Statistics arm the context on ANY broadcaster (pre-existing behaviour),
     and then purges are delivered too — so the "not guaranteed" INFO line must
-    not be logged in that combination."""
+    not be logged in that combination.
+    """
     statistics(True)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     infos = []
@@ -360,7 +371,8 @@ def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
 
 class _FakeWatcher:
     """A watcher whose run ends immediately: the mainline leader shape
-    (watcher stops -> _graceful_shutdown -> exit path)."""
+    (watcher stops -> _graceful_shutdown -> exit path).
+    """
 
     def __init__(self, *a, **k):
         pass
@@ -385,7 +397,8 @@ async def test_exit_path_through_the_mainline_watcher_shape(scopes_config, stati
     no defaults: a zero-arg call raises TypeError inside the un-awaited
     background task, leaving _listen_count at 1 and the reader never
     cancelled. The double is strict about arity so this cannot regress
-    silently."""
+    silently.
+    """
     statistics(False)
     server = _build("postgres://localhost/test")
     ctx = _FakeListeningContext()
@@ -470,7 +483,8 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     """The counterpart guard-rail: when the reader task completes WITHOUT
     being cancelled (backbone died / gave up), statistics are no longer
     reliable and the worker must restart — the pre-existing behaviour the
-    cancellation guard must not lose."""
+    cancellation guard must not lose.
+    """
     statistics(True)
     server = _build("postgres://localhost/test")
     assert server.broadcast_listening_context is not None, (
@@ -513,6 +527,7 @@ def test_scopes_with_the_watcher_is_quiet(scopes_config, log_calls):
 
 def test_the_flag_description_mentions_scopes_mode():
     """The config reference (and the generated docs) must tell an operator what
-    the flag really controls in scopes mode."""
+    the flag really controls in scopes mode.
+    """
     description = opal_server_config.entries["REPO_WATCHER_ENABLED"].description
     assert "scopes" in description.lower() and "purge" in description.lower(), description

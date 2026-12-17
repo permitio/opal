@@ -7,7 +7,7 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Any
 
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -28,13 +28,14 @@ class DisabledAuthenticator:
 class FixedClaimsAuthenticator:
     """A JWTAuthenticator's answer for every request: these claims, or, with
     None, authentication off (no public key), where every caller has empty
-    claims."""
+    claims.
+    """
 
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
+    def __init__(self, claims: dict[str, Any] | None) -> None:
         self.enabled = claims is not None
         self._claims = claims or {}
 
-    def __call__(self) -> Dict[str, Any]:
+    def __call__(self) -> dict[str, Any]:
         return dict(self._claims)
 
 
@@ -50,7 +51,8 @@ class NullPubSub:
 
 class RecordingPubSub:
     """Records each publish in ``published``, with the topics as they were
-    passed."""
+    passed.
+    """
 
     def __init__(self):
         self.published = []
@@ -89,7 +91,8 @@ class ScopeStore:
 
 class ReadOnlyScopeStore:
     """The scopes it was made with, which a test sees only through ``get`` and
-    ``all``."""
+    ``all``.
+    """
 
     def __init__(self, scopes):
         self._scopes = {s.scope_id: s for s in scopes}
@@ -105,7 +108,8 @@ class ReadOnlyScopeStore:
 
 class YieldingScopeStore:
     """The scopes it was made with; every read lets the other tasks run first,
-    as a read from Redis does."""
+    as a read from Redis does.
+    """
 
     def __init__(self, scopes):
         self._scopes = {s.scope_id: s for s in scopes}
@@ -123,7 +127,8 @@ class YieldingScopeStore:
 
 class WritableScopeStore:
     """The scopes it was made with and the ones put since, by id, in
-    ``scopes``."""
+    ``scopes``.
+    """
 
     def __init__(self, scopes=()):
         self.scopes = {s.scope_id: s for s in scopes}
@@ -177,7 +182,8 @@ def git_scope(scope_id, url, branch="main"):
 
 def live_scope(scope_id="live", url="https://git/live.git", branch="main"):
     """A scope on a git source without credentials, for a test that does not
-    care which one."""
+    care which one.
+    """
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(

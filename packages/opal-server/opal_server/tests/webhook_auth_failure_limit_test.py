@@ -15,7 +15,6 @@ server without a secret takes every webhook as before. 0 turns a limit off.
 import hashlib
 import hmac
 import json
-from typing import List
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -50,7 +49,7 @@ class _Server:
     def __init__(self, monkeypatch, secret=SECRET, per_address=3, total=100) -> None:
         monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
         self.clock = _Clock()
-        self.published: List[str] = []
+        self.published: list[str] = []
 
         async def publish(topic):
             self.published.append(topic)

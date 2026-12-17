@@ -55,7 +55,8 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
 @app.command()
 def print_config():
     """To test config values, print the configuration parsed from ENV and
-    CMD."""
+    CMD.
+    """
     typer.echo("Printing configuration values")
     typer.echo(str(opal_server_config))
     typer.echo(str(opal_common_config))

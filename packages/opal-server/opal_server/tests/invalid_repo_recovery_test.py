@@ -20,7 +20,8 @@ def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
 
 def _made_here(fetcher: GitPolicyFetcher) -> None:
     """Give the fetcher's clone path the CLONE_ID_MARKER of a clone this
-    release made; the tests stand in for its repository."""
+    release made; the tests stand in for its repository.
+    """
     git_dir = fetcher._repo_path / ".git"
     git_dir.mkdir(parents=True, exist_ok=True)
     write_clone_id_marker(git_dir, fetcher._repo_path.name)
@@ -37,7 +38,8 @@ async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
 ):
     """The sync found the clone, which is gone by the time its delete runs
     (deleted meanwhile): the delete's FileNotFoundError is the end it was
-    after, not a failed delete, and the sync clones the source again."""
+    after, not a failed delete, and the sync clones the source again.
+    """
     git_origin.branch("main")
     fetcher = _make_fetcher(tmp_path, "s", git_origin.url)
     monkeypatch.setattr(fetcher, "_discover_repository", lambda p: True)
@@ -93,7 +95,8 @@ class _Ref:
 class _WarmHandle:
     """Cached handle over a gutted clone: its open mmaps keep the deleted
     pack files readable (unlink does not invalidate them), so through THIS
-    handle the repo looks perfectly healthy."""
+    handle the repo looks perfectly healthy.
+    """
 
     def __init__(self, url):
         self.remotes = [_RemoteStub(url)]
@@ -130,7 +133,8 @@ async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path):
     """Refs intact + objects missing on disk must be treated as invalid even
     though the warm cached handle still reads everything via its mmaps:
     fetch would negotiate "up to date" and the scope would serve 500s
-    forever otherwise."""
+    forever otherwise.
+    """
     url = "https://example.com/r.git"
     fetcher = _make_fetcher(tmp_path, "s", url)
     _made_here(fetcher)
@@ -198,7 +202,8 @@ def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):
 
 class _HealthyCachedRepo:
     """The warm cached handle _get_valid_repo returns when the disk probe
-    finds nothing wrong with the clone."""
+    finds nothing wrong with the clone.
+    """
 
     def __init__(self, url):
         self.remotes = [_RemoteStub(url)]
@@ -210,7 +215,8 @@ class _HealthyCachedRepo:
 
 class _BranchNotFetchedProbe:
     """Fresh on-disk probe when the tracked branch has never been fetched (e.g.
-    right after a scope's remote branch config changed)."""
+    right after a scope's remote branch config changed).
+    """
 
     def __init__(self, path):
         self.freed = False
@@ -224,7 +230,8 @@ class _BranchNotFetchedProbe:
 
 def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path):
     """The fetch path is responsible for missing branches -- the probe must not
-    treat that as corruption and must still return the cached repo."""
+    treat that as corruption and must still return the cached repo.
+    """
     url = "https://example.com/r.git"
     fetcher = _make_fetcher(tmp_path, "s", url)
     _made_here(fetcher)

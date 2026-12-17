@@ -19,7 +19,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Tuple, cast
+from typing import Any, NoReturn, cast
 
 import opal_server
 import opal_server.scopes.task as task_module
@@ -93,7 +93,8 @@ class NoRedis:
 @pytest.fixture
 def no_redis(monkeypatch):
     """For tests that run preload_scopes with its scope store stubbed out: the
-    preload makes no real Redis client, and closes the one it has."""
+    preload makes no real Redis client, and closes the one it has.
+    """
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
 
 
@@ -106,7 +107,8 @@ def keep_log_sinks(monkeypatch):
 @pytest.fixture
 def emitted(monkeypatch):
     """Each metrics.increment, as (metric, tags); gauges are dropped. A module
-    that checks gauges or events too has an ``emitted`` of its own."""
+    that checks gauges or events too has an ``emitted`` of its own.
+    """
     calls = []
     monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
     monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
@@ -132,7 +134,8 @@ def failures(monkeypatch):
 def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
     """Host keys trusted on first use only, whatever the known_hosts of whoever
     runs the tests lists: the server user's known_hosts is one that is not
-    there (git_host_keys_test's tests of that file write one)."""
+    there (git_host_keys_test's tests of that file write one).
+    """
     from opal_server import git_cli
 
     missing = str(tmp_path / "no-home" / ".ssh" / "known_hosts")
@@ -143,7 +146,8 @@ def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
 def start_lines_not_logged_yet(monkeypatch) -> None:
     """A process that has logged none of the lines the start checks log once
     per process, so a test's check logs them whatever an earlier test's
-    check logged."""
+    check logged.
+    """
     from opal_server import git_cli
     from opal_server.scopes import missing_scope
 
@@ -157,7 +161,8 @@ def allow_local_scope_sources(monkeypatch) -> None:
     paths) and servers on 127.0.0.1, which a scope's source may be only with
     SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
     tests of the refusals (scope_source_url_test,
-    scope_source_local_address_test) turn them off again."""
+    scope_source_local_address_test) turn them off again.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
@@ -169,7 +174,8 @@ def records_resealed_at_start(monkeypatch) -> None:
     load_scopes reads the store for it then. Without this the start's
     rewrite would read the scope store of a test's fake, or the Redis of
     whoever runs the tests; scope_record_encryption_test's tests of it set
-    it back."""
+    it back.
+    """
     from opal_server.scopes import scope_repository
 
     monkeypatch.setattr(scope_repository, "_resealed_at_start", True)
@@ -179,8 +185,9 @@ def records_resealed_at_start(monkeypatch) -> None:
 def fresh_host_shares(monkeypatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
     another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
-    earlier test left running counting no more."""
-    import opal_server.git_fetcher as git_fetcher
+    earlier test left running counting no more.
+    """
+    from opal_server import git_fetcher
 
     monkeypatch.setattr(git_fetcher, "_host_ops", {})
     monkeypatch.setattr(git_fetcher, "_scope_ops", {})
@@ -197,7 +204,8 @@ _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
 
 class GitOrigin:
     """A bare repository on local disk, written with pygit2 (so no git config
-    of whoever runs the tests is involved)."""
+    of whoever runs the tests is involved).
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -207,7 +215,7 @@ class GitOrigin:
     def url(self) -> str:
         return f"file://{self.path}"
 
-    def commit(self, branch: str = "master", files: Optional[Dict] = None) -> str:
+    def commit(self, branch: str = "master", files: dict | None = None) -> str:
         """Commit ``files`` (name -> str or bytes) on top of ``branch``."""
         ref = f"refs/heads/{branch}"
         parent = self.repo.references.get(ref)
@@ -238,7 +246,8 @@ class GitOrigin:
 @pytest.fixture
 def make_origin():
     """A factory of GitOrigin: an origin at a path, with ``master`` and the
-    branches ``dev`` and ``feature/x``."""
+    branches ``dev`` and ``feature/x``.
+    """
     made = []
 
     def _make(path: Path) -> GitOrigin:
@@ -265,7 +274,8 @@ class _Holder:
     """A TCP listener on localhost that takes connections and never answers:
     a black-holed remote. A connection is closed once its client has
     closed it, so that this side holds no descriptor for a client that is
-    gone."""
+    gone.
+    """
 
     def __init__(self) -> None:
         self._sock = socket.socket()
@@ -290,7 +300,7 @@ class _Holder:
                     conn.setblocking(False)
                     self._selector.register(conn, selectors.EVENT_READ)
                     continue
-                conn = cast(socket.socket, key.fileobj)
+                conn = cast("socket.socket", key.fileobj)
                 try:
                     data = conn.recv(65536)
                 except OSError:
@@ -299,7 +309,7 @@ class _Holder:
                     self._selector.unregister(conn)
                     conn.close()
         for key in list(self._selector.get_map().values()):
-            cast(socket.socket, key.fileobj).close()
+            cast("socket.socket", key.fileobj).close()
         self._selector.close()
 
     def close(self) -> None:
@@ -318,7 +328,8 @@ def blackhole():
 class _Dripper:
     """A local HTTP endpoint that answers every request with a 200 whose body
     never ends: one more line every 50 ms. The transfer keeps making
-    progress, so nothing short of a hard timeout stops a client."""
+    progress, so nothing short of a hard timeout stops a client.
+    """
 
     def __init__(self) -> None:
         self._sock = socket.socket()
@@ -399,18 +410,18 @@ class GitHttpServer(ThreadingHTTPServer):
     def __init__(self, root: Path) -> None:
         super().__init__(("127.0.0.1", 0), _GitHttpHandler)
         self.root = root
-        self.redirect_to: Optional[str] = None
-        self.renames: Dict[str, str] = {}
-        self.tls: Optional[ssl.SSLContext] = None
-        self.authorization: Optional[str] = None
-        self.stall_after: Optional[int] = None
-        self.delay: Optional[float] = None
-        self.error: Optional[str] = None
+        self.redirect_to: str | None = None
+        self.renames: dict[str, str] = {}
+        self.tls: ssl.SSLContext | None = None
+        self.authorization: str | None = None
+        self.stall_after: int | None = None
+        self.delay: float | None = None
+        self.error: str | None = None
         self.stalled = threading.Event()
         self.release = threading.Event()
-        self.requests: List[Tuple[str, str, Dict[str, str]]] = []
-        self.schemes: List[str] = []
-        self.bodies: List[bytes] = []
+        self.requests: list[tuple[str, str, dict[str, str]]] = []
+        self.schemes: list[str] = []
+        self.bodies: list[bytes] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def url(self, name: str, userinfo: str = "", scheme: str = "http") -> str:
@@ -439,7 +450,8 @@ def _git() -> str:
 
 def _pkt_line(data: bytes) -> bytes:
     """``data`` as a git pkt-line: its length, header included, in 4 hex
-    digits, then the data."""
+    digits, then the data.
+    """
     return b"%04x" % (len(data) + 4) + data
 
 
@@ -456,7 +468,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         self._serve()
 
     def _serve(self) -> None:
-        server = cast(GitHttpServer, self.server)
+        server = cast("GitHttpServer", self.server)
         over_tls = isinstance(self.connection, ssl.SSLSocket)
         server.requests.append((self.command, self.path, dict(self.headers)))
         server.schemes.append("https" if over_tls else "http")
@@ -564,7 +576,8 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
 @pytest.fixture
 def make_git_http():
     """A factory of GitHttpServer: a git HTTP server on a port of its own, for
-    the repositories in a directory (created)."""
+    the repositories in a directory (created).
+    """
     servers = []
 
     def _make(root: Path) -> GitHttpServer:
@@ -590,7 +603,8 @@ class DumbHttpServer(ThreadingHTTPServer):
     the post-update hook of such a server's repositories does.
     ``stall_after``: of a file larger than this, send this many bytes, then
     hold the connection until the server closes (its Content-Length is the
-    whole file's, so the client waits for the rest)."""
+    whole file's, so the client waits for the rest).
+    """
 
     daemon_threads = True
 
@@ -598,10 +612,10 @@ class DumbHttpServer(ThreadingHTTPServer):
         handler = functools.partial(_DumbHttpHandler, directory=str(root))
         super().__init__(("127.0.0.1", 0), handler)
         self.root = root
-        self.stall_after: Optional[int] = None
+        self.stall_after: int | None = None
         self.stalled = threading.Event()
         self.release = threading.Event()
-        self.paths: List[str] = []
+        self.paths: list[str] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def url(self, name: str) -> str:
@@ -618,7 +632,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
         pass
 
     def send_head(self):
-        server = cast(DumbHttpServer, self.server)
+        server = cast("DumbHttpServer", self.server)
         server.paths.append(self.path)
         path = self.path.partition("?")[0]
         if path.endswith("/info/refs"):
@@ -631,7 +645,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def copyfile(self, source, outputfile) -> None:
-        server = cast(DumbHttpServer, self.server)
+        server = cast("DumbHttpServer", self.server)
         size = os.fstat(source.fileno()).st_size
         if server.stall_after is None or size <= server.stall_after:
             shutil.copyfileobj(source, outputfile)
@@ -655,7 +669,8 @@ def dumb_http(tmp_path):
 @dataclass
 class TlsCert:
     """A self-signed certificate for 127.0.0.1: ``path``, its PEM file, for a
-    client to trust; ``context``, a server context that presents it."""
+    client to trust; ``context``, a server context that presents it.
+    """
 
     path: Path
     context: ssl.SSLContext
@@ -671,7 +686,7 @@ def tls_cert(tmp_path) -> TlsCert:
 
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -702,9 +717,10 @@ def tls_cert(tmp_path) -> TlsCert:
     return TlsCert(cert_path, context)
 
 
-def all_processes() -> List[Tuple[int, int, int, str]]:
+def all_processes() -> list[tuple[int, int, int, str]]:
     """(pid, parent pid, process group, command line) of every process: from
-    /proc where there is one, else from ps."""
+    /proc where there is one, else from ps.
+    """
     if os.path.isdir("/proc/self"):
         return _proc_processes()
     out = subprocess.run(
@@ -721,7 +737,7 @@ def all_processes() -> List[Tuple[int, int, int, str]]:
     return found
 
 
-def _proc_processes() -> List[Tuple[int, int, int, str]]:
+def _proc_processes() -> list[tuple[int, int, int, str]]:
     found = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -737,14 +753,15 @@ def _proc_processes() -> List[Tuple[int, int, int, str]]:
     return found
 
 
-def _processes_with(marker: str) -> List[Tuple[int, int, str]]:
+def _processes_with(marker: str) -> list[tuple[int, int, str]]:
     return [(p, g, a) for p, _, g, a in all_processes() if marker in a]
 
 
 @pytest.fixture
 def processes_with():
     """A function: (pid, process group, command line) of every process whose
-    command line holds ``marker``."""
+    command line holds ``marker``.
+    """
     return _processes_with
 
 
@@ -778,7 +795,8 @@ def process_table():
 
 def _without_sshd(reason: str) -> NoReturn:
     """Skip a test that needs sshd; fail it instead with TESTS_REQUIRE_SSHD=1
-    in the environment, where a skip would let it pass without running."""
+    in the environment, where a skip would let it pass without running.
+    """
     if os.environ.get("TESTS_REQUIRE_SSHD") == "1":
         pytest.fail(f"TESTS_REQUIRE_SSHD=1 and {reason}")
     pytest.skip(reason)
@@ -882,7 +900,8 @@ class Sshd:
 @pytest.fixture
 def make_sshd(tmp_path):
     """Makes local sshds serving git, given Sshd's arguments after its base
-    directory; a skip where none can be started."""
+    directory; a skip where none can be started.
+    """
     servers = []
 
     def make(**kwargs) -> Sshd:
@@ -904,7 +923,8 @@ def sshd(make_sshd):
 @pytest.fixture(params=["Etc/GMT-5", "Etc/GMT+5"], ids=["utc+5", "utc-5"])
 def local_time_off_utc(request):
     """The process's local time zone five hours east, then west, of UTC: a
-    local clock read as UTC is five hours off there."""
+    local clock read as UTC is five hours off there.
+    """
     before = os.environ.get("TZ")
     os.environ["TZ"] = request.param
     time.tzset()

@@ -17,7 +17,7 @@ policy and data. 0 disables either limit.
 
 import asyncio
 import contextlib
-from typing import AsyncIterator, Optional
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
@@ -73,7 +73,7 @@ def _signer() -> JWTSigner:
     )
 
 
-def _pubsub(reply_timeout: Optional[float] = NEVER, max_pending: int = 0) -> PubSub:
+def _pubsub(reply_timeout: float | None = NEVER, max_pending: int = 0) -> PubSub:
     return PubSub(
         signer=_signer(),
         client_reply_timeout=reply_timeout,
@@ -127,55 +127,52 @@ async def _publish(pubsub: PubSub, topic: str):
 @pytest.mark.asyncio
 async def test_a_publish_does_not_wait_for_a_peer_that_does_not_acknowledge():
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
-            await asyncio.wait_for(_publish(pubsub, A_DATA), STUCK_AFTER)
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+        await asyncio.wait_for(_publish(pubsub, A_DATA), STUCK_AFTER)
 
 
 @pytest.mark.asyncio
 async def test_the_other_subscribers_of_the_topic_get_the_message():
     """The silent peer subscribed first, so the library would call it first."""
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
-            token = _token(allowed_scopes=["tenant-a"])
-            async with _peer(host, token, [A_DATA]) as other:
-                await asyncio.wait_for(_publish(pubsub, A_DATA), STUCK_AFTER)
-                assert await other.topics_up_to(A_DATA) == [A_DATA]
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+        token = _token(allowed_scopes=["tenant-a"])
+        async with _peer(host, token, [A_DATA]) as other:
+            await asyncio.wait_for(_publish(pubsub, A_DATA), STUCK_AFTER)
+            assert await other.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio
 async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber():
     """A scope sync publishes its policy notification with ``async with
-    ScopedServerSideTopicPublisher``, which waits for the publish."""
+    ScopedServerSideTopicPublisher``, which waits for the publish.
+    """
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
 
-            async def notify_scope():
-                async with ScopedServerSideTopicPublisher(pubsub.endpoint, "tenant-a") as publisher:
-                    await publisher.publish(["data:policy_data"], {"n": 1})
+        async def notify_scope():
+            async with ScopedServerSideTopicPublisher(pubsub.endpoint, "tenant-a") as publisher:
+                await publisher.publish(["data:policy_data"], {"n": 1})
 
-            await asyncio.wait_for(notify_scope(), STUCK_AFTER)
+        await asyncio.wait_for(notify_scope(), STUCK_AFTER)
 
 
 @pytest.mark.asyncio
 async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection():
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
-            async with _scoped_peer(host, _Acknowledges(), topics=()) as publisher:
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+        async with _scoped_peer(host, _Acknowledges(), topics=()) as publisher:
 
-                async def publish_all():
-                    answers = await asyncio.gather(
-                        *(
-                            publisher.other.publish(topics=[A_DATA], data={"n": n}, sync=True)
-                            for n in range(20)
-                        )
+            async def publish_all():
+                answers = await asyncio.gather(
+                    *(
+                        publisher.other.publish(topics=[A_DATA], data={"n": n}, sync=True)
+                        for n in range(20)
                     )
-                    assert {answer.result for answer in answers} == {True}
+                )
+                assert {answer.result for answer in answers} == {True}
 
-                await asyncio.wait_for(publish_all(), STUCK_AFTER)
+            await asyncio.wait_for(publish_all(), STUCK_AFTER)
 
 
 # --- the limits that close such a peer ------------------------------------------------
@@ -204,19 +201,19 @@ async def test_a_peer_that_acknowledges_stays_connected_and_gets_its_messages():
 async def test_with_no_limits_a_silent_peer_stays_connected():
     """Ten deliveries still wait for the peer after ``REPLY_TIMEOUT``, longer
     than the default limit, and an eleventh joins them: a peer the server is
-    closing gets none."""
+    closing gets none.
+    """
     clock = LoopClock()
     pubsub = _pubsub(0, max_pending=0)
-    async with _serving(_app(pubsub)) as host:
-        async with _scoped_peer(host, _NeverAcknowledges()):
-            for _ in range(10):
-                await _publish(pubsub, A_DATA)
-            await loop_turns()
-            clock.advance(REPLY_TIMEOUT)
-            await loop_turns()
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
+        for _ in range(10):
             await _publish(pubsub, A_DATA)
-            assert list(pubsub.notifier._pending.values()) == [11]
-            assert A_DATA in _subscribed(pubsub)
+        await loop_turns()
+        clock.advance(REPLY_TIMEOUT)
+        await loop_turns()
+        await _publish(pubsub, A_DATA)
+        assert list(pubsub.notifier._pending.values()) == [11]
+        assert A_DATA in _subscribed(pubsub)
 
 
 def test_the_limits_come_from_the_config(monkeypatch):
@@ -292,7 +289,8 @@ async def _post(host: str, body: dict) -> int:
 async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscribers):
     """Neither the other scopes' updates nor its own scope's other PDP. The
     second update comes after ``REPLY_TIMEOUT``, which closes the silent
-    peer under the short limit only, and after two more keepalives."""
+    peer under the short limit only, and after two more keepalives.
+    """
     clock = LoopClock()
     pubsub = _pubsub(*limits)
     async with _server(pubsub) as (host, keepalives):

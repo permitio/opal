@@ -20,8 +20,8 @@ import asyncio
 import socket
 import uuid
 import warnings
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import AsyncIterator, List, Tuple
 
 import pytest
 import pytest_asyncio
@@ -70,7 +70,8 @@ class _Store:
 
     async def close_connections(self) -> int:
         """Close every connection the store's client has open, from Redis's
-        side, as a Redis restart does, and return how many it closed."""
+        side, as a Redis restart does, and return how many it closed.
+        """
         ids = [
             client["id"]
             for client in await self.admin.client_list()
@@ -86,7 +87,8 @@ class _Store:
 async def store() -> AsyncIterator[_Store]:
     """A RedisDB whose connections carry a name of their own, a second
     client to close them with, and a key prefix of its own, its keys
-    deleted at the end."""
+    deleted at the end.
+    """
     tag = uuid.uuid4().hex
     client_name = f"opal-test-{tag}"
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}?client_name={client_name}")
@@ -126,7 +128,8 @@ async def test_set_after_redis_closed_the_connections(store: _Store) -> None:
 @pytest.mark.asyncio
 async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
     """The pool holds other closed connections, and the pipeline of GETs
-    runs after the SCAN has reopened one."""
+    runs after the SCAN has reopened one.
+    """
     for name in ("a", "b", "c"):
         await store.db.set(store.key(name), _Record(value=name))
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
@@ -143,7 +146,8 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
 @pytest.mark.asyncio
 async def test_get_many_after_redis_closed_the_connections(store: _Store) -> None:
     """Each key's value in the keys' order, None for a key Redis does not
-    hold, from a pipeline sent after Redis closed the pool's connections."""
+    hold, from a pipeline sent after Redis closed the pool's connections.
+    """
     for name in ("a", "c"):
         await store.db.set(store.key(name), _Record(value=name))
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
@@ -167,14 +171,14 @@ async def test_replace_many_after_redis_closed_the_connections(store: _Store) ->
     assert await store.admin.get(store.key("a")) == b"new"
 
 
-def _named_url(query: str = "") -> Tuple[str, str]:
+def _named_url(query: str = "") -> tuple[str, str]:
     """A URL whose connections carry a name of their own, and that name."""
     client_name = f"opal-test-{uuid.uuid4().hex}"
     url = f"redis://{REDIS_HOST}:{REDIS_PORT}?client_name={client_name}{query}"
     return url, client_name
 
 
-async def _connections(client_name: str) -> List[dict]:
+async def _connections(client_name: str) -> list[dict]:
     admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
     try:
         return [client for client in await admin.client_list() if client["name"] == client_name]
@@ -192,7 +196,8 @@ async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None
     a Redis-compatible server or proxy without HELLO refuses, and under RESP3
     acts on Redis's maintenance notices by itself. The store's connections
     speak RESP2, as with every earlier redis-py, unless the URL asks for
-    RESP3."""
+    RESP3.
+    """
     url, client_name = _named_url(query)
     db = RedisDB(url)
     try:
@@ -208,7 +213,8 @@ async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None
 @pytest.mark.asyncio
 async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     """A deprecated redis-py call is one the next major may remove: reading,
-    writing, scanning and closing call none."""
+    writing, scanning and closing call none.
+    """
     url, _ = _named_url()
     key = f"opal-test:{uuid.uuid4().hex}"
     with warnings.catch_warnings(record=True) as caught:

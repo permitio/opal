@@ -61,7 +61,8 @@ def _id(source: GitPolicyScopeSource) -> str:
 
 def _url_only_id(source: GitPolicyScopeSource) -> str:
     """The clone id of earlier releases, with one clone per repository (their
-    default): the URL's alone."""
+    default): the URL's alone.
+    """
     return f"{hashlib.sha256(source.url.encode('utf-8')).hexdigest()}-0"
 
 
@@ -131,7 +132,8 @@ def test_one_url_with_other_credentials_gets_a_clone_of_its_own(first, second):
 
 def test_a_source_without_credentials_keeps_the_clone_of_earlier_releases():
     """At upgrade, a clone made for a source without credentials is found where
-    it was; one made with credentials is not used again."""
+    it was; one made with credentials is not used again.
+    """
     plain = _source(None)
     with_token = _source(GitHubTokenAuthData(token="t-1"))
 
@@ -151,7 +153,8 @@ def test_a_source_without_credentials_keeps_the_clone_of_earlier_releases():
 )
 def test_a_clone_id_keeps_its_form(auth):
     """The id names a directory and goes in purge messages and logs: the same
-    form as before, a hex digest and a shard."""
+    form as before, a hex digest and a shard.
+    """
     assert SOURCE_ID_RE.match(_id(_source(auth)))
 
 
@@ -199,7 +202,8 @@ def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch)
 def served(tmp_path, monkeypatch):
     """Scope tenant-b, whose source is a private repository fetched with its
     token, with its clone in place; the scope routes, with authentication
-    on."""
+    on.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
@@ -245,7 +249,8 @@ def served(tmp_path, monkeypatch):
 )
 def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
     """A token held to tenant-a stores tenant-a with tenant-b's URL: the policy
-    route does not serve the clone tenant-b's token fetched."""
+    route does not serve the clone tenant-b's token fetched.
+    """
     own = {"Authorization": "Bearer " + _token(peer_type="datasource", allowed_scopes=["tenant-a"])}
     put = served.put(
         "/scopes",
@@ -322,7 +327,8 @@ def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeyp
 
 def test_a_password_is_stretched_once_per_process(monkeypatch):
     """The PBKDF2 of a userpass source runs once, however many times the id is
-    read; a token or a key is hashed once each time, which costs nothing."""
+    read; a token or a key is hashed once each time, which costs nothing.
+    """
     import opal_server.git_fetcher as git_fetcher_module
 
     runs = []

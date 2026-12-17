@@ -26,9 +26,10 @@ import os
 import shutil
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Set
+from typing import Any
 
 import opal_server.policy.bundles.api as bundles_api
 import pygit2
@@ -56,7 +57,8 @@ class Clone:
     """The tracked branch (master) has ``root``, ``first`` and ``head``; the
     branch ``other`` grew from ``root`` and has ``other_first`` and
     ``other_head``, with ``other.rego`` and OTHER_FILE, which master does not
-    have."""
+    have.
+    """
 
     client: TestClient
     root: str
@@ -81,7 +83,8 @@ def _clone_path(monkeypatch, tmp_path):
 
 async def _clone_as_the_watcher_does(origin, base_clone_path: Path) -> str:
     """Clone ``origin``'s tracked branch under ``base_clone_path`` and check it
-    out, as the repo watcher does; the clone's path."""
+    out, as the repo watcher does; the clone's path.
+    """
     path = RepoClonePathFinder(
         base_clone_path=str(base_clone_path),
         clone_subdirectory_prefix=opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX,
@@ -265,7 +268,8 @@ class _Watchers:
     """The repo watchers GET /policy asks to pull. In the server, its
     PolicyPullAsker publishes POLICY_REPO_WEBHOOK_TOPIC, as a push webhook
     does; here the ask is counted. With ``down`` it fails, as it does with
-    the broadcaster down; with ``stuck`` it never ends."""
+    the broadcaster down; with ``stuck`` it never ends.
+    """
 
     def __init__(self) -> None:
         self.asked = 0
@@ -286,7 +290,8 @@ class _Replica:
     """A replica whose clone of ``origin`` last fetched an hour ago, at ``h1``;
     the origin's tracked branch has since moved to ``h2``, a child of ``h1``.
     ``path`` is the replica's POLICY_REPO_CLONE_PATH, ``clone`` the clone's
-    own path."""
+    own path.
+    """
 
     origin: Any
     path: Path
@@ -305,22 +310,24 @@ async def _behind(make_origin, tmp_path) -> _Replica:
     return _Replica(origin=origin, path=path, clone=clone, h1=h1, h2=h2)
 
 
-def _history(origin, commit: str) -> Set[str]:
+def _history(origin, commit: str) -> set[str]:
     """The commits in the history of ``commit`` in the origin, without it."""
     return {str(c.id) for c in origin.repo.walk(pygit2.Oid(hex=commit))} - {commit}
 
 
 def _fetched_an_hour_ago(replica: Path) -> None:
     """Date everything under the replica's clone path an hour back: the clone,
-    and what its tracker keeps of its last fetch."""
+    and what its tracker keeps of its last fetch.
+    """
     dated = time.time() - 3600
     for path in [replica, *replica.rglob("*")]:
         os.utime(path, (dated, dated), follow_symlinks=False)
 
 
-def _ask(replica: Path, monkeypatch, watchers: Optional[_Watchers] = None, **params) -> Response:
+def _ask(replica: Path, monkeypatch, watchers: _Watchers | None = None, **params) -> Response:
     """GET /policy of the replica whose clone is under ``replica``, which asks
-    ``watchers`` for a pull (none: the app has no way to ask)."""
+    ``watchers`` for a pull (none: the app has no way to ask).
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(replica))
     app = FastAPI()
     app.include_router(router)
@@ -504,7 +511,7 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
     Mutation: calling them from the route runs them on the event loop.
     """
     replica = await _behind(make_origin, tmp_path)
-    on_the_loop: List[bool] = []
+    on_the_loop: list[bool] = []
     for name in ("base_hash_not_reached", "last_fetch_time"):
 
         def spy(*args, _real=getattr(bundles_api, name), **kwargs):
@@ -524,7 +531,8 @@ async def test_an_api_bundle_source_is_answered_as_before(make_origin, tmp_path,
     """Each replica makes the commits of an API bundle source itself, so they
     differ on every replica by design: a base_hash from another replica gets
     the full bundle of this one's head, whatever the clone's fetch record
-    says, and no pull is asked."""
+    says, and no pull is asked.
+    """
     replica = await _behind(make_origin, tmp_path)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Api)
     watchers = _Watchers()
@@ -551,7 +559,8 @@ async def test_a_clone_with_no_fetch_record_is_answered_as_before(
     """A clone with no fetch record (one an earlier release made, or one no
     repo watcher of this server keeps) cannot tell how old it is: a
     base_hash it has not reached gets the full bundle, as before, and no
-    pull is asked. The record comes with the clone's next pull."""
+    pull is asked. The record comes with the clone's next pull.
+    """
     replica = await _behind(make_origin, tmp_path)
     (Path(replica.clone) / ".git" / FETCH_RECORD_NAME).unlink()
     watchers = _Watchers()
@@ -568,7 +577,8 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 ):
     """A record dated ahead of the clock (the clock was set back since it was
     written) shows no fetch the replica can date: it asks for a pull, which
-    dates the record anew."""
+    dates the record anew.
+    """
     replica = await _behind(make_origin, tmp_path)
     ahead = time.time() + 3600
     os.utime(Path(replica.clone) / ".git" / FETCH_RECORD_NAME, (ahead, ahead))
@@ -584,7 +594,8 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 async def test_a_worker_asks_for_one_pull_per_retry_after(make_origin, tmp_path, monkeypatch):
     """The requests that come while the pull asked for is on its way ask for
     no other, and get the 503 all the same; once a client told to retry has
-    had the time to, the next request asks again."""
+    had the time to, the next request asks again.
+    """
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
 
@@ -655,7 +666,8 @@ async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
 ):
     """The server's GET /policy asks for the pull on POLICY_REPO_WEBHOOK_TOPIC,
     where the leader's repo watcher listens for push webhooks (and, through
-    the broadcaster, every server's)."""
+    the broadcaster, every server's).
+    """
     replica = await _behind(make_origin, tmp_path)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(replica.path))
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
@@ -668,7 +680,7 @@ async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
         master_token="master",
     )
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    heard: List[str] = []
+    heard: list[str] = []
 
     async def on_webhook(subscription, data) -> None:
         heard.append(subscription.topic)

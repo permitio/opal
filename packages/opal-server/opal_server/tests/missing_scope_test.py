@@ -78,9 +78,10 @@ def _source(url: str) -> GitPolicyScopeSource:
     return GitPolicyScopeSource(source_type="git", url=url, branch="main", auth=NoAuthData())
 
 
-async def _default_scope(tmp_path) -> "tuple[Scope, str]":
+async def _default_scope(tmp_path) -> tuple[Scope, str]:
     """The default scope, whose clone of a local origin has landed, and the
-    origin's head."""
+    origin's head.
+    """
     origin = pygit2.init_repository(str(tmp_path / "origin"), bare=True)
     signature = pygit2.Signature("opal-test", "opal-test@example.com")
     builder = origin.TreeBuilder()
@@ -267,7 +268,8 @@ _WEBHOOK_URL_REFUSAL = (
 
 def _loaded_mode(monkeypatch, raw: str) -> str:
     """OPAL_SCOPES_MISSING_SCOPE as the server reads it from ``raw``, made
-    the setting of a scopes server."""
+    the setting of a scopes server.
+    """
     monkeypatch.setenv("OPAL_SCOPES_MISSING_SCOPE", raw)
     mode = OpalServerConfig(prefix="OPAL_").SCOPES_MISSING_SCOPE
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -281,7 +283,8 @@ async def test_not_found_in_any_case_answers_a_missing_scope_s_policy_404(
     tmp_path, monkeypatch, counted, raw
 ):
     """Mutation: read as written, the mode is none of the two and the
-    server refuses to start."""
+    server refuses to start.
+    """
     mode = _loaded_mode(monkeypatch, raw)
     validate_missing_scope_settings()
     default, _ = await _default_scope(tmp_path)
@@ -314,7 +317,8 @@ async def test_an_empty_mode_serves_a_missing_scope_the_default_scope_s_policy(
 @pytest.mark.parametrize("raw", ["bogus", "404", "not found"])
 def test_another_mode_stops_the_settings_load_naming_the_two(monkeypatch, scopes, raw):
     """One line, which names the variable, the value and the two modes,
-    with OPAL_SCOPES on or off."""
+    with OPAL_SCOPES on or off.
+    """
     monkeypatch.setenv("OPAL_SCOPES", scopes)
     monkeypatch.setenv("OPAL_SCOPES_MISSING_SCOPE", raw)
 

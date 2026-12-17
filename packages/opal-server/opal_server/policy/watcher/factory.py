@@ -1,5 +1,4 @@
 from functools import partial
-from typing import List, Optional
 
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.confi.confi import load_conf_if_none
@@ -21,15 +20,15 @@ def setup_watcher_task(
     remote_source_url: str = None,
     clone_path_finder: RepoClonePathFinder = None,
     branch_name: str = None,
-    ssh_key: Optional[str] = None,
+    ssh_key: str | None = None,
     polling_interval: int = None,
     request_timeout: int = None,
     policy_bundle_token: str = None,
     policy_bundle_token_id: str = None,
     policy_bundle_server_type: str = None,
     policy_bundle_aws_region: str = None,
-    extensions: Optional[List[str]] = None,
-    bundle_ignore: Optional[List[str]] = None,
+    extensions: list[str] | None = None,
+    bundle_ignore: list[str] | None = None,
 ) -> BasePolicyWatcherTask:
     """Create a PolicyWatcherTask with Git / API policy source defined by env
     vars Load all the defaults from config if called without params.

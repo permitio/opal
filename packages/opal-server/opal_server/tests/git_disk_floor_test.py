@@ -41,7 +41,8 @@ def _settings(monkeypatch):
 
 class _Disk:
     """What the clones' filesystem has free: ``free`` bytes, or, once ``after``
-    reads have been answered, ``then``; the paths asked about."""
+    reads have been answered, ``then``; the paths asked about.
+    """
 
     def __init__(self, free: int) -> None:
         self.free = free
@@ -231,7 +232,8 @@ async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
 ):
     """Git, waiting on its remote, is stopped once the disk is below the floor,
     well before its timeout; the clone is as it was, its lock free and nothing
-    of the fetch left in it."""
+    of the fetch left in it.
+    """
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}")
     before = _refs(clone)

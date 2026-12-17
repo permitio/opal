@@ -66,7 +66,8 @@ def _route(server: OpalServer, token: str) -> int:
 
 def _revoke(monkeypatch, written: str) -> None:
     """Set OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable reads
-    ``written``, for the servers the test builds next."""
+    ``written``, for the servers the test builds next.
+    """
     monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", written)
     monkeypatch.setattr(
         opal_server_config,

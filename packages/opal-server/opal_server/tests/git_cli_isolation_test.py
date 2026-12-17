@@ -16,7 +16,6 @@ import ssl
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Tuple
 
 import pygit2
 import pytest
@@ -52,7 +51,8 @@ async def _fetch(clone: Path, source) -> None:
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """The server user's home (HOME), with an empty ``.gitconfig`` and XDG
-    git config: what a plain git reads, and git_cli does not pass on."""
+    git config: what a plain git reads, and git_cli does not pass on.
+    """
     path = tmp_path / "home"
     (path / ".config" / "git").mkdir(parents=True)
     (path / ".gitconfig").write_text("")
@@ -65,7 +65,8 @@ def home(tmp_path, monkeypatch):
 def system_config(tmp_path, monkeypatch):
     """A system git config that every git reads, as it reads /etc/gitconfig,
     unless told to read none (GIT_CONFIG_NOSYSTEM): a ``git`` first on PATH
-    points git at it."""
+    points git at it.
+    """
     path = tmp_path / "system.gitconfig"
     path.write_text("")
     shims = tmp_path / "bin"
@@ -80,10 +81,11 @@ def system_config(tmp_path, monkeypatch):
 
 
 def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess:
-    """git as anyone would run it with this home and PATH, reading every
+    """Git as anyone would run it with this home and PATH, reading every
     config: the home's ``.gitconfig`` and XDG config, and a system config
     of this test (``system.gitconfig`` in the home, or system_config's),
-    never this machine's own."""
+    never this machine's own.
+    """
     system = home.parent / "system.gitconfig"
     if not system.exists():
         system = home / "system.gitconfig"
@@ -101,7 +103,8 @@ def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _helper(marker: Path) -> str:
     """A credential helper that records each call and answers with credentials
-    the source does not have."""
+    the source does not have.
+    """
     return (
         f"\"!f() {{ echo $1 >> '{marker}'; "
         'test $1 = get && echo username=someone && echo password=else; }; f"'
@@ -115,7 +118,8 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
     """A User-Agent, extra headers and credential helpers, in the system
     config, ``~/.gitconfig`` and ``~/.config/git/config``: a plain git sends
     and asks them all, and no clone or fetch here, failing or succeeding, with
-    a token or without, sends or asks any of them."""
+    a token or without, sends or asks any of them.
+    """
     origin = make_origin(git_http.root / "repo.git")
     markers = {level: tmp_path / f"{level}-helper" for level in ("system", "user")}
     system_config.write_text(
@@ -250,7 +254,8 @@ async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
 ):
     """The clone's own config is read, but a credential helper there is not
     run, on a success (it would be handed the token to keep) or on a 401 (it
-    would be asked for credentials): a plain git runs it."""
+    would be asked for credentials): a plain git runs it.
+    """
     make_origin(git_http.root / "repo.git")
     marker = tmp_path / "helper-calls"
     token = f"tok{uuid.uuid4().hex}"
@@ -282,7 +287,8 @@ async def test_git_asks_no_askpass_program_and_no_terminal_for_credentials(
 ):
     """A server that asks for credentials the source does not have: a plain git
     asks the askpass program the clone's own config names (core.askPass); here
-    git asks neither it nor a terminal, and fails, saying so."""
+    git asks neither it nor a terminal, and fails, saying so.
+    """
     make_origin(git_http.root / "repo.git")
     url = git_http.url("repo.git")
     clone = tmp_path / "cli"
@@ -310,7 +316,8 @@ async def test_git_asks_no_askpass_program_and_no_terminal_for_credentials(
 
 def _hook(path: Path, marker: Path) -> None:
     """A reference-transaction hook (run on every ref update a clone or fetch
-    makes) that records that it ran."""
+    makes) that records that it ran.
+    """
     path.mkdir(parents=True, exist_ok=True)
     hook = path / "reference-transaction"
     hook.write_text(f"#!/bin/sh\necho \"$1\" >> '{marker}'\ncat > /dev/null\n")
@@ -325,7 +332,8 @@ async def test_no_hook_runs_wherever_it_is_configured(where, git_origin, tmp_pat
     """A hook from a core.hooksPath in the user's config, copied into a new
     clone from an init.templateDir, or set up in the clone itself (its own
     core.hooksPath, or its hooks directory) runs on a plain git's clone or
-    fetch, and never on one here."""
+    fetch, and never on one here.
+    """
     marker = tmp_path / "hook-ran"
     hooks = tmp_path / "hooks"
     plain, cli = tmp_path / "plain", tmp_path / "cli"
@@ -365,7 +373,8 @@ async def test_no_hook_runs_wherever_it_is_configured(where, git_origin, tmp_pat
 async def test_no_proxy_is_used(git_http, make_origin, tmp_path, home, blackhole, monkeypatch):
     """Neither the user's http.proxy nor the server's proxy variables reach
     git, which would otherwise send the fetch to a proxy that never
-    answers."""
+    answers.
+    """
     make_origin(git_http.root / "repo.git")
     proxy = f"http://127.0.0.1:{blackhole}"
     (home / ".gitconfig").write_text(
@@ -374,16 +383,9 @@ async def test_no_proxy_is_used(git_http, make_origin, tmp_path, home, blackhole
     url = git_http.url("repo.git")
     control = _plain_git(home, "ls-remote", url)
     assert control.returncode != 0 and git_http.requests == [], control.stderr
-    proxies = {
-        name: proxy
-        for name in (
-            "http_proxy",
-            "HTTP_PROXY",
-            "https_proxy",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-        )
-    }
+    proxies = dict.fromkeys(
+        ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"), proxy
+    )
     for name, value in proxies.items():
         monkeypatch.setenv(name, value)
 
@@ -396,7 +398,8 @@ async def test_no_proxy_is_used(git_http, make_origin, tmp_path, home, blackhole
 async def test_only_the_transports_scope_sources_use_are_allowed(tmp_path, home, monkeypatch):
     """``ext::`` runs a command of the URL's choosing, and any
     ``git-remote-<name>`` on PATH serves ``<name>://``: neither is a
-    transport a scope source uses, so neither runs here."""
+    transport a scope source uses, so neither runs here.
+    """
     marker = tmp_path / "ran"
     helpers = tmp_path / "helpers"
     helpers.mkdir()
@@ -421,7 +424,8 @@ async def test_only_the_transports_scope_sources_use_are_allowed(tmp_path, home,
 @pytest.fixture
 def recorded_env(tmp_path, monkeypatch):
     """A ``git`` first on PATH that records the environment it was given, then
-    runs git; the file it records to."""
+    runs git; the file it records to.
+    """
     shims = tmp_path / "envbin"
     shims.mkdir()
     out = tmp_path / "git-env"
@@ -457,7 +461,8 @@ async def test_ca_certificates_reach_git_from_openssl_s_variables(
     server_env, expected, git_origin, tmp_path, monkeypatch, recorded_env
 ):
     """SSL_CERT_FILE and SSL_CERT_DIR, the CA settings OpenSSL reads, are given
-    to git as its own, unless it has its own."""
+    to git as its own, unless it has its own.
+    """
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"):
         monkeypatch.delenv(name, raising=False)
     for name, value in server_env.items():
@@ -470,16 +475,17 @@ async def test_ca_certificates_reach_git_from_openssl_s_variables(
     assert "SSL_CERT_FILE" not in env and "SSL_CERT_DIR" not in env
 
 
-def _ca_signed_localhost(tmp_path: Path) -> Tuple[Path, ssl.SSLContext]:
+def _ca_signed_localhost(tmp_path: Path) -> tuple[Path, ssl.SSLContext]:
     """A CA made for the test, valid for a day, and a server context that
     presents a certificate it signed for localhost: the CA's PEM file, and the
-    context."""
+    context.
+    """
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OPAL test CA")])
@@ -529,7 +535,8 @@ async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
 ):
     """An https server whose certificate a CA of its own signed: git here
     trusts it when SSL_CERT_FILE or SSL_CERT_DIR names that CA, and not
-    otherwise."""
+    otherwise.
+    """
     make_origin(git_http.root / "repo.git")
     ca, git_http.tls = _ca_signed_localhost(tmp_path)
     url = f"https://localhost:{git_http.server_address[1]}/repo.git"
@@ -566,7 +573,8 @@ async def test_git_gets_none_of_the_server_s_own_environment(
 ):
     """Only PATH of it, and what git_cli sets (HOME is /dev/null): not the
     server's secrets, its HOME, an inherited GIT_DIR or GIT_WORK_TREE, nor git
-    config passed in the environment."""
+    config passed in the environment.
+    """
     for name, value in {
         "HOME": str(tmp_path / "home"),
         "OPAL_AUTH_MASTER_TOKEN": "server-secret",

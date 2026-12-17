@@ -22,7 +22,6 @@ before it clones (preload_refusals_test.py).
 """
 
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import pytest
 import uvicorn
@@ -49,9 +48,10 @@ _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 REPO_URL = "https://git.example.com/policies.git"
 
 
-def key_files(directory: Path) -> Dict[str, str]:
+def key_files(directory: Path) -> dict[str, str]:
     """The server's settings for PRIVATE_KEY's pair, written to files in
-    ``directory`` in the settings' default formats (PEM, OpenSSH)."""
+    ``directory`` in the settings' default formats (PEM, OpenSSH).
+    """
     private = directory / "opal-auth-key.pem"
     public = directory / "opal-auth-key.pub"
     private.write_bytes(
@@ -79,16 +79,17 @@ def _default_requirement(monkeypatch) -> bool:
 
 def start(
     monkeypatch,
-    secret: Optional[str],
+    secret: str | None,
     *,
     auth_disabled: bool = False,
-    required: Optional[bool] = None,
+    required: bool | None = None,
     source: PolicySourceTypes = PolicySourceTypes.Git,
-    repo_url: Optional[str] = REPO_URL,
+    repo_url: str | None = REPO_URL,
 ) -> OpalServer:
     """A server built from its settings: the keys, or no key and
     ``OPAL_AUTH_DISABLED``; ``required`` None for the setting's default;
-    ``repo_url`` its ``OPAL_POLICY_REPO_URL``."""
+    ``repo_url`` its ``OPAL_POLICY_REPO_URL``.
+    """
     with_keys = not auth_disabled
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
@@ -170,9 +171,10 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 ):
     """What the secret check relies on: without a secret, an unsigned push
     to POST /webhook publishes the webhook topic only when
-    ``OPAL_POLICY_REPO_URL`` is set."""
+    ``OPAL_POLICY_REPO_URL`` is set.
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
-    published: List[str] = []
+    published: list[str] = []
 
     async def publish(topic):
         published.append(topic)
@@ -202,10 +204,11 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 
 
 @pytest.fixture
-def engine_starts(monkeypatch) -> List[dict]:
+def engine_starts(monkeypatch) -> list[dict]:
     """The options of each uvicorn.run, which is replaced: it would start the
-    server."""
-    started: List[dict] = []
+    server.
+    """
+    started: list[dict] = []
     monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
     return started
 
@@ -257,7 +260,8 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
 def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path):
     """A new interpreter, as a deployment runs it: keys, the default git
     policy source, a repository, a 5-character secret, and 2 uvicorn
-    workers, which would start each other again without end."""
+    workers, which would start each other again without end.
+    """
     env = keyless_env(
         **key_files(tmp_path),
         OPAL_POLICY_REPO_URL=REPO_URL,

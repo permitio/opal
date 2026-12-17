@@ -48,7 +48,8 @@ def test_stats_include_pid_and_cache_keys(monkeypatch):
 
 class _ChurningDict(dict):
     """Simulates a dict being resized by another thread mid-iteration: any
-    direct keys() iteration blows up; only an atomic .copy() snapshot is safe."""
+    direct keys() iteration blows up; only an atomic .copy() snapshot is safe.
+    """
 
     def keys(self):
         raise RuntimeError("dictionary changed size during iteration (simulated)")

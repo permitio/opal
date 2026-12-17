@@ -13,7 +13,7 @@ send; that is the peer leaving, logged at DEBUG, not a failure to deliver.
 
 import asyncio
 import logging
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -44,7 +44,8 @@ class _KeysButNoToken:
 
 class _Uvicorn:
     """Uvicorn's side of one websocket client: the messages it hands the route,
-    and what the route sends it."""
+    and what the route sends it.
+    """
 
     def __init__(self, *, gone: bool = False) -> None:
         self.inbox: asyncio.Queue = asyncio.Queue()
@@ -172,7 +173,7 @@ class _Socket:
 class _Channel:
     """The part of a ``/ws`` peer's RPC channel the notifier reads."""
 
-    def __init__(self, websocket: Optional[_Socket]) -> None:
+    def __init__(self, websocket: _Socket | None) -> None:
         self.id = "peer-1"
         self.context = {"claims": {}}
         if websocket is not None:
@@ -184,7 +185,8 @@ class _Channel:
 
 async def _deliver(channel: _Channel, error: Exception) -> None:
     """Deliver one message to ``channel``'s peer, whose send raises ``error``,
-    and wait for the delivery to end."""
+    and wait for the delivery to end.
+    """
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
 
     async def send(subscription: Subscription, data: Any) -> None:
@@ -198,8 +200,9 @@ async def _deliver(channel: _Channel, error: Exception) -> None:
 
 def _starlette_closed_send_error() -> RuntimeError:
     """What starlette raises for a send after the server sent its close: its
-    ``WebSocketDisconnected`` (a ``RuntimeError``) where it has one."""
-    import starlette.websockets as websockets
+    ``WebSocketDisconnected`` (a ``RuntimeError``) where it has one.
+    """
+    from starlette import websockets
 
     error_type = getattr(websockets, "WebSocketDisconnected", RuntimeError)
     return error_type('Cannot call "send" once a close message has been sent.')

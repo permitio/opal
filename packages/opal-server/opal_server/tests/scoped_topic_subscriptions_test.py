@@ -23,7 +23,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from typing import AsyncIterator, List, Optional, Set
+from collections.abc import AsyncIterator
 from uuid import uuid4
 
 import jwt
@@ -91,15 +91,16 @@ LONG_TOPICS = [
 ]
 
 
-def _long(prefix: str, length: int, count: int) -> List[str]:
+def _long(prefix: str, length: int, count: int) -> list[str]:
     """``count`` topics of ``length`` characters that start with ``prefix``."""
     return [f"{prefix}{number}-".ljust(length, "x") for number in range(count)]
 
 
-def _assert_cut(text: str, topics: List[str]):
+def _assert_cut(text: str, topics: list[str]):
     """``text`` names each of the first ten ``topics`` whole when it is at most
     100 characters long, else as its first 100 characters and its length, and
-    stays under 2,000 characters."""
+    stays under 2,000 characters.
+    """
     for topic in topics[:10]:
         if len(topic) <= 100:
             assert f"'{topic}'" in text
@@ -114,13 +115,14 @@ def _assert_cut(text: str, topics: List[str]):
     assert len(text) < 2000
 
 
-def _numbered(prefix: str, count: int) -> List[str]:
+def _numbered(prefix: str, count: int) -> list[str]:
     return [f"{prefix}{number}" for number in range(count)]
 
 
-def _assert_names(text: str, topics: List[str], shown: int, suffix: str):
+def _assert_names(text: str, topics: list[str], shown: int, suffix: str):
     """``text`` names the first ``shown`` of ``topics`` as a list followed by
-    ``suffix``, and none of the others."""
+    ``suffix``, and none of the others.
+    """
     assert f"{topics[:shown]!r}{suffix}" in text
     assert not [topic for topic in topics[shown:] if f"'{topic}'" in text]
     if not suffix:
@@ -141,7 +143,7 @@ def _token(**claims) -> str:
     return jwt.encode(payload, PRIVATE_KEY, algorithm="RS256")
 
 
-def _pubsub(broadcaster_uri: Optional[str] = None) -> PubSub:
+def _pubsub(broadcaster_uri: str | None = None) -> PubSub:
     signer = JWTSigner(
         private_key=PRIVATE_KEY,
         public_key=PRIVATE_KEY.public_key(),
@@ -278,17 +280,15 @@ async def test_an_empty_allowed_scopes_refuses_every_scopes_topics():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claim", ["tenant-a", None, {"tenant-a": True}])
 async def test_an_allowed_scopes_claim_that_is_not_a_list_is_refused(claim):
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized):
-            await _check([A_POLICY], {"allowed_scopes": claim})
+    with capture_logs() as logs, pytest.raises(Unauthorized):
+        await _check([A_POLICY], {"allowed_scopes": claim})
     assert [line for line in logs.text if "WARNING" in line and "not a list" in line]
 
 
 @pytest.mark.asyncio
 async def test_a_refusal_is_logged_with_the_topics_refused():
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized):
-            await _check([A_DATA, B_DATA], {"allowed_scopes": ["tenant-a"]})
+    with capture_logs() as logs, pytest.raises(Unauthorized):
+        await _check([A_DATA, B_DATA], {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert B_DATA in line
@@ -299,9 +299,8 @@ async def test_a_refusal_is_logged_with_the_topics_refused():
 @pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
 async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(count, shown, suffix):
     topics = _numbered("tenant-b:data:t", count)
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refusal:
-            await _check(topics, {"allowed_scopes": ["tenant-a"]})
+    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+        await _check(topics, {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "outside the token's scopes ['tenant-a']: [" in line
     _assert_names(line, topics, shown, suffix)
@@ -313,9 +312,8 @@ async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(coun
 @pytest.mark.parametrize("length,count", LONG_TOPICS)
 async def test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes(length, count):
     topics = _long("tenant-b:data:t", length, count)
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refusal:
-            await _check(topics, {"allowed_scopes": ["tenant-a"]})
+    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+        await _check(topics, {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     _assert_cut(line, topics)
     _assert_cut(refusal.value.detail["error"], topics)
@@ -395,22 +393,21 @@ def test_a_datasource_token_or_one_with_allowed_scopes_is_left_to_the_other_chec
 
 def test_an_unscoped_tokens_refusal_cuts_each_long_scope_topic():
     """Each case of the cut is in
-    test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes."""
+    test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes.
+    """
     topics = _long("tenant-b:data:t", 300_000, 11)
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refusal:
-            _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
+    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+        _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     _assert_cut(line, topics)
     _assert_cut(refusal.value.detail["error"], topics)
 
 
 def test_an_unscoped_tokens_refusal_is_logged_with_the_scope_topics():
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized):
-            _refuse_scope_topics_to_unscoped_tokens(
-                ["policy_data", A_DATA, "policy:."], {"peer_type": "client"}
-            )
+    with capture_logs() as logs, pytest.raises(Unauthorized):
+        _refuse_scope_topics_to_unscoped_tokens(
+            ["policy_data", A_DATA, "policy:."], {"peer_type": "client"}
+        )
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert f"['{A_DATA}']" in line
@@ -486,7 +483,7 @@ class _Peer:
 
     def __init__(self, host: str, token: str, topics=()):
         self._received: asyncio.Queue = asyncio.Queue()
-        self.channel: Optional[RpcChannel] = None
+        self.channel: RpcChannel | None = None
         self.connections = 0
         self.client = PubSubClient(
             list(topics),
@@ -508,10 +505,11 @@ class _Peer:
         response = await self.client.subscribe(topic, self.record)
         return response.result
 
-    async def topics_up_to(self, *last_topics: str) -> List[str]:
+    async def topics_up_to(self, *last_topics: str) -> list[str]:
         """The topics delivered to this peer, in order, until each of
-        ``last_topics`` came."""
-        topics: List[str] = []
+        ``last_topics`` came.
+        """
+        topics: list[str] = []
         while not set(last_topics).issubset(topics):
             topics.append(await asyncio.wait_for(self._received.get(), TIMEOUT))
         return topics
@@ -563,7 +561,8 @@ async def test_one_foreign_topic_refuses_the_whole_subscription():
 @pytest.mark.asyncio
 async def test_a_publish_on_another_scopes_topics_is_refused():
     """The server closes the publishing peer's connection; the peer connects
-    again by itself."""
+    again by itself.
+    """
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource"), [A_DATA, B_DATA]) as listener:
@@ -581,7 +580,8 @@ async def test_a_publish_on_another_scopes_topics_is_refused():
 async def test_a_datasource_tokens_scopes_limit_its_publishes():
     """An ``allowed_scopes`` claim on a datasource token keeps its publishes to
     those scopes' topics; the server closes the connection of a peer that
-    publishes on another scope's."""
+    publishes on another scope's.
+    """
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource"), [A_DATA, B_DATA]) as listener:
@@ -604,25 +604,26 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes():
 )
 async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims):
     """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py)."""
+    (ws_listener_token_test.py).
+    """
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            assert await peer.subscribe(A_POLICY) is False
-            assert await peer.subscribe(B_DATA) is False
-            assert await peer.subscribe("policy_data") is True
-            assert await peer.subscribe("policy:.") is True
-            await _publish(pubsub, A_POLICY, B_DATA, "policy:.", "policy_data")
-            assert await peer.topics_up_to("policy_data") == [
-                "policy:.",
-                "policy_data",
-            ]
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        assert await peer.subscribe(A_POLICY) is False
+        assert await peer.subscribe(B_DATA) is False
+        assert await peer.subscribe("policy_data") is True
+        assert await peer.subscribe("policy:.") is True
+        await _publish(pubsub, A_POLICY, B_DATA, "policy:.", "policy_data")
+        assert await peer.topics_up_to("policy_data") == [
+            "policy:.",
+            "policy_data",
+        ]
     assert not {A_POLICY, B_DATA} & _subscribed(pubsub)
 
 
 def _log_as_a_running_server(monkeypatch):
     """Log the pub/sub library's lines as a running server does; see
-    test_a_running_server_drops_a_peer_whose_call_is_refused."""
+    test_a_running_server_drops_a_peer_whose_call_is_refused.
+    """
     monkeypatch.setattr(logging, "raiseExceptions", False)
     server_logger = logging.getLogger(PUBSUB_SERVER_LOGGER)
     monkeypatch.setattr(server_logger, "handlers", [InterceptHandler()])
@@ -634,16 +635,15 @@ async def test_a_running_server_drops_an_unscoped_peer_subscribing_to_a_scope(
     monkeypatch,
 ):
     """The same close-and-warn as any other refused subscribe; see
-    test_a_running_server_drops_a_peer_whose_call_is_refused."""
+    test_a_running_server_drops_a_peer_whose_call_is_refused.
+    """
     _log_as_a_running_server(monkeypatch)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client")) as peer:
-            with capture_logs() as logs:
-                with pytest.raises(RpcChannelClosedException):
-                    await peer.channel.other.subscribe(topics=["policy_data", A_DATA])
-            await _wait_for(lambda: peer.connections == 2)
-            assert not {"policy_data", A_DATA} & _subscribed(pubsub)
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type="client")) as peer:
+        with capture_logs() as logs, pytest.raises(RpcChannelClosedException):
+            await peer.channel.other.subscribe(topics=["policy_data", A_DATA])
+        await _wait_for(lambda: peer.connections == 2)
+        assert not {"policy_data", A_DATA} & _subscribed(pubsub)
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert f"['{A_DATA}']" in line
@@ -709,7 +709,8 @@ TOKEN_MATRIX = [
 
 def _token_matrix_cases(outcome: str) -> list:
     """The (scopes, claims) cases of TOKEN_MATRIX whose subscribe is
-    ``outcome``, one per mode."""
+    ``outcome``, one per mode.
+    """
     cases = []
     for name, claims, without_scopes, with_scopes in TOKEN_MATRIX:
         for scopes, mode, expected in [
@@ -721,9 +722,10 @@ def _token_matrix_cases(outcome: str) -> list:
     return cases
 
 
-async def _refused_subscribe(peer: _Peer, topics: List[str]):
+async def _refused_subscribe(peer: _Peer, topics: list[str]):
     """Subscribe to ``topics`` and expect the server to close the connection;
-    wait until the peer has connected again."""
+    wait until the peer has connected again.
+    """
     connections = peer.connections
     with pytest.raises(RpcChannelClosedException):
         await peer.channel.other.subscribe(topics=topics)
@@ -736,31 +738,31 @@ async def test_a_token_is_served_scope_shaped_topics(monkeypatch, scopes, claims
     """A server without scopes publishes on no scope's topics, so a topic
     shaped like one is an ordinary topic there, as in 0.9. In both modes a
     ``datasource`` token without an ``allowed_scopes`` claim may subscribe to
-    any scope's topics, and a token with the claim to its own scopes'."""
+    any scope's topics, and a token with the claim to its own scopes'.
+    """
     _log_as_a_running_server(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            for topic in SCOPE_SHAPED_TOPICS:
-                assert await peer.subscribe(topic) is True
-            await _publish(pubsub, *SCOPE_SHAPED_TOPICS)
-            assert await peer.topics_up_to(*SCOPE_SHAPED_TOPICS) == SCOPE_SHAPED_TOPICS
-            assert peer.connections == 1
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        for topic in SCOPE_SHAPED_TOPICS:
+            assert await peer.subscribe(topic) is True
+        await _publish(pubsub, *SCOPE_SHAPED_TOPICS)
+        assert await peer.topics_up_to(*SCOPE_SHAPED_TOPICS) == SCOPE_SHAPED_TOPICS
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scopes,claims", _token_matrix_cases(REFUSED))
 async def test_a_token_is_refused_scope_shaped_topics(monkeypatch, scopes, claims):
     """The subscribe is refused whole and the server closes the connection;
-    the peer connects again by itself."""
+    the peer connects again by itself.
+    """
     _log_as_a_running_server(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            await _refused_subscribe(peer, SCOPE_SHAPED_TOPICS)
-            assert not set(SCOPE_SHAPED_TOPICS) & _subscribed(pubsub)
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        await _refused_subscribe(peer, SCOPE_SHAPED_TOPICS)
+        assert not set(SCOPE_SHAPED_TOPICS) & _subscribed(pubsub)
 
 
 BOTH_MODES = pytest.mark.parametrize("scopes", [False, True], ids=["without scopes", "with scopes"])
@@ -798,10 +800,9 @@ async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, c
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            await _refused_subscribe(peer, [webhook])
-            assert webhook not in _subscribed(pubsub)
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        await _refused_subscribe(peer, [webhook])
+        assert webhook not in _subscribed(pubsub)
 
 
 @pytest.mark.asyncio
@@ -817,7 +818,8 @@ async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, c
 )
 async def test_without_scopes_an_unscoped_token_still_may_not_publish(monkeypatch, claims):
     """Publishing on a topic shaped like a scope's needs a datasource token
-    there too; the server closes the publishing peer's connection."""
+    there too; the server closes the publishing peer's connection.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     topic, sentinel = SCOPE_SHAPED_TOPICS
     pubsub = _pubsub()
@@ -841,14 +843,14 @@ async def test_with_authentication_off_any_peer_may_subscribe_to_a_scopes_topics
     token,
 ):
     """On a server with scopes: without them no token is held to a scope's
-    topics (test_a_token_is_served_scope_shaped_topics)."""
+    topics (test_a_token_is_served_scope_shaped_topics).
+    """
     pubsub = _pubsub_without_auth()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token) as peer:
-            assert await peer.subscribe(A_POLICY) is True
-            assert await peer.subscribe(B_DATA) is True
-            await _publish(pubsub, A_POLICY, B_DATA)
-            assert await peer.topics_up_to(B_DATA) == [A_POLICY, B_DATA]
+    async with _serving(_app(pubsub)) as host, _peer(host, token) as peer:
+        assert await peer.subscribe(A_POLICY) is True
+        assert await peer.subscribe(B_DATA) is True
+        await _publish(pubsub, A_POLICY, B_DATA)
+        assert await peer.topics_up_to(B_DATA) == [A_POLICY, B_DATA]
 
 
 @pytest.mark.asyncio
@@ -869,7 +871,8 @@ async def test_permitted_topics_still_applies_to_a_scoped_token():
 async def test_a_subscribe_to_the_purge_channel_stays_refused_to_a_datasource_token():
     """A ``datasource`` token without ``allowed_scopes`` passes every other
     subscribe check; the notifier's own restriction refuses it the purge
-    channel."""
+    channel.
+    """
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         purge_channel = opal_server_config.SCOPES_PURGE_CHANNEL
@@ -893,9 +896,8 @@ async def test_a_running_server_drops_a_peer_whose_call_is_refused(monkeypatch):
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(allowed_scopes=["tenant-a"])) as peer:
-            with capture_logs() as logs:
-                with pytest.raises(RpcChannelClosedException):
-                    await peer.channel.other.subscribe(topics=[B_DATA])
+            with capture_logs() as logs, pytest.raises(RpcChannelClosedException):
+                await peer.channel.other.subscribe(topics=[B_DATA])
             await _wait_for(lambda: peer.connections == 2)
             assert B_DATA not in _subscribed(pubsub)
     assert [line for line in logs.text if "Refused" in line and B_DATA in line]
@@ -905,7 +907,8 @@ async def test_a_running_server_drops_a_peer_whose_call_is_refused(monkeypatch):
 @pytest.mark.usefixtures("refusals_are_answered")
 async def test_the_broadcaster_relays_scope_updates_between_workers():
     """Worker 2's publish reaches a scoped client on worker 1 through the
-    broadcaster, whose subscribe and relay carry no channel."""
+    broadcaster, whose subscribe and relay carry no channel.
+    """
     bus = InMemoryBackbone()
     worker_1 = _pubsub(broadcaster_uri="memory://")
     worker_2 = _pubsub(broadcaster_uri="memory://")
@@ -928,9 +931,9 @@ async def test_the_broadcaster_relays_scope_updates_between_workers():
             ]
 
 
-def _subscribed(pubsub: PubSub) -> Set[str]:
+def _subscribed(pubsub: PubSub) -> set[str]:
     """Every topic the server accepted a subscription to."""
-    topics: Set[str] = set()
+    topics: set[str] = set()
     for client in pubsub.client_tracker.clients().values():
         topics.update(client.subscribed_topics)
     return topics
@@ -949,7 +952,7 @@ async def _wait_for(predicate, timeout=TIMEOUT):
 async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(monkeypatch):
     pubsub = _pubsub()
     app = _app(pubsub)
-    bundles_served: List[str] = []
+    bundles_served: list[str] = []
     second_bundle_served = asyncio.Event()
 
     @app.get("/scopes/{scope_id}/policy")

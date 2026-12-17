@@ -15,7 +15,6 @@ import base64
 import fnmatch
 import secrets
 import threading
-from typing import Dict, List, Optional
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -35,21 +34,21 @@ def _encoded(key) -> bytes:
 
 
 class _Pipeline:
-    def __init__(self, redis: "_Redis") -> None:
+    def __init__(self, redis: _Redis) -> None:
         self._redis = redis
-        self._keys: List[bytes] = []
+        self._keys: list[bytes] = []
 
-    async def __aenter__(self) -> "_Pipeline":
+    async def __aenter__(self) -> _Pipeline:
         return self
 
     async def __aexit__(self, *exc) -> None:
         pass
 
-    def get(self, key) -> "_Pipeline":
+    def get(self, key) -> _Pipeline:
         self._keys.append(_encoded(key))
         return self
 
-    async def execute(self) -> List[Optional[bytes]]:
+    async def execute(self) -> list[bytes | None]:
         self._redis.calls.append(f"PIPELINE {len(self._keys)} GET")
         await asyncio.sleep(self._redis.latency)
         return [self._redis.values.get(key) for key in self._keys]
@@ -67,8 +66,8 @@ class _Redis:
     """
 
     def __init__(self, latency: float = 0.0) -> None:
-        self.values: Dict[bytes, Optional[bytes]] = {}
-        self.calls: List[str] = []
+        self.values: dict[bytes, bytes | None] = {}
+        self.calls: list[str] = []
         self.latency = latency
 
     async def scan(self, cursor, match=None, count=None):
@@ -122,7 +121,8 @@ def _stored(redis: _Redis, scope_ids) -> ScopeRepository:
 @pytest.mark.asyncio
 async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000():
     """Mutation: an MGET per page (refused across slots), a GET per key, or
-    SCAN's default COUNT fails here."""
+    SCAN's default COUNT fails here.
+    """
     redis = _Redis()
     ids = [f"s{i:04d}" for i in range(2500)]
     repository = _stored(redis, ids)
@@ -144,7 +144,8 @@ async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000():
 @pytest.mark.asyncio
 async def test_a_page_with_no_scope_key_sends_no_read():
     """SCAN may answer a page with no key that matches: nothing is read for
-    it."""
+    it.
+    """
     redis = _Redis()
     for i in range(1000):
         redis.values[f"other:{i}".encode()] = b"{}"
@@ -182,7 +183,8 @@ async def test_a_record_that_does_not_parse_still_raises():
 async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read):
     """Every record is parsed on another thread than the loop's.
 
-    Mutation: parsing on the loop (no run_sync) fails here."""
+    Mutation: parsing on the loop (no run_sync) fails here.
+    """
     redis = _Redis()
     ids = [f"s{i:02d}" for i in range(30)]
     repository = _stored(redis, ids)
@@ -219,7 +221,8 @@ async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order():
     there.
 
     Mutation: an MGET (refused across slots), a GET per key, or one
-    pipeline of every key fails here."""
+    pipeline of every key fails here.
+    """
     redis = _Redis()
     keys = [f"k{i:04d}" for i in reversed(range(2500))]
     for i, key in enumerate(keys):
@@ -262,7 +265,8 @@ async def test_get_many_of_no_id_sends_nothing():
 @pytest.mark.asyncio
 async def test_get_many_raises_for_a_record_that_does_not_parse():
     """As get() does: a record that is there and is not a scope is
-    corruption, not a missing scope."""
+    corruption, not a missing scope.
+    """
     redis = _Redis()
     repository = _stored(redis, ["a", "b"])
     redis.values[b"permit.io/Scope:b"] = b"{not a scope"
@@ -275,7 +279,8 @@ async def test_get_many_raises_for_a_record_that_does_not_parse():
 async def test_get_many_raises_for_a_sealed_record_that_does_not_open():
     """As get() does, where all() leaves such a record out with an ERROR: the
     reader asked for that scope, and a scope left out would read as
-    deleted."""
+    deleted.
+    """
     redis = _Redis()
     repository = _stored(redis, ["a"])
     key = f"k1:{base64.b64encode(secrets.token_bytes(32)).decode()}"
@@ -291,8 +296,9 @@ async def test_get_many_raises_for_a_sealed_record_that_does_not_open():
 @pytest.mark.asyncio
 async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(monkeypatch):
     """Every reader computes a scope's clone id next; its slow part runs
-    once, over every scope found, not once per scope."""
-    calls: List[List[str]] = []
+    once, over every scope found, not once per scope.
+    """
+    calls: list[list[str]] = []
 
     async def _compute(sources) -> None:
         calls.append(sorted(source.url for source in sources))

@@ -60,20 +60,11 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
-    Awaitable,
-    Callable,
-    Dict,
-    FrozenSet,
-    Iterator,
-    List,
-    Optional,
-    Sequence,
-    Set,
-    Tuple,
     cast,
 )
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -127,7 +118,8 @@ class GitCliError(RuntimeError):
 
 class GitCliHostKeyError(GitCliError):
     """The git host's key, refused by ssh: not the one recorded for the clone,
-    or, with SCOPES_GIT_SSH_KNOWN_HOSTS set, not in that file."""
+    or, with SCOPES_GIT_SSH_KNOWN_HOSTS set, not in that file.
+    """
 
 
 class GitCliLocalError(GitCliError):
@@ -138,7 +130,8 @@ class GitCliLocalError(GitCliError):
     is not there, its directory cannot be set up or put in place,
     SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name could not be
     looked up (HostLookupError), or the URL is one git cannot be given
-    safely (128)."""
+    safely (128).
+    """
 
 
 class GitCliBusyError(GitCliLocalError):
@@ -433,23 +426,24 @@ _SHM = "/dev/shm"
 
 # Tasks that finish stopping an op whose caller is gone, kept referenced so that
 # the event loop does not drop them half-way.
-_background: Set["asyncio.Future"] = set()
+_background: set[asyncio.Future] = set()
 # Every clone-lock fd this process holds, and its lock file.
-_lock_fds: Dict[int, Path] = {}
+_lock_fds: dict[int, Path] = {}
 # The processes that logged the removed settings the environment still sets
 # (_warn_removed_settings): once each, a worker forked after the preload
 # included.
-_removed_settings_warned_pids: Set[int] = set()
+_removed_settings_warned_pids: set[int] = set()
 # (pid, line) of each line validate_git_cli_settings logged
 # (_first_time_in_process): `opal-server run` with one worker checks the
 # settings again in the worker, in the same process; a worker forked after
 # the checks logs its own.
-_start_lines_logged: Set[Tuple[int, str]] = set()
+_start_lines_logged: set[tuple[int, str]] = set()
 
 
 def background_ops() -> int:
     """How many ops are being stopped, or wait for a group to be gone, on tasks
-    of their own (see drain_git_ops)."""
+    of their own (see drain_git_ops).
+    """
     return len(_background)
 
 
@@ -477,7 +471,8 @@ _DEFAULT_FLOOR_BYTES = 512 * 2**20
 
 def floor_off() -> bool:
     """Whether SCOPES_GIT_MIN_FREE_BYTES turns the floor off: set to 0 or less
-    (or to what is no number)."""
+    (or to what is no number).
+    """
     setting = opal_server_config.SCOPES_GIT_MIN_FREE_BYTES
     if setting is None:
         return False
@@ -536,10 +531,11 @@ def free_bytes(path: Path) -> int:
     return usage.f_bavail * usage.f_frsize
 
 
-def low_disk_problem(clones_dir: Path) -> Optional[str]:
+def low_disk_problem(clones_dir: Path) -> str | None:
     """Why no clone or fetch may run into ``clones_dir`` now: its filesystem
     has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
-    enough, the floor is off, or the free space cannot be read."""
+    enough, the floor is off, or the free space cannot be read.
+    """
     floor = min_free_bytes(clones_dir)
     if not floor:
         return None
@@ -559,7 +555,8 @@ def low_disk_problem(clones_dir: Path) -> Optional[str]:
 
 def max_total_clone_bytes() -> int:
     """SCOPES_GIT_MAX_TOTAL_CLONE_BYTES when it is a positive number; 0 (no
-    limit) otherwise."""
+    limit) otherwise.
+    """
     try:
         limit = int(opal_server_config.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES)
     except TypeError, ValueError:
@@ -569,7 +566,8 @@ def max_total_clone_bytes() -> int:
 
 def max_clone_bytes() -> int:
     """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
-    otherwise."""
+    otherwise.
+    """
     try:
         limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
     except TypeError, ValueError:
@@ -581,9 +579,10 @@ def max_clone_bytes() -> int:
 class _ClonesSize:
     """What the entries of one clones directory take on disk (a clone, its lock
     file, a clone being made), by name, as last read, and when the whole
-    directory was (time.monotonic())."""
+    directory was (time.monotonic()).
+    """
 
-    sizes: Dict[str, int]
+    sizes: dict[str, int]
     read_at: float
 
 
@@ -591,11 +590,11 @@ class _ClonesSize:
 # first check of an op there, each clone again after an op on it, and whole
 # again, at most every _RESCAN_SECONDS, before an op is refused or stopped
 # (clones removed meanwhile, and other processes' ops). Per process.
-_clone_sizes: Dict[str, _ClonesSize] = {}
+_clone_sizes: dict[str, _ClonesSize] = {}
 _clone_sizes_lock = threading.Lock()
 # (pid, path) of each size that could not be read and was warned of
 # (_warn_size_unread).
-_unread_sizes_warned: Set[Tuple[int, str]] = set()
+_unread_sizes_warned: set[tuple[int, str]] = set()
 _RESCAN_SECONDS = 60.0
 
 
@@ -612,7 +611,8 @@ if hasattr(os, "register_at_fork"):
 
 def _disk_bytes(path: Path) -> int:
     """What ``path`` takes on disk (its blocks, as du counts them), all it
-    holds included; 0 for one that is gone or cannot be read."""
+    holds included; 0 for one that is gone or cannot be read.
+    """
     try:
         info = os.lstat(path)
     except OSError:
@@ -631,7 +631,8 @@ def _disk_bytes(path: Path) -> int:
 
 def _warn_size_unread(path: Path, err: OSError) -> None:
     """A WARNING, once per path and process, that what ``path`` takes on disk
-    could not be read: the size limits, which fail open, count it as 0."""
+    could not be read: the size limits, which fail open, count it as 0.
+    """
     key = (os.getpid(), os.fspath(path))
     if key in _unread_sizes_warned:
         return
@@ -715,7 +716,7 @@ def note_clone_size(repo_path: Path) -> None:
             known.sizes.pop(Path(repo_path).name, None)
 
 
-def total_problem(clones_dir: Path, adding: int = 0) -> Optional[str]:
+def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
     """Why no clone or fetch may run, or go on, into ``clones_dir``: the clones
     there, with ``adding`` more bytes, take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES or
     more (read whole again first when the last reading is older than
@@ -747,7 +748,8 @@ def total_problem(clones_dir: Path, adding: int = 0) -> Optional[str]:
 def _files_bytes(directory: str) -> int:
     """What the files directly in ``directory`` take on disk; 0 when it cannot
     be listed. A file renamed or removed while it is read (a download git
-    moves into place) is left out."""
+    moves into place) is left out.
+    """
     total = 0
     try:
         with os.scandir(directory) as entries:
@@ -762,7 +764,7 @@ def _files_bytes(directory: str) -> int:
     return total
 
 
-def _objects_bytes(objects_dir: Optional[Path]) -> int:
+def _objects_bytes(objects_dir: Path | None) -> int:
     """What a download has put in ``objects_dir`` (a git directory's objects)
     takes on disk: the files directly in it and in its directories (objects/
     pack, where a smart fetch's pack goes, and the loose objects' 00 to ff,
@@ -808,7 +810,8 @@ def refuse_low_disk(clones_dir: Path) -> None:
 
 def kill_grace_seconds() -> float:
     """SCOPES_GIT_CLI_KILL_GRACE as a finite number >= 0, else 5 (which
-    validate_git_cli_settings refuses at startup)."""
+    validate_git_cli_settings refuses at startup).
+    """
     try:
         grace = float(opal_server_config.SCOPES_GIT_CLI_KILL_GRACE)
     except TypeError, ValueError:
@@ -818,19 +821,21 @@ def kill_grace_seconds() -> float:
     return grace
 
 
-def known_hosts_file() -> Optional[str]:
+def known_hosts_file() -> str | None:
     """SCOPES_GIT_SSH_KNOWN_HOSTS as an absolute path (a relative one is the
     server's working directory's), or None when it is unset or empty: host keys
-    are then trusted on first use."""
+    are then trusted on first use.
+    """
     path = opal_server_config.SCOPES_GIT_SSH_KNOWN_HOSTS
     if not path:
         return None
     return os.path.abspath(path)
 
 
-def known_hosts_problem() -> Optional[str]:
+def known_hosts_problem() -> str | None:
     """Why SCOPES_GIT_SSH_KNOWN_HOSTS cannot be used now, or None (it can, or
-    it is unset)."""
+    it is unset).
+    """
     path = known_hosts_file()
     return None if path is None else _known_hosts_problem(path)
 
@@ -851,11 +856,12 @@ def host_key_record(clones_dir: Path, host: str, port: int) -> Path:
     return Path(os.path.abspath(clones_dir)) / f".host-{digest}.known_hosts"
 
 
-def ssh_host_port(url: str) -> Optional[Tuple[str, int]]:
+def ssh_host_port(url: str) -> tuple[str, int] | None:
     """The host, as the URL writes it (ssh looks it up that way), and the
     port an SSH source's URL names (ssh://, git+ssh://, ssh+git:// or git's
     scp-like ``[user@]host:path``); None for another URL, or one with no
-    host."""
+    host.
+    """
     scheme, sep, _ = url.partition("://")
     if sep:
         if scheme.lower() not in _SSH_SCHEMES:
@@ -888,12 +894,13 @@ def _user_known_hosts_path() -> str:
     return os.path.expanduser("~/.ssh/known_hosts")
 
 
-def trusted_known_hosts() -> Optional[str]:
+def trusted_known_hosts() -> str | None:
     """The server user's ~/.ssh/known_hosts, when it is a readable file whose
     path ssh reads as one file: with host keys trusted on first use, a host it
     names must have a key it lists (the server's image lists GitHub's there),
     and is not recorded; other hosts are trusted on first use. Never written.
-    None otherwise, and with SCOPES_GIT_SSH_KNOWN_HOSTS set."""
+    None otherwise, and with SCOPES_GIT_SSH_KNOWN_HOSTS set.
+    """
     if known_hosts_file() is not None:
         return None
     path = _user_known_hosts_path()
@@ -906,7 +913,8 @@ def trusted_known_hosts() -> Optional[str]:
 
 def scope_clones_dir() -> str:
     """Where GitPolicyFetcher.base_dir puts the scope clones and their recorded
-    host keys: BASE_DIR's git_sources, as an absolute path."""
+    host keys: BASE_DIR's git_sources, as an absolute path.
+    """
     return os.path.join(os.path.abspath(opal_server_config.BASE_DIR), "git_sources")
 
 
@@ -1015,7 +1023,7 @@ def validate_git_cli_settings() -> None:
     _check_user_entry()
 
 
-def _check_clone_timeout(fetch_limit: Optional[float], clone_limit: Optional[float]) -> None:
+def _check_clone_timeout(fetch_limit: float | None, clone_limit: float | None) -> None:
     """Refuse a clone timeout below the fetch timeout, no limit counting as the
     highest.
 
@@ -1049,7 +1057,8 @@ def _warn_removed_settings() -> None:
     that once changed something: OPAL_SCOPES_GIT_FETCH_WITH_CLI to a false
     value, and OPAL_SCOPES_REPO_CLONES_SHARDS above 1. Nothing reads either
     any more: scope sources are fetched with git, one clone per
-    repository."""
+    repository.
+    """
     if os.getpid() in _removed_settings_warned_pids:
         return
     named = []
@@ -1078,7 +1087,8 @@ def _warn_removed_settings() -> None:
 
 def _first_time_in_process(line: str) -> bool:
     """Whether this process has not logged ``line`` of
-    validate_git_cli_settings yet; from now on it has."""
+    validate_git_cli_settings yet; from now on it has.
+    """
     key = (os.getpid(), line)
     if key in _start_lines_logged:
         return False
@@ -1119,7 +1129,8 @@ def _check_git_version() -> None:
 def _check_git_pins() -> None:
     """In scopes mode, with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING
     (once, see _git_pins) when the git on PATH is older than
-    PIN_GIT_VERSION."""
+    PIN_GIT_VERSION.
+    """
     if opal_server_config.SCOPES and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
         _git_pins()
 
@@ -1157,9 +1168,10 @@ def _git_pins() -> bool:
 
 
 @functools.lru_cache(maxsize=8)
-def _git_version(git: str) -> Optional[Tuple[int, ...]]:
+def _git_version(git: str) -> tuple[int, ...] | None:
     """The version ``git --version`` gives for the git at ``git``, as (major,
-    minor, patch); None when it does not run or does not say."""
+    minor, patch); None when it does not run or does not say.
+    """
     try:
         out = subprocess.run(
             [git, "--version"],
@@ -1176,10 +1188,11 @@ def _git_version(git: str) -> Optional[Tuple[int, ...]]:
     return tuple(int(n) for n in match.groups() if n is not None)
 
 
-def _git_problem() -> Optional[str]:
+def _git_problem() -> str | None:
     """Why the git on PATH cannot run the scope git ops: "there is no git on
     PATH", or it is older than MIN_GIT_VERSION or does not say its version;
-    None when it can."""
+    None when it can.
+    """
     git = shutil.which("git")
     if git is None:
         return "there is no git on PATH"
@@ -1201,9 +1214,10 @@ def _git_problem() -> Optional[str]:
     return None
 
 
-def _ssh_path_problem(path: str) -> Optional[str]:
+def _ssh_path_problem(path: str) -> str | None:
     """What keeps ssh from reading ``path`` as one known_hosts file, given as
-    UserKnownHostsFile: "holds ...", or None."""
+    UserKnownHostsFile: "holds ...", or None.
+    """
     if any(c.isspace() for c in path):
         return "holds whitespace, which ssh would read as more than one file"
     if _ssh_expands(path):
@@ -1215,7 +1229,7 @@ def _ssh_path_problem(path: str) -> Optional[str]:
     return None
 
 
-def _known_hosts_problem(path: str) -> Optional[str]:
+def _known_hosts_problem(path: str) -> str | None:
     problem = _ssh_path_problem(path)
     if problem is not None:
         return f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: the path {problem}"
@@ -1226,13 +1240,15 @@ def _known_hosts_problem(path: str) -> Optional[str]:
 
 def _ssh_expands(path: str) -> bool:
     """Whether ssh would read ``path``, given as UserKnownHostsFile or -i,
-    as another path: it expands % tokens and ${VAR} in both."""
+    as another path: it expands % tokens and ${VAR} in both.
+    """
     return "%" in path or "$" in path
 
 
-def _timeout_or_none(timeout: float) -> Optional[float]:
+def _timeout_or_none(timeout: float) -> float | None:
     """``timeout`` for asyncio.wait: None (no limit) unless positive and
-    finite, as run_in_git_executor reads it."""
+    finite, as run_in_git_executor reads it.
+    """
     try:
         timeout = float(timeout)
     except TypeError, ValueError:
@@ -1245,12 +1261,13 @@ def _timeout_or_none(timeout: float) -> Optional[float]:
 
 def clone_lock_path(repo_path: Path) -> Path:
     """The lock file of a clone: beside it, named so that nothing listing the
-    clones' directory for source ids takes it for one."""
+    clones' directory for source ids takes it for one.
+    """
     repo_path = Path(repo_path)
     return repo_path.parent / f".{repo_path.name}{_LOCK_SUFFIX}"
 
 
-def take_clone_lock(repo_path: Path) -> Optional[int]:
+def take_clone_lock(repo_path: Path) -> int | None:
     """An fd holding the clone's lock (an flock on its lock file), or None
     while another fd holds it, in this process or any other (git of an op whose
     process died included).
@@ -1296,7 +1313,8 @@ def take_clone_lock(repo_path: Path) -> Optional[int]:
 
 def _locks_the_file_at(fd: int, path: Path) -> bool:
     """Whether ``fd`` is open on the file at ``path``, not on one removed from
-    there since it was opened."""
+    there since it was opened.
+    """
     held = os.fstat(fd)
     try:
         named = os.stat(path)
@@ -1370,7 +1388,7 @@ def mark_op_finished(fd: int) -> None:
         )
 
 
-def _take_and_record(repo_path: Path) -> Tuple[Optional[int], bool]:
+def _take_and_record(repo_path: Path) -> tuple[int | None, bool]:
     """take_clone_lock, then the op recorded in the lock file: the fd (None
     while another holds the lock) and whether the op before never finished.
     Blocking; for an executor thread.
@@ -1455,7 +1473,8 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
 
 def _sweep_clone(repo_path: Path) -> bool:
     """Sweep one clone (see sweep_clone_leftovers); whether its lock file was
-    removed, the clone being gone."""
+    removed, the clone being gone.
+    """
     fd = take_clone_lock(repo_path)
     if fd is None:
         logger.warning(
@@ -1481,7 +1500,8 @@ def _sweep_clone(repo_path: Path) -> bool:
 
 def _is_not_a_directory(path: Path) -> bool:
     """Whether ``path`` is there as something other than a directory, a
-    symlink to one included."""
+    symlink to one included.
+    """
     try:
         return not stat.S_ISDIR(os.lstat(path).st_mode)
     except FileNotFoundError:
@@ -1593,7 +1613,7 @@ def _remove_clone_dirs(repo_path: Path) -> bool:
 # while it was being stopped: its group got SIGKILL there and then, and what it
 # left is for the next op on the clone to remove (the op stays recorded in the
 # clone's lock file).
-OnGone = Callable[[Optional[bool]], None]
+OnGone = Callable[[bool | None], None]
 
 
 async def cli_fetch(
@@ -1603,12 +1623,12 @@ async def cli_fetch(
     *,
     prune: bool,
     timeout: float,
-    on_gone: Optional[OnGone] = None,
-    resolved: Optional[ResolvedHosts] = None,
-    check_hop: Optional["CheckHop"] = None,
-    refspecs: Optional[Sequence[str]] = None,
+    on_gone: OnGone | None = None,
+    resolved: ResolvedHosts | None = None,
+    check_hop: CheckHop | None = None,
+    refspecs: Sequence[str] | None = None,
     negotiation_tips: Sequence[str] = (),
-    on_started: Optional[Callable[[], None]] = None,
+    on_started: Callable[[], None] | None = None,
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
@@ -1672,9 +1692,9 @@ async def cli_fetch(
     repo_path = Path(repo_path)
     # The objects' leftovers as the op starts, under its lock: none of them is
     # this op's to remove.
-    pack_leftovers_before: FrozenSet[Path] = frozenset()
+    pack_leftovers_before: frozenset[Path] = frozenset()
 
-    def _clean_up(status: Optional[int]) -> bool:
+    def _clean_up(status: int | None) -> bool:
         if killed_by_signal(status):
             return remove_kill_leftovers(repo_path)
         # git's own error exit (a full disk, a cut connection) rolls back its
@@ -1750,10 +1770,10 @@ async def cli_clone(
     *,
     remote: str,
     timeout: float,
-    on_gone: Optional[OnGone] = None,
-    resolved: Optional[ResolvedHosts] = None,
-    check_hop: Optional["CheckHop"] = None,
-    on_started: Optional[Callable[[], None]] = None,
+    on_gone: OnGone | None = None,
+    resolved: ResolvedHosts | None = None,
+    check_hop: CheckHop | None = None,
+    on_started: Callable[[], None] | None = None,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``, into a directory
     beside ``repo_path`` that is renamed to it once complete.
@@ -1833,10 +1853,11 @@ async def cli_clone(
     )
 
 
-def _off_loop(func, *args) -> "asyncio.Future":
+def _off_loop(func, *args) -> asyncio.Future:
     """``func(*args)`` on the event loop's executor; once that is shut down, as
     the loop ends (asyncio.run shuts it down before it closes the loop), on the
-    loop's own thread, so that an op the end overtakes is still finished."""
+    loop's own thread, so that an op the end overtakes is still finished.
+    """
     loop = asyncio.get_running_loop()
     try:
         return loop.run_in_executor(None, func, *args)
@@ -1851,7 +1872,8 @@ def _off_loop(func, *args) -> "asyncio.Future":
 
 async def _run_local(func, *args):
     """``func(*args)`` off the event loop (_off_loop), with an OSError or a
-    pygit2 error out of it turned into GitCliLocalError."""
+    pygit2 error out of it turned into GitCliLocalError.
+    """
     try:
         return await _off_loop(func, *args)
     except GitCliError:
@@ -1880,15 +1902,15 @@ def _make_clone_dir(repo_path: Path, new_dir: Path) -> None:
 
 
 async def _run_op(
-    op: "_Op",
-    args: List[str],
+    op: _Op,
+    args: list[str],
     source: GitPolicyScopeSource,
-    remote: "_Remote",
+    remote: _Remote,
     timeout: float,
     *,
-    resolved: Optional[ResolvedHosts] = None,
-    check_hop: Optional["CheckHop"] = None,
-    on_started: Optional[Callable[[], None]] = None,
+    resolved: ResolvedHosts | None = None,
+    check_hop: CheckHop | None = None,
+    on_started: Callable[[], None] | None = None,
 ) -> None:
     """Run git for ``op``, which holds its clone's lock; return once git exited
     0, with the op still to finish (see _run_git, which calls ``on_started``).
@@ -1960,16 +1982,16 @@ async def _run_op(
 
 # A check of a redirect's URL (checks_redirects), given the URL and, as
 # ``timeout``, the time left: what it resolved, and what is left after it.
-CheckHop = Callable[..., Awaitable[Tuple[ResolvedHosts, float]]]
+CheckHop = Callable[..., Awaitable[tuple[ResolvedHosts, float]]]
 # The most redirects of a scope source's URL OPAL follows before git runs.
 MAX_REDIRECTS = 5
 # What git asks for first, below a remote's URL; a redirect of it must keep it.
 _INFO_REFS = "/info/refs?service=git-upload-pack"
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_tls_context: Optional[ssl.SSLContext] = None
+_tls_context: ssl.SSLContext | None = None
 
 
-async def _check_hop_here(url: str, *, timeout: float) -> Tuple[ResolvedHosts, float]:
+async def _check_hop_here(url: str, *, timeout: float) -> tuple[ResolvedHosts, float]:
     return await _run_local(check_stored_source, url), timeout
 
 
@@ -1990,11 +2012,11 @@ def _time_left(timeout: float, started: float) -> float:
 
 
 async def _follow_redirects(
-    remote: "_Remote",
+    remote: _Remote,
     resolved: ResolvedHosts,
     timeout: float,
     check_hop: CheckHop,
-) -> Tuple[str, ResolvedHosts, bool]:
+) -> tuple[str, ResolvedHosts, bool]:
     """Where the redirects of an http(s) remote lead, followed by OPAL: the URL
     git is to fetch, without a user or password, what its host name was checked
     at, and whether git may be given the remote's credential there (not over
@@ -2056,7 +2078,7 @@ async def _follow_redirects(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _redirect_target(url: str, location: str) -> Tuple[str, str]:
+def _redirect_target(url: str, location: str) -> tuple[str, str]:
     """The URL a redirect of ``url``'s refs to ``location`` makes the remote's,
     without a user or password, and its host.
 
@@ -2092,12 +2114,12 @@ def _redirect_target(url: str, location: str) -> Tuple[str, str]:
 
 async def _redirect_of(
     url: str,
-    remote: "_Remote",
+    remote: _Remote,
     resolved: ResolvedHosts,
-    limit: Optional[float],
+    limit: float | None,
     *,
     credential: bool,
-) -> Optional[str]:
+) -> str | None:
     """The Location of the answer to git's first request of the http(s)
     ``url``, when it is a redirect; None otherwise, or when no answer could be
     had. The request carries no credential; an answer of 401 gets one request
@@ -2126,7 +2148,7 @@ async def _redirect_of(
     started = asyncio.get_running_loop().time()
     status, lines = await _asked_for_refs(host, port, scheme, resolved, headers, limit)
     if status == 401 and may_send:
-        _, _, user, secret = cast(Tuple[str, str, str, str], remote.credential)
+        _, _, user, secret = cast("tuple[str, str, str, str]", remote.credential)
         basic = base64.b64encode(f"{user}:{secret}".encode()).decode()
         left = None if limit is None else limit - (asyncio.get_running_loop().time() - started)
         if left is not None and left <= 0:
@@ -2153,9 +2175,9 @@ async def _asked_for_refs(
     port: int,
     scheme: str,
     resolved: ResolvedHosts,
-    headers: List[str],
-    limit: Optional[float],
-) -> Tuple[Optional[int], List[str]]:
+    headers: list[str],
+    limit: float | None,
+) -> tuple[int | None, list[str]]:
     """The status and header lines of the answer to a request with ``headers``;
     no status when no answer could be had.
 
@@ -2167,7 +2189,7 @@ async def _asked_for_refs(
         head = await asyncio.wait_for(
             _ask(_connect_targets(host, resolved), port, host, scheme, request), limit
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise GitCliTimeoutError(
             f"the source's host {host} gave no answer within {limit}s"
         ) from None
@@ -2185,17 +2207,18 @@ async def _asked_for_refs(
         return None, []
 
 
-def _credential_for(remote: "_Remote", scheme: str, netloc: str) -> bool:
+def _credential_for(remote: _Remote, scheme: str, netloc: str) -> bool:
     """Whether git's credential helper gives the remote's credential to a
     request over ``scheme`` to ``netloc`` (host[:port]): the source's own
-    protocol, host and port, or, for an http source, https."""
-    protocol, host, _, _ = cast(Tuple[str, str, str, str], remote.credential)
+    protocol, host and port, or, for an http source, https.
+    """
+    protocol, host, _, _ = cast("tuple[str, str, str, str]", remote.credential)
     return netloc.lower() == host.lower() and (
         scheme == protocol or (scheme, protocol) == ("https", "http")
     )
 
 
-def _connect_targets(host: str, resolved: ResolvedHosts) -> List[str]:
+def _connect_targets(host: str, resolved: ResolvedHosts) -> list[str]:
     """The addresses to ask ``host`` at: its own, for an address; else those
     its name was checked at. A lookup of the name that could not be done
     failed its check already (HostLookupError).
@@ -2219,7 +2242,7 @@ def _connect_targets(host: str, resolved: ResolvedHosts) -> List[str]:
     return list(checked)
 
 
-async def _ask(addresses: List[str], port: int, host: str, scheme: str, request: bytes) -> bytes:
+async def _ask(addresses: list[str], port: int, host: str, scheme: str, request: bytes) -> bytes:
     """Send ``request`` to the first of ``addresses`` that takes a connection
     (over TLS checked against ``host`` for https), and return the answer's
     status line and headers.
@@ -2228,12 +2251,12 @@ async def _ask(addresses: List[str], port: int, host: str, scheme: str, request:
         OSError: no address took a connection, or the answer broke off.
     """
     global _tls_context
-    tls: Optional[ssl.SSLContext] = None
+    tls: ssl.SSLContext | None = None
     if scheme == "https":
         if _tls_context is None:
             _tls_context = ssl.create_default_context()
         tls = _tls_context
-    failure: Optional[OSError] = None
+    failure: OSError | None = None
     for address in addresses:
         try:
             reader, writer = await asyncio.open_connection(
@@ -2252,8 +2275,8 @@ async def _ask(addresses: List[str], port: int, host: str, scheme: str, request:
 
 
 def pinned_resolve(
-    url: str, resolved: Optional[ResolvedHosts] = None
-) -> Optional[Tuple[str, int, List[str]]]:
+    url: str, resolved: ResolvedHosts | None = None
+) -> tuple[str, int, list[str]] | None:
     """scopes.source_url.pinned_http_addresses for the git command line: the
     addresses an http(s) source's name resolved to when its op checked it
     (``resolved``), or resolves to now without it, for git to connect to; None,
@@ -2277,9 +2300,7 @@ def pinned_resolve(
     return pinned
 
 
-def pinned_connect(
-    url: str, resolved: Optional[ResolvedHosts] = None
-) -> Optional[Tuple[str, int, str]]:
+def pinned_connect(url: str, resolved: ResolvedHosts | None = None) -> tuple[str, int, str] | None:
     """scopes.source_url.connect_address for the git command line: the host,
     port and checked address an ssh or git:// source's git connects to. Off
     the event loop: it may resolve the name.
@@ -2299,7 +2320,8 @@ def pinned_connect(
 
 def _at_address(url: str, address: str) -> str:
     """``url`` with its host replaced by ``address``, its user and port
-    kept."""
+    kept.
+    """
     parts = urlsplit(url)
     userinfo, at, _ = parts.netloc.rpartition("@")
     host = f"[{address}]" if ":" in address else address
@@ -2309,11 +2331,12 @@ def _at_address(url: str, address: str) -> str:
 
 def _refused_a_host_key(error: GitCliError) -> bool:
     """Whether ssh itself refused the host's key: its own line, not a line of
-    the remote's (``remote: ...``) or one git quotes."""
+    the remote's (``remote: ...``) or one git quotes.
+    """
     return any(line.startswith(_HOST_KEY_REFUSED) for line in error.stderr_tail.splitlines())
 
 
-async def _take_clone_lock_off_loop(repo_path: Path) -> Optional[int]:
+async def _take_clone_lock_off_loop(repo_path: Path) -> int | None:
     """take_clone_lock off the event loop (_off_loop).
 
     A caller cancelled meanwhile
@@ -2328,7 +2351,7 @@ async def _take_clone_lock_off_loop(repo_path: Path) -> Optional[int]:
         raise
 
 
-def _drop_taken_lock(work: "asyncio.Future") -> None:
+def _drop_taken_lock(work: asyncio.Future) -> None:
     if not work.cancelled() and work.exception() is None and work.result() is not None:
         drop_clone_lock(work.result())
 
@@ -2351,18 +2374,18 @@ class _Op:
 
     what: str
     repo_path: Path
-    on_gone: Optional[OnGone]
+    on_gone: OnGone | None
     # What to remove, under the lock, after a git that did not succeed (by its
     # exit status, None for a stopped one); whether all of it is gone.
-    clean_up: Callable[[Optional[int]], bool]
+    clean_up: Callable[[int | None], bool]
     # The same when git never ran.
     on_unstarted: Callable[[], bool] = _nothing_left
     # Where git writes what it downloads, the objects of the git directory it
     # writes in (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, SCOPES_GIT_MAX_CLONE_BYTES).
-    objects_dir: Optional[Path] = None
-    lock_fd: Optional[int] = None
+    objects_dir: Path | None = None
+    lock_fd: int | None = None
     _done: bool = False
-    _starting: Optional["asyncio.Future"] = None
+    _starting: asyncio.Future | None = None
     _left_behind: bool = False
 
     async def start(self) -> None:
@@ -2397,14 +2420,15 @@ class _Op:
                 self._left_behind = True
         return True
 
-    def remove_left(self, status: Optional[int]) -> None:
+    def remove_left(self, status: int | None) -> None:
         """``clean_up``, noting what it could not remove."""
         if not self.clean_up(status):
             self._left_behind = True
 
     def _end_hold(self, fd: int) -> None:
         """Drop the lock fd; the op's record in the lock file goes with it
-        unless something left in the clone could not be removed."""
+        unless something left in the clone could not be removed.
+        """
         if not self._left_behind:
             _unrecord_and_drop(fd)
             return
@@ -2417,10 +2441,11 @@ class _Op:
         drop_clone_lock(fd)
 
     async def not_started(self) -> None:
-        """git did not run: once ``start``'s work is over, remove what
+        """Git did not run: once ``start``'s work is over, remove what
         ``on_unstarted`` names and release the lock if it is held, then tell
         the caller. Seen through even when the caller is cancelled
-        meanwhile."""
+        meanwhile.
+        """
         if self._done:
             return
         self._done = True
@@ -2447,10 +2472,10 @@ class _Op:
         self,
         *,
         succeeded: bool,
-        status: Optional[int] = None,
-        then: Optional[Callable[[], None]] = None,
+        status: int | None = None,
+        then: Callable[[], None] | None = None,
     ) -> None:
-        """git ran and its group is gone: remove what it left when it did not
+        """Git ran and its group is gone: remove what it left when it did not
         succeed (``clean_up`` decides by ``status``, which is None for a
         stopped git, or one whose status never came back), run ``then``,
         release the lock, then call on_gone. The work runs off the event loop
@@ -2472,7 +2497,7 @@ class _Op:
         except OSError as e:
             raise GitCliLocalError(128, f"fatal: {e}") from None
 
-    def _release(self, succeeded: bool, status: Optional[int], then: Optional[Callable]) -> None:
+    def _release(self, succeeded: bool, status: int | None, then: Callable | None) -> None:
         try:
             if not succeeded:
                 self.remove_left(status)
@@ -2487,7 +2512,8 @@ class _Op:
         """The event loop is ending: close the lock fd (git, if still alive,
         holds its own copy), and leave the op recorded in the lock file, so
         that the next op on the clone removes what this one left. on_gone is
-        told None: nothing says the group is gone."""
+        told None: nothing says the group is gone.
+        """
         if self._done:
             return
         if self.lock_fd is not None:
@@ -2546,7 +2572,7 @@ class _Op:
         if not remove_dead_op_leftovers(self.repo_path):
             self._left_behind = True
 
-    def _call_on_gone(self, how: Optional[bool]) -> None:
+    def _call_on_gone(self, how: bool | None) -> None:
         self._done = True
         on_gone, self.on_gone = self.on_gone, None
         if on_gone is None:
@@ -2562,9 +2588,10 @@ def _check_remote(remote: str) -> None:
         raise ValueError(f"not a remote name git can be given: {remote!r}")
 
 
-def _remote_config(repo_path: Path, remote: str) -> Tuple[str, List[str]]:
+def _remote_config(repo_path: Path, remote: str) -> tuple[str, list[str]]:
     """The URL and fetch refspecs of ``remote`` in the clone's config (its
-    default refspec when it has none)."""
+    default refspec when it has none).
+    """
     try:
         repo = pygit2.Repository(os.fspath(repo_path))
     except pygit2.GitError as e:
@@ -2616,7 +2643,7 @@ def write_clone_id_marker(git_dir: Path, source_id: str) -> None:
     os.replace(new, marker)
 
 
-def clone_id_problem(repo_path: Path) -> Optional[str]:
+def clone_id_problem(repo_path: Path) -> str | None:
     """Why the clone at ``repo_path`` may hold what another scope's credentials
     fetched, so that it is neither served nor fetched into; None when it is
     this source's.
@@ -2679,11 +2706,12 @@ def _place_clone(
     repo_path: Path,
     remote: str,
     url: str,
-    remove: Callable[[Optional[int]], None],
+    remove: Callable[[int | None], None],
 ) -> None:
     """Give the filled clone its remote's URL (stored_remote_url: no
     credential), an empty FETCH_HEAD and its CLONE_ID_MARKER, and rename it
-    into place; on failure, ``remove`` it."""
+    into place; on failure, ``remove`` it.
+    """
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
@@ -2715,7 +2743,7 @@ def remove_tree(path: Path) -> bool:
     return True
 
 
-def _pack_leftovers(repo_path: Path) -> FrozenSet[Path]:
+def _pack_leftovers(repo_path: Path) -> frozenset[Path]:
     """The files a fetch can leave behind in the clone's objects: what it had
     not finished downloading (_partial_downloads: a smart fetch's partial
     pack, and what git's dumb HTTP transport keeps of a download to resume
@@ -2738,7 +2766,7 @@ def _pack_leftovers(repo_path: Path) -> FrozenSet[Path]:
     return frozenset(downloads).union(keeps)
 
 
-def _remove_new_pack_leftovers(repo_path: Path, before: FrozenSet[Path]) -> bool:
+def _remove_new_pack_leftovers(repo_path: Path, before: frozenset[Path]) -> bool:
     """Remove the objects' leftovers (_pack_leftovers) not in ``before``;
     whether all of them are gone.
 
@@ -2778,7 +2806,7 @@ def _remove_new_pack_leftovers(repo_path: Path, before: FrozenSet[Path]) -> bool
 _MAX_SIGNAL = 64
 
 
-def killed_by_signal(status: Optional[int]) -> bool:
+def killed_by_signal(status: int | None) -> bool:
     """Whether a git exit ``status`` is a death by a signal: no status at all
     (git's sh was killed first), a negative one (a Popen's for a signal), or
     sh's 128 plus the signal.
@@ -2792,7 +2820,7 @@ def killed_by_signal(status: Optional[int]) -> bool:
     return 128 < status <= 128 + _MAX_SIGNAL
 
 
-def remove_kill_leftovers(repo_path: Path, made_since: Optional[float] = None) -> bool:
+def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> bool:
     """Remove what a git fetch, or a repack's git config or git pack-refs,
     killed by a signal can leave in a clone; whether all of it is gone (False:
     some of it could not be listed or removed, each logged).
@@ -2848,9 +2876,10 @@ def remove_kill_leftovers(repo_path: Path, made_since: Optional[float] = None) -
     return complete
 
 
-def _file_names(directory: Path) -> Optional[List[str]]:
+def _file_names(directory: Path) -> list[str] | None:
     """The names of the files directly in ``directory``: none when it is not
-    there, None (logged) when it cannot be listed."""
+    there, None (logged) when it cannot be listed.
+    """
     try:
         with os.scandir(directory) as entries:
             return [e.name for e in entries if e.is_file(follow_symlinks=False)]
@@ -2861,9 +2890,10 @@ def _file_names(directory: Path) -> Optional[List[str]]:
         return None
 
 
-def _loose_object_dirs(objects_dir: Path) -> Optional[List[Path]]:
+def _loose_object_dirs(objects_dir: Path) -> list[Path] | None:
     """The loose objects' directories in ``objects_dir`` (00 to ff): none when
-    it is not there, None (logged) when it cannot be listed."""
+    it is not there, None (logged) when it cannot be listed.
+    """
     try:
         with os.scandir(objects_dir) as entries:
             return [
@@ -2878,7 +2908,7 @@ def _loose_object_dirs(objects_dir: Path) -> Optional[List[Path]]:
         return None
 
 
-def _partial_downloads(objects_dir: Path) -> Tuple[List[Path], bool]:
+def _partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
     """What a killed fetch had not finished downloading into ``objects_dir``,
     and whether every directory there could be listed.
 
@@ -2891,7 +2921,7 @@ def _partial_downloads(objects_dir: Path) -> Tuple[List[Path], bool]:
     they are whole objects, counted in the clone's size, and a later fetch
     over it does not download them again.
     """
-    doomed: List[Path] = []
+    doomed: list[Path] = []
     complete = True
     pack_dir = objects_dir / "pack"
     names = _file_names(pack_dir)
@@ -2928,7 +2958,8 @@ def _made_since(lock: Path, since: float) -> bool:
     """Whether ``lock`` is there and was last written at the second of
     ``since`` (a ``time.time()``) or later. One whose time cannot be read
     counts as made since: the removal then tries it, and says why it
-    failed."""
+    failed.
+    """
     try:
         written = os.stat(lock, follow_symlinks=False).st_mtime
     except FileNotFoundError:
@@ -2944,9 +2975,10 @@ def _made_since(lock: Path, since: float) -> bool:
     return False
 
 
-def _ref_locks(refs_dir: Path) -> Tuple[List[Path], bool]:
+def _ref_locks(refs_dir: Path) -> tuple[list[Path], bool]:
     """The lock files under ``refs_dir``, and whether every directory there
-    could be listed."""
+    could be listed.
+    """
     locks = []
     complete = True
     directories = [refs_dir]
@@ -2969,7 +3001,8 @@ def _ref_locks(refs_dir: Path) -> Tuple[List[Path], bool]:
 
 def _is_fetch_keep(keep: Path) -> bool:
     """Whether ``keep`` is the ``.keep`` of a fetch; not one that cannot be
-    read, nor one a person wrote to keep a pack."""
+    read, nor one a person wrote to keep a pack.
+    """
     try:
         with open(keep, encoding="utf-8", errors="replace") as f:
             text = f.read(4096).strip()
@@ -2985,13 +3018,14 @@ class _Remote:
     helper gives for an HTTP remote that has them; every secret to redact
     from what git prints; the users that are secrets only as words of their
     own (word_secrets); and the text that holds no credential (kept: the URL,
-    its host and its port)."""
+    its host and its port).
+    """
 
     url: str
-    credential: Optional[Tuple[str, str, str, str]] = field(default=None, repr=False)
-    secrets: List[str] = field(default_factory=list, repr=False)
-    word_secrets: List[str] = field(default_factory=list, repr=False)
-    kept: List[str] = field(default_factory=list, repr=False)
+    credential: tuple[str, str, str, str] | None = field(default=None, repr=False)
+    secrets: list[str] = field(default_factory=list, repr=False)
+    word_secrets: list[str] = field(default_factory=list, repr=False)
+    kept: list[str] = field(default_factory=list, repr=False)
 
     @property
     def is_ssh(self) -> bool:
@@ -3029,7 +3063,7 @@ class _Remote:
         )
 
 
-def _places(secret: str, text: str) -> List[Tuple[int, int]]:
+def _places(secret: str, text: str) -> list[tuple[int, int]]:
     """Where ``secret`` is in ``text``, overlapping places included."""
     places = []
     start = text.find(secret)
@@ -3041,7 +3075,8 @@ def _places(secret: str, text: str) -> List[Tuple[int, int]]:
 
 def _stands_alone(text: str, start: int, end: int) -> bool:
     """Whether ``text[start:end]`` is not the middle of a longer word: no
-    letter or digit runs on into it from either side."""
+    letter or digit runs on into it from either side.
+    """
     joined_before = start > 0 and text[start - 1].isalnum() and text[start].isalnum()
     joined_after = end < len(text) and text[end].isalnum() and text[end - 1].isalnum()
     return not joined_before and not joined_after
@@ -3067,7 +3102,8 @@ def _carries_a_credential(component: str) -> bool:
 def _path_carries_a_credential(path: str) -> bool:
     """Whether a URL's path has a ``;name=value`` parameter with a value whose
     name is one OPAL's redaction masks there (redact_url: a name with no
-    ``/`` in it); git would treat it as _carries_a_credential says."""
+    ``/`` in it); git would treat it as _carries_a_credential says.
+    """
     for pair in path.split(";")[1:]:
         name, _, value = pair.partition("=")
         if value and "/" not in name and is_sensitive_name(name):
@@ -3077,7 +3113,8 @@ def _path_carries_a_credential(path: str) -> bool:
 
 def _is_ssh_url(url: str) -> bool:
     """Whether git reaches ``url`` through ssh: an ssh:// URL, or git's
-    scp-like ``[user@]host:path`` (a colon before any slash)."""
+    scp-like ``[user@]host:path`` (a colon before any slash).
+    """
     scheme, sep, _ = url.partition("://")
     if sep:
         return scheme.lower() in _SSH_SCHEMES
@@ -3099,7 +3136,7 @@ def _names_a_user(url: str) -> bool:
     return bool(url.partition(":")[0].rpartition("@")[0])
 
 
-def source_auth_problem(url: str, auth: object) -> Optional[str]:
+def source_auth_problem(url: str, auth: object) -> str | None:
     """Why ``auth``, a source's auth, cannot be used for ``url``; None when it
     can.
 
@@ -3141,7 +3178,8 @@ def source_auth_problem(url: str, auth: object) -> Optional[str]:
 
 def ssh_key_unused(url: str, auth: object) -> bool:
     """Whether ``auth``, a source's auth, is an SSH key that ``url`` does not
-    use: git reaches a URL that is not an SSH one (_is_ssh_url) without ssh."""
+    use: git reaches a URL that is not an SSH one (_is_ssh_url) without ssh.
+    """
     return isinstance(auth, SSHAuthData) and not _is_ssh_url(url)
 
 
@@ -3215,7 +3253,7 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
     remote = _Remote(url)
     scheme = parts.scheme.lower()
     host = parts.netloc.rpartition("@")[2]
-    username_password: Optional[Tuple[str, str]] = None
+    username_password: tuple[str, str] | None = None
     if user is not None or password is not None:
         passwords = {password, unquote(password)} if password else set()
         remote.secrets += passwords
@@ -3264,7 +3302,7 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
     return remote
 
 
-def _ssh_host_key_options(remote: _Remote, record: Path) -> List[str]:
+def _ssh_host_key_options(remote: _Remote, record: Path) -> list[str]:
     """The host-key options of ssh: verified against SCOPES_GIT_SSH_KNOWN_HOSTS
     when it is set (and never written to), else trusted on first use, with
     ``record`` (the host's host_key_record) as the known hosts, and the
@@ -3319,7 +3357,7 @@ def _record_for(remote: _Remote, repo_path: Path) -> Path:
     return Path(os.devnull)
 
 
-def _safe_directories() -> List[str]:
+def _safe_directories() -> list[str]:
     """safe.directory in the system, XDG and global git config, in that order,
     as pygit2 reads them for its own check of a clone's owner (its search
     paths: /etc, ~/.config/git and ~).
@@ -3328,7 +3366,7 @@ def _safe_directories() -> List[str]:
     it with the op's own config, where git 2.38 and later honour them. A
     config that is not there or cannot be read gives none.
     """
-    found: List[str] = []
+    found: list[str] = []
     for open_config in (
         pygit2.Config.get_system_config,
         pygit2.Config.get_xdg_config,
@@ -3344,19 +3382,21 @@ def _safe_directories() -> List[str]:
 def _allowed_protocols(source: GitPolicyScopeSource) -> str:
     """GIT_ALLOW_PROTOCOL for an op on ``source``: the remote transports, and
     file only for a source that may be local (SCOPES_GIT_ALLOW_LOCAL_SOURCES
-    on, or POLICY_REPO_URL's default scope)."""
+    on, or POLICY_REPO_URL's default scope).
+    """
     if local_source_allowed(source.url):
         return f"{_REMOTE_PROTOCOLS}:file"
     return _REMOTE_PROTOCOLS
 
 
-def _isolated_env() -> Dict[str, str]:
+def _isolated_env() -> dict[str, str]:
     """The environment git gets whatever the op: no system or global git
     config (they would bring hooks, helpers, headers and proxies to every
     op; their safe.directory is given to git in _git_env), only the
     transports of _REMOTE_PROTOCOLS (file too, which _git_env adds for a
     source that may be local), the CA settings OpenSSL would use,
-    nss_wrapper's variables, and no prompt."""
+    nss_wrapper's variables, and no prompt.
+    """
     env = {
         k: v
         for k, v in os.environ.items()
@@ -3384,11 +3424,11 @@ def _git_env(
     source: GitPolicyScopeSource,
     remote: _Remote,
     repo_path: Path,
-    pinned: Optional[Tuple[str, int, List[str]]] = None,
+    pinned: tuple[str, int, list[str]] | None = None,
     *,
-    ssh_address: Optional[Tuple[str, int, str]] = None,
+    ssh_address: tuple[str, int, str] | None = None,
     redirects_followed: bool = False,
-) -> Iterator[Tuple[Dict[str, str], Callable[[str], str]]]:
+) -> Iterator[tuple[dict[str, str], Callable[[str], str]]]:
     """The environment of git for one op on the clone at ``repo_path``, and a
     function that redacts the op's credentials from text. ``pinned``: the host,
     port and addresses an http(s) source's name was checked at
@@ -3464,8 +3504,8 @@ def _git_env(
             "-o",
             "CheckHostIP=no",
         ]
-    key_dir: Optional[str] = None
-    key_lock: Optional[int] = None
+    key_dir: str | None = None
+    key_lock: int | None = None
     try:
         if isinstance(source.auth, SSHAuthData):
             try:
@@ -3482,7 +3522,7 @@ def _git_env(
             os.close(key_lock)
 
 
-def _make_key_dir() -> Tuple[str, int]:
+def _make_key_dir() -> tuple[str, int]:
     """A new directory for one op's SSH key file, and an fd holding an flock on
     it, to be closed once the directory is removed: remove_dead_key_dirs
     removes only a key directory whose lock it can take.
@@ -3518,7 +3558,8 @@ def _lock_key_dir(path: str) -> int:
 
 def _key_dir_parent() -> str:
     """Where SSH key files go: /dev/shm (memory) where it is a writable
-    directory, else the temp dir."""
+    directory, else the temp dir.
+    """
     if os.path.isdir(_SHM) and os.access(_SHM, os.W_OK | os.X_OK):
         return _SHM
     return tempfile.gettempdir()
@@ -3586,7 +3627,8 @@ def remove_dead_key_dirs() -> None:
 
 def _key_dir_being_set_up(path: str) -> bool:
     """Whether the key directory ``path`` holds no key file and was made less
-    than _KEY_DIR_SETUP_SECONDS ago (False once it is gone)."""
+    than _KEY_DIR_SETUP_SECONDS ago (False once it is gone).
+    """
     try:
         made = os.lstat(path).st_mtime
     except OSError:
@@ -3669,13 +3711,13 @@ class _PipeReader:
     ``keep`` bytes when given (``trimmed``: some came before them).
     """
 
-    def __init__(self, fd: int, keep: Optional[int] = None) -> None:
+    def __init__(self, fd: int, keep: int | None = None) -> None:
         self._loop = asyncio.get_running_loop()
-        self._fd: Optional[int] = fd
+        self._fd: int | None = fd
         self._keep = keep
         self._data = bytearray()
         self.trimmed = False
-        self.done: "asyncio.Future[bytes]" = self._loop.create_future()
+        self.done: asyncio.Future[bytes] = self._loop.create_future()
         os.set_blocking(fd, False)
         self._loop.add_reader(fd, self._read)
 
@@ -3698,7 +3740,8 @@ class _PipeReader:
 
     def close(self) -> None:
         """Stop reading and close the fd; ``done`` gets what was read so far,
-        whatever the close raises."""
+        whatever the close raises.
+        """
         fd, self._fd = self._fd, None
         if fd is None:
             return
@@ -3724,13 +3767,13 @@ class _Group:
     def __init__(
         self,
         proc: subprocess.Popen,
-        reaper: "_Reaper",
+        reaper: _Reaper,
         stdin: int,
         status: _PipeReader,
         stderr: _PipeReader,
     ) -> None:
         self._proc = proc
-        self._stdin: Optional[int] = stdin
+        self._stdin: int | None = stdin
         self._status = status
         self._stderr = stderr
         self._reaper = reaper
@@ -3742,20 +3785,22 @@ class _Group:
     def pid(self) -> int:
         return self._proc.pid
 
-    def wait_error(self) -> Optional[BaseException]:
+    def wait_error(self) -> BaseException | None:
         """What the reaper's wait for sh failed with; None while it waits, and
-        once sh is reaped."""
+        once sh is reaped.
+        """
         if not self._reaped.done():
             return None
         return self._reaped.result()
 
-    async def wait(self, timeout: Optional[float]) -> bool:
+    async def wait(self, timeout: float | None) -> bool:
         """Wait up to ``timeout`` seconds (None: no limit); whether the group
-        is gone."""
+        is gone.
+        """
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
 
-        def _left() -> Optional[float]:
+        def _left() -> float | None:
             return None if deadline is None else max(0.0, deadline - loop.time())
 
         done, _ = await asyncio.wait({self._reaped}, timeout=_left())
@@ -3812,7 +3857,8 @@ class _Group:
 
     def close_stdin(self) -> None:
         """Close sh's stdin: its watchdog, if it is still there, kills the
-        group."""
+        group.
+        """
         stdin, self._stdin = self._stdin, None
         if stdin is not None:
             os.close(stdin)
@@ -3821,15 +3867,17 @@ class _Group:
         """The event loop is ending: close sh's pipes, and stop watching sh,
         while the loop still runs. Left to the garbage collector, their
         readers would be removed from a closed loop, which raises. sh is
-        reaped all the same (_Reaper.abandon)."""
+        reaped all the same (_Reaper.abandon).
+        """
         self.close_stdin()
         self._status.close()
         self._stderr.close()
         self._reaper.abandon()
 
-    def status(self) -> Optional[int]:
+    def status(self) -> int | None:
         """The exit status of git as sh reported it; None when sh reported none
-        (it was killed first)."""
+        (it was killed first).
+        """
         try:
             return int(self._status.done.result().strip())
         except asyncio.CancelledError, Exception:
@@ -3838,7 +3886,8 @@ class _Group:
     def stderr_tail(self, redact: Callable[[str], str]) -> str:
         """The end of git's stderr, ``redact``-ed before it is cut, so that no
         part of a secret the cut goes through is left, and without ssh's note
-        of a host key it recorded."""
+        of a host key it recorded.
+        """
         try:
             raw = self._stderr.done.result()
         except asyncio.CancelledError, Exception:
@@ -3852,9 +3901,10 @@ class _Group:
         return text.strip()[-_STDERR_TAIL_CHARS:]
 
 
-def _readers(status_read: int, stderr_read: int) -> Tuple[_PipeReader, _PipeReader]:
+def _readers(status_read: int, stderr_read: int) -> tuple[_PipeReader, _PipeReader]:
     """Readers of sh's stdout (git's status, as sh reports it) and stderr;
-    should either fail to be made, both fds are closed."""
+    should either fail to be made, both fds are closed.
+    """
     try:
         status = _PipeReader(status_read)
     except BaseException:
@@ -3870,13 +3920,13 @@ def _readers(status_read: int, stderr_read: int) -> Tuple[_PipeReader, _PipeRead
 
 
 async def _run_git(
-    args: List[str],
+    args: list[str],
     *,
-    env: Dict[str, str],
+    env: dict[str, str],
     timeout: float,
     redact: Callable[[str], str],
     op: _Op,
-    on_started: Optional[Callable[[], None]] = None,
+    on_started: Callable[[], None] | None = None,
 ) -> None:
     """Run ``git <args>`` in a process group of its own that holds the op's
     clone lock; return once git exited 0 and the group is gone, with the op
@@ -3904,7 +3954,7 @@ async def _run_git(
         raise
     # sh's pipes are this module's own: sh is started with subprocess.Popen
     # (see below), which is given their ends as they are.
-    fds: List[int] = []
+    fds: list[int] = []
     try:
         for _ in range(3):
             fds.extend(os.pipe())
@@ -3938,7 +3988,7 @@ async def _run_git(
     # lock, which every member that can write in the clone holds (all but
     # ssh), says when the group is gone: sh's watchdog kills it as its stdin
     # closes, and sh is reaped then.
-    proc: Optional[subprocess.Popen] = None
+    proc: subprocess.Popen | None = None
     try:
         proc = subprocess.Popen(
             [_SH, "-c", _STATUS_SCRIPT, "sh", git, *args],
@@ -4008,10 +4058,11 @@ async def _run_git(
 @dataclass(frozen=True)
 class _DiskWatch:
     """What an op's download is held to while git runs
-    (_wait_within_disk_limits), with what the clone held before git started."""
+    (_wait_within_disk_limits), with what the clone held before git started.
+    """
 
     clones_dir: Path
-    objects_dir: Optional[Path]
+    objects_dir: Path | None
     # SCOPES_GIT_MAX_CLONE_BYTES, and what the clone took on disk before git
     # started (0 without that limit).
     clone_limit: int
@@ -4019,7 +4070,7 @@ class _DiskWatch:
     # What objects_dir held before git started.
     objects_before: int
 
-    def problem(self) -> Optional[Exception]:
+    def problem(self) -> Exception | None:
         """Why the op must be stopped now: its clone, with what git downloaded
         into objects_dir so far, is past SCOPES_GIT_MAX_CLONE_BYTES
         (CloneTooLargeError), or the clones' filesystem has less free space
@@ -4041,11 +4092,12 @@ class _DiskWatch:
         return None if problem is None else LowDiskSpaceError(problem)
 
 
-async def _read_disk_watch(op: _Op) -> Optional[_DiskWatch]:
+async def _read_disk_watch(op: _Op) -> _DiskWatch | None:
     """The op's _DiskWatch, read before git starts, under the clone's lock: what
     git writes is then all counted, and once. None when there is nothing to
     watch: SCOPES_GIT_MIN_FREE_BYTES off, and neither
-    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES nor SCOPES_GIT_MAX_CLONE_BYTES set."""
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES nor SCOPES_GIT_MAX_CLONE_BYTES set.
+    """
     clone_limit = max_clone_bytes()
     if floor_off() and not max_total_clone_bytes() and not clone_limit:
         return None
@@ -4063,11 +4115,12 @@ async def _read_disk_watch(op: _Op) -> Optional[_DiskWatch]:
 
 
 async def _wait_within_disk_limits(
-    group: _Group, limit: Optional[float], watch: Optional[_DiskWatch]
-) -> Tuple[bool, Optional[Exception]]:
+    group: _Group, limit: float | None, watch: _DiskWatch | None
+) -> tuple[bool, Exception | None]:
     """``group.wait(limit)``, given up once ``watch`` finds a problem (read
     every _DISK_POLL_SECONDS; _DiskWatch.problem): whether the group
-    finished, and the error to stop the op with, if the wait was given up."""
+    finished, and the error to stop the op with, if the wait was given up.
+    """
     if watch is None:
         return await group.wait(limit), None
     waiting = asyncio.ensure_future(group.wait(limit))
@@ -4113,14 +4166,15 @@ class _Reaper:
         self._loop = asyncio.get_running_loop()
         # Done once sh is reaped (None), or once the wait for it failed (the
         # error).
-        self.reaped: "asyncio.Future[Optional[BaseException]]" = self._loop.create_future()
-        self._pidfd: Optional[int] = None
+        self.reaped: asyncio.Future[BaseException | None] = self._loop.create_future()
+        self._pidfd: int | None = None
         if not self._watch():
             self._wait_on_a_thread()
 
     def _watch(self) -> bool:
         """Watch sh's pidfd on the loop; whether it is watched (or found reaped
-        already)."""
+        already).
+        """
         pidfd_open = getattr(os, "pidfd_open", None)
         if pidfd_open is None:
             return False
@@ -4151,9 +4205,10 @@ class _Reaper:
         self._stop_watching()
         self._done(error)
 
-    def _poll(self) -> Tuple[bool, Optional[Exception]]:
+    def _poll(self) -> tuple[bool, Exception | None]:
         """Reap sh if it has exited: whether it is reaped, or taken for reaped
-        as the poll failed (with the error, logged)."""
+        as the poll failed (with the error, logged).
+        """
         try:
             return self._proc.poll() is not None, None
         except Exception as e:
@@ -4170,7 +4225,7 @@ class _Reaper:
             self._loop.remove_reader(pidfd)
             os.close(pidfd)
 
-    def _done(self, error: Optional[BaseException]) -> None:
+    def _done(self, error: BaseException | None) -> None:
         if not self.reaped.done():
             self.reaped.set_result(error)
 
@@ -4183,7 +4238,7 @@ class _Reaper:
             raise OSError(errno.EAGAIN, f"cannot start a thread to reap sh: {e}") from None
 
     def _wait(self) -> None:
-        error: Optional[BaseException] = None
+        error: BaseException | None = None
         try:
             self._proc.wait()
         except BaseException as e:
@@ -4200,7 +4255,8 @@ class _Reaper:
 
     def abandon(self) -> None:
         """The event loop is ending: stop watching sh on it, and have a thread
-        reap sh once it exits. Nothing waits for its status any more."""
+        reap sh once it exits. Nothing waits for its status any more.
+        """
         if self._pidfd is None:
             return
         self._stop_watching()
@@ -4215,29 +4271,31 @@ class _Reaper:
 
 async def _reap_once_gone(proc: subprocess.Popen) -> None:
     """Reap a sh whose start was given up on, once its watchdog has ended its
-    group (as its stdin closes)."""
+    group (as its stdin closes).
+    """
     while proc.poll() is None:
         await asyncio.sleep(_GROUP_POLL_SECONDS)
 
 
-def _background_stop(group: _Group, op: _Op) -> "asyncio.Future[bool]":
+def _background_stop(group: _Group, op: _Op) -> asyncio.Future[bool]:
     """Stop the group on a task of its own, referenced until it is done; a
     future of whether the group was gone within the stop, done once the op is
     finished (True), or once the stop is over with a member that outlived
-    SIGKILL (False), when the task finishes the op after it exits."""
-    stopped: "asyncio.Future[bool]" = asyncio.get_running_loop().create_future()
+    SIGKILL (False), when the task finishes the op after it exits.
+    """
+    stopped: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
     _keep(_stop_then_finish(group, op, stopped))
     return stopped
 
 
-def _keep(coro) -> "asyncio.Future":
+def _keep(coro) -> asyncio.Future:
     task = asyncio.ensure_future(coro)
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
 
 
-async def _stop_then_finish(group: _Group, op: _Op, stopped: "asyncio.Future[bool]") -> None:
+async def _stop_then_finish(group: _Group, op: _Op, stopped: asyncio.Future[bool]) -> None:
     try:
         gone = await _stop(group, op.what, kill_grace_seconds())
         if not gone:
@@ -4283,7 +4341,8 @@ async def _stop_then_finish(group: _Group, op: _Op, stopped: "asyncio.Future[boo
 async def _stop(group: _Group, what: str, grace: float) -> bool:
     """SIGTERM the group, then SIGKILL it if it is still there after ``grace``
     seconds (``grace`` 0: SIGKILL at once); whether it is gone within
-    KILL_WAIT_SECONDS of the SIGKILL."""
+    KILL_WAIT_SECONDS of the SIGKILL.
+    """
     if grace > 0:
         group.signal(signal.SIGTERM)
         if await group.wait(grace):

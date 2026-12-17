@@ -166,7 +166,8 @@ def other_address_resolver(monkeypatch):
     """Every host name resolves to 192.0.2.10, which is not a local address.
     A real resolver may not answer a made-up name at all (systemd-resolved
     answers a single-label one with EAI_AGAIN), which is a lookup that
-    failed, not a refusal."""
+    failed, not a refusal.
+    """
 
     def _getaddrinfo(host, port, *args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
@@ -189,7 +190,8 @@ def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
 
 def test_the_allowlist_is_checked_as_before(monkeypatch):
     """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
-    the local-address rule, and an unlisted one is refused for the list."""
+    the local-address rule, and an unlisted one is refused for the list.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"])
 
     assert _SETTING in source_url_refusal("http://localhost/r.git")
@@ -247,7 +249,8 @@ async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     git_http, make_origin, tmp_path, monkeypatch
 ):
     """Refused before any git op: no clone, and an ERROR that names the
-    setting. With the setting on, the same scope is cloned."""
+    setting. With the setting on, the same scope is cloned.
+    """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     make_origin(git_http.root / "repo.git")

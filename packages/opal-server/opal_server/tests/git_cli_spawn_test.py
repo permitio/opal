@@ -18,9 +18,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List, Optional
 
 import pygit2
 import pytest
@@ -43,7 +43,8 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 class _AtForkHook:
     """One before-fork hook for the whole test session (os.register_at_fork
-    cannot take one back): while armed, each call is counted."""
+    cannot take one back): while armed, each call is counted.
+    """
 
     def __init__(self) -> None:
         self.armed = threading.Event()
@@ -81,7 +82,8 @@ def _settings(monkeypatch):
 def test_starting_git_runs_no_at_fork_hook(loop, git_origin, tmp_path, at_fork_hook):
     """Mutation: starting sh with the event loop's subprocess_exec (as
     asyncio.create_subprocess_exec does) runs the hook on uvloop and fails
-    here."""
+    here.
+    """
     pytest.importorskip(loop)
     clone = tmp_path / "cli"
     git_clone(git_origin.url, clone)
@@ -113,7 +115,7 @@ class _Interrupted(BaseException):
     """A BaseException that is no OSError, raised once sh runs."""
 
 
-def _clone(git_origin, tmp_path: Path, url: Optional[str] = None) -> Path:
+def _clone(git_origin, tmp_path: Path, url: str | None = None) -> Path:
     clone = tmp_path / "cli"
     git_clone(git_origin.url, clone)
     if url is not None:
@@ -128,9 +130,10 @@ def _clone(git_origin, tmp_path: Path, url: Optional[str] = None) -> Path:
 @pytest.fixture
 def sh_starts(monkeypatch):
     """Every sh git_cli starts (subprocess.Popen objects), and the names of the
-    threads started meanwhile."""
-    made: List[subprocess.Popen] = []
-    threads: List[str] = []
+    threads started meanwhile.
+    """
+    made: list[subprocess.Popen] = []
+    threads: list[str] = []
     popen = subprocess.Popen
     start = threading.Thread.start
 
@@ -166,7 +169,8 @@ async def _until(predicate, seconds: float = 30.0) -> None:
 
 def _reaped(proc: subprocess.Popen, seconds: float = 30.0) -> bool:
     """Whether ``proc`` is reaped within ``seconds``, by whatever reaps it (a
-    poll here would reap it itself: only its returncode is read)."""
+    poll here would reap it itself: only its returncode is read).
+    """
     deadline = time.monotonic() + seconds
     while proc.returncode is None:
         if time.monotonic() >= deadline:
@@ -200,7 +204,8 @@ def test_without_a_pidfd_a_thread_reaps_sh(
     loop, no_pidfd, git_origin, tmp_path, monkeypatch, sh_starts
 ):
     """Where pidfd_open is missing (macOS) or the kernel refuses it (EPERM from
-    a seccomp filter; ENOSYS takes the same path)."""
+    a seccomp filter; ENOSYS takes the same path).
+    """
     pytest.importorskip(loop)
     if no_pidfd == "missing":
         monkeypatch.delattr(os, "pidfd_open", raising=False)
@@ -330,12 +335,13 @@ def test_a_start_that_raises_no_oserror_once_sh_runs_raises_it_and_ends(
     loop, git_origin, tmp_path, monkeypatch, sh_starts
 ):
     """Anything else raised once sh runs goes to the caller as it is; the op
-    still ends, and sh is reaped."""
+    still ends, and sh is reaped.
+    """
     pytest.importorskip(loop)
     made, _ = sh_starts
 
     def _interrupted(proc):
-        raise _Interrupted()
+        raise _Interrupted
 
     monkeypatch.setattr(git_cli, "_Reaper", _interrupted)
     clone = _clone(git_origin, tmp_path)
@@ -367,7 +373,8 @@ _WAIT_FAILED = "could not wait for the sh git ran under"
 
 def _until_on_this_thread(predicate, seconds: float = 30.0) -> None:
     """Block until ``predicate()`` holds (for a reaper's thread, or the loop's
-    while sh starts)."""
+    while sh starts).
+    """
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() >= deadline:
@@ -385,11 +392,12 @@ def held_git(tmp_path, monkeypatch):
     """A function: put a git in git_cli's way that makes ``started`` once a
     SIGTERM no longer ends it (one makes ``termed``), then exits with
     ``status``, or, with None, runs on until ``gate`` exists, which the
-    test's end makes."""
-    made: List[SimpleNamespace] = []
+    test's end makes.
+    """
+    made: list[SimpleNamespace] = []
     which = shutil.which
 
-    def _make(status: Optional[int]) -> SimpleNamespace:
+    def _make(status: int | None) -> SimpleNamespace:
         held = SimpleNamespace(
             git=tmp_path / "held" / "git",
             started=tmp_path / "held" / "started",
@@ -422,7 +430,8 @@ def held_git(tmp_path, monkeypatch):
 def _sh_wait_fails(monkeypatch, made, after: Callable[[subprocess.Popen], None]):
     """The reaper's wait for each sh git_cli starts raises MemoryError once
     ``after(sh)`` has returned (a thread's wait), or as sh's exit is seen (a
-    pidfd's poll); returns a function that takes both back."""
+    pidfd's poll); returns a function that takes both back.
+    """
     wait, poll = _POPEN.wait, _POPEN.poll
 
     def _wait(self, timeout=None):
@@ -683,7 +692,8 @@ async def _start_as_the_loop_does(args, kwargs) -> None:
     """Run sh as the event loop's own process start ran it (asyncio's
     create_subprocess_exec, uvloop's subprocess_exec on uvloop), with the same
     command, environment, session and passed fd number as subprocess.Popen was
-    given."""
+    given.
+    """
     (lock_fd,) = kwargs["pass_fds"]
     held = os.open(os.devnull, os.O_RDONLY)
     os.dup2(held, lock_fd)

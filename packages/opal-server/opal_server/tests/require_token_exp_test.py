@@ -8,7 +8,6 @@ and the server logs a WARNING at startup saying so.
 """
 
 import time
-from typing import Optional
 from uuid import uuid4
 
 import jwt
@@ -45,9 +44,10 @@ def _token(with_exp: bool) -> str:
     return jwt.encode(claims, PRIVATE_KEY, algorithm="RS256")
 
 
-def _require_exp(monkeypatch, written: Optional[str]) -> None:
+def _require_exp(monkeypatch, written: str | None) -> None:
     """Sets ``OPAL_AUTH_REQUIRE_EXP`` as the environment gives it, ``None``
-    for unset, and has the server read it."""
+    for unset, and has the server read it.
+    """
     if written is None:
         monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
     else:
@@ -61,7 +61,8 @@ def _require_exp(monkeypatch, written: Optional[str]) -> None:
 
 def _server(signer=None) -> OpalServer:
     """The real server app; with no ``signer``, the server builds its own from
-    the configured keys."""
+    the configured keys.
+    """
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,

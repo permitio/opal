@@ -69,7 +69,8 @@ def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks():
 
 def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight():
     """Freeing a pygit2 handle while a pool thread still uses it is a crash
-    risk — the handle must survive; the timestamp pop is still safe."""
+    risk — the handle must survive; the timestamp pop is still safe.
+    """
     GitPolicyFetcher.repos["/clones/sid-1"] = object()
     GitPolicyFetcher.repos_last_fetched["sid-1"] = "ts"
     _mark_git_op_started("sid-1")
@@ -277,7 +278,8 @@ async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path):
 async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path):
     """The leader has no disk work left to defer, so an in-flight git op no
     longer gates the confirmation — each worker's purge_local_memory applies
-    its own in-flight guard when freeing its own handle."""
+    its own in-flight guard when freeing its own handle.
+    """
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     clone = _make_clone(tmp_path, dead.policy)
@@ -311,7 +313,8 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     """PR2 semantics transfer: if the store scan raises, purge anyway —
     under-purging is a permanent leak, over-purging self-heals via re-clone.
     The warning gives the error's message, which a Redis error's repr leaves
-    out from redis-py 7.2 on."""
+    out from redis-py 7.2 on.
+    """
 
     class BrokenRepo(FakeScopeRepository):
         async def all(self):
@@ -351,7 +354,8 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path,
     repointed elsewhere), so a defensive purge would delete a clone a live
     scope may still reference. Delete keeps its fail-open (the tested
     behavior above): its record is already gone, so under-purging leaks
-    forever while over-purging self-heals via re-clone."""
+    forever while over-purging self-heals via re-clone.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
 
     class RaisingRepo:
@@ -390,7 +394,8 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path,
 async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
     """Handle() must return promptly even while the source lock is held (the
     publish path awaits it inline — DELETE/PUT latency contract), while the
-    background purge still serializes on the lock."""
+    background purge still serializes on the lock.
+    """
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     clone = _make_clone(tmp_path, dead.policy)
@@ -428,7 +433,8 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
 @pytest.mark.asyncio
 async def test_leader_handle_tolerates_garbage_payload(tmp_path):
     """A malformed purge message must never raise out of the leader handler — a
-    raised exception could kill the pub/sub subscription."""
+    raised exception could kill the pub/sub subscription.
+    """
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
     )
@@ -688,7 +694,8 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
 @pytest.mark.asyncio
 async def test_stop_awaits_a_slow_pending_purge(tmp_path):
     """LeaderScopePurger.stop must actually drain: mutation to `return None`
-    must fail here."""
+    must fail here.
+    """
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
     )
@@ -712,7 +719,8 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path):
 async def test_handle_ignores_purge_requests_once_stopping(tmp_path):
     """After signal_stop, no new purge may be queued — the watcher's drain is
     bounded and would abandon it, or it would start an rmtree nothing waits
-    on."""
+    on.
+    """
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
     )
@@ -818,7 +826,8 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
 
     class _SlowPubSub:
         """Publishes with a real await, the window a successor can appear
-        in."""
+        in.
+        """
 
         def __init__(self):
             self.published = []

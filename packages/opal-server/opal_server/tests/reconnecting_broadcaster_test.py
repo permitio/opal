@@ -45,7 +45,8 @@ AN_HOUR = 3600
 def _noop_listening_context():
     """Stand-in for the broadcaster's pinned listening context that does
     nothing, so a unit test can exercise the recovery loop without a real
-    backbone reader."""
+    backbone reader.
+    """
 
     @asynccontextmanager
     async def _ctx():
@@ -158,7 +159,8 @@ class _FakeChannel:
 
 class _SlowToDisconnectBus(FakeBus):
     """A backbone on which closing the listener's connection takes until
-    ``let_disconnect`` is set, as a close on a dead connection may."""
+    ``let_disconnect`` is set, as a close on a dead connection may.
+    """
 
     def __init__(self):
         super().__init__()
@@ -192,7 +194,8 @@ class _FakeSubscription:
 
 class _SlowToUnsubscribeBus(FakeBus):
     """A backbone on which ending the listener's subscription takes until
-    ``let_unsubscribe`` is set."""
+    ``let_unsubscribe`` is set.
+    """
 
     def __init__(self):
         super().__init__()
@@ -233,7 +236,8 @@ class _FakeSubscriber:
 
 class FakeWebSocket:
     """A websocket whose receive blocks until close — an idle, connected
-    client."""
+    client.
+    """
 
     def __init__(self):
         self.client = SimpleNamespace(host="test-client", port=12345)
@@ -524,7 +528,8 @@ async def test_reader_reconnects_when_subscribe_fails():
 
 def _waiting_to_reconnect(bus, notifier=None, **kwargs):
     """A broadcaster whose reader, once its subscription ends, waits at
-    least 30 seconds before it connects again."""
+    least 30 seconds before it connects again.
+    """
     return ReconnectingBroadcaster(
         "memory://",
         notifier=notifier or FakeNotifier(),
@@ -939,7 +944,8 @@ async def test_recovery_reruns_for_gap_during_late_phase():
 async def test_reconnect_listeners_run_after_recovery_and_a_raising_one_is_logged():
     """Listeners run after the reconnect callback, in the order added; one that
     raises is logged and the next still runs; a removed one no longer runs, and
-    removing it twice is harmless."""
+    removing it twice is harmless.
+    """
     broadcaster = _make_broadcaster()
     broadcaster._resync_settle_seconds = 0
     broadcaster.get_listening_context = _noop_listening_context
@@ -1071,7 +1077,8 @@ async def test_recovery_pins_reader_across_client_recycle():
 def _count_gap_recoveries(broadcaster) -> list:
     """Replace _schedule_gap_recovery with a no-op counter so a test can assert
     whether a (re)connect treated itself as a gap, without running the real
-    recovery machinery."""
+    recovery machinery.
+    """
     scheduled = []
     broadcaster._schedule_gap_recovery = lambda: scheduled.append(1)
     return scheduled
@@ -1169,7 +1176,8 @@ async def test_flap_loop_counts_toward_give_up():
 async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeypatch):
     """A subscription that held, healthy but carrying no broadcast, and then was
     lost is a reconnect that worked: the attempts start over, so the backoff
-    does not grow and reconnect_max_retries does not trip."""
+    does not grow and reconnect_max_retries does not trip.
+    """
     clock = _clock(monkeypatch)
     bus = FakeBus()
     give_up = []
@@ -1310,7 +1318,8 @@ def _reconnecting(bus, notifier=None):
 @pytest.mark.asyncio
 async def test_is_in_backbone_gap_lifecycle():
     """A GAP is: had a live subscription, lost it, reader still retrying. Neither
-    'never started' nor 'never yet connected' nor 'reconnected' is a gap."""
+    'never started' nor 'never yet connected' nor 'reconnected' is a gap.
+    """
     bus = FakeBus()
     broadcaster = _reconnecting(bus)
     assert not broadcaster.is_in_backbone_gap()  # never started -> not a gap
@@ -1339,7 +1348,8 @@ async def test_reader_restart_does_not_inherit_gap_state():
     """A RESTARTED reader (previous one cancelled when the last listener left) must
     start with a clean slate: its pre-first-subscribe window is 'never connected',
     not a gap — a first connect fires no resync, so freezing there would LOSE
-    publishes rather than defer them."""
+    publishes rather than defer them.
+    """
     bus = FakeBus()
     broadcaster = _reconnecting(bus)
     task = await broadcaster.start_reader_task()
@@ -1389,7 +1399,8 @@ def _fabricate_gap(broadcaster):
 
 async def _unwind_gap(dummy):
     """Cancel the fabricated dummy reader task AND await it, so no cancelled
-    task outlives the test (pytest-asyncio teardown warnings)."""
+    task outlives the test (pytest-asyncio teardown warnings).
+    """
     dummy.cancel()
     with suppress(asyncio.CancelledError):
         await dummy
@@ -1405,7 +1416,8 @@ def _recovered(count):
 
 def _gap_warnings(logs):
     """The WARNING lines that open and close a freeze episode, in the order
-    they were logged, each cut to its leading words."""
+    they were logged, each cut to its leading words.
+    """
     return [
         match[0]
         for record in logs.emitted
@@ -1416,7 +1428,8 @@ def _gap_warnings(logs):
 @pytest.mark.asyncio
 async def test_would_freeze_matrix():
     """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a
-    non-exempt topic. Everything else delegates normally."""
+    non-exempt topic. Everything else delegates normally.
+    """
     bus = FakeBus()
     topics = ["policy_data"]
 
@@ -1467,7 +1480,8 @@ async def test_would_freeze_matrix():
 async def test_publish_is_suppressed_during_gap():
     """Mid-gap, publish must not deliver to clients at all (notifier
     untouched) and warns on the gap's first frozen publish only; after the
-    gap the next publish delivers and warns how many the gap froze, once."""
+    gap the next publish delivers and warns how many the gap froze, once.
+    """
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
@@ -1492,7 +1506,8 @@ async def test_publish_is_suppressed_during_gap():
 async def test_exempt_publish_mid_gap_delivers_without_ending_episode():
     """An exempt (internal/webhook) publish during the gap is delivered but
     must NOT end the freeze episode or log the 'recovered' summary — the gap
-    is still open, so the next frozen publish counts in the same episode."""
+    is still open, so the next frozen publish counts in the same episode.
+    """
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
@@ -1522,7 +1537,8 @@ async def test_back_to_back_gaps_get_separate_episodes():
     (recovery itself never publishes — the resync closes client sockets and
     clients refetch): the first frozen publish of gap B must open a FRESH
     episode (flushing A's pending summary), not inherit A's count and log the
-    gap-B WARNING at DEBUG."""
+    gap-B WARNING at DEBUG.
+    """
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     endpoint = _endpoint(b, notifier)
@@ -1557,7 +1573,8 @@ async def test_back_to_back_gaps_get_separate_episodes():
 @pytest.mark.asyncio
 async def test_publish_delivers_when_not_freezing():
     """With no broadcaster (nothing to freeze), publish delegates and
-    delivers."""
+    delivers.
+    """
     notifier = FakeNotifier()
     endpoint = _endpoint(None, notifier)
     await endpoint.publish(["policy_data"], {"x": 1})
@@ -1568,7 +1585,8 @@ async def test_publish_delivers_when_not_freezing():
 async def test_notify_alias_is_frozen():
     """The library aliases ``notify = publish`` at class level (binding the
     BASE publish); the subclass must re-bind it or ``endpoint.notify(...)``
-    bypasses the freeze gate."""
+    bypasses the freeze gate.
+    """
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
@@ -1586,7 +1604,8 @@ FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 @pytest.fixture
 def frozen_counts(monkeypatch):
     """The ``kind`` tag of each ``opal_server.broadcast.frozen_publishes``
-    count sent through the metrics facade."""
+    count sent through the metrics facade.
+    """
     kinds = []
 
     def increment(metric, tags=None):
@@ -1613,7 +1632,8 @@ def frozen_counts(monkeypatch):
 )
 async def test_a_frozen_publish_is_counted_by_kind(frozen_counts, topics, kind):
     """Each publish a gap freezes counts once, tagged with what it carried
-    as its topics' shape says: an operator alerts on frozen data updates."""
+    as its topics' shape says: an operator alerts on frozen data updates.
+    """
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
     endpoint = _endpoint(b, FakeNotifier())
@@ -1628,7 +1648,8 @@ async def test_a_frozen_publish_is_counted_by_kind(frozen_counts, topics, kind):
 @pytest.mark.asyncio
 async def test_a_publish_no_gap_freezes_is_not_counted(frozen_counts):
     """Exempt topics mid-gap, any topic outside a gap, and any topic with the
-    freeze off are delivered, so none of them counts as frozen."""
+    freeze off are delivered, so none of them counts as frozen.
+    """
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
@@ -1650,7 +1671,8 @@ async def test_a_publish_no_gap_freezes_is_not_counted(frozen_counts):
 
 def _worker_broadcaster(bus, backoff_max):
     """A new worker's broadcaster with
-    OPAL_BROADCAST_RECONNECT_MAX_RETRIES=1."""
+    OPAL_BROADCAST_RECONNECT_MAX_RETRIES=1.
+    """
     return ReconnectingBroadcaster(
         "memory://",
         notifier=FakeNotifier(),
@@ -1666,7 +1688,8 @@ def _worker_broadcaster(bus, backoff_max):
 async def test_workers_restart_at_most_once_per_max_backoff_with_the_backbone_down():
     """Each restart's new worker counts its attempts from 0 and makes its first
     without a backoff, so with one retry and the backbone down, workers that
-    gave up at once restarted several times a second."""
+    gave up at once restarted several times a second.
+    """
     bus = FakeBus(fail_connect=True)
     backoff_max = 0.1
     window = 0.5

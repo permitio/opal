@@ -24,7 +24,7 @@ the statistics of a real worker.
 import asyncio
 import contextlib
 import hashlib
-from typing import AsyncIterator, Callable, List, Set
+from collections.abc import AsyncIterator, Callable
 
 import jwt
 import pytest
@@ -62,7 +62,8 @@ async def _serving_with_statistics(
     monkeypatch, make_pubsub: Callable[[], PubSub] = _pubsub
 ) -> AsyncIterator[tuple]:
     """A server with statistics on, as a worker runs it; yields ``(host,
-    pubsub, stats)``."""
+    pubsub, stats)``.
+    """
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     pubsub = make_pubsub()
@@ -76,7 +77,7 @@ async def _serving_with_statistics(
         await stats.stop()
 
 
-def _records(stats: OpalStatistics) -> List:
+def _records(stats: OpalStatistics) -> list:
     return [r for records in stats.state.clients.values() for r in records]
 
 
@@ -86,7 +87,7 @@ async def _server_channel_id(peer) -> str:
     return response.result
 
 
-def _rpc_ids(stats: OpalStatistics) -> Set[str]:
+def _rpc_ids(stats: OpalStatistics) -> set[str]:
     return {record.rpc_id for record in _records(stats)}
 
 
@@ -110,7 +111,7 @@ def _hash_of_sub(token: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _peers(host: str, tokens: List[str]) -> AsyncIterator[list]:
+async def _peers(host: str, tokens: list[str]) -> AsyncIterator[list]:
     """One connected peer for each of ``tokens``."""
     async with contextlib.AsyncExitStack() as stack:
         yield [await stack.enter_async_context(_peer(host, t)) for t in tokens]
@@ -156,7 +157,8 @@ async def test_each_peer_holds_its_own_record(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_record_names_its_token_by_a_hash_of_its_sub(monkeypatch):
     """Whatever reporter the record names itself; the hash, not the sub, is
-    what ``GET /statistics`` shows."""
+    what ``GET /statistics`` shows.
+    """
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         token = _token(peer_type="client")
         async with _peer(host, token) as peer:
@@ -171,7 +173,8 @@ async def test_another_tokens_connections_leave_a_clients_own_connection_recorde
     monkeypatch,
 ):
     """Connections of token B that report client A's id up to the limit use
-    up token B's records for it, not token A's."""
+    up token B's records for it, not token A's.
+    """
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         token_b = _token(peer_type="client")
@@ -228,7 +231,8 @@ async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
     monkeypatch,
 ):
     """As a worker of the release before hands them on. The one past the
-    limit leaves nothing behind."""
+    limit leaves nothing behind.
+    """
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=None)
 
@@ -248,7 +252,8 @@ async def test_with_authentication_off_the_limit_counts_every_connection(
     monkeypatch,
 ):
     """No token is verified, so connections that send different tokens
-    count as one reporter, as every connection did before."""
+    count as one reporter, as every connection did before.
+    """
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     async with _serving_with_statistics(monkeypatch, _pubsub_without_auth) as (
         host,

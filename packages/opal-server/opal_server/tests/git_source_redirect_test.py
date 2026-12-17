@@ -58,7 +58,8 @@ def _settings(monkeypatch):
 def names(monkeypatch):
     """The names a test's servers go by, checked at 127.0.0.1; _UNANSWERED gets
     no answer from the resolver (EAI_AGAIN); any other name under
-    .example.test resolves to what ``elsewhere`` says, or to nothing."""
+    .example.test resolves to what ``elsewhere`` says, or to nothing.
+    """
     ours = {"src.example.test", "other.example.test"}
     elsewhere = {}
     check = git_fetcher_module._check_before_op
@@ -85,7 +86,8 @@ def names(monkeypatch):
 
 class _Redirector(ThreadingHTTPServer):
     """Answers each path in ``routes`` with a redirect to its Location, any
-    other with 404; keeps every request's path and headers."""
+    other with 404; keeps every request's path and headers.
+    """
 
     daemon_threads = True
 
@@ -242,7 +244,8 @@ async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
 ):
     """The resolver did not answer for the redirect's host: that says nothing
     of it, so the op fails on the server's side (GitCliLocalError, reason
-    local, no backoff), naming the host and the resolver's error."""
+    local, no backoff), naming the host and the resolver's error.
+    """
     redirector.routes["/repo.git" + _SUFFIX] = f"http://{_UNANSWERED}/repo.git" + _SUFFIX
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
@@ -320,7 +323,8 @@ async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
     redirector, tmp_path, monkeypatch
 ):
     """As before: with the list set, no redirect is followed, so OPAL asks
-    nothing first."""
+    nothing first.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"])
     redirector.routes["/repo.git" + _SUFFIX] = (
         f"http://other.example.test:{redirector.port}/x.git{_SUFFIX}"
@@ -350,7 +354,7 @@ def _tls(names):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     ca_key, key = (
         ec.generate_private_key(ec.SECP256R1()),
         ec.generate_private_key(ec.SECP256R1()),
@@ -428,7 +432,8 @@ def _tls(names):
 @pytest.fixture
 def git_stopped(monkeypatch):
     """Git as the command line would run it, stopped before it starts: the URL
-    it is given, and whether it gets the source's credential."""
+    it is given, and whether it gets the source's credential.
+    """
     runs = []
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None):
@@ -449,7 +454,8 @@ def git_stopped(monkeypatch):
 def https(monkeypatch, git_http):
     """git_http also over TLS on its port, as src.example.test and
     other.example.test, for OPAL's own requests; every request needs the
-    source's credential."""
+    source's credential.
+    """
     client, server = _tls(["src.example.test", "other.example.test"])
     git_http.tls = server
     git_http.authorization = _basic("git", _TOKEN)
@@ -537,7 +543,8 @@ async def test_after_https_no_credential_goes_over_plain_http(
     https, make_origin, tmp_path, git_stopped
 ):
     """An https source that redirects to plain http on its own host: the 401
-    there gets no credential from OPAL, and git is given none either."""
+    there gets no credential from OPAL, and git is given none either.
+    """
     make_origin(https.root / "repo.git")
     port = https.server_address[1]
     https.renames["/repo.git/"] = f"http://src.example.test:{port}/plain/repo.git/"

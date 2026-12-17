@@ -15,8 +15,6 @@ as polling is off by default and a webhook may be the only way the
 server learns of new commits.
 """
 
-from typing import List
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -35,7 +33,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 class _RecordingEndpoint:
     def __init__(self):
-        self.published: List[str] = []
+        self.published: list[str] = []
 
     async def publish(self, topics, data=None):
         self.published.append(topics)

@@ -13,7 +13,7 @@ comes from the UTC clock whatever the local time zone
 (``local_time_off_utc``). The tests run the real OpalServer app.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
@@ -73,7 +73,8 @@ def test_a_refusal_names_every_reserved_claim_in_the_request():
 
 def test_custom_claims_that_are_not_reserved_are_issued():
     """What a backend that registers scopes asks for a PDP-shaped client's
-    token."""
+    token.
+    """
     response = _request_token(
         {
             "type": "client",
@@ -126,7 +127,7 @@ def test_zero_sets_no_limit(monkeypatch):
 
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def test_the_reported_expiry_is_naive_utc_ttl_from_now(local_time_off_utc):

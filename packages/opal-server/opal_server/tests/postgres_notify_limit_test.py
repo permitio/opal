@@ -24,7 +24,7 @@ nothing, so on a Postgres backbone the server logs a WARNING at start.
 """
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -68,14 +68,14 @@ _TOO_BIG = "too big for Postgres's NOTIFY"
 class _Authenticator:
     enabled = True
 
-    def __call__(self) -> Dict[str, Any]:
+    def __call__(self) -> dict[str, Any]:
         return {"peer_type": "datasource"}
 
 
 class _Recorder(TopicPublisher):
     def __init__(self) -> None:
         super().__init__()
-        self.published: List[Tuple[List[str], Any]] = []
+        self.published: list[tuple[list[str], Any]] = []
 
     async def publish(self, topics, data=None) -> None:
         self.published.append((sorted(topics), data))
@@ -95,9 +95,10 @@ def _update(pad: int, topic: str = "policy_data") -> dict:
     }
 
 
-def _on_topics(pads: Dict[str, int]) -> dict:
+def _on_topics(pads: dict[str, int]) -> dict:
     """A data update with an entry on each topic of ``pads``, at
-    ``/<topic>``, carrying that many bytes of inline data."""
+    ``/<topic>``, carrying that many bytes of inline data.
+    """
     return {
         "entries": [
             {
@@ -112,7 +113,7 @@ def _on_topics(pads: Dict[str, int]) -> dict:
     }
 
 
-def _post(update: dict) -> Tuple[Any, _Recorder]:
+def _post(update: dict) -> tuple[Any, _Recorder]:
     recorder = _Recorder()
     app = FastAPI()
     app.include_router(
@@ -147,7 +148,7 @@ def _put_scope_body() -> dict:
 
 @pytest.fixture
 def backbone(monkeypatch):
-    def set_backbone(uri: Optional[str]) -> None:
+    def set_backbone(uri: str | None) -> None:
         monkeypatch.setattr(opal_server_config, "BROADCAST_URI", uri)
 
     set_backbone(POSTGRES)
@@ -213,7 +214,7 @@ def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path)
 # --- an update on several topics: each topic's broadcast -----------------------------
 
 
-def _entries_by_topics(published: List[Tuple[List[str], Any]]) -> list:
+def _entries_by_topics(published: list[tuple[list[str], Any]]) -> list:
     """Each publish's topics and the destinations of the entries it holds."""
     return sorted(
         (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
@@ -238,7 +239,8 @@ def test_a_data_update_whose_parts_fit_notify_is_published():
 )
 def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
     """413 naming the size of the part's broadcast; the ERROR names its
-    topics, not the others'."""
+    topics, not the others'.
+    """
     too_big = largest_broadcast_bytes(DataUpdate.model_validate(_on_topics({"y": 9000})))
 
     with capture_records() as logs:
@@ -273,7 +275,8 @@ def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path):
 
 class _MemoryChannel(_PgLikeChannel):
     """A Postgres-like backbone on the in-memory broadcaster, whatever the URL
-    says."""
+    says.
+    """
 
     def __init__(self, url: str, backbone: _Backbone):
         super().__init__("memory://", backbone)
@@ -283,7 +286,7 @@ class _MemoryChannel(_PgLikeChannel):
 async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent():
     pubsub = _pubsub(broadcaster_uri=POSTGRES)
     backbone = _Backbone()
-    sent: List[int] = []
+    sent: list[int] = []
 
     def channel(url: str):
         sent.append(1)
@@ -310,19 +313,21 @@ _SMALL = {"pad": "x" * 10}
 
 class _Listener(_FakePeerChannel):
     """A ``/ws`` peer's channel that records the data of each message the
-    server sends it."""
+    server sends it.
+    """
 
     def __init__(self, channel_id: str) -> None:
         super().__init__(channel_id)
-        self.received: List[Any] = []
+        self.received: list[Any] = []
 
     async def notify(self, subscription, data) -> None:
         self.received.append(data)
 
 
-def _ws_peer(pubsub: PubSub, channel: _FakePeerChannel, claims: Dict[str, Any]):
+def _ws_peer(pubsub: PubSub, channel: _FakePeerChannel, claims: dict[str, Any]):
     """The server's RPC methods as a ``/ws`` peer on ``channel``, whose token
-    has ``claims``, calls them."""
+    has ``claims``, calls them.
+    """
     channel.context["claims"] = claims
     methods = pubsub.endpoint.methods._copy_()
     methods._set_channel_(channel)
@@ -336,7 +341,7 @@ async def _listener_on(pubsub: PubSub, topic: str):
     return listener
 
 
-async def _delivered(pubsub: PubSub, listener) -> List[Any]:
+async def _delivered(pubsub: PubSub, listener) -> list[Any]:
     """What ``listener`` was sent, once every message is acknowledged."""
     await _wait_for(lambda: pubsub.notifier.pending(listener.channel) == 0)
     return listener.channel.received
@@ -396,7 +401,8 @@ async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(backb
 async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims):
     """A client's statistics record names each of its topics; it is no data
     update, and refusing it would close the client's connection each time it
-    connects."""
+    connects.
+    """
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     client = _ws_peer(pubsub, _FakePeerChannel("client"), claims)
     record = {
@@ -455,7 +461,8 @@ def test_no_notify_warning_at_start_otherwise(backbone, monkeypatch, uri, reconn
 def _backend_update() -> DataUpdate:
     """A bulk delta update as a backend that registers scopes publishes it:
     three entries with an API key header, on a sharded scope's data topic, and
-    a relay's callback."""
+    a relay's callback.
+    """
     scope = "0123456789abcdef0123456789abcdef"
     url = f"https://api.backend.example/v2/internal/opal_data/{scope}/{scope}/{scope}/relationships"
     entries = [

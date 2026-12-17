@@ -9,7 +9,6 @@ import asyncio
 import errno
 import shutil
 from pathlib import Path
-from typing import Dict, List
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -26,8 +25,8 @@ _URL = "https://git.example.test/org/policies.git"
 
 
 class _Store:
-    def __init__(self, scopes: List[Scope]) -> None:
-        self.stored: Dict[str, Scope] = {s.scope_id: s for s in scopes}
+    def __init__(self, scopes: list[Scope]) -> None:
+        self.stored: dict[str, Scope] = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
         if scope_id not in self.stored:
@@ -43,7 +42,8 @@ class _Store:
 
 class _PubSub:
     """Runs the purge requests through the leader, and its confirmations
-    through every worker's handler, as the broadcaster would."""
+    through every worker's handler, as the broadcaster would.
+    """
 
     def __init__(self) -> None:
         self.purger = None
@@ -77,7 +77,7 @@ async def _delete(service: ScopesService, scope_id: str) -> None:
         await asyncio.gather(*list(service._local_purges), return_exceptions=True)
 
 
-def _setup(tmp_path: Path, branches: List[str]):
+def _setup(tmp_path: Path, branches: list[str]):
     scopes = [_scope(f"dl-{x}", b) for x, b in zip("abc", branches)]
     store = _Store(scopes)
     pubsub = _PubSub()
@@ -191,7 +191,8 @@ async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path):
     """take_clone_lock opens a new lock file once the delete removed the old
-    one, and it locks as before."""
+    one, and it locks as before.
+    """
     service, clones = _setup(tmp_path, ["main"])
     await _delete(service, "dl-a")
 

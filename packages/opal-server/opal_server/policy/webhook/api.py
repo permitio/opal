@@ -1,4 +1,5 @@
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import SplitResult, urlparse
 
 from fastapi import APIRouter, Depends, Request, status
@@ -21,14 +22,14 @@ from opal_server.policy.webhook.deps import (
 
 
 def init_git_webhook_router(pubsub_endpoint: PubSubEndpoint, authenticator: JWTAuthenticator):
-    async def dummy_affected_repo_urls(request: Request) -> List[str]:
+    async def dummy_affected_repo_urls(request: Request) -> list[str]:
         return []
 
     async def require_datasource_token(claims: JWTClaims = Depends(authenticator)):
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as e:
-            logger.error(f"Unauthorized to trigger the policy webhook: {repr(e)}")
+            logger.error(f"Unauthorized to trigger the policy webhook: {e!r}")
             raise
 
     source_type = opal_server_config.POLICY_SOURCE_TYPE
@@ -47,7 +48,7 @@ def init_git_webhook_router(pubsub_endpoint: PubSubEndpoint, authenticator: JWTA
     )
 
 
-def is_matching_webhook_url(input_url: str, urls: List[str], names: List[str]) -> bool:
+def is_matching_webhook_url(input_url: str, urls: list[str], names: list[str]) -> bool:
     parsed = urlparse(input_url)
     netloc = parsed.hostname
 
@@ -60,13 +61,12 @@ def is_matching_webhook_url(input_url: str, urls: List[str], names: List[str]) -
 
     if urls:
         return str(normalized.geturl()) in urls
-    else:
-        repo_name_from_path = normalized.path.removeprefix("/").removesuffix(".git")
-        return repo_name_from_path in names
+    repo_name_from_path = normalized.path.removeprefix("/").removesuffix(".git")
+    return repo_name_from_path in names
 
 
 def get_webhook_router(
-    route_dependencies: List[Depends],
+    route_dependencies: list[Depends],
     git_changes: Depends,
     source_type: PolicySourceTypes,
     publish: Callable,
@@ -78,7 +78,7 @@ def get_webhook_router(
 
     async def answer_webhook(
         request: Request, git_changes: GitChanges
-    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+    ) -> tuple[dict[str, Any] | None, bool]:
         """The answer to a webhook, and whether it starts a policy check."""
         # TODO: breaking change: change "repo_url" to "remote_url" in next major
         if source_type == PolicySourceTypes.Git:
@@ -90,7 +90,7 @@ def get_webhook_router(
             # Enforce branch matching (webhook to config) if turned on via config
             if (
                 opal_server_config.POLICY_REPO_WEBHOOK_ENFORCE_BRANCH
-                and opal_server_config.POLICY_REPO_MAIN_BRANCH != branch
+                and branch != opal_server_config.POLICY_REPO_MAIN_BRANCH
             ):
                 logger.warning(
                     "Git Webhook ignored - POLICY_REPO_WEBHOOK_ENFORCE_BRANCH is enabled, and POLICY_REPO_MAIN_BRANCH is `{tracking}` but received webhook for a different branch ({branch})",
@@ -130,14 +130,13 @@ def get_webhook_router(
                 }
                 # Check if this it the right event (push)
                 return answer, event == webhook_config.push_event_value
-            else:
-                logger.warning(
-                    "Got an unexpected webhook not matching the tracked repo ({repo}) - with these URLS: {urls} and those names: {names}.",
-                    repo=redact_url(policy_repo_url),
-                    urls=urls,
-                    names=names,
-                    hook_event=event,
-                )
+            logger.warning(
+                "Got an unexpected webhook not matching the tracked repo ({repo}) - with these URLS: {urls} and those names: {names}.",
+                repo=redact_url(policy_repo_url),
+                urls=urls,
+                names=names,
+                hook_event=event,
+            )
 
         elif source_type == PolicySourceTypes.Api:
             logger.info("Triggered webhook to check API bundle URL")

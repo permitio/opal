@@ -13,8 +13,6 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
-from typing import Dict
-
 import pytest
 from opal_server.config import opal_server_config
 from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
@@ -32,9 +30,10 @@ def _body(pad: int) -> dict:
     return _body_on_topics({"policy_data": pad})
 
 
-def _body_on_topics(pads: Dict[str, int]) -> dict:
+def _body_on_topics(pads: dict[str, int]) -> dict:
     """A PUT /scopes body with a data entry on each topic of ``pads``, at
-    ``/<topic>``, carrying that many bytes of inline data."""
+    ``/<topic>``, carrying that many bytes of inline data.
+    """
     return {
         "scope_id": SCOPE_ID,
         "policy": {

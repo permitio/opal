@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import gzip
 import json
-from typing import List, Optional
 
 import pytest
 from opal_common.config import opal_common_config
@@ -147,14 +146,15 @@ def _config_of(size: int) -> bytes:
 class _Source:
     """An external source that answers 200 with ``body``, in chunks of a
     chunked body or with its ``Content-Length``, and records how much of it
-    it could send."""
+    it could send.
+    """
 
     def __init__(
         self,
         body: bytes,
         chunked: bool = False,
         chunk_bytes: int = 1000,
-        encoding: Optional[str] = None,
+        encoding: str | None = None,
     ) -> None:
         self.body = body
         self.chunked = chunked
@@ -165,7 +165,7 @@ class _Source:
         self.done = asyncio.Event()
 
     def _head(self) -> bytes:
-        lines: List[str] = ["HTTP/1.1 200 OK", "Content-Type: application/json"]
+        lines: list[str] = ["HTTP/1.1 200 OK", "Content-Type: application/json"]
         if self.encoding:
             lines.append(f"Content-Encoding: {self.encoding}")
         if self.chunked:
@@ -215,7 +215,8 @@ async def _refused_for_its_size(port: int) -> None:
     """GET /data/config from the source on ``port``: a 502 that names the
     limit, and one WARNING, which names the source's scheme, host and port
     and the limit, and neither the rest of its URL, the body nor the
-    caller's token."""
+    caller's token.
+    """
     token = _token()
     with capture_records() as logs:
         async with _opal(f"http://127.0.0.1:{port}/config?tenant=a") as opal:
@@ -246,7 +247,8 @@ async def test_an_answer_one_byte_over_the_limit_is_a_502_with_one_warning():
 @pytest.mark.usefixtures("limit")
 async def test_the_read_stops_at_the_limit_and_the_connection_is_closed():
     """A body far larger than the socket buffers between the two: the source
-    can send all of it only if the server reads all of it."""
+    can send all of it only if the server reads all of it.
+    """
     source = _Source(_config_of(32 * 1024**2), chunked=True, chunk_bytes=64 * 1024)
     async with _tcp_server(source.handle) as port:
         await _refused_for_its_size(port)
@@ -259,7 +261,8 @@ async def test_the_read_stops_at_the_limit_and_the_connection_is_closed():
 @pytest.mark.usefixtures("limit")
 async def test_a_content_length_over_the_limit_is_refused_before_the_body():
     """The source declares a body over the limit and sends none of it: only
-    the header can have refused it."""
+    the header can have refused it.
+    """
     went = asyncio.Event()
 
     async def declare_and_hold(reader, writer):

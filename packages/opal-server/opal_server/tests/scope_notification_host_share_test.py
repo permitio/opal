@@ -23,7 +23,6 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import git
 import pytest
@@ -44,17 +43,18 @@ START_WITHIN_SECONDS = 30.0
 class Builds:
     """Scope clones whose notification builds block in their tree walk until
     their gate opens; which builds started their walk, and which ended it, in
-    order."""
+    order.
+    """
 
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
         self.pubsub = RecordingPubSub()
-        self.started: List[str] = []
-        self.built: List[str] = []
-        self._gates: Dict[str, threading.Event] = {}
-        self._by_clone_dir: Dict[str, str] = {}
-        self._heads: Dict[str, Tuple[GitPolicyScopeSource, str]] = {}
-        self._syncs: List["asyncio.Task"] = []
+        self.started: list[str] = []
+        self.built: list[str] = []
+        self._gates: dict[str, threading.Event] = {}
+        self._by_clone_dir: dict[str, str] = {}
+        self._heads: dict[str, tuple[GitPolicyScopeSource, str]] = {}
+        self._syncs: list[asyncio.Task] = []
         self._lock = threading.Lock()
 
     def clone(self, name: str, url: str, blocked: bool = True) -> None:
@@ -74,7 +74,7 @@ class Builds:
         self._by_clone_dir[path.name] = name
         self._heads[name] = (source, head.hexsha)
 
-    def ask(self, name: str) -> "asyncio.Task":
+    def ask(self, name: str) -> asyncio.Task:
         """The first sync of scope ``name`` builds its notification."""
         source, head = self._heads[name]
         callbacks = NewCommitsCallbacks(self.base_dir, name, source, self.pubsub)
@@ -84,7 +84,8 @@ class Builds:
 
     async def end(self) -> None:
         """Open every gate and wait for every sync: a test that failed with
-        gates closed leaves no sync waiting and no pool thread blocked."""
+        gates closed leaves no sync waiting and no pool thread blocked.
+        """
         self.open()
         await asyncio.gather(*self._syncs, return_exceptions=True)
 
@@ -96,7 +97,7 @@ class Builds:
         """How many of the builds asked wait for a slot, holding no thread."""
         return len(service._notification_builds_of_process().slots()._waiting)
 
-    def published_scopes(self) -> List[str]:
+    def published_scopes(self) -> list[str]:
         return sorted(
             {topic.split(":", 1)[0] for topics, _ in self.pubsub.published for topic in topics}
         )
@@ -129,9 +130,10 @@ async def builds(tmp_path, monkeypatch):
 @pytest.fixture
 def cpus(monkeypatch):
     """The process may run on this many CPUs (None: unknown), for a pool made
-    afresh."""
+    afresh.
+    """
 
-    def _cpus(count: Optional[int]) -> None:
+    def _cpus(count: int | None) -> None:
         monkeypatch.setattr(os, "process_cpu_count", lambda: count)
         monkeypatch.setattr(service, "_notification_builds", None)
 
@@ -147,14 +149,15 @@ async def _until(condition, within: float = START_WITHIN_SECONDS) -> bool:
     return True
 
 
-async def _end(sync: "asyncio.Task"):
+async def _end(sync: asyncio.Task):
     """What ``sync`` returns once it ends; a sync that never ends fails the
-    test rather than hang it."""
+    test rather than hang it.
+    """
     assert await _until(sync.done), f"{sync} never ended"
     return await sync
 
 
-def _started_of(builds: Builds, prefix: str) -> List[str]:
+def _started_of(builds: Builds, prefix: str) -> list[str]:
     return [name for name in builds.started if name.startswith(prefix)]
 
 
@@ -199,7 +202,8 @@ async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_shar
 async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpus):
     """A's builds held back start one by one as A's threads come free, in
     the order they asked, while another host's build asked among them passes
-    them."""
+    them.
+    """
     cpus(4)
     for name in ("a1", "a2"):
         builds.clone(name, f"https://a.example.com/org/{name}.git")
@@ -276,7 +280,8 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
     """With a pool of 8, once a build of host B was asked, host A's seven
     blocked builds run ``held`` at once: SCOPES_GIT_HOST_SHARE of the
     threads, rounded down and at least one; every thread with a share that
-    sets no limit per host."""
+    sets no limit per host.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", share)
     cpus(8)
     builds.clone("b1", "https://b.example.com/org/b1.git", blocked=False)
@@ -301,7 +306,8 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(bui
     """As for the git slots (SCOPES_GIT_MAX_WORKERS), the share holds once
     builds of more than one host were asked: until then nothing is kept for
     hosts that never build. Once one is asked, A's further builds wait for
-    A's share, and B's build passes them."""
+    A's share, and B's build passes them.
+    """
     cpus(4)
     names = [f"a{i}" for i in range(1, 6)]
     for name in names:
@@ -325,7 +331,8 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(bui
 async def test_builds_of_policy_repo_url_s_source_count_for_no_host(builds, cpus, monkeypatch):
     """POLICY_REPO_URL's clones and fetches count for no host (share_host),
     and so do its builds: one starts while the builds of its URL's host
-    hold their share."""
+    hold their share.
+    """
     default_url = "https://a.example.com/org/default.git"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", default_url)
     cpus(4)

@@ -1,5 +1,4 @@
 import hashlib
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
 from limits import parse_many
@@ -50,9 +49,9 @@ def _check_notation(setting: str, notation: str) -> None:
 
 
 def init_loadlimit_router(
-    loadlimit_notation: Optional[str],
+    loadlimit_notation: str | None,
     authenticator: JWTAuthenticator,
-    per_token_notation: Optional[str] = None,
+    per_token_notation: str | None = None,
 ) -> APIRouter:
     """Initializes ``GET /loadlimit``, which opal-client with
     ``OPAL_WAIT_ON_SERVER_LOAD`` asks until it answers 200 before it connects.

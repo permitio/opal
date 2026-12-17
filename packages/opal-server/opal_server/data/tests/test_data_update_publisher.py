@@ -1,7 +1,6 @@
 import json
 import os
 import secrets
-from typing import Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -120,11 +119,12 @@ GROUPS_URL = "https://data.example/groups"
 class _Client:
     """An opal-client data updater subscribed to ``topics`` on an in-process
     pub/sub endpoint: what it is delivered, what it fetches, and the reports
-    it sends."""
+    it sends.
+    """
 
-    def __init__(self, topics: List[str]):
+    def __init__(self, topics: list[str]):
         self.topics = topics
-        self.deliveries: List[str] = []
+        self.deliveries: list[str] = []
         fetcher = MagicMock()
         fetcher.handle_url = AsyncMock(return_value={"value": 1})
         self._updater = DataUpdater(
@@ -146,12 +146,12 @@ class _Client:
         await self._updater._update_policy_data(DataUpdate.model_validate(data))
 
     @property
-    def fetched(self) -> List[str]:
+    def fetched(self) -> list[str]:
         calls = self._updater._data_fetcher.handle_url.await_args_list
         return sorted(call.kwargs["url"] for call in calls)
 
     @property
-    def reports(self) -> List[List[str]]:
+    def reports(self) -> list[list[str]]:
         """The URLs of the entries each report covers."""
         calls = self._updater._send_reports.await_args_list
         return sorted(sorted(report.entry.url for report in call.args[0]) for call in calls)
@@ -171,7 +171,8 @@ async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(clie
     published on, and sends a report for each delivery. Each delivery holds
     only the entries on its topic, so the client fetches, and reports, each
     entry once: a client on both entries' topics used to get both entries
-    in each delivery, and fetched and reported each twice."""
+    in each delivery, and fetched and reported each twice.
+    """
     endpoint = PubSubEndpoint()
     client = _Client(client_topics)
     await client.subscribe(endpoint)
@@ -196,9 +197,10 @@ async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(clie
 POSTGRES = "postgres://opal:secret@db:5432/opal"
 
 
-def _keyed_entry(url: str, topics: List[str]) -> Tuple[DataSourceEntry, str]:
+def _keyed_entry(url: str, topics: list[str]) -> tuple[DataSourceEntry, str]:
     """An entry on ``topics`` whose fetch sends an Authorization header made
-    for this run, and the header's value."""
+    for this run, and the header's value.
+    """
     key = f"Bearer {secrets.token_urlsafe(24)}"
     entry = DataSourceEntry(url=url, topics=topics, config={"headers": {"Authorization": key}})
     return entry, key
@@ -214,16 +216,16 @@ async def _publish(update: DataUpdate) -> _RecordingPublisher:
     return publisher
 
 
-def _sent_by_topic(publisher: _RecordingPublisher) -> Dict[str, List[dict]]:
+def _sent_by_topic(publisher: _RecordingPublisher) -> dict[str, list[dict]]:
     """Every payload published on each topic."""
-    sent: Dict[str, List[dict]] = {}
+    sent: dict[str, list[dict]] = {}
     for topics, payload in publisher.published:
         for topic in topics:
             sent.setdefault(topic, []).append(payload)
     return sent
 
 
-def _urls(payload: dict) -> List[str]:
+def _urls(payload: dict) -> list[str]:
     return [entry["url"] for entry in payload["entries"]]
 
 
@@ -271,7 +273,8 @@ async def test_an_entry_on_both_topics_reaches_both():
 @pytest.mark.asyncio
 async def test_topics_sent_the_same_entries_share_one_publish():
     """An update whose entries are all on the same topics is one publish on
-    all of them, as before; an entry without topics goes to no topic."""
+    all of them, as before; an entry without topics goes to no topic.
+    """
     first, _ = _keyed_entry("https://data.example/1", ["x", "y"])
     second, _ = _keyed_entry("https://data.example/2", ["y", "x"])
     no_topics, no_topics_key = _keyed_entry("https://data.example/none", [])
@@ -321,7 +324,7 @@ async def test_a_single_topic_update_is_one_publish_with_its_whole_payload():
 def limits(monkeypatch):
     """Set OPAL_DATA_UPDATE_MAX_BYTES and the broadcaster backbone."""
 
-    def set_limits(max_bytes: int, broadcast_uri: Optional[str] = None) -> None:
+    def set_limits(max_bytes: int, broadcast_uri: str | None = None) -> None:
         monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", max_bytes)
         monkeypatch.setattr(opal_server_config, "BROADCAST_URI", broadcast_uri)
 
@@ -331,7 +334,8 @@ def limits(monkeypatch):
 def test_the_checks_before_publishing_measure_the_too_big_part(limits):
     """``refuse_oversized_data_update`` and ``broadcast_too_big``, which
     ``PUT /scopes`` runs before it stores a scope, refuse what
-    ``publish_data_updates`` would."""
+    ``publish_data_updates`` would.
+    """
     limits(2000, POSTGRES)
     update = DataUpdate(entries=[_inline_entry("small", 10), _inline_entry("big", 9000)])
 

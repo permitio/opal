@@ -13,7 +13,6 @@ at the branch head, so a sync publishes only when it owes the notification.
 import asyncio
 import contextlib
 from pathlib import Path
-from typing import Dict, List
 
 import git
 import pytest
@@ -38,7 +37,7 @@ SCOPE_ID = "s"
 
 class Store:
     def __init__(self) -> None:
-        self.scopes: Dict[str, Scope] = {}
+        self.scopes: dict[str, Scope] = {}
 
     def put(self, scope: Scope) -> None:
         self.scopes[scope.scope_id] = scope
@@ -51,18 +50,18 @@ class Store:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
 
 class PubSub:
     def __init__(self) -> None:
-        self.published: List[tuple] = []
+        self.published: list[tuple] = []
 
     async def publish(self, topics, data=None):
         self.published.append((topics, data))
 
-    def heads_told(self, since: int = 0) -> List[str]:
+    def heads_told(self, since: int = 0) -> list[str]:
         """The heads the policy notifications published after ``since`` name."""
         return [
             data.new_policy_hash
@@ -98,7 +97,8 @@ def _scope(url: str) -> Scope:
 
 class Leader:
     """The scopes leader's watcher with its own service: the refreshes it
-    gets, its sync passes, and the pass after a backbone gap."""
+    gets, its sync passes, and the pass after a backbone gap.
+    """
 
     def __init__(self, base_dir: Path, store: Store, pubsub: PubSub) -> None:
         self.service = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
@@ -138,7 +138,8 @@ def _head(origin) -> str:
 
 async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSub):
     """The scope on x, then repointed to y: its clients were told of y's head,
-    and x's clone still holds the scope's ref at x's head."""
+    and x's clone still holds the scope's ref at x's head.
+    """
     store.put(_scope(x.url))
     await leader.refresh(repointed=True)
     store.put(_scope(y.url))
@@ -148,11 +149,12 @@ async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSu
 
 class _HeldSyncs:
     """Holds the syncs of a repository at their change check (on_update)
-    until released."""
+    until released.
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._release: Dict[str, asyncio.Event] = {}
-        self._reached: Dict[str, asyncio.Event] = {}
+        self._release: dict[str, asyncio.Event] = {}
+        self._reached: dict[str, asyncio.Event] = {}
         on_update = NewCommitsCallbacks.on_update
 
         async def held(callbacks, previous_head, head):
@@ -205,7 +207,8 @@ def _at_its_host_share():
 @contextlib.contextmanager
 def _behind_an_earlier_op_of_the_scope():
     """A git op the scope started earlier, which has its git slot and
-    outlives the repoint's wait for it (its bound, 0.05 s here)."""
+    outlives the repoint's wait for it (its bound, 0.05 s here).
+    """
     earlier = _HostOp((), SCOPE_ID, bound=0.05)
     earlier.admit()
     earlier.start()
@@ -267,7 +270,8 @@ async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_rec
     """A sync of x still runs while the scope is repointed to y and its
     clients are told of y. When it ends they still hold y's policy, so a
     move back to x published during a backbone gap is told by the gap's
-    pass."""
+    pass.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -295,7 +299,8 @@ async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_rec
 ):
     """The repoint to x starts while a sync of y still runs, and that sync
     ends first. The clients are then told of x, so a move back to y
-    published during a backbone gap is told by the gap's pass."""
+    published during a backbone gap is told by the gap's pass.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -322,7 +327,8 @@ async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_rec
 async def test_a_move_back_is_told_once(tmp_path, origins):
     """The repoint's own sync tells the clients; the passes after it do not
     tell them again, nor does the pass after a refused repoint once it told
-    them."""
+    them.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -360,7 +366,8 @@ async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(tmp_p
     """A new leader whose first pass synced the scope after its move back,
     before the repoint's refresh came and was refused: that pass found the
     head unmoved and told nobody, but the clients may still serve y's
-    policy. The repoint's notification stays owed."""
+    policy. The repoint's notification stays owed.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
@@ -383,7 +390,8 @@ async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_fou
 ):
     """The leader that told the clients of y stopped; the new one's first
     pass found y's head unmoved and told nobody. The move back, published
-    during a gap, is still told."""
+    during a gap, is still told.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
@@ -473,7 +481,8 @@ async def test_the_leader_forgets_a_scope_when_its_delete_reaches_it(
     """The leader's watcher drops what its service keeps for a scope when
     the scope's delete reaches it, not at the next sync pass, which by
     default only a backbone gap or POST /scopes/refresh runs. A repoint's
-    purge keeps it."""
+    purge keeps it.
+    """
     x, _ = origins
     store, pubsub = Store(), PubSub()
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))

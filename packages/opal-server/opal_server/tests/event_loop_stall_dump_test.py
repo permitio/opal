@@ -238,13 +238,14 @@ class Run:
 
 def _dumps_naming(function: str, stderr: str) -> list[str]:
     """The stack dumps in ``stderr`` with a frame of ``function``, from the
-    line of their timeout on."""
+    line of their timeout on.
+    """
     starts = [
         dump.start()
-        for dump in re.finditer(r"^Timeout \(\d+:\d\d:\d\d(?:\.\d+)?\)!$", stderr, re.M)
+        for dump in re.finditer(r"^Timeout \(\d+:\d\d:\d\d(?:\.\d+)?\)!$", stderr, re.MULTILINE)
     ]
     dumps = [stderr[start:end] for start, end in pairwise([*starts, len(stderr)])]
-    frame = re.compile(rf'^\s+File ".*", line \d+ in {function}$', re.M)
+    frame = re.compile(rf'^\s+File ".*", line \d+ in {function}$', re.MULTILINE)
     return [dump for dump in dumps if frame.search(dump)]
 
 
@@ -270,7 +271,8 @@ def _received_lags(statsd: socket.socket) -> list[float]:
 
 def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str, str]:
     """Run a child whose stacks faulthandler writes; return its stdout and
-    stderr."""
+    stderr.
+    """
     with stderr_file.open("w") as stderr:
         done = subprocess.run(
             [sys.executable, "-c", script, str(stderr_file)],
@@ -331,7 +333,8 @@ def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path):
 @pytest.mark.parametrize("dump_after", [0.3, 10.0])
 def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
     """A beat sleeps a quarter of the threshold, at most 0.5 s (at the default 10 s),
-    and its lag leaves that sleep out."""
+    and its lag leaves that sleep out.
+    """
     run = _run(dump_after=dump_after, run_before=2.0)
 
     assert run.dumps == []
@@ -342,7 +345,8 @@ def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
 
 def test_a_stall_logs_one_warning_and_one_late_beat():
     """The late beat measures the stall less up to one beat (0.3 / 4 s here), and
-    the WARNING reports the same lag."""
+    the WARNING reports the same lag.
+    """
     run = _run(dump_after=0.3, stall=1.5)
 
     [warning] = run.warnings
@@ -380,7 +384,8 @@ def test_a_threshold_under_the_floor_is_raised_to_it():
     """Each beat re-arms faulthandler's timer, which starts a thread, and a beat
     runs every quarter of the threshold: 0.01 s would start 400 threads a
     second and dump at any 10 ms pause. The threshold is raised to 0.2 s, a
-    beat every 0.05 s, with a WARNING naming the setting."""
+    beat every 0.05 s, with a WARNING naming the setting.
+    """
     run = _run(dump_after=0.01, run_before=1.0, stall=0.5)
 
     assert run.dumps == ["block_the_loop"]
@@ -402,7 +407,8 @@ def test_no_dump_comes_after_the_watchdog_stops():
 def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
     """Started with the worker's background tasks, read from the setting, and
     cancelled at shutdown: after the server's shutdown the loop stalls for a
-    second, three times the threshold, and no dump names that stall."""
+    second, three times the threshold, and no dump names that stall.
+    """
     stdout, stderr = _run_real(
         _SERVER_CHILD,
         tmp_path / "stderr",
@@ -415,8 +421,9 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
 
 
 def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
-    """faulthandler starts a thread at each arm, which the OS can refuse, at a
-    process limit say. The refusal costs that beat's arm, not the watchdog."""
+    """Faulthandler starts a thread at each arm, which the OS can refuse, at a
+    process limit say. The refusal costs that beat's arm, not the watchdog.
+    """
     run = _run(dump_after=0.3, stall=1.5, failing_arms=range(1, 2))
 
     assert run.dumps == ["block_the_loop"]
@@ -433,7 +440,8 @@ def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing():
     """Every arm after the first fails, at each beat, and leaves the first timer
     armed: the watchdog cancels it, or it would write the stacks of a loop that
     never stalled 0.3 s later. One ERROR says so; the lag and the WARNING are
-    reported as with the dump off."""
+    reported as with the dump off.
+    """
     run = _run(dump_after=0.3, run_before=1.0, stall=1.5, failing_arms=range(2, sys.maxsize))
 
     assert run.dumps == []

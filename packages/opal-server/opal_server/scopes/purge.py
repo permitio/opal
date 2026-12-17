@@ -78,8 +78,9 @@ the leader's confirmation and is self-healing in both directions.
 """
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -213,8 +214,8 @@ async def subscribe_worker_purge_handler(endpoint) -> None:
 
 
 def _scope_sharing_source(
-    scopes_snapshot, source_id: str, excluded_scope_id: Optional[str] = None
-) -> Optional[str]:
+    scopes_snapshot, source_id: str, excluded_scope_id: str | None = None
+) -> str | None:
     """First live scope in a pre-fetched list mapping to ``source_id``, else
     None.
 
@@ -234,8 +235,8 @@ def _scope_sharing_source(
 
 
 async def find_scope_sharing_source(
-    scopes, source_id: str, excluded_scope_id: Optional[str] = None
-) -> Optional[str]:
+    scopes, source_id: str, excluded_scope_id: str | None = None
+) -> str | None:
     """Return the id of a live scope mapping to ``source_id``, or None.
 
     RAISES on a store/scan error (was: swallowed and returned None). The
@@ -262,7 +263,7 @@ class LeaderScopePurger:
         base_dir: Path,
         scopes,
         pubsub_endpoint,
-        forget_scope: Optional[Callable[[str], None]] = None,
+        forget_scope: Callable[[str], None] | None = None,
     ):
         self._base_dir = base_dir
         self._scopes = scopes
@@ -341,7 +342,8 @@ class LeaderScopePurger:
 
     def _schedule(self, coro) -> asyncio.Task:
         """Run ``coro`` detached, holding a strong ref so it can't be GC'd, and
-        make ``stop()``'s drain wait for it."""
+        make ``stop()``'s drain wait for it.
+        """
         task = asyncio.create_task(coro)
         self._pending_purges.add(task)
         task.add_done_callback(self._pending_purges.discard)
@@ -386,7 +388,7 @@ class LeaderScopePurger:
                     sharer = await (
                         asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Bounded because this read is held under lock_source and the
                     # Redis client has no socket timeout — an unreachable store
                     # would otherwise wedge this source's lock for the life of

@@ -25,7 +25,6 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import List
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -55,7 +54,8 @@ _OP_TIMEOUT = 3600.0
 @pytest.fixture(params=["smart", "dumb"])
 def http_server(request):
     """A server for the repositories in ``tmp_path / "served"``, over git's
-    smart HTTP transport (git_http) or its dumb one (dumb_http)."""
+    smart HTTP transport (git_http) or its dumb one (dumb_http).
+    """
     return request.getfixturevalue("git_http" if request.param == "smart" else "dumb_http")
 
 
@@ -87,11 +87,12 @@ def _errors(logs):
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
-def _partial_downloads(clone: Path) -> List[str]:
+def _partial_downloads(clone: Path) -> list[str]:
     """The files of a download not yet complete in the clone's objects: a
     smart fetch's partial pack (tmp_) and the .keep beside a pack whose
     refs it has not updated; a dumb one's loose object or pack (.temp, or
-    the .prev git resumes one from) and a pack's index (tmp_)."""
+    the .prev git resumes one from) and a pack's index (tmp_).
+    """
     objects = clone / ".git" / "objects"
     return sorted(
         str(path.relative_to(objects))
@@ -111,14 +112,16 @@ def _partial_clones(fetcher: GitPolicyFetcher) -> list:
 async def _stopped(op) -> None:
     """Await ``op``, whose download is held: that it ends at all is the proof
     that it was stopped. The timeout only turns one that runs on into a
-    failure."""
+    failure.
+    """
     async with asyncio.timeout(30):
         await op
 
 
 def _watch_once_stalled(monkeypatch, server) -> None:
     """The watch of a download finds nothing until ``server`` has sent its
-    part: it stops a git that waits for the rest, however late it reads."""
+    part: it stops a git that waits for the rest, however late it reads.
+    """
     problem = git_cli._DiskWatch.problem
     monkeypatch.setattr(
         git_cli._DiskWatch,
@@ -204,7 +207,8 @@ async def test_git_takes_a_static_server_s_repository_over_the_dumb_transport(
     dumb_http, make_origin, failures
 ):
     """What the dumb transport's tests stand on: git clones from dumb_http,
-    and writes what it downloads as loose objects."""
+    and writes what it downloads as loose objects.
+    """
     origin = make_origin(dumb_http.root / "repo.git")
     head = origin.commit("master", {"big.bin": os.urandom(_MIB)})
     fetcher = _fetcher(dumb_http.url("repo.git"))
@@ -223,7 +227,8 @@ async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
 ):
     """The server sends 3 MiB of a 4 MiB pack or object, then nothing: git,
     waiting for the rest, is stopped once those 3 MiB are on disk, not at
-    its timeout, and nothing of the clone is left."""
+    its timeout, and nothing of the clone is left.
+    """
     origin = make_origin(http_server.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     http_server.stall_after = 3 * _MIB
@@ -249,7 +254,8 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
 ):
     """As for a clone; the clone the fetch was stopped in keeps its refs, the
     pack or object git was downloading is removed, and the clone is still
-    served."""
+    served.
+    """
     origin = make_origin(http_server.root / "repo.git")
     _limit(monkeypatch, _MIB)
     fetcher = _fetcher(http_server.url("repo.git"))
@@ -301,7 +307,8 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
 ):
     """A clone made while the limit was higher (or off), then lowered: its
     next fetch, held until the watch has read it, counts too_large, removes
-    the clone and backs the source off."""
+    the clone and backs the source off.
+    """
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     _limit(monkeypatch, 0)
@@ -328,7 +335,8 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     """A fetch that times out before the watch first reads the clone (its first
     read is an hour away here): the clone is measured all the same once git
     is stopped, and removed as one past the limit, not kept until its next
-    fetch."""
+    fetch.
+    """
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     _limit(monkeypatch, 0)
@@ -352,7 +360,8 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
 
 def _download_once_git_runs(monkeypatch, pack: Path, size: int) -> list:
     """Write what a download writes into the pack directory, as git would, when
-    the watch first reads the clone; what each of its reads found."""
+    the watch first reads the clone; what each of its reads found.
+    """
     found = []
     problem = git_cli._DiskWatch.problem
 
@@ -399,7 +408,8 @@ async def test_a_git_fetch_whose_download_stays_under_the_limit_runs_on(
     git_origin, tmp_path, blackhole, monkeypatch
 ):
     """2 MiB downloaded into a clone that may take 64 MiB: git runs on, however
-    often the watch reads the clone, until the test cancels the fetch."""
+    often the watch reads the clone, until the test cancels the fetch.
+    """
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}")
     _limit(monkeypatch, 64 * _MIB)

@@ -2,9 +2,10 @@ import asyncio
 import datetime
 import math
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any
 
 from fastapi_websocket_pubsub import Topic
 from opal_common.async_utils import run_sync
@@ -66,14 +67,16 @@ _PURGE_DRAIN_TIMEOUT = 5.0
 
 def _limit(seconds: float) -> str:
     """A timeout as the settings line shows it: 0 or less, or not finite, is
-    none."""
+    none.
+    """
     return f"{seconds:g}s" if math.isfinite(seconds) and seconds > 0 else "none"
 
 
 def _log_scope_git_settings() -> None:
     """One INFO line, at the pre-fork preload, with the settings that decide
     how scope clones are fetched (a line for the 0.10 rollout, see the
-    monitoring docs)."""
+    monitoring docs).
+    """
     if known_hosts_file() is None:
         host_keys = "trusted on first use"
     else:
@@ -119,8 +122,8 @@ class _SyncPassQueue:
 
     def __init__(self, run_pass: Callable[[bool, bool], Awaitable[None]]) -> None:
         self._run_pass = run_pass
-        self._queued: Optional[_QueuedPass] = None
-        self._drain_task: Optional[asyncio.Task] = None
+        self._queued: _QueuedPass | None = None
+        self._drain_task: asyncio.Task | None = None
         self._stopped = False
 
     async def request(self, *, only_poll_updates: bool, honor_backoff: bool) -> None:
@@ -138,7 +141,7 @@ class _SyncPassQueue:
         if done is not None:
             await asyncio.shield(done)
 
-    def enqueue(self, *, only_poll_updates: bool, honor_backoff: bool) -> Optional[asyncio.Future]:
+    def enqueue(self, *, only_poll_updates: bool, honor_backoff: bool) -> asyncio.Future | None:
         """Ask for a sync pass as request() does, without waiting for it.
 
         Returns:
@@ -228,7 +231,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             base_dir=Path(opal_server_config.BASE_DIR), scopes=self._scopes
         )
         # Set in start() when the broadcaster reports backbone gaps.
-        self._remove_gap_listener: Optional[Callable[[], None]] = None
+        self._remove_gap_listener: Callable[[], None] | None = None
 
     async def start(self):
         await super().start()
@@ -329,7 +332,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # OpalServer.stop_server_background_tasks.
         try:
             await asyncio.wait_for(self._purger.stop(), timeout=_PURGE_DRAIN_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "Abandoned in-flight scope purges at shutdown after {timeout}s; "
                 "the other workers may keep their cache entries for those "
@@ -338,7 +341,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
         return result
 
-    def _listen_for_backbone_gaps(self) -> Optional[Callable[[], None]]:
+    def _listen_for_backbone_gaps(self) -> Callable[[], None] | None:
         """Run a sync pass after each broadcaster backbone gap; returns the
         function that stops it, or None when there is nothing to listen to.
 

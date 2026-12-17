@@ -92,7 +92,8 @@ def _isolated(monkeypatch):
 
 async def _clone_at(path: Path, origin_url: str, url: str) -> None:
     """A clone of ``origin_url`` at ``path`` whose remote is ``url``: where a
-    fetcher of a source at ``url`` finds its clone."""
+    fetcher of a source at ``url`` finds its clone.
+    """
     await cli_clone(origin_url, path, _source(origin_url), remote="origin", timeout=60)
     repo = pygit2.Repository(str(path))
     try:
@@ -103,7 +104,8 @@ async def _clone_at(path: Path, origin_url: str, url: str) -> None:
 
 def _ssh_shim(tmp_path: Path, monkeypatch, body: str) -> Path:
     """Put an ``ssh`` that runs ``body`` (sh) first on PATH; the file it
-    creates first thing, to tell that it ran."""
+    creates first thing, to tell that it ran.
+    """
     shims = tmp_path / "bin"
     shims.mkdir(exist_ok=True)
     ssh = shims / "ssh"
@@ -151,7 +153,8 @@ async def test_git_clones_and_fetches(git_origin, tmp_path):
 @pytest.mark.parametrize("branch", ["index", "count"])
 async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(git_origin, tmp_path, branch):
     """The scope's branch is looked up by its ref name, so a branch named like
-    a method of Python's list (``index``) is that branch."""
+    a method of Python's list (``index``) is that branch.
+    """
     git_origin.branch(branch)
     first = git_origin.commit(branch, {"policy.rego": "package p\n# one\n"})
     fetcher = _fetcher(tmp_path / "base", _source(git_origin.url, branch=branch))
@@ -316,7 +319,8 @@ def _waiting_for_a_slot() -> int:
 
 def _stalled_clone(blackhole: int, path: Path, timeout: float, slot_timeout):
     """A clone from a remote that never answers, run by run_git_cli_op as a
-    task; the task and the op's in-flight key."""
+    task; the task and the op's in-flight key.
+    """
     key = f"stalled-{uuid.uuid4().hex}"
     url = f"http://127.0.0.1:{blackhole}/{key}.git"
     op = run_git_cli_op(
@@ -330,7 +334,8 @@ def _stalled_clone(blackhole: int, path: Path, timeout: float, slot_timeout):
 
 async def _clone_on_a_slot(origin_url: str, path: Path) -> None:
     """A git command-line clone of ``origin_url``, which first waits for a
-    SCOPES_GIT_MAX_WORKERS slot."""
+    SCOPES_GIT_MAX_WORKERS slot.
+    """
     await run_git_cli_op(
         partial(
             cli_clone,
@@ -412,7 +417,8 @@ async def test_a_hung_op_s_marker_is_written_at_its_timeout_and_removed_once_git
 ):
     """SCOPES_GIT_RECLONE_HUNG_ON_START: the marker says an op is past its
     timeout and not over. Here ssh ignores SIGTERM, so the op stays in its
-    kill grace, holding the marker, until SIGKILL ends it."""
+    kill grace, holding the marker, until SIGKILL ends it.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     started = tmp_path / "ssh.ignores"
@@ -449,7 +455,8 @@ async def test_a_member_that_outlives_sigkill_keeps_its_clone_in_flight_until_it
 ):
     """The op returns at timeout + grace + kill wait, but the clone stays in
     flight (a later sync skips it, and waits for it to be gone) until the last
-    process of the op has exited."""
+    process of the op has exited.
+    """
     started, release = tmp_path / "ssh.moved", tmp_path / "ssh.release"
     _ssh_shim(tmp_path, monkeypatch, out_of_reach(started, release))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0)
@@ -648,7 +655,8 @@ async def test_a_cli_sync_prunes_exactly_when_scopes_git_fetch_prune_is_on(
 ):
     """A sync's fetch asks for its scope's branch, and prunes only that
     branch's refs: a branch deleted on the remote that it did not ask for
-    stays."""
+    stays.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", prune)
     source = _source(git_origin.url)
     fetcher = _fetcher(tmp_path / "base", source)
@@ -884,7 +892,8 @@ def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(
 async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(op, git_origin, tmp_path):
     """An op refused before anything runs (a remote name git cannot be given)
     still calls on_gone, or its source would stay in flight, and be skipped,
-    for good."""
+    for good.
+    """
     key = f"bad-remote-{uuid.uuid4().hex}"
     source = _source(git_origin.url)
     if op == "fetch":
@@ -938,7 +947,8 @@ async def test_a_fetch_whose_fetch_head_cannot_be_written_still_counts_as_one(
 ):
     """A fetch whose FETCH_HEAD cannot be rewritten (a full disk, say) did
     fetch: the scope is updated and the fetch recorded, and the ERROR names
-    FETCH_HEAD. What reads FETCH_HEAD's age notices a disk that stays full."""
+    FETCH_HEAD. What reads FETCH_HEAD's age notices a disk that stays full.
+    """
     source = _source(git_origin.url)
     fetcher = _fetcher(tmp_path / "base", source)
     await fetcher.fetch_and_notify_on_changes()

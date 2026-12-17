@@ -1,5 +1,3 @@
-from typing import Optional
-
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from opal_common.logger import logger
@@ -11,7 +9,7 @@ class _BodyTooLarge(Exception):
     """Raised to the app when it reads a request body past the limit."""
 
 
-def _declared_length(scope: Scope) -> Optional[int]:
+def _declared_length(scope: Scope) -> int | None:
     """The request's Content-Length, or None when it has none.
 
     Raises:
@@ -80,7 +78,7 @@ class RequestBodyLimitMiddleware:
         async def counting_receive() -> Message:
             nonlocal received, too_large
             if too_large:
-                raise _BodyTooLarge()
+                raise _BodyTooLarge
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
@@ -91,7 +89,7 @@ class RequestBodyLimitMiddleware:
                         f"its body passed the limit of {self.max_body_bytes} bytes "
                         f"(OPAL_MAX_REQUEST_BODY_BYTES) at {received} bytes",
                     )
-                    raise _BodyTooLarge()
+                    raise _BodyTooLarge
             return message
 
         async def guarded_send(message: Message) -> None:

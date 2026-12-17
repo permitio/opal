@@ -8,8 +8,6 @@ startup.
 The tests run the real OpalServer app.
 """
 
-from typing import Optional
-
 import pytest
 from fastapi.testclient import TestClient
 from opal_common.authentication.signer import JWTSigner
@@ -36,7 +34,7 @@ def _signer(with_keys: bool = True) -> JWTSigner:
     )
 
 
-def _server(master_token: Optional[str], with_keys: bool = True) -> OpalServer:
+def _server(master_token: str | None, with_keys: bool = True) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -47,7 +45,7 @@ def _server(master_token: Optional[str], with_keys: bool = True) -> OpalServer:
     )
 
 
-def _client(master_token: Optional[str], with_keys: bool = True) -> TestClient:
+def _client(master_token: str | None, with_keys: bool = True) -> TestClient:
     return TestClient(_server(master_token, with_keys).app)
 
 

@@ -52,7 +52,8 @@ async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
     git_origin,
 ):
     """The tag is in the repository: neither the clone nor a fetch brings
-    it."""
+    it.
+    """
     old = git_origin.repo.references["refs/heads/dev"].target
     git_origin.repo.references.create("refs/tags/origin/dev", old)
     head = git_origin.commit("dev")
@@ -77,7 +78,8 @@ async def test_a_branch_written_as_a_revision_expression_is_not_resolved(
     git_origin,
 ):
     """``dev~1`` names no ref: it is not read as the commit before dev's
-    head."""
+    head.
+    """
     git_origin.commit("dev")
     fetcher = _fetcher(git_origin, branch="dev~1")
     await _fetcher(git_origin).fetch_and_notify_on_changes(force_fetch=True)

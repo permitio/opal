@@ -56,7 +56,8 @@ def origin(tmp_path) -> Path:
 @pytest.fixture(autouse=True)
 def _settings(tmp_path, monkeypatch):
     """As a server upgraded to this release runs by default: neither local
-    sources nor local addresses allowed, and no allow-list."""
+    sources nor local addresses allowed, and no allow-list.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "opal"))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
@@ -75,7 +76,8 @@ def _stored_with_clone(scope_id: str, url: str, origin: Path) -> Scope:
     """A scope on ``url``, with a clone of it (of ``origin``, whatever ``url``
     says) that this release made while a setting allowed the source: its
     CLONE_ID_MARKER is there, so only the source check keeps it from being
-    served."""
+    served.
+    """
     source = GitPolicyScopeSource(source_type="git", url=url, branch=BRANCH, auth=NoAuthData())
     clone = GitPolicyFetcher.repo_clone_path(Path(opal_server_config.BASE_DIR), source)
     clone.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +163,8 @@ def test_a_host_the_allow_list_leaves_out_is_not_served(origin, monkeypatch):
 
 def test_the_policy_repo_url_is_served_whatever_the_settings(origin, monkeypatch):
     """POLICY_REPO_URL, which the operator sets, is the default scope's source
-    in scopes mode: git may read it from the server's disk."""
+    in scopes mode: git may read it from the server's disk.
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", str(origin))
     http = _client(_stored_with_clone("default", str(origin), origin))
 
@@ -187,7 +190,8 @@ def test_an_unknown_scope_is_not_served_a_default_scope_whose_source_is_refused(
 
 def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
     """A name whose DNS points at the server now is the sync's to refuse
-    (check_stored_source): the bundle request reads the URL alone."""
+    (check_stored_source): the bundle request reads the URL alone.
+    """
     looked_up = []
 
     def _getaddrinfo(host, *args, **kwargs):
@@ -206,7 +210,8 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
 @pytest.fixture
 def clock(monkeypatch):
     """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the
-    test moves on."""
+    test moves on.
+    """
     clock = ManualClock()
     monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
     return clock
@@ -224,7 +229,8 @@ def _refused_counts(lines):
 
 def test_a_refused_source_is_logged_once_per_interval_with_the_count(origin, clock, monkeypatch):
     """Mutation: logging the ERROR on every request, or a line without the
-    count of the requests it stands for, fails here."""
+    count of the requests it stands for, fails here.
+    """
     events = _events(monkeypatch)
     http = _client(_stored_with_clone("s", str(origin), origin))
 
@@ -258,7 +264,8 @@ def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
 
 def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(clock, monkeypatch):
     """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
-    clone; its ERROR is throttled like a refused source's."""
+    clone; its ERROR is throttled like a refused source's.
+    """
     events = _events(monkeypatch)
     scope = Scope(
         scope_id="s",

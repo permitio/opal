@@ -20,8 +20,7 @@ setting off. The limit bounds each answer on its own: each GET /data/config
 makes one such read.
 """
 
-import asyncio
-from typing import NoReturn, Optional, Union
+from typing import NoReturn
 
 import aiohttp
 from aiohttp.helpers import get_env_proxy_for_url
@@ -47,8 +46,8 @@ EXTERNAL_SOURCE_TIMEOUT_SECONDS = 30
 
 
 async def external_source_answer(
-    url: str, token: Optional[str]
-) -> Union[RedirectResponse, DataSourceConfig]:
+    url: str, token: str | None
+) -> RedirectResponse | DataSourceConfig:
     """The answer to a caller whose data config is at ``url``: the config
     the server fetched from it, or, with
     ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` off, a redirect there.
@@ -73,7 +72,7 @@ async def external_source_answer(
     return RedirectResponse(url=set_url_query_param(url, "token", token))
 
 
-async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
+async def _fetch(url: str, token: str | None) -> DataSourceConfig:
     """GET the data config at ``url`` with ``token`` as a bearer token.
 
     No redirect is followed: one would take the token to wherever it
@@ -89,25 +88,27 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
     ssl_kwargs = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
     try:
         # No trust_env: it would also send ~/.netrc credentials to the source
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.get(
                 url,
                 headers=headers,
                 allow_redirects=False,
                 **_env_proxy(url),
                 **ssl_kwargs,
-            ) as response:
-                if response.status != status.HTTP_200_OK:
-                    _fail(url, f"the external source answered {response.status}")
-                try:
-                    body = await read_limited_body(response, url, limit)
-                except FetchedResponseTooLargeError:
-                    _fail(
-                        str(response.url.origin()),
-                        "the external source's answer is larger than "
-                        f"OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES ({limit} bytes)",
-                    )
-    except asyncio.TimeoutError:
+            ) as response,
+        ):
+            if response.status != status.HTTP_200_OK:
+                _fail(url, f"the external source answered {response.status}")
+            try:
+                body = await read_limited_body(response, url, limit)
+            except FetchedResponseTooLargeError:
+                _fail(
+                    str(response.url.origin()),
+                    "the external source's answer is larger than "
+                    f"OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES ({limit} bytes)",
+                )
+    except TimeoutError:
         _fail(
             url,
             "the external source could not be reached",
@@ -135,7 +136,8 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
 def _env_proxy(url: str) -> dict:
     """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives
     ``url``, as aiohttp's trust_env would, without its ~/.netrc lookup for the
-    source's own host."""
+    source's own host.
+    """
     try:
         proxy, proxy_auth = get_env_proxy_for_url(URL(url))
     except LookupError:
@@ -143,14 +145,15 @@ def _env_proxy(url: str) -> dict:
     return {"proxy": proxy, "proxy_auth": proxy_auth}
 
 
-def _without(text: str, url: str, token: Optional[str]) -> str:
+def _without(text: str, url: str, token: str | None) -> str:
     """``text`` with ``url``'s credentials and the caller's ``token``
-    masked."""
+    masked.
+    """
     text = redact_sensitive_text(text, url)
     return text if not token else text.replace(token, "***")
 
 
-def _fail(url: str, reason: str, detail: Optional[str] = None) -> NoReturn:
+def _fail(url: str, reason: str, detail: str | None = None) -> NoReturn:
     """Log the failure, with ``detail`` when there is one, and answer the
     caller 502 with ``reason`` alone.
 

@@ -127,7 +127,8 @@ class _Subscriber:
 
 class Instance:
     """One server worker: its own notifier + reconnecting broadcaster + a recorder
-    standing in for 'the state this worker's clients would have received'."""
+    standing in for 'the state this worker's clients would have received'.
+    """
 
     def __init__(self, bus, name, **broadcaster_kwargs):
         self.name = name
@@ -190,7 +191,8 @@ async def _wait_for(predicate, timeout=30.0):
 @pytest.mark.asyncio
 async def test_instances_converge_after_backbone_outage():
     """An update published while the backbone is DOWN must still reach the
-    other instance once the backbone recovers (replay buffer path)."""
+    other instance once the backbone recovers (replay buffer path).
+    """
     bus = InMemoryBackbone()
     a = Instance(bus, "A", resync_settle_seconds=0.05, replay_buffer_size=100)
     b = Instance(bus, "B", resync_settle_seconds=0.05, replay_buffer_size=100)

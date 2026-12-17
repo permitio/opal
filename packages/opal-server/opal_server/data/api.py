@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from opal_common.authentication.authz import (
@@ -23,7 +23,7 @@ from opal_server.data.external_source import external_source_answer
 from opal_server.pubsub import foreign_topics_for_log
 
 
-def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
+def _report_for_log(report: DataUpdateReport) -> dict[str, Any]:
     """Render a client's update report for logging.
 
     Drops each entry's ``config`` (fetcher auth headers) and ``data``
@@ -149,7 +149,7 @@ def init_data_updates_router(
         },
     )
     async def get_data_sources_config(
-        authorization: Optional[str] = Header(None),
+        authorization: str | None = Header(None),
         claims: JWTClaims = Depends(authenticator),
     ):
         """Provides OPAL clients with their base data config, meaning from
@@ -200,7 +200,7 @@ def init_data_updates_router(
         if data_sources_config.config is not None:
             logger.info("Serving source configuration")
             return data_sources_config.config
-        elif data_sources_config.external_source_url is not None:
+        if data_sources_config.external_source_url is not None:
             # The external source gets the client's token: in the redirect's
             # URL, or in a header when the server fetches the config itself.
             # With authentication on, the authenticator has already refused a
@@ -209,15 +209,14 @@ def init_data_updates_router(
                 str(data_sources_config.external_source_url),
                 get_token_from_header(authorization),
             )
-        else:
-            logger.error(
-                "data source configuration is invalid: neither an inline config "
-                "nor an external_source_url was provided"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Did not find a data source configuration!",
-            )
+        logger.error(
+            "data source configuration is invalid: neither an inline config "
+            "nor an external_source_url was provided"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Did not find a data source configuration!",
+        )
 
     @router.post(opal_server_config.DATA_CONFIG_ROUTE)
     async def publish_data_update_event(
@@ -242,7 +241,7 @@ def init_data_updates_router(
                 authenticator, claims, update
             )  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {repr(e)}")
+            logger.error(f"Unauthorized to publish update: {e!r}")
             raise
         _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 

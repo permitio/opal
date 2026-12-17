@@ -198,7 +198,8 @@ def _service(tmp_path: Path, scopes, pubsub=None) -> ScopesService:
 
 def _missing_branch_errors(records):
     """The missing-branch ERRORs logged, counted by branch (each line ends in
-    the source's URL, in parentheses)."""
+    the source's URL, in parentheses).
+    """
     return collections.Counter(
         r["message"][len(_MISSING) :].split(" (", 1)[0]
         for r in records
@@ -217,7 +218,8 @@ def _scopes_on_missing_branches(origin: git.Repo):
 @pytest.mark.asyncio
 async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(tmp_path, git_ops):
     """Mutation: dropping the pass-start check from _should_fetch makes each of
-    the five scopes on a missing branch fetch again (six fetches)."""
+    the five scopes on a missing branch fetch again (six fetches).
+    """
     origin = _origin(tmp_path / "origin")
     svc = _service(tmp_path, _scopes_on_missing_branches(origin))
     await svc.sync_scope(scope_id="s-main")
@@ -232,7 +234,8 @@ async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(tmp_path
 async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(tmp_path, git_ops):
     """Phase 1 fetches nothing for a clone whose scope was deleted after the
     pass listed it; the first phase-2 scope on a missing branch fetches the
-    clone, and the others ride that fetch."""
+    clone, and the others ride that fetch.
+    """
     origin = _origin(tmp_path / "origin")
     scopes = _scopes_on_missing_branches(origin)
     await _service(tmp_path, scopes).sync_scope(scope_id="s-main")
@@ -278,7 +281,8 @@ async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not
 @pytest.mark.asyncio
 async def test_a_branch_pushed_between_passes_is_served_by_the_next_pass(tmp_path, git_ops):
     """Phase 1's forced fetch of the next pass brings the branch, and the scope
-    on it is notified; nothing from the pass before keeps it missing."""
+    on it is notified; nothing from the pass before keeps it missing.
+    """
     origin = _origin(tmp_path / "origin")
     pubsub = _PubSub()
     svc = _service(tmp_path, _scopes_on_missing_branches(origin), pubsub)
@@ -300,7 +304,8 @@ async def test_a_failed_phase_1_fetch_is_tried_again_by_the_next_pass_not_by_pha
 ):
     """A pass tries each clone once, whatever its op ends in: a fetch that
     failed in phase 1 is not tried again by the clone's phase-2 scopes (each
-    would fail, and log it, once more), and the next pass tries it again."""
+    would fail, and log it, once more), and the next pass tries it again.
+    """
     origin = _origin(tmp_path / "origin")
     scopes = [_scope("s-main", origin), _scope("s-new", origin, "new")]
     pubsub = _PubSub()
@@ -326,7 +331,8 @@ def test_the_preload_clones_once_and_fetches_nothing_for_missing_branches(
     tmp_path, git_ops, monkeypatch, no_redis
 ):
     """The boot preload is a pass too: phase 1 clones the repository, and the
-    scopes whose branches it lacks fetch nothing more."""
+    scopes whose branches it lacks fetch nothing more.
+    """
     origin = _origin(tmp_path / "origin")
     scopes = _Scopes(_scopes_on_missing_branches(origin))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -577,7 +583,7 @@ async def test_a_blocked_clone_holds_one_phase_two_slot_and_the_other_clones_fin
     try:
         try:
             await asyncio.wait_for(others_done.wait(), _WAIT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pytest.fail(
                 f"with a's lock held, only {sorted(done)} finished; slots per clone: {dict(slots)}"
             )
@@ -716,7 +722,8 @@ async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
 async def test_a_pass_records_its_start_for_its_own_syncs_only():
     """GitPolicyFetcher.current_pass_started() is the start of the pass the
     calling task runs in, and None outside one, a task running beside the pass
-    included."""
+    included.
+    """
     go = asyncio.Event()
 
     async def pass_started(after=None):

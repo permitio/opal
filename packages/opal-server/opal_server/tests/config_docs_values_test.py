@@ -50,14 +50,14 @@ _PLACEHOLDERS = {
 
 def _sections(mdx: str):
     """(key, body) of each `#### OPAL_<key>` section."""
-    return re.findall(r"^#### OPAL_(\w+)\n(.*?)(?=^#{2,4} |\Z)", mdx, re.M | re.S)
+    return re.findall(r"^#### OPAL_(\w+)\n(.*?)(?=^#{2,4} |\Z)", mdx, re.MULTILINE | re.DOTALL)
 
 
 def _default(body: str):
-    inline = re.search(r"^Default: `([^`]*)`", body, re.M)
+    inline = re.search(r"^Default: `([^`]*)`", body, re.MULTILINE)
     if inline:
         return inline.group(1)
-    block = re.search(r"^Default:\s*\n```\w*\n(.*?)\n```", body, re.M | re.S)
+    block = re.search(r"^Default:\s*\n```\w*\n(.*?)\n```", body, re.MULTILINE | re.DOTALL)
     return block.group(1) if block else None
 
 
@@ -66,13 +66,13 @@ def _documented_values(mdx: str):
     values = []
     for key, body in _sections(mdx):
         values.append((key, _default(body), "default"))
-        options = re.search(r"Options: (.*)$", body, re.M)
+        options = re.search(r"Options: (.*)$", body, re.MULTILINE)
         if options:
             for option in re.findall(r"`([^`]*)`", options.group(1)):
                 values.append((key, option, "option"))
-    for block in re.findall(r"^```(?:bash|sh|shell)\n(.*?)^```", mdx, re.M | re.S):
+    for block in re.findall(r"^```(?:bash|sh|shell)\n(.*?)^```", mdx, re.MULTILINE | re.DOTALL):
         for token in shlex.split(block, comments=True):
-            assignment = re.fullmatch(r"OPAL_(\w+)=(.*)", token, re.S)
+            assignment = re.fullmatch(r"OPAL_(\w+)=(.*)", token, re.DOTALL)
             if assignment:
                 values.append((*assignment.groups(), "export example"))
     for key, value in re.findall(r"`OPAL_(\w+)=([^`]*)`", mdx):
@@ -82,7 +82,8 @@ def _documented_values(mdx: str):
 
 def _readers():
     """Env key (without the prefix) -> the config classes that read it, and the
-    attributes they read it into."""
+    attributes they read it into.
+    """
     readers = collections.defaultdict(list)
     for config_class, config in _CONFIGS:
         for attribute, entry in config.entries.items():
@@ -113,7 +114,8 @@ def mdx() -> str:
 
 def test_every_section_has_a_default_this_test_reads(mdx):
     """A guard that finds no values guards nothing: a reformatted `Default:`
-    line would empty the list below without failing anything."""
+    line would empty the list below without failing anything.
+    """
     sections = _sections(mdx)
     assert len(sections) == mdx.count("\n#### OPAL_")
     assert [key for key, body in sections if _default(body) is None] == []
@@ -131,7 +133,7 @@ def test_no_default_line_dates_the_default(mdx):
     dated = [
         f"OPAL_{key}: {line.strip()}"
         for key, body in _sections(mdx)
-        for line in re.findall(r"^Default: `[^`]*`(.+)$", body, re.M)
+        for line in re.findall(r"^Default: `[^`]*`(.+)$", body, re.MULTILINE)
         if re.search(r"\bv?\d+\.\d+|\b(?:will|was|before)\b", line)
     ]
 
@@ -225,7 +227,8 @@ def _identifier_uses():
 def test_every_declared_setting_has_one_section(mdx):
     """The other tests walk the reference's sections, so a setting with no
     `#### OPAL_<key>` section passes them all, and only the first of two
-    sections for one setting is read, while both render."""
+    sections for one setting is read, while both render.
+    """
     documented = collections.Counter(key for key, _ in _sections(mdx))
     missing = sorted(f"OPAL_{key}" for key in _READERS if documented[key] == 0)
     doubled = sorted(f"OPAL_{key}" for key, count in documented.items() if count > 1)
@@ -242,7 +245,8 @@ def test_every_declared_setting_has_one_section(mdx):
 def test_every_example_names_a_setting_some_config_declares(mdx):
     """An example that names no declared setting does nothing when copied, as a
     removed setting's name left in an ``export`` line would; the values test
-    above leaves such names out, since no config can load them."""
+    above leaves such names out, since no config can load them.
+    """
     examples = [key for key, _, where in _documented_values(mdx) if where.endswith("example")]
     undeclared = sorted({key for key in examples if key not in _READERS})
 
@@ -256,7 +260,8 @@ def test_every_example_names_a_setting_some_config_declares(mdx):
 
 def test_every_documented_setting_is_read_by_the_code(mdx):
     """Read means that a config reads the documented name from the environment,
-    and that the attribute it reads it into is used beyond its declaration."""
+    and that the attribute it reads it into is used beyond its declaration.
+    """
     uses = _identifier_uses()
     declarations = collections.Counter(
         attribute for readers in _READERS.values() for _, attribute in readers

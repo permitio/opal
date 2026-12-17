@@ -61,7 +61,8 @@ _REQUIRED = "https://git.example.com/org/policy.git"
 def scopes_server(tmp_path_factory):
     """A scopes server with the watcher, the publisher and a reconnecting
     broadcaster: one whose leader writes a heartbeat and whose workers each
-    hold a backbone subscription. Built once; nothing here connects."""
+    hold a backbone subscription. Built once; nothing here connects.
+    """
     saved = {
         key: getattr(opal_server_config, key)
         for key in ("SCOPES", "REDIS_URL", "LEADER_LOCK_FILE_PATH", "BASE_DIR")
@@ -85,7 +86,8 @@ def scopes_server(tmp_path_factory):
 @pytest.fixture(scope="module")
 def plain_server():
     """A server with no scopes and no broadcaster, whose leader watches a
-    single policy repository (the watcher on, as by default)."""
+    single policy repository (the watcher on, as by default).
+    """
     scopes = opal_server_config.SCOPES
     opal_server_config.SCOPES = False
     try:
@@ -106,7 +108,8 @@ def _fresh_health(server):
 def scopes(scopes_server, monkeypatch, tmp_path):
     """The scopes server as a worker that has just started (its background task
     not run yet), with a BASE_DIR of the test's own, an idle healthy
-    broadcaster and a latch that has seen nothing."""
+    broadcaster and a latch that has seen nothing.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [])
@@ -142,7 +145,8 @@ def _broadcaster(server, listeners=0, reader=None):
 
 class _Reader:
     """Stands in for the reader task: pending (mid-reconnect included) or
-    done (gave up or died)."""
+    done (gave up or died).
+    """
 
     def __init__(self, done: bool) -> None:
         self._done = done
@@ -265,7 +269,8 @@ def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(scopes_server, monkeypatch):
     """The worker restarts itself without waiting for the probe. Patched so
-    the test process is not sent SIGTERM."""
+    the test process is not sent SIGTERM.
+    """
     shutdowns = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
     await scopes_server.pubsub.broadcaster._fire_give_up()
@@ -489,7 +494,8 @@ class _Publisher:
 
 class _Context:
     """The worker's global listening context; raises on enter when told to,
-    after counting the listener as the library does."""
+    after counting the listener as the library does.
+    """
 
     def __init__(self, fail: bool) -> None:
         self._fail = fail
@@ -518,7 +524,8 @@ class _NeverGranted:
 
 async def _start_worker(server, monkeypatch, context):
     """Run the worker's background task up to the leadership lock, which never
-    comes (a non-leader worker)."""
+    comes (a non-leader worker).
+    """
     monkeypatch.setattr(server_module, "NamedLock", _NeverGranted)
 
     async def _subscribe(endpoint):
@@ -598,7 +605,8 @@ def quick_heartbeat(monkeypatch):
 
 class _Clock:
     """The time the health module reads. It stands still until ``advance``,
-    so a machine that pauses the test run ages no heartbeat and no git op."""
+    so a machine that pauses the test run ages no heartbeat and no git op.
+    """
 
     def __init__(self) -> None:
         self._wall = time.time()
@@ -626,7 +634,8 @@ def clock(monkeypatch):
 @pytest.fixture
 def stalled_clone(git_http, make_origin, tmp_path):
     """A scope fetcher whose first sync is a git command-line clone that the
-    server stalls mid-pack until released."""
+    server stalls mid-pack until released.
+    """
     caches = (
         GitPolicyFetcher.repos,
         GitPolicyFetcher.repos_last_fetched,
@@ -683,7 +692,8 @@ async def test_a_clone_within_its_timeout_keeps_live_200(
     running_for,
 ):
     """The clone runs for longer than the heartbeat's limit and than a fetch's
-    bound, so a bound from the fetch timeout would fail /healthz/live."""
+    bound, so a bound from the fetch timeout would fail /healthz/live.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone_timeout)
     assert running_for > cli_op_bound(120.0)
@@ -708,7 +718,8 @@ def test_a_wedged_leader_loop_fails_live_once_its_heartbeat_is_too_old(
     scopes, tmp_path, clock, quick_heartbeat
 ):
     """The leader's event loop, on a thread of its own, blocks until it is
-    resumed; this worker answers from its own."""
+    resumed; this worker answers from its own.
+    """
     wedge, wedged, resume, done = (threading.Event() for _ in range(4))
 
     async def _leader():
@@ -798,7 +809,8 @@ class _Redis:
 def leader(scopes, monkeypatch, quick_heartbeat):
     """The scopes server as the worker that wins the leadership lock, with
     OPAL_POLICY_REPO_URL set (its election stores the default scope in Redis)
-    and quick retries of that store."""
+    and quick retries of that store.
+    """
     from opal_server.scopes import loader as loader_module
 
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", _REQUIRED)
@@ -826,7 +838,8 @@ def leader(scopes, monkeypatch, quick_heartbeat):
 async def _assert_no_beat_follows(base: Path, clock: _Clock) -> None:
     """The heartbeat was written and is not written again: the next beat of
     one still running falls due here, and would write the clock's new
-    time."""
+    time.
+    """
     path = base / HEARTBEAT_FILE_NAME
     stopped = path.read_text()
     clock.advance(1)

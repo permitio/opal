@@ -13,7 +13,6 @@ nothing listens.
 import os
 import re
 import shlex
-from typing import Dict, List
 
 import pytest
 from opal_common.tests.keyless_start import run
@@ -22,9 +21,10 @@ from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 _STARTS = "THE ENGINE WOULD START"
 
 
-def _cli(package: str) -> List[str]:
+def _cli(package: str) -> list[str]:
     """`<package>'s CLI run`, with uvicorn.run importing the app instead of
-    serving it."""
+    serving it.
+    """
     return [
         "-c",
         "import importlib, uvicorn\n"
@@ -38,32 +38,33 @@ def _cli(package: str) -> List[str]:
     ]
 
 
-def _block(heading: str) -> Dict[str, str]:
+def _block(heading: str) -> dict[str, str]:
     """The settings the bash block under ``heading`` in Essential
-    Configuration exports."""
+    Configuration exports.
+    """
     require_in_checkout(CONFIGURATION_MDX)
     essential = re.search(
         r"^### Essential Configuration\n(.*?)^### ",
         CONFIGURATION_MDX.read_text(),
-        re.M | re.S,
+        re.MULTILINE | re.DOTALL,
     )
     assert essential, f"{CONFIGURATION_MDX.name} has no Essential Configuration section"
     block = re.search(
         rf"^#### {re.escape(heading)}\n```bash\n(.*?)^```",
         essential.group(1),
-        re.M | re.S,
+        re.MULTILINE | re.DOTALL,
     )
     assert block, f"Essential Configuration has no bash block under {heading}"
     exports = {}
     for token in shlex.split(block.group(1), comments=True):
-        assignment = re.fullmatch(r"(OPAL_\w+)=(.*)", token, re.S)
+        assignment = re.fullmatch(r"(OPAL_\w+)=(.*)", token, re.DOTALL)
         if assignment:
             exports[assignment.group(1)] = assignment.group(2)
     assert exports, f"the {heading} block exports no OPAL_ setting"
     return exports
 
 
-def _environment(settings: Dict[str, str]) -> Dict[str, str]:
+def _environment(settings: dict[str, str]) -> dict[str, str]:
     """This process's environment with no OPAL_ setting but ``settings``."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("OPAL_")}
     env.update(settings)

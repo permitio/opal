@@ -18,9 +18,9 @@ Postgres or Redis is contacted.
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Callable
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -54,7 +54,8 @@ SETTLE_SECONDS = 3600.0
 
 def _clock(monkeypatch) -> LoopClock:
     """The clock of the loop's sleeps and of the broadcaster's own
-    readings."""
+    readings.
+    """
     clock = LoopClock()
     monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
     return clock
@@ -62,7 +63,8 @@ def _clock(monkeypatch) -> LoopClock:
 
 async def _settle(clock: LoopClock, backbone: _Backbone, seconds: float) -> None:
     """Let the last ``seconds`` of a settle wait run out, and check that
-    nothing has reached the backbone until the last minute of it."""
+    nothing has reached the backbone until the last minute of it.
+    """
     await loop_turns()
     clock.advance(seconds - 60)
     await loop_turns()
@@ -72,7 +74,8 @@ async def _settle(clock: LoopClock, backbone: _Backbone, seconds: float) -> None
 
 async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None:
     """Let the settle times and random delays of a recovery and of its
-    clients' resync run out, one after the other, until ``done()``."""
+    clients' resync run out, one after the other, until ``done()``.
+    """
     for _ in range(10):
         if done():
             return
@@ -84,7 +87,8 @@ async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None
 class _Gate:
     """A gate the fake backbone's publishes wait at, which counts them while
     they wait. Past it, a publish takes a turn of the event loop, as one
-    that writes to a socket does."""
+    that writes to a socket does.
+    """
 
     def __init__(self):
         self._open = asyncio.Event()
@@ -108,13 +112,14 @@ class _Gate:
 
 class _FlakyBackbone(_Backbone):
     """The fake backbone, on which the next ``fail`` publishes that pass the
-    gate fail as a lost connection does."""
+    gate fail as a lost connection does.
+    """
 
     def __init__(self):
         super().__init__()
         self.fail = 0
 
-    def channel(self, _url: str) -> "_FlakyChannel":
+    def channel(self, _url: str) -> _FlakyChannel:
         return _FlakyChannel(self)
 
 
@@ -142,7 +147,8 @@ async def _published(backbone: _Backbone, count: int) -> None:
 
 def _close(backbone: _Backbone) -> None:
     """Take the backbone down: publishes fail, and the listener's next
-    connect waits until it is opened again."""
+    connect waits until it is opened again.
+    """
     backbone.down = True
     backbone.opened.clear()
 
@@ -186,7 +192,8 @@ async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held
     """A broadcast on a topic the freeze lets through fails in a gap. Once
     the listener is subscribed again, a publish during the settle wait goes
     to the backbone after it, once the settle time is over, and the clients
-    are resynced once."""
+    are resynced once.
+    """
     clock = _clock(monkeypatch)
     backbone = _Backbone()
     pubsub, broadcaster = _server(

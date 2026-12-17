@@ -21,10 +21,11 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -79,8 +80,8 @@ class WorkerHealth:
 
     expects_scopes_leader: bool = False
     expects_backbone_subscription: bool = False
-    started_at: Optional[float] = None
-    backbone_subscribed: Optional[bool] = None
+    started_at: float | None = None
+    backbone_subscribed: bool | None = None
     startup_passed: bool = False
 
 
@@ -88,9 +89,10 @@ def heartbeat_path(base_dir: Path) -> Path:
     return base_dir / HEARTBEAT_FILE_NAME
 
 
-def read_heartbeat_at(base_dir: Path) -> Optional[float]:
+def read_heartbeat_at(base_dir: Path) -> float | None:
     """When the scopes leader last wrote its heartbeat (epoch seconds); None
-    when there is none, or none that can be read."""
+    when there is none, or none that can be read.
+    """
     path = heartbeat_path(base_dir)
     try:
         beat = json.loads(path.read_text())
@@ -123,8 +125,8 @@ class LeaderHeartbeat:
     """
 
     def __init__(self) -> None:
-        self._last_attempt_at: Optional[float] = None
-        self._last_attempt: Optional[str] = None
+        self._last_attempt_at: float | None = None
+        self._last_attempt: str | None = None
         self._held = False
         self._write_failed = False
 
@@ -272,7 +274,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
                     on_disk.add(entry.name)
     except FileNotFoundError:
         logger.debug("No scope clones yet in {path}", path=str(clones))
-    failures: Dict[str, int] = dict(GitPolicyFetcher.fetch_failures)
+    failures: dict[str, int] = dict(GitPolicyFetcher.fetch_failures)
     for source_id in sorted(on_disk | set(failures)):
         repo, _, shard = source_id.rpartition("-")
         tags = {"repo": repo[:12], "shard": shard}
@@ -283,7 +285,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
         metrics.gauge("opal_server.scopes.repo_fetch_failures", failures.get(source_id, 0), tags)
 
 
-def _fetch_head_age(fetch_head: Path, now: float) -> Optional[float]:
+def _fetch_head_age(fetch_head: Path, now: float) -> float | None:
     try:
         mtime = os.stat(fetch_head).st_mtime
     except FileNotFoundError, NotADirectoryError:
@@ -298,9 +300,10 @@ def _fetch_head_age(fetch_head: Path, now: float) -> Optional[float]:
     return max(0.0, now - mtime)
 
 
-def _reader_healthy(server: "OpalServer") -> bool:
+def _reader_healthy(server: OpalServer) -> bool:
     """False when this worker's reconnecting broadcaster reader gave up, died,
-    or is missing while clients listen (is_reader_healthy)."""
+    or is missing while clients listen (is_reader_healthy).
+    """
     broadcaster = server.pubsub.broadcaster
     if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or not isinstance(
         broadcaster, ReconnectingBroadcaster
@@ -314,7 +317,7 @@ def _pubsub_route_mounted(app: FastAPI) -> bool:
     return any(route.matches(_PUBSUB_SCOPE)[0] == Match.FULL for route in app.router.routes)
 
 
-def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
+def register_health_routes(app: FastAPI, server: OpalServer) -> None:
     """Mount /healthz/live, /healthz/started and /healthcheck on ``app``.
 
     Args:
@@ -325,7 +328,7 @@ def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
 
     @app.get("/healthz/live", include_in_schema=False)
     def healthz_live():
-        failed: List[str] = []
+        failed: list[str] = []
         if not _reader_healthy(server):
             failed.append("broadcaster")
         if server.health.expects_scopes_leader:
@@ -342,7 +345,7 @@ def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
         if health.startup_passed:
             return {"status": "ok"}
         base_dir = Path(opal_server_config.BASE_DIR)
-        waiting: List[str] = []
+        waiting: list[str] = []
         if health.started_at is None:
             waiting.append("worker")
         if health.expects_scopes_leader:

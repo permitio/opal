@@ -18,7 +18,7 @@ limit gets a WARNING that cuts them the same way.
 """
 
 import logging
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 from opal_common.config import opal_common_config
@@ -77,13 +77,13 @@ class _Endpoint:
     """Records what the statistics publish."""
 
     def __init__(self):
-        self.published: List[tuple] = []
+        self.published: list[tuple] = []
 
-    async def publish(self, topics: List[str], data: Any = None):
+    async def publish(self, topics: list[str], data: Any = None):
         self.published.append((topics, data))
 
 
-def _record(number: int = 0) -> Dict[str, Any]:
+def _record(number: int = 0) -> dict[str, Any]:
     return {
         "rpc_id": f"rpc-{number}",
         "client_id": f"client-{number}",
@@ -91,13 +91,14 @@ def _record(number: int = 0) -> Dict[str, Any]:
     }
 
 
-def _topics_not_strings(count: int) -> Dict[str, Any]:
+def _topics_not_strings(count: int) -> dict[str, Any]:
     """A client record with ``count`` topics that are not strings: one
-    problem each."""
+    problem each.
+    """
     return {**_record(), "topics": [1] * count}
 
 
-def _sync_response(clients: Dict[str, Any]) -> Dict[str, Any]:
+def _sync_response(clients: dict[str, Any]) -> dict[str, Any]:
     return {
         "requesting_worker_id": "worker-1",
         "clients": clients,
@@ -105,7 +106,7 @@ def _sync_response(clients: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _rpc_ids(stats: OpalStatistics) -> List[str]:
+def _rpc_ids(stats: OpalStatistics) -> list[str]:
     return [r.rpc_id for records in stats.state.clients.values() for r in records]
 
 
@@ -255,7 +256,8 @@ async def test_a_remove_client_message_after_ones_that_are_not_strings_removes()
 async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(monkeypatch, caplog):
     """Through the server's real ``/ws``: each record that is not an object
     gets the WARNING, the pub/sub library logs no handler failure, and the
-    peer's connection and its next record are taken as before."""
+    peer's connection and its next record are taken as before.
+    """
     monkeypatch.setattr(logging.getLogger(NOTIFIER_LOGGER), "disabled", False)
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
@@ -322,7 +324,8 @@ async def test_a_refusal_lists_its_problems_up_to_five():
 )
 async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clients, expected):
     """A problem's place holds the message's own dict keys, so it is cut; one
-    problem is still named, where and how."""
+    problem is still named, where and how.
+    """
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -343,7 +346,8 @@ async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_wa
     """Through the server's real ``/ws``, with a client's token: a record
     with 400000 topics that are not strings, under the publish limit, gets
     one WARNING that counts its problems, and the peer's next record is
-    kept."""
+    kept.
+    """
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         async with _peer(host, _token(peer_type="client")) as peer:
@@ -363,13 +367,14 @@ async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_wa
     assert "400000 validation errors for ChannelStats" in warning["message"]
 
 
-def _topics(count: int) -> List[str]:
+def _topics(count: int) -> list[str]:
     return [f"topic-{i}" for i in range(count)]
 
 
-async def _line_for(record: Dict[str, Any]) -> Dict[str, Any]:
+async def _line_for(record: dict[str, Any]) -> dict[str, Any]:
     """The one INFO line that a kept ``record`` gets, as a sink at the
-    deployed level receives it."""
+    deployed level receives it.
+    """
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -382,7 +387,7 @@ async def _line_for(record: Dict[str, Any]) -> Dict[str, Any]:
     return line
 
 
-async def _set_client_line(topics: List[str]) -> Dict[str, Any]:
+async def _set_client_line(topics: list[str]) -> dict[str, Any]:
     """The one INFO line that a kept record with ``topics`` gets."""
     return await _line_for({**_record(), "topics": topics})
 
@@ -402,7 +407,8 @@ async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count
     count,
 ):
     """The line, and the fields a serializing sink writes beside it
-    (``OPAL_LOG_SERIALIZE``), stay under 1000 characters."""
+    (``OPAL_LOG_SERIALIZE``), stay under 1000 characters.
+    """
     line = await _set_client_line(_topics(count))
 
     message = line["message"]
@@ -415,7 +421,8 @@ async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count
 @pytest.mark.asyncio
 async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
     """Ten topics of 100000 characters each: each is named by its first 100
-    characters and its length."""
+    characters and its length.
+    """
     line = await _set_client_line([str(i) * 100_000 for i in range(10)])
 
     message = line["message"]
@@ -429,7 +436,8 @@ async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
 async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field):
     """A client id or channel id of 500000 characters is named by its first
     100 characters and its length, in the line and in the fields a
-    serializing sink writes beside it (``OPAL_LOG_SERIALIZE``)."""
+    serializing sink writes beside it (``OPAL_LOG_SERIALIZE``).
+    """
     line = await _line_for({**_record(), field: "i" * LONG_ID_CHARS})
 
     assert len(line["message"]) < CUT_ID_LINE_CHARS_UNDER

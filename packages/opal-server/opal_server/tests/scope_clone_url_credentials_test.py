@@ -73,7 +73,8 @@ def _files_with_token(root: Path):
 def _clone_as_libgit2_did(url: str, clone: Path) -> None:
     """A clone of ``url`` as earlier releases made it with libgit2: the URL,
     token and all, in its config and in the ``clone: from`` of its reflogs
-    (git writes the URL there without its credentials)."""
+    (git writes the URL there without its credentials).
+    """
     git_clone(url, clone)
     without = url.replace(f"x-access-token:{_TOKEN}@", "")
     for log in (clone / ".git" / "logs").rglob("*"):
@@ -160,7 +161,8 @@ def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try
     """A clone whose config another git is writing (its config.lock held)
     keeps the URL with its credentials for now: a WARNING names the clone and
     not the credentials, and the next try, once the lock is gone, takes them
-    out."""
+    out.
+    """
     url = "https://alice:s3cret@git.example.test/r.git"
     fetcher = _fetcher(url)
     repo = pygit2.init_repository(str(fetcher._repo_path))

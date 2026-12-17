@@ -74,7 +74,8 @@ def sink(monkeypatch):
 @pytest.fixture
 def wall(monkeypatch) -> ManualClock:
     """The time of day the health module reads; it stands still until the test
-    moves it."""
+    moves it.
+    """
     clock = ManualClock()
     monkeypatch.setattr(health, "time", SimpleNamespace(time=clock))
     return clock
@@ -473,7 +474,8 @@ def test_the_failure_counts_survive_the_pre_fork_reset(base):
 @pytest.mark.asyncio
 async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(base, sink, monkeypatch):
     """A clone git refuses (no such repository) counts one failure, and the
-    heartbeat goes on through it."""
+    heartbeat goes on through it.
+    """
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.02)
     missing = base / "no-such-repo.git"
     fetcher = GitPolicyFetcher(base, "scope", _source(url=missing.as_uri()))
@@ -509,7 +511,6 @@ class _Service:
     async def sync_scope(self, *args, **kwargs):
         if self._fail:
             raise RuntimeError("the scope store is down")
-        return None
 
 
 def _task(fail=False) -> ScopesPolicyWatcherTask:

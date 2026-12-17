@@ -28,7 +28,8 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 @pytest.fixture(autouse=True)
 def policy_repo(monkeypatch, tmp_path):
     """The server's policy repo clone, with ``root.rego`` and
-    ``team/team.rego``."""
+    ``team/team.rego``.
+    """
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)

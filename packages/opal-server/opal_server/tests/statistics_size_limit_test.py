@@ -13,7 +13,8 @@ limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.p
 
 import json
 import tracemalloc
-from typing import Any, Callable, Dict, List
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from loguru import logger
@@ -29,7 +30,7 @@ from opal_server.statistics import (
 _FULL = "The statistics table is full"
 
 
-def _record(client: str, rpc: str, topics: List[str] = ("policy_data",)) -> dict:
+def _record(client: str, rpc: str, topics: list[str] = ("policy_data",)) -> dict:
     return {"client_id": client, "rpc_id": rpc, "topics": list(topics)}
 
 
@@ -37,7 +38,7 @@ def _size(record: dict) -> int:
     return held_bytes(ChannelStats(**record))
 
 
-def _records(stats: OpalStatistics) -> List[str]:
+def _records(stats: OpalStatistics) -> list[str]:
     return sorted(record.rpc_id for records in stats.state.clients.values() for record in records)
 
 
@@ -116,7 +117,7 @@ async def test_a_record_bigger_than_the_whole_table_is_dropped(limit):
 async def test_another_workers_state_is_taken_up_to_the_limit(limit):
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
-    clients: Dict[str, Any] = {
+    clients: dict[str, Any] = {
         f"client-{n}": [ChannelStats(**_record(f"client-{n}", f"rpc-{n}"))] for n in range(5)
     }
     response = SyncResponse(
@@ -174,7 +175,8 @@ async def test_the_limit_bounds_the_memory_the_records_hold(
     monkeypatch, make: Callable[[int], dict], offered: int
 ):
     """Records as the server gets them, parsed from JSON, take no more memory
-    than the limit, and fill most of it."""
+    than the limit, and fill most of it.
+    """
     max_bytes = 4 * 1024 * 1024
     monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", max_bytes)
     stats = OpalStatistics(endpoint=None)

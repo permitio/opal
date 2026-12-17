@@ -1,7 +1,8 @@
 """The INFO lines of a backbone gap, kept until 0.10 runs in production: the
 listener's reconnect (failed attempts, time without a subscription), a full
 replay buffer (once per fill), and the replay after the gap (replayed, failed
-and dropped counts, the gap's length)."""
+and dropped counts, the gap's length).
+"""
 
 import asyncio
 import json
@@ -88,7 +89,8 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
 @pytest.mark.asyncio
 async def test_a_full_replay_buffer_is_logged_once_per_fill():
     """Two broadcasts over a buffer of two: one line, at the first drop; after
-    a replay empties it, the next fill logs again."""
+    a replay empties it, the next fill logs again.
+    """
     bus = FakeBus()
     broadcaster = _broadcaster(bus, replay_buffer_size=2)
 
@@ -124,7 +126,8 @@ class _RefusesSomeThenFails:
     """A backbone that refuses the broadcasts numbered in ``refused`` for a
     reason other than transport and takes the others, up to the one numbered
     ``down_at``: while that one is under way, the broadcasts numbered in
-    ``refill`` fail and are buffered, then it fails for a transport reason."""
+    ``refill`` fail and are buffered, then it fails for a transport reason.
+    """
 
     def __init__(self, broadcaster, refused, down_at, refill):
         self._broadcaster = broadcaster

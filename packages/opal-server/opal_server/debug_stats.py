@@ -6,7 +6,6 @@ observe the cache growth that the memory-leak fix (PR2) eliminates.
 
 import os
 from pathlib import Path
-from typing import Dict
 
 from fastapi import Depends, FastAPI
 from opal_common.authentication.authz import require_unscoped_datasource
@@ -28,12 +27,13 @@ def _read_rss_kb() -> int:
     return 0
 
 
-def git_fetcher_cache_stats() -> Dict:
+def git_fetcher_cache_stats() -> dict:
     """Sizes + keys of the process-global GitPolicyFetcher caches (the three
     the leak tests drain, and the git command-line fetch's batches and branch
     attempts, per source), RSS, and the worker pid (per-process caches: the pid
     identifies WHICH worker answered, so multi-worker bed tests can assert per-
-    worker drain)."""
+    worker drain).
+    """
     # Snapshot each cache once (dict.copy() is a single C-level operation,
     # atomic under the GIL): this handler runs on a Starlette worker thread
     # while the caches are mutated on the event-loop/executor threads, so
@@ -81,7 +81,7 @@ def register_internal_stats_route(
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to get the git fetcher cache stats: {repr(ex)}")
+            logger.error(f"Unauthorized to get the git fetcher cache stats: {ex!r}")
             raise
 
     # Deliberately a sync def: Starlette runs it in its own threadpool, which is
@@ -94,5 +94,5 @@ def register_internal_stats_route(
         include_in_schema=False,
         dependencies=[Depends(require_datasource)],
     )
-    def _git_fetcher_cache_stats() -> Dict:
+    def _git_fetcher_cache_stats() -> dict:
         return git_fetcher_cache_stats()

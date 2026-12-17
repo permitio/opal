@@ -14,8 +14,6 @@ starts no check, and with an API policy source it takes a datasource token
 instead: nothing is logged then.
 """
 
-from typing import List, Optional
-
 import pytest
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import PolicySourceTypes
@@ -43,10 +41,10 @@ def starting(request) -> dict:
 def _warnings(
     monkeypatch,
     starting: dict,
-    secret: Optional[str],
+    secret: str | None,
     source=PolicySourceTypes.Git,
-    repo_url: Optional[str] = REPO_URL,
-) -> List[str]:
+    repo_url: str | None = REPO_URL,
+) -> list[str]:
     with capture_records() as logs:
         start(monkeypatch, secret, source=source, repo_url=repo_url, **starting)
     assert [r for r in logs.emitted if r["level"].name == "ERROR"] == []
@@ -84,5 +82,6 @@ def test_an_api_policy_source_gets_none(monkeypatch, starting):
 @pytest.mark.parametrize("secret", [None, SHORT_SECRET], ids=["unset", "short"])
 def test_without_a_repository_url_there_is_none(monkeypatch, starting, secret, repo_url):
     """POST /webhook starts no policy check without ``OPAL_POLICY_REPO_URL``,
-    so there is nothing to warn about."""
+    so there is nothing to warn about.
+    """
     assert _warnings(monkeypatch, starting, secret, repo_url=repo_url) == []

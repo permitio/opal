@@ -18,8 +18,9 @@ delivering to every subscription made on it.
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any, AsyncIterator, List, Set, Tuple
+from typing import Any
 
 import pytest
 from broadcaster import Broadcast, Event
@@ -41,15 +42,16 @@ OTHER_WORKER = "another-worker"
 
 class _Backbone:
     """Like Postgres LISTEN/NOTIFY: a broadcast reaches the connections that
-    are subscribed to its channel at that moment."""
+    are subscribed to its channel at that moment.
+    """
 
     def __init__(self):
-        self.connections: Set["_Connection"] = set()
-        self.published: List[dict] = []
+        self.connections: set[_Connection] = set()
+        self.published: list[dict] = []
         # One entry for each subscription made on a channel, in order.
         self.subscriptions: asyncio.Queue = asyncio.Queue()
 
-    def channel(self, _url: str) -> "_Channel":
+    def channel(self, _url: str) -> _Channel:
         return _Channel(self)
 
     def deliver(self, channel: str, message: str) -> None:
@@ -70,7 +72,7 @@ class _Connection(BroadcastBackend):
 
     def __init__(self, backbone: _Backbone):
         self._backbone = backbone
-        self._channels: Set[str] = set()
+        self._channels: set[str] = set()
         self._inbox: asyncio.Queue = asyncio.Queue()
 
     async def connect(self) -> None:
@@ -111,10 +113,11 @@ class _Channel(Broadcast):
             yield subscriber
 
 
-def _server(monkeypatch, backbone: _Backbone) -> Tuple[PubSub, ReconnectingBroadcaster]:
+def _server(monkeypatch, backbone: _Backbone) -> tuple[PubSub, ReconnectingBroadcaster]:
     """A server and its broadcaster, on ``backbone``, with the default freeze
     and resync, no backoff between the reader's attempts and no settle
-    wait."""
+    wait.
+    """
     config = {
         "BROADCAST_FREEZE_ON_DISCONNECT": True,
         "BROADCAST_RESYNC_ON_RECONNECT": True,
@@ -133,7 +136,7 @@ def _server(monkeypatch, backbone: _Backbone) -> Tuple[PubSub, ReconnectingBroad
 
 def _hold_the_first_reader_ending(
     monkeypatch, broadcaster: ReconnectingBroadcaster
-) -> Tuple[asyncio.Event, asyncio.Event]:
+) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold the first reader that ends where it waits for the tasks it
     started, as a reader with a delivery still running does.
 
@@ -161,7 +164,8 @@ async def _handover(
 ) -> AsyncIterator[None]:
     """The worker's only listener leaves and a new one arrives while the old
     reader is still ending; the block runs once the old reader has ended and
-    the new one has subscribed, with the new listener still there."""
+    the new one has subscribed, with the new listener still there.
+    """
     held, release = _hold_the_first_reader_ending(monkeypatch, broadcaster)
     first = broadcaster.get_listening_context()
     await first.__aenter__()
@@ -191,7 +195,8 @@ async def _handover(
 @pytest.mark.asyncio
 async def test_the_old_reader_closes_its_own_connection_only(monkeypatch):
     """Mutation: an old reader that closes no connection leaves its own open
-    for good; one that closes the shared channel leaves none."""
+    for good; one that closes the shared channel leaves none.
+    """
     backbone = _Backbone()
     _, broadcaster = _server(monkeypatch, backbone)
     async with _handover(monkeypatch, backbone, broadcaster):
@@ -227,10 +232,11 @@ async def test_a_reader_that_ends_with_no_new_listener_marks_the_subscription_lo
 @pytest.mark.asyncio
 async def test_the_new_listener_gets_the_other_workers_broadcasts(monkeypatch):
     """Mutation: letting the old reader disconnect the channel the new one
-    subscribed on stops every broadcast from reaching this worker."""
+    subscribed on stops every broadcast from reaching this worker.
+    """
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone)
-    received: List[Any] = []
+    received: list[Any] = []
     arrived = asyncio.Event()
 
     async def on_update(subscription, data):
