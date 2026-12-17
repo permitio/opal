@@ -19,5 +19,5 @@ def get_rego_package(contents: str) -> str | None:
         if _BLANK_OR_COMMENT.match(line):
             continue
         match = REGO_PACKAGE_DECLARATION.match(line)
-        return match.group(1) if match is not None else None
+        return str(match.group(1)) if match is not None else None
     return None

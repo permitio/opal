@@ -1,45 +1,36 @@
-import os
+# ruff: noqa: INP001  # engine/tests has no __init__.py (outside this change)
+from pathlib import Path
 
 import pytest
 from opal_common.engine.parsing import get_rego_package
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
 
 def test_can_extract_the_correct_package_name() -> None:
-    """The different variations of package names (with real examples from opa
-    playground).
-    """
+    """The different variations of package names (with real examples from opa playground)."""
     # package in first line, no dots
-    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/play.rego")
-    with open(source_rego) as f:
-        contents = f.read()
-        assert get_rego_package(contents) == "play"
+    contents = (FIXTURES / "play.rego").read_text()
+    assert get_rego_package(contents) == "play"
 
     # package after comments, two part name
-    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/rbac.rego")
-    with open(source_rego) as f:
-        contents = f.read()
-        assert get_rego_package(contents) == "app.rbac"
+    contents = (FIXTURES / "rbac.rego").read_text()
+    assert get_rego_package(contents) == "app.rbac"
 
     # package after comments, three part name
-    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/jwt.rego")
-    with open(source_rego) as f:
-        contents = f.read()
-        assert get_rego_package(contents) == "envoy.http.jwt"
+    contents = (FIXTURES / "jwt.rego").read_text()
+    assert get_rego_package(contents) == "envoy.http.jwt"
 
 
 def test_no_package_name_in_file() -> None:
     """Test no package name in module or invalid package."""
     # package line was removed
-    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/no-package.rego")
-    with open(source_rego) as f:
-        contents = f.read()
-        assert get_rego_package(contents) is None
+    contents = (FIXTURES / "no-package.rego").read_text()
+    assert get_rego_package(contents) is None
 
     # package line with invalid contents
-    source_rego = os.path.join(os.path.dirname(__file__), "fixtures/invalid-package.rego")
-    with open(source_rego) as f:
-        contents = f.read()
-        assert get_rego_package(contents) is None
+    contents = (FIXTURES / "invalid-package.rego").read_text()
+    assert get_rego_package(contents) is None
 
     # empty file
     assert get_rego_package("") is None
@@ -63,9 +54,10 @@ package system.authz
         ('package app["my-policy"]', 'app["my-policy"]'),
     ],
 )
-def test_only_the_package_declaration_names_the_package(declaration, package) -> None:
-    """A later line that reads as a package declaration, as in a raw string, is
-    not the module's package, whatever the declaration's form.
+def test_only_the_package_declaration_names_the_package(declaration: str, package: str) -> None:
+    """A later line that reads as a package declaration, as in a raw string, is not the package.
+
+    It is not the module's package, whatever the declaration's form.
     """
     contents = SYSTEM_LINE_IN_A_STRING.format(declaration=declaration)
 
