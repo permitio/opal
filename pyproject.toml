@@ -25,6 +25,7 @@ dev = [
     "uv==0.13.13",
     "wheel==0.48.0",
     "zipp==4.1.2",
+    "types-aiofiles==25.1.0.20261107",
 ]
 # The unit tests of the packages and the tests of the workflow scripts, on the test runner's image.
 server-test = [
