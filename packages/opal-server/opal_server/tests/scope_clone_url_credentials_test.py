@@ -17,6 +17,7 @@ CLONE_ID_MARKER, is cloned again anyway; with it off it is kept.
 import base64
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -28,11 +29,11 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 from opal_server.tests.scope_policy_clone_wait_test import until
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
     from collections.abc import Callable
+
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _TOKEN = "ghp_reflogTOKENvalue0123"
 
@@ -54,7 +55,7 @@ def _fetcher(url: str) -> GitPolicyFetcher:
     )
 
 
-def _config_url(clone: Path) -> str:
+def _config_url(clone: Path) -> str | None:
     repo = pygit2.Repository(str(clone))
     try:
         return repo.remotes["origin"].url
@@ -62,8 +63,8 @@ def _config_url(clone: Path) -> str:
         repo.free()
 
 
-def _files_with_token(root: Path):
-    hits = []
+def _files_with_token(root: Path) -> list[str]:
+    hits: list[str] = []
     for directory, _, names in os.walk(root):
         for name in names:
             path = Path(directory) / name
@@ -76,9 +77,10 @@ def _files_with_token(root: Path):
 
 
 def _clone_as_libgit2_did(url: str, clone: Path) -> None:
-    """A clone of ``url`` as earlier releases made it with libgit2: the URL,
-    token and all, in its config and in the ``clone: from`` of its reflogs
-    (git writes the URL there without its credentials).
+    """A clone of ``url`` as earlier releases made it with libgit2, credentials in its config.
+
+    The URL, token and all, is in its config and in the ``clone: from`` of its
+    reflogs (git writes the URL there without its credentials).
     """
     git_clone(url, clone)
     without = url.replace(f"x-access-token:{_TOKEN}@", "")
@@ -105,14 +107,14 @@ def _clone_as_libgit2_did(url: str, clone: Path) -> None:
         ("https://git.example.test/r.git", "https://git.example.test/r.git"),
     ],
 )
-def test_the_url_a_clone_keeps(url, stored) -> None:
+def test_the_url_a_clone_keeps(url: str, stored: str) -> None:
     assert stored_remote_url(url) == stored
 
 
 @pytest.mark.parametrize("userinfo", ["alice:s3cret", "tok3n"])
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
-    userinfo, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
+    userinfo: str, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
 ) -> None:
     origin = make_origin(git_http.root / "repo.git")
     user, _, password = userinfo.partition(":")
@@ -134,10 +136,11 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 @pytest.mark.parametrize("per_credentials", [False, True])
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
-    per_credentials,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    per_credentials: bool,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     origin = make_origin(git_http.root / "repo.git")
@@ -167,7 +170,9 @@ async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
 
 
 def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try() -> None:
-    """A clone whose config another git is writing (its config.lock held)
+    """A clone whose config is locked keeps its URL's credentials until the next try.
+
+    A clone whose config another git is writing (its config.lock held)
     keeps the URL with its credentials for now: a WARNING names the clone and
     not the credentials, and the next try, once the lock is gone, takes them
     out.

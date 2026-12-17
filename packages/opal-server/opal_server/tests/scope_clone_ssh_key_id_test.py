@@ -12,14 +12,15 @@ key's public half but not its private one gets a clone of its own.
 """
 
 import base64
+import shutil
 import subprocess
+from typing import TYPE_CHECKING
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_server.git_fetcher import GitPolicyFetcher
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -40,8 +41,10 @@ def _id(private_key: str) -> str:
 
 def _ssh_keygen(tmp_path: Path, key_type: str, name: str = "key") -> str:
     path = tmp_path / name
-    subprocess.run(
-        ["ssh-keygen", "-q", "-t", key_type, "-N", "", "-f", str(path)],
+    ssh_keygen = shutil.which("ssh-keygen")
+    assert ssh_keygen is not None
+    subprocess.run(  # noqa: S603  # the test's own ssh-keygen, on a path of its tmp_path
+        [ssh_keygen, "-q", "-t", key_type, "-N", "", "-f", str(path)],
         check=True,
         capture_output=True,
     )
@@ -49,14 +52,15 @@ def _ssh_keygen(tmp_path: Path, key_type: str, name: str = "key") -> str:
 
 
 def _loader_form(key: str) -> str:
-    """The key as OPAL_POLICY_REPO_SSH_KEY's loader gives it: ``_`` for each
-    newline in the setting, and a final newline.
+    """The key as OPAL_POLICY_REPO_SSH_KEY's loader gives it.
+
+    That is ``_`` for each newline in the setting, and a final newline.
     """
     key = key.replace("_", "\n")
     return key if key.endswith("\n") else key + "\n"
 
 
-def _pem(openssh_key: str, private_format) -> str:
+def _pem(openssh_key: str, private_format: serialization.PrivateFormat) -> str:
     key = serialization.load_ssh_private_key(openssh_key.encode(), password=None)
     return key.private_bytes(
         serialization.Encoding.PEM,
@@ -66,7 +70,7 @@ def _pem(openssh_key: str, private_format) -> str:
 
 
 @pytest.mark.parametrize("key_type", ["ed25519", "ecdsa", "rsa"])
-def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path: Path) -> None:
+def test_one_key_in_every_spelling_gets_one_clone(key_type: str, tmp_path: Path) -> None:
     key = _ssh_keygen(tmp_path, key_type)
     lines = key.strip().split("\n")
     spellings = {
@@ -102,8 +106,9 @@ def _der_length(n: int) -> bytes:
 
 
 def _pkcs1(*numbers: int) -> str:
-    """A PEM RSA key of these numbers (n, e, d, p, q, dmp1, dmq1, iqmp), as
-    given: nothing checks they make one key.
+    """A PEM RSA key of these numbers, as given: nothing checks they make one key.
+
+    The numbers are n, e, d, p, q, dmp1, dmq1 and iqmp.
     """
     body = b"".join(_der_int(v) for v in (0, *numbers))
     der = b"\x30" + _der_length(len(body)) + body
@@ -115,7 +120,9 @@ def _pkcs1(*numbers: int) -> str:
 
 
 def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own() -> None:
-    """An RSA key with another key's modulus and primes of its own parses (its
+    """An RSA key with another key's modulus must not share that key's clone.
+
+    An RSA key with another key's modulus and primes of its own parses (its
     numbers are not checked against each other), and its public half is the
     other key's: it must not share that key's clone.
     """
@@ -134,6 +141,7 @@ def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own() -> No
     parsed = serialization.load_pem_private_key(
         forged.encode(), password=None, unsafe_skip_rsa_key_validation=True
     )
+    assert isinstance(parsed, rsa.RSAPrivateKey)
     assert parsed.public_key().public_numbers() == victim.public_key().public_numbers()
     victim_text = victim.private_bytes(
         serialization.Encoding.PEM,
@@ -149,7 +157,7 @@ def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own() -> No
     "spelling",
     ["fake key a\n", "fake key a", "fake key a\r\n", "  fake key a  \n\n"],
 )
-def test_text_that_is_no_key_is_compared_with_its_line_ends_normalized(spelling) -> None:
+def test_text_that_is_no_key_is_compared_with_its_line_ends_normalized(spelling: str) -> None:
     assert _id(spelling) == _id("fake key a")
 
 
