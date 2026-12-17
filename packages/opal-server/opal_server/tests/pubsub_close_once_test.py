@@ -100,7 +100,7 @@ class _Channel:
         self.close_ends = asyncio.Event()
         self.received: list[object] = []
 
-    def isClosed(self) -> bool:  # noqa: N802  # the name of the RpcChannel method it stands in for
+    def isClosed(self) -> bool:
         return self.closed.is_set()
 
     async def close(self) -> None:

@@ -36,7 +36,7 @@ class _Channel:
         self.id = channel_id
         self.context = {"claims": {}}
 
-    def isClosed(self) -> bool:  # noqa: N802  # the name of the RpcChannel method it stands in for
+    def isClosed(self) -> bool:
         return False
 
 

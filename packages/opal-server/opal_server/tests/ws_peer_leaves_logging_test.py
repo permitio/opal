@@ -196,7 +196,7 @@ class _Channel:
         if websocket is not None:
             self.context["peer_websocket"] = websocket
 
-    def isClosed(self) -> bool:  # noqa: N802  # the notifier calls RpcChannel.isClosed by this name
+    def isClosed(self) -> bool:
         return False
 
 
