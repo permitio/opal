@@ -1,9 +1,15 @@
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast, override
 
 from opal_common.http_utils import redact_url
 
+if TYPE_CHECKING:
+    from pydantic import BaseModel as _ModelBase
+else:
+    # A mixin at runtime; the type checker sees the pydantic model it is mixed into.
+    _ModelBase = object
 
-class RedactedReprMixin:
+
+class RedactedReprMixin(_ModelBase):
     """Mixin for pydantic models that may carry credentials.
 
     Overrides ``repr()`` / ``str()`` so that sensitive fields are masked instead
@@ -50,18 +56,21 @@ class RedactedReprMixin:
         # protection, even if they redeclare the set).
         result: set[str] = set()
         for klass in cls.__mro__:
-            result |= klass.__dict__.get(attr, set())
+            # Each class declares the attribute as a ClassVar[set[str]].
+            result |= cast("set[str]", klass.__dict__.get(attr, set()))
         return result
 
-    def __repr_args__(self):
-        redacted = type(self)._union_over_mro("_redacted_repr_fields")
-        url_redacted = type(self)._union_over_mro("_redacted_url_fields")
-        args = []
+    @override
+    def __repr_args__(self) -> list[tuple[str | None, object]]:
+        redacted = self._union_over_mro("_redacted_repr_fields")
+        url_redacted = self._union_over_mro("_redacted_url_fields")
+        args: list[tuple[str | None, object]] = []
         for key, value in super().__repr_args__():
+            shown = value
             if key in redacted:
-                value = "<redacted>"
+                shown = "<redacted>"
             elif key in url_redacted and value is not None:
                 # str() also covers pydantic URL types (e.g. ``AnyHttpUrl``).
-                value = redact_url(str(value))
-            args.append((key, value))
+                shown = redact_url(str(value))
+            args.append((key, shown))
         return args

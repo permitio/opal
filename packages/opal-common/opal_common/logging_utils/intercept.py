@@ -1,11 +1,15 @@
 import inspect
 import logging
+from typing import override
 
 from loguru import logger
 
 
 class InterceptHandler(logging.Handler):
-    def emit(self, record) -> None:
+    """A logging handler that passes standard-library log records to loguru."""
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
         # Get corresponding Loguru level if it exists
         try:
             level = logger.level(record.levelname).name

@@ -2,38 +2,51 @@ import contextlib
 import re
 import sys
 import traceback
+from typing import TYPE_CHECKING, Any, TextIO
 
 from loguru import logger
 from opal_common.http_utils import redact_sensitive_text
+
+if TYPE_CHECKING:
+    import os
+
+    from loguru import Message
 
 #: C0 controls but the tab, DEL, C1 controls, and the Unicode line and
 #: paragraph separators: each can end a log line or drive a terminal.
 _CONTROL_CHARACTER_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r"}
+#: The highest code point written as a two-digit ``\\xNN`` escape.
+_LAST_BYTE = 0xFF
 
 
 def _escape(match: re.Match[str]) -> str:
     char = match.group(0)
     if char in _SHORT_ESCAPES:
         return _SHORT_ESCAPES[char]
-    if ord(char) <= 0xFF:
+    if ord(char) <= _LAST_BYTE:
         return f"\\x{ord(char):02x}"
     return f"\\u{ord(char):04x}"
 
 
 def escape_control_characters(text: str) -> str:
-    r"""``text`` with each control character (but the tab) written as a Python-
-    style escape, such as ``\\n`` or ``\\x1b``.
+    r"""``text`` with each control character (but the tab) written as an escape.
 
-    A logged value then cannot start a line that reads as a log record
-    of its own, or send escape sequences to a terminal.
+    The escape is Python-style, such as ``\\n`` or ``\\x1b``. A logged value
+    then cannot start a line that reads as a log record of its own, or send
+    escape sequences to a terminal.
     """
     return _CONTROL_CHARACTER_RE.sub(_escape, text)
 
 
-def _report_handler_error(interceptor, record=None, *, exception=None) -> None:
-    """Loguru's report of an error in a handler (a sink that raised), as loguru
-    writes it, with credentials masked and written in one piece.
+def _report_handler_error(
+    self: object, record: object = None, *, exception: BaseException | None = None
+) -> None:
+    """Loguru's report of an error in a handler (a sink that raised).
+
+    The report is as loguru writes it, with credentials masked and written in
+    one piece. It replaces loguru's ``ErrorInterceptor.print``, so ``self`` is
+    loguru's interceptor.
     """
     stream = sys.stderr
     if not stream:
@@ -48,14 +61,11 @@ def _report_handler_error(interceptor, record=None, *, exception=None) -> None:
         )
     try:
         record_text = str(record)
-    except Exception:
+    except Exception:  # noqa: BLE001  # as loguru's report: str(record) may raise anything
         record_text = "/!\\ Unprintable record /!\\"
     report = "".join(
         [
-            (
-                "--- Logging error in Loguru Handler "
-                f"#{getattr(interceptor, '_handler_id', '?')} ---\n"
-            ),
+            f"--- Logging error in Loguru Handler #{getattr(self, '_handler_id', '?')} ---\n",
             f"Record was: {record_text}\n",
             *traceback.format_exception(error_type, error, error_traceback),
             "--- End of logging error ---\n",
@@ -79,14 +89,16 @@ def scrub_handler_error_reports() -> None:
     that report, process-wide and for every handler, with the same text,
     masked. Calling it again does nothing.
     """
-    global _warned_about_the_error_report
+    global _warned_about_the_error_report  # noqa: PLW0603  # a once-per-process flag
     # Private loguru API (loguru is capped below 0.9 for it): a release that
     # moves it leaves the report as loguru writes it, with a WARNING.
     try:
-        from loguru._error_interceptor import ErrorInterceptor
+        from loguru._error_interceptor import ErrorInterceptor  # noqa: PLC0415  # see above
     except ImportError:
-        ErrorInterceptor = None
-    if ErrorInterceptor is None or not callable(getattr(ErrorInterceptor, "print", None)):
+        error_interceptor = None
+    else:
+        error_interceptor = ErrorInterceptor
+    if error_interceptor is None or not callable(getattr(error_interceptor, "print", None)):
         if not _warned_about_the_error_report:
             _warned_about_the_error_report = True
             logger.warning(
@@ -95,14 +107,15 @@ def scrub_handler_error_reports() -> None:
                 "not masked"
             )
         return
-    ErrorInterceptor.print = _report_handler_error
+    error_interceptor.print = _report_handler_error
 
 
 class CredentialScrubbingStream:
-    """A writable-stream wrapper that masks credentials (URL userinfo,
-    sensitive query params, Authorization header values, Bearer/Basic tokens)
-    in every fully-formatted log record before it reaches the underlying
-    stream.
+    """A writable-stream wrapper that masks credentials in every log record.
+
+    It masks credentials (URL userinfo, sensitive query params, Authorization
+    header values, Bearer/Basic tokens) in every fully-formatted log record
+    before it reaches the underlying stream.
 
     This is the catch-all that the model-layer redaction (``RedactedReprMixin``)
     cannot provide: third-party exceptions - most notably aiohttp
@@ -121,27 +134,35 @@ class CredentialScrubbingStream:
     ``CredentialScrubbingFileSink`` instead.
     """
 
-    def __init__(self, stream) -> None:
+    def __init__(self, stream: TextIO) -> None:
         self._stream = stream
 
-    def write(self, message: str):
+    def write(self, message: str) -> int:
+        """Write ``message`` to the wrapped stream, with credentials masked.
+
+        Returns:
+            What the wrapped stream's ``write`` returns.
+        """
         return self._stream.write(redact_sensitive_text(message))
 
     def flush(self) -> None:
+        """Flush the wrapped stream, if it can be flushed."""
         # loguru flushes the sink after each record when possible.
         flush = getattr(self._stream, "flush", None)
         if callable(flush):
             flush()
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> object:
         # Delegate everything else (isatty/fileno/encoding/...) to the wrapped
         # stream so loguru treats this exactly like the underlying stream.
         return getattr(self._stream, name)
 
 
 class CredentialScrubbingFileSink:
-    """Loguru's rotating file sink, with credentials masked in every fully-
-    formatted record before it is written.
+    """Loguru's rotating file sink, with credentials masked in every record.
+
+    Credentials are masked in every fully-formatted record before it is
+    written.
 
     ``logger.add(path, rotation=..., retention=..., compression=...)`` builds
     the file sink from a path, so there is no stream to wrap with
@@ -151,12 +172,12 @@ class CredentialScrubbingFileSink:
     tracebacks.
     """
 
-    def __init__(self, path, **file_sink_kwargs) -> None:
+    def __init__(self, path: str | os.PathLike[str], **file_sink_kwargs: Any) -> None:
         # FileSink is private loguru API. Imported here, not at module level,
         # so a loguru release that moves it breaks only LOG_TO_FILE, which
         # then stops rather than write the file unmasked.
         try:
-            from loguru._file_sink import FileSink
+            from loguru._file_sink import FileSink  # noqa: PLC0415  # see above
         except ImportError as error:
             msg = (
                 "OPAL_LOG_TO_FILE needs loguru's private loguru._file_sink.FileSink, "
@@ -171,7 +192,8 @@ class CredentialScrubbingFileSink:
         self.encoding = self._sink.encoding
         self.name = repr(str(path))
 
-    def write(self, message) -> None:
+    def write(self, message: Message) -> None:
+        """Write a formatted record to the file, with credentials masked."""
         # loguru's Message is a str carrying its record; time-based rotation
         # reads message.record["time"], so the masked text keeps it.
         scrubbed = type(message)(redact_sensitive_text(message))
@@ -179,5 +201,6 @@ class CredentialScrubbingFileSink:
         self._sink.write(scrubbed)
 
     def stop(self) -> None:
+        """Stop the file sink."""
         # loguru calls this on logger.remove(); it closes the file.
         self._sink.stop()

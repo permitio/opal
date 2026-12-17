@@ -1,9 +1,15 @@
 import re
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from loguru import Record
 
 # A `{name}` field of a loguru format string, with or without a format spec;
 # `{{name}}` is literal text and `{extra[name]}` another field.
 _NAME_FIELD = re.compile(r"(?<!\{)\{name(?=[:!}])")
 _SHORT_NAME_KEY = "opal_short_name"
+# A dotted name with more parts than this is shortened to its first and last parts.
+_KEPT_NAME_PARTS = 2
 
 
 class Formatter:
@@ -22,17 +28,28 @@ class Formatter:
 
     @staticmethod
     def shorten(content: str, length: int = MAX_FIELD_LEN) -> str:
-        """``content`` cut to ``length`` characters: a dotted name keeps its
-        first and last parts, and what is still too long ends in ``...``.
+        """``content`` cut to ``length`` characters.
+
+        A dotted name keeps its first and last parts, and what is still too
+        long ends in ``...``.
         """
         if len(content) > length:
             parts = content.split(".")
-            if len(parts) > 2:
+            if len(parts) > _KEPT_NAME_PARTS:
                 content = f"{parts[0]}...{parts[-1]}"
         if len(content) > length:
             content = f"{content[: length - 3]}..."
         return content
 
-    def format(self, record):
-        record[_SHORT_NAME_KEY] = self.shorten(record["name"] or "", 40)
+    def format(self, record: Record) -> str:
+        """Loguru's format function: adds the shortened name to the record.
+
+        Args:
+            record: The loguru record to format.
+
+        Returns:
+            The format string, whose ``{name}`` fields read the shortened name.
+        """
+        # A loguru record is a plain dict at runtime; the key is OPAL's own.
+        cast("dict[str, object]", record)[_SHORT_NAME_KEY] = self.shorten(record["name"] or "", 40)
         return self.fmt
