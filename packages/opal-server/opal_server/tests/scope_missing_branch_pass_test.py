@@ -1,4 +1,6 @@
-"""A sync pass fetches a clone once for every branch its remote lacks, and one
+"""A pass fetches a clone once per branch its remote lacks; a slow clone holds one slot.
+
+A sync pass fetches a clone once for every branch its remote lacks, and one
 clone's slow sync holds one phase-2 slot.
 
 A scope whose branch is not in its clone makes its sync fetch the clone. A
@@ -25,9 +27,10 @@ import asyncio
 import collections
 import contextlib
 import contextvars
-import datetime
+import datetime as dt
+import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import git
 import opal_server.scopes.task as task_module
@@ -42,6 +45,13 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import _SCOPES_IN_FLIGHT_PER_CLONE, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
+from opal_server.tests.scope_policy_fresh_fetch_test import _now
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 _AUTHOR = git.Actor("test", "test@example.com")
 _MISSING = "Did not find target branch on remote: "
@@ -49,39 +59,48 @@ _WAIT = 10
 
 # The number of the phase-2 slot the current task's scopes run under (see
 # _NumberedSlots).
-_slot: contextvars.ContextVar = contextvars.ContextVar("_slot", default=None)
+_slot: contextvars.ContextVar[int | None] = contextvars.ContextVar("_slot", default=None)
+# How a failed op ends, as its on_gone is told (git_cli.OnGone).
+_OP_FAILED = False
 
 
 class _Scopes:
-    """``deleted``: scopes the pass's listing has, but that are gone by the
+    """A scope store whose ``deleted`` scopes are gone by the time their sync reads them.
+
+    ``deleted``: scopes the pass's listing has, but that are gone by the
     time their sync reads them.
 
     ``moved``: scopes that read back as these
     (repointed) versions.
     """
 
-    def __init__(self, scopes, deleted=(), moved=None) -> None:
+    def __init__(
+        self,
+        scopes: Iterable[Scope],
+        deleted: Iterable[str] = (),
+        moved: dict[str, Scope] | None = None,
+    ) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
         self._deleted = set(deleted)
-        self._moved = dict(moved or {})
+        self._moved: dict[str, Scope] = dict(moved or {})
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes or scope_id in self._deleted:
             raise ScopeNotFoundError(scope_id)
         return self._moved.get(scope_id, self._scopes[scope_id])
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
 
 class _PubSub:
     def __init__(self) -> None:
-        self.published = []
+        self.published: list[tuple[list[str], dict[str, Any] | None]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: dict[str, Any] | None = None) -> None:
         self.published.append((list(topics), data))
 
-    def notified_scopes(self):
+    def notified_scopes(self) -> set[str]:
         return {topic.split(":", 1)[0] for topics, _ in self.published for topic in topics}
 
 
@@ -93,9 +112,9 @@ class _GitOps:
     """
 
     def __init__(self) -> None:
-        self.fetches = []
-        self.clones = []
-        self.fail = []
+        self.fetches: list[str] = []
+        self.clones: list[str] = []
+        self.fail: list[str | BaseException] = []
 
 
 class _NumberedSlots:
@@ -105,7 +124,7 @@ class _NumberedSlots:
     slot's number in _slot.
     """
 
-    def __init__(self, semaphore) -> None:
+    def __init__(self, semaphore: asyncio.Semaphore) -> None:
         self._semaphore = semaphore
         self._taken = 0
 
@@ -117,15 +136,15 @@ class _NumberedSlots:
     def release(self) -> None:
         self._semaphore.release()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> None:
         await self.acquire()
 
-    async def __aexit__(self, *exc_info: Any):
+    async def __aexit__(self, *exc_info: object) -> None:
         self.release()
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch):
+def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # One clone per URL whatever the environment says, and no repack at the
     # end of a pass: neither is what these tests are about.
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
@@ -139,22 +158,24 @@ def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def git_ops(monkeypatch: pytest.MonkeyPatch):
+def git_ops(monkeypatch: pytest.MonkeyPatch) -> _GitOps:
     ops = _GitOps()
     real_cli_fetch = git_fetcher.cli_fetch
     real_cli_clone = git_fetcher.cli_clone
 
-    async def cli_fetch(repo_path, remote, source, **kwargs: Any):
+    async def cli_fetch(
+        repo_path: Path, remote: str, source: GitPolicyScopeSource, **kwargs: Any
+    ) -> None:
         ops.fetches.append(source.url)
         if ops.fail:
-            kwargs["on_gone"](False)
+            kwargs["on_gone"](_OP_FAILED)
             failure = ops.fail.pop()
             if isinstance(failure, str):
                 raise GitCliError(128, f"fatal: {failure}")
             raise failure
         return await real_cli_fetch(repo_path, remote, source, **kwargs)
 
-    async def cli_clone(url, *args: Any, **kwargs: Any):
+    async def cli_clone(url: str, *args: Any, **kwargs: Any) -> None:
         ops.clones.append(url)
         return await real_cli_clone(url, *args, **kwargs)
 
@@ -163,8 +184,15 @@ def git_ops(monkeypatch: pytest.MonkeyPatch):
     return ops
 
 
+def _working_tree(repo: git.Repo) -> str:
+    """The repository's working tree, which is the URL of the scopes on it."""
+    working_tree = repo.working_tree_dir
+    assert working_tree is not None
+    return os.fspath(working_tree)
+
+
 def _commit(repo: git.Repo, relpath: str, contents: str) -> None:
-    path = Path(repo.working_tree_dir) / relpath
+    path = Path(_working_tree(repo)) / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents)
     repo.index.add([relpath])
@@ -182,23 +210,32 @@ def _scope(scope_id: str, origin: git.Repo, branch: str = "main") -> Scope:
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
             source_type="git",
-            url=origin.working_tree_dir,
+            url=_working_tree(origin),
             branch=branch,
             auth=NoAuthData(),
         ),
     )
 
 
-def _service(tmp_path: Path, scopes, pubsub=None) -> ScopesService:
+def _service_on(tmp_path: Path, store: _Scopes, pubsub: _PubSub) -> ScopesService:
+    """A ScopesService on the fake scope store and pub/sub."""
     return ScopesService(
         base_dir=tmp_path / "opal",
-        scopes=_Scopes(scopes),
-        pubsub_endpoint=pubsub if pubsub is not None else _PubSub(),
+        scopes=cast("ScopeRepository", store),
+        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
     )
 
 
-def _missing_branch_errors(records):
-    """The missing-branch ERRORs logged, counted by branch (each line ends in
+def _service(
+    tmp_path: Path, scopes: Iterable[Scope], pubsub: _PubSub | None = None
+) -> ScopesService:
+    return _service_on(tmp_path, _Scopes(scopes), pubsub if pubsub is not None else _PubSub())
+
+
+def _missing_branch_errors(records: list[dict[str, Any]]) -> collections.Counter[str]:
+    """The missing-branch ERRORs logged, counted by branch.
+
+    The missing-branch ERRORs logged, counted by branch (each line ends in
     the source's URL, in parentheses).
     """
     return collections.Counter(
@@ -208,7 +245,7 @@ def _missing_branch_errors(records):
     )
 
 
-def _scopes_on_missing_branches(origin: git.Repo):
+def _scopes_on_missing_branches(origin: git.Repo) -> list[Scope]:
     """One scope on main, then five whose branches the origin lacks."""
     return [_scope("s-main", origin)] + [_scope(f"s{i}", origin, f"gone-{i}") for i in range(1, 6)]
 
@@ -218,9 +255,11 @@ def _scopes_on_missing_branches(origin: git.Repo):
 
 @pytest.mark.asyncio
 async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
-    """Mutation: dropping the pass-start check from _should_fetch makes each of
+    """Scopes on a missing branch do not fetch again within the pass.
+
+    Mutation: dropping the pass-start check from _should_fetch makes each of
     the five scopes on a missing branch fetch again (six fetches).
     """
     origin = _origin(tmp_path / "origin")
@@ -235,20 +274,18 @@ async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(
 
 @pytest.mark.asyncio
 async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
-    """Phase 1 fetches nothing for a clone whose scope was deleted after the
+    """A deleted scope's clone is fetched once in phase 2, by the first scope on a missing branch.
+
+    Phase 1 fetches nothing for a clone whose scope was deleted after the
     pass listed it; the first phase-2 scope on a missing branch fetches the
     clone, and the others ride that fetch.
     """
     origin = _origin(tmp_path / "origin")
     scopes = _scopes_on_missing_branches(origin)
     await _service(tmp_path, scopes).sync_scope(scope_id="s-main")
-    svc = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=_Scopes(scopes, deleted={"s-main"}),
-        pubsub_endpoint=_PubSub(),
-    )
+    svc = _service_on(tmp_path, _Scopes(scopes, deleted={"s-main"}), _PubSub())
 
     await svc.sync_scopes()
 
@@ -257,7 +294,7 @@ async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(
 
 @pytest.mark.asyncio
 async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
     """The rule lasts one pass.
 
@@ -271,11 +308,7 @@ async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not
     scopes = _scopes_on_missing_branches(origin)
     await _service(tmp_path, scopes).sync_scope(scope_id="s-main")
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=_Scopes(scopes, deleted={"s-main"}),
-        pubsub_endpoint=pubsub,
-    )
+    svc = _service_on(tmp_path, _Scopes(scopes, deleted={"s-main"}), pubsub)
     await svc.sync_scopes()
     assert len(git_ops.fetches) == 1
 
@@ -288,9 +321,11 @@ async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not
 
 @pytest.mark.asyncio
 async def test_a_branch_pushed_between_passes_is_served_by_the_next_pass(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
-    """Phase 1's forced fetch of the next pass brings the branch, and the scope
+    """The next pass's forced fetch brings the branch, and the scope on it is notified.
+
+    Phase 1's forced fetch of the next pass brings the branch, and the scope
     on it is notified; nothing from the pass before keeps it missing.
     """
     origin = _origin(tmp_path / "origin")
@@ -310,9 +345,11 @@ async def test_a_branch_pushed_between_passes_is_served_by_the_next_pass(
 
 @pytest.mark.asyncio
 async def test_a_failed_phase_1_fetch_is_tried_again_by_the_next_pass_not_by_phase_2(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
-    """A pass tries each clone once, whatever its op ends in: a fetch that
+    """A pass tries each clone once, whatever its op ends in.
+
+    A pass tries each clone once, whatever its op ends in: a fetch that
     failed in phase 1 is not tried again by the clone's phase-2 scopes (each
     would fail, and log it, once more), and the next pass tries it again.
     """
@@ -339,16 +376,18 @@ async def test_a_failed_phase_1_fetch_is_tried_again_by_the_next_pass_not_by_pha
 
 @pytest.mark.usefixtures("no_redis")
 def test_the_preload_clones_once_and_fetches_nothing_for_missing_branches(
-    tmp_path: Path, git_ops, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, git_ops: _GitOps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The boot preload is a pass too: phase 1 clones the repository, and the
+    """The boot preload is a pass too: phase 1 clones, and scopes on missing branches fetch nothing.
+
+    The boot preload is a pass too: phase 1 clones the repository, and the
     scopes whose branches it lacks fetch nothing more.
     """
     origin = _origin(tmp_path / "origin")
     scopes = _Scopes(_scopes_on_missing_branches(origin))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "opal"))
-    monkeypatch.setattr(task_module, "ScopeRepository", lambda db: scopes)
+    monkeypatch.setattr(task_module, "ScopeRepository", lambda _db: scopes)
     # Both would replace this test's log sinks and metrics client.
     monkeypatch.setattr(task_module, "configure_logs", lambda: None)
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: None)
@@ -361,7 +400,7 @@ def test_the_preload_clones_once_and_fetches_nothing_for_missing_branches(
 
 @pytest.mark.asyncio
 async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_pass_fetched(
-    tmp_path: Path, git_ops, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, git_ops: _GitOps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rule belongs to the pass's own syncs.
 
@@ -379,14 +418,14 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
         _scope("s-new", origin, "new"),
     ]
     store = _Scopes(scopes)
-    svc = ScopesService(base_dir=tmp_path / "opal", scopes=store, pubsub_endpoint=_PubSub())
+    svc = _service_on(tmp_path, store, _PubSub())
     await svc.sync_scope(scope_id="s-main")
     git_ops.fetches.clear()
 
     paused, resume = asyncio.Event(), asyncio.Event()
     real_sync_scope = svc.sync_scope
 
-    async def sync_scope(**kwargs: Any):
+    async def sync_scope(**kwargs: Any) -> str | None:
         if kwargs["scope_id"] == "s-hold":
             paused.set()
             await resume.wait()
@@ -394,8 +433,8 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
 
     monkeypatch.setattr(svc, "sync_scope", sync_scope)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "opal"))
-    monkeypatch.setattr(task_module, "RedisDB", lambda url: None)
-    monkeypatch.setattr(task_module, "ScopeRepository", lambda db: store)
+    monkeypatch.setattr(task_module, "RedisDB", lambda _url: None)
+    monkeypatch.setattr(task_module, "ScopeRepository", lambda _db: store)
     watcher = ScopesPolicyWatcherTask(_PubSub())
 
     sync_pass = asyncio.create_task(svc.sync_scopes())
@@ -404,7 +443,10 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
         assert len(git_ops.fetches) == 1, "phase 1 did not fetch the clone"
         origin.create_head("new")
         # What a bundle request for s-new publishes (scopes/api.py).
-        await watcher.trigger(None, {"scope_id": "s-new", "honor_backoff": True})
+        await watcher.trigger(
+            opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+            {"scope_id": "s-new", "honor_backoff": True},
+        )
     finally:
         resume.set()
         await asyncio.wait_for(sync_pass, _WAIT)
@@ -415,8 +457,12 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
 
 
 @pytest.mark.asyncio
-async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path: Path, git_ops) -> None:
-    """The request's rule outside a pass: a fetch that started after a sync
+async def test_a_burst_for_a_missing_branch_costs_one_fetch(
+    tmp_path: Path, git_ops: _GitOps
+) -> None:
+    """Outside a pass, a sync request fetches only if no fetch started after it arrived.
+
+    The request's rule outside a pass: a fetch that started after a sync
     request arrived already looked for the branch, so that request's sync does
     not fetch again; a request that arrived after that fetch started fetches.
 
@@ -427,7 +473,7 @@ async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path: Path, git_
     svc = _service(tmp_path, [_scope("s-main", origin), _scope("s-gone", origin, "gone")])
     await svc.sync_scope(scope_id="s-main")
     assert git_ops.clones == [origin.working_tree_dir]
-    asked = datetime.datetime.now()
+    asked = _now()
     await svc.sync_scope(scope_id="s-gone", force_fetch=True)
     assert len(git_ops.fetches) == 1
 
@@ -435,7 +481,7 @@ async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path: Path, git_
 
     assert len(git_ops.fetches) == 1, "a request the last fetch started after fetched"
 
-    await svc.sync_scope(scope_id="s-gone", req_time=datetime.datetime.now(), honor_backoff=True)
+    await svc.sync_scope(scope_id="s-gone", req_time=_now(), honor_backoff=True)
 
     assert len(git_ops.fetches) == 2
 
@@ -485,9 +531,11 @@ async def test_a_branch_missing_from_two_clones_is_logged_once_for_each(tmp_path
 )
 @pytest.mark.asyncio
 async def test_a_pass_whose_fetch_failed_reports_no_branch_missing_on_the_remote(
-    tmp_path: Path, git_ops, failure
+    tmp_path: Path, git_ops: _GitOps, failure: str | BaseException
 ) -> None:
-    """Phase 1's fetch of the clone fails, and the clone's phase-2 scope whose
+    """A failed phase-1 fetch is not tried again by the clone's scope on a missing branch.
+
+    Phase 1's fetch of the clone fails, and the clone's phase-2 scope whose
     branch it lacks does not fetch it again: the pass never reached the
     remote, which has the branch. That scope's sync says so at DEBUG, and no
     "Did not find target branch on remote"; the fetch's own failure is
@@ -524,11 +572,64 @@ async def test_a_pass_whose_fetch_failed_reports_no_branch_missing_on_the_remote
 # --- phase 2: one slot per clone ----------------------------------------------
 
 
+class _SyncsAtALock:
+    """Phase 2's syncs, held from the first one until a lock of clone a's is taken.
+
+    Something slow (a long fetch holds it the same way) takes clone a's lock
+    at the first sync of phase 2, and holds it until ``release`` is set. Per
+    clone, named by its scopes' first letter: the syncs running at once
+    (``in_sync``) and at most (``peak``), and the numbers of the slots they ran
+    in (``slots``); and the scopes done (``done``), ``others_done`` set once
+    every one of ``others`` is.
+    """
+
+    def __init__(self, svc: ScopesService, a_clone: str, others: set[str]) -> None:
+        self._real_sync_scope = svc.sync_scope
+        self._a_clone = a_clone
+        self._others = others
+        self.held, self.release, self.others_done = (
+            asyncio.Event(),
+            asyncio.Event(),
+            asyncio.Event(),
+        )
+        self.holder: asyncio.Task[None] | None = None
+        self.in_sync: collections.Counter[str] = collections.Counter()
+        self.peak: collections.Counter[str] = collections.Counter()
+        self.slots: collections.defaultdict[str, set[int | None]] = collections.defaultdict(set)
+        self.done: set[str] = set()
+
+    async def _hold_a(self) -> None:
+        async with GitPolicyFetcher.lock_source(self._a_clone):
+            self.held.set()
+            await self.release.wait()
+
+    async def sync_scope(self, **kwargs: Any) -> str | None:
+        scope_id = kwargs["scope_id"]
+        if kwargs["force_fetch"]:
+            return await self._real_sync_scope(**kwargs)
+        if self.holder is None:
+            self.holder = asyncio.create_task(self._hold_a())
+        await self.held.wait()
+        clone = scope_id[0]
+        self.slots[clone].add(_slot.get())
+        self.in_sync[clone] += 1
+        self.peak[clone] = max(self.peak[clone], self.in_sync[clone])
+        try:
+            return await self._real_sync_scope(**kwargs)
+        finally:
+            self.in_sync[clone] -= 1
+            self.done.add(scope_id)
+            if self._others <= self.done:
+                self.others_done.set()
+
+
 @pytest.mark.asyncio
 async def test_a_blocked_clone_holds_one_phase_two_slot_and_the_other_clones_finish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Phase 2 with two slots, clone a's scopes first in line, and a's lock
+    """A clone whose lock is held waits in one phase-2 slot while the other clones finish.
+
+    Phase 2 with two slots, clone a's scopes first in line, and a's lock
     held by something slow (a long fetch holds it the same way) from the
     start of phase 2: b's and c's scopes all finish while a waits; a waits in
     one slot, with as many of its scopes waiting at its lock at once as phase
@@ -550,74 +651,45 @@ async def test_a_blocked_clone_holds_one_phase_two_slot_and_the_other_clones_fin
     a_scopes = {f"a{i}" for i in range(1, lanes + 2)}
     others = {"b1", "b2", "c1", "c2"}
 
-    held, release, others_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    holder = None
-
-    async def hold_a() -> None:
-        async with GitPolicyFetcher.lock_source(a_clone):
-            held.set()
-            await release.wait()
-
-    in_sync = collections.Counter()
-    peak = collections.Counter()
-    slots = collections.defaultdict(set)
-    done = set()
-    real_sync_scope = svc.sync_scope
+    syncs = _SyncsAtALock(svc, a_clone, others)
     real_concurrently = svc._sync_scopes_concurrently
 
-    async def sync_scopes_concurrently(groups, semaphore, **kwargs: Any):
-        if not kwargs["force_fetch"]:
-            semaphore = _NumberedSlots(semaphore)
-        return await real_concurrently(groups, semaphore, **kwargs)
-
-    async def sync_scope(**kwargs: Any):
-        nonlocal holder
-        scope_id = kwargs["scope_id"]
+    async def sync_scopes_concurrently(
+        groups: object, semaphore: asyncio.Semaphore, **kwargs: Any
+    ) -> object:
         if kwargs["force_fetch"]:
-            return await real_sync_scope(**kwargs)
-        if holder is None:
-            holder = asyncio.create_task(hold_a())
-        await held.wait()
-        clone = scope_id[0]
-        slots[clone].add(_slot.get())
-        in_sync[clone] += 1
-        peak[clone] = max(peak[clone], in_sync[clone])
-        try:
-            return await real_sync_scope(**kwargs)
-        finally:
-            in_sync[clone] -= 1
-            done.add(scope_id)
-            if others <= done:
-                others_done.set()
+            return await real_concurrently(groups, semaphore, **kwargs)
+        return await real_concurrently(groups, _NumberedSlots(semaphore), **kwargs)
 
     monkeypatch.setattr(svc, "_sync_scopes_concurrently", sync_scopes_concurrently)
-    monkeypatch.setattr(svc, "sync_scope", sync_scope)
+    monkeypatch.setattr(svc, "sync_scope", syncs.sync_scope)
 
     sync_pass = asyncio.create_task(svc.sync_scopes())
     try:
         try:
-            await asyncio.wait_for(others_done.wait(), _WAIT)
+            await asyncio.wait_for(syncs.others_done.wait(), _WAIT)
         except TimeoutError:
             pytest.fail(
-                f"with a's lock held, only {sorted(done)} finished; slots per clone: {dict(slots)}"
+                f"with a's lock held, only {sorted(syncs.done)} finished; "
+                f"slots per clone: {dict(syncs.slots)}"
             )
         assert not sync_pass.done()
-        assert done & a_scopes == set()
-        assert in_sync["a"] == lanes
-        assert len(slots["a"]) == 1
+        assert syncs.done & a_scopes == set()
+        assert syncs.in_sync["a"] == lanes
+        assert len(syncs.slots["a"]) == 1
     finally:
-        release.set()
+        syncs.release.set()
         await asyncio.wait_for(sync_pass, _WAIT)
-        if holder is not None:
-            await holder
+        if syncs.holder is not None:
+            await syncs.holder
 
-    assert done == a_scopes | others
-    assert {clone: len(numbers) for clone, numbers in slots.items()} == {
+    assert syncs.done == a_scopes | others
+    assert {clone: len(numbers) for clone, numbers in syncs.slots.items()} == {
         "a": 1,
         "b": 1,
         "c": 1,
     }
-    assert peak["a"] == lanes
+    assert syncs.peak["a"] == lanes
 
 
 # More scopes on the clone than phase 2 runs at once in its slot, so that some
@@ -632,11 +704,7 @@ async def test_a_scope_deleted_mid_group_does_not_skip_the_rest_of_its_clone(
     origin = _origin(tmp_path / "origin")
     scopes = [_scope(f"s{i}", origin) for i in range(_MANY)]
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=_Scopes(scopes, deleted={"s1"}),
-        pubsub_endpoint=pubsub,
-    )
+    svc = _service_on(tmp_path, _Scopes(scopes, deleted={"s1"}), pubsub)
 
     await svc.sync_scopes()
 
@@ -653,7 +721,7 @@ async def test_a_scope_whose_sync_raises_mid_group_does_not_skip_the_rest_of_its
     svc = _service(tmp_path, scopes, pubsub)
     real_sync_scope = svc.sync_scope
 
-    async def sync_scope(**kwargs: Any):
+    async def sync_scope(**kwargs: Any) -> str | None:
         if kwargs["scope_id"] == "s1":
             msg = "store hiccup"
             raise RuntimeError(msg)
@@ -671,7 +739,7 @@ async def test_a_scope_whose_sync_raises_mid_group_does_not_skip_the_rest_of_its
 
 @pytest.mark.asyncio
 async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
     """The pass syncs a scope in the group of the clone it listed it under.
 
@@ -684,11 +752,7 @@ async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint
     a, b = _origin(tmp_path / "a"), _origin(tmp_path / "b")
     scopes = [_scope("s0", a), _scope("s1", a)]
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=_Scopes(scopes, moved={"s1": _scope("s1", b)}),
-        pubsub_endpoint=pubsub,
-    )
+    svc = _service_on(tmp_path, _Scopes(scopes, moved={"s1": _scope("s1", b)}), pubsub)
 
     with capture_records() as logs:
         await svc.sync_scopes()
@@ -706,9 +770,11 @@ async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint
 
 @pytest.mark.asyncio
 async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
-    tmp_path: Path, git_ops
+    tmp_path: Path, git_ops: _GitOps
 ) -> None:
-    """A pass's fetch asks for the branches the scopes it listed track, and
+    """A pass's fetch brings the branch of a scope that a PUT moved since the pass read the store.
+
+    A pass's fetch asks for the branches the scopes it listed track, and
     for the branch of the scope it syncs as that scope reads now: a scope a
     PUT moved to another branch of its clone since the pass read the store is
     synced on its new branch, which that fetch brings.
@@ -720,10 +786,8 @@ async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
     origin.create_head("old")
     moved = _scope("s-x", origin, "new")
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=_Scopes([_scope("s-x", origin, "old")], moved={"s-x": moved}),
-        pubsub_endpoint=pubsub,
+    svc = _service_on(
+        tmp_path, _Scopes([_scope("s-x", origin, "old")], moved={"s-x": moved}), pubsub
     )
     await svc.sync_scope(scope_id="s-x")
     origin.create_head("new")
@@ -740,25 +804,28 @@ async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
 
 @pytest.mark.asyncio
 async def test_a_pass_records_its_start_for_its_own_syncs_only() -> None:
-    """GitPolicyFetcher.current_pass_started() is the start of the pass the
+    """GitPolicyFetcher.current_pass_started() is the start of the calling task's pass, or None.
+
+    GitPolicyFetcher.current_pass_started() is the start of the pass the
     calling task runs in, and None outside one, a task running beside the pass
     included.
     """
     go = asyncio.Event()
 
-    async def pass_started(after=None):
+    async def pass_started(after: asyncio.Event | None = None) -> dt.datetime | None:
         if after is not None:
             await after.wait()
         return GitPolicyFetcher.current_pass_started()
 
     beside = asyncio.create_task(pass_started(after=go))
-    before = datetime.datetime.now()
+    before = _now()
     with GitPolicyFetcher.sync_pass():
         started = GitPolicyFetcher.current_pass_started()
         inside = await asyncio.create_task(pass_started())
         go.set()
         beside_saw = await beside
-    assert before <= started <= datetime.datetime.now()
+    assert started is not None
+    assert before <= started <= _now()
     assert inside == started
     assert beside_saw is None
     assert GitPolicyFetcher.current_pass_started() is None
@@ -780,7 +847,7 @@ async def test_a_task_that_outlives_its_pass_is_no_longer_in_it() -> None:
     fetcher = GitPolicyFetcher(Path("/unused"), "s", source)
     go = asyncio.Event()
 
-    async def straggler():
+    async def straggler() -> dt.datetime | None:
         await go.wait()
         fetcher._report_missing_branch()
         fetcher._report_missing_branch()
@@ -798,7 +865,9 @@ async def test_a_task_that_outlives_its_pass_is_no_longer_in_it() -> None:
 
 
 def test_a_fetch_that_started_when_the_pass_did_is_not_one_of_the_pass() -> None:
-    """A clone whose last fetch started at the pass's start, to the
+    """A fetch that started at the pass's start, to the microsecond, is not one of the pass.
+
+    A clone whose last fetch started at the pass's start, to the
     microsecond, was not fetched in the pass, as _should_fetch counts it too:
     its missing branch is logged at DEBUG. A fetch one microsecond later is one
     of the pass, and the branch is logged as missing on the remote.
@@ -814,10 +883,11 @@ def test_a_fetch_that_started_when_the_pass_did_is_not_one_of_the_pass() -> None
 
     with GitPolicyFetcher.sync_pass():
         started = GitPolicyFetcher.current_pass_started()
+        assert started is not None
         last_fetched[fetcher._source_id] = started
         with capture_records() as at_start:
             fetcher._report_missing_branch()
-        last_fetched[fetcher._source_id] = started + datetime.timedelta(microseconds=1)
+        last_fetched[fetcher._source_id] = started + dt.timedelta(microseconds=1)
         with capture_records() as after_start:
             fetcher._report_missing_branch()
 
@@ -839,7 +909,9 @@ def test_a_fetch_that_started_when_the_pass_did_is_not_one_of_the_pass() -> None
 
 
 def test_a_pass_closed_outside_its_context_still_leaves_the_in_flight_count() -> None:
-    """A pass coroutine can be closed outside its task's context (the garbage
+    """A pass coroutine closed outside its task's context still leaves _sync_passes_in_flight.
+
+    A pass coroutine can be closed outside its task's context (the garbage
     collector closing one whose loop is gone), where the pass's context cannot
     be reset. It must still leave _sync_passes_in_flight, or no repack runs in
     this process again.
