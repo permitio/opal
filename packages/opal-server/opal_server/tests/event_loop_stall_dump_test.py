@@ -25,9 +25,9 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 import pytest
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -240,8 +240,9 @@ class Run:
 
 
 def _dumps_naming(function: str, stderr: str) -> list[str]:
-    """The stack dumps in ``stderr`` with a frame of ``function``, from the
-    line of their timeout on.
+    """The stack dumps in ``stderr`` with a frame of ``function``.
+
+    Each from the line of its timeout on.
     """
     starts = [
         dump.start()
@@ -275,11 +276,12 @@ def _received_lags(statsd: socket.socket) -> list[float]:
 def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str, str]:
     """Run a child whose stacks faulthandler writes; return its stdout and stderr."""
     with stderr_file.open("w") as stderr:
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603  # the test's own Python child
             [sys.executable, "-c", script, str(stderr_file)],
             stdout=subprocess.PIPE,
             stderr=stderr,
             text=True,
+            check=False,
             timeout=50,  # within the test's own: a child that hangs is killed
             env=env,
         )
@@ -300,7 +302,7 @@ def _run(
     """Run a watchdog in a child, on the stepped clock."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as statsd:
         statsd.bind(("127.0.0.1", 0))
-        statsd.setblocking(False)
+        statsd.settimeout(0.0)
         args = {
             "dump_after": dump_after,
             "stall": stall,
@@ -311,10 +313,11 @@ def _run(
             "failing_arms": [failing_arms.start, failing_arms.stop],
             "metrics_port": statsd.getsockname()[1],
         }
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603  # the test's own Python child
             [sys.executable, "-c", _WATCHDOG_CHILD, json.dumps(args)],
             capture_output=True,
             text=True,
+            check=False,
             timeout=30,
             env=_child_env(),
         )
@@ -332,9 +335,11 @@ def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("dump_after", [0.3, 10.0])
-def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after) -> None:
-    """A beat sleeps a quarter of the threshold, at most 0.5 s (at the default 10 s),
-    and its lag leaves that sleep out.
+def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after: float) -> None:
+    """A loop that never stalls writes nothing and reports no lag.
+
+    A beat sleeps a quarter of the threshold, at most 0.5 s (at the default
+    10 s), and its lag leaves that sleep out.
     """
     run = _run(dump_after=dump_after, run_before=2.0)
 
@@ -345,7 +350,9 @@ def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after) 
 
 
 def test_a_stall_logs_one_warning_and_one_late_beat() -> None:
-    """The late beat measures the stall less up to one beat (0.3 / 4 s here), and
+    """A stall logs one WARNING and one late beat, which report the same lag.
+
+    The late beat measures the stall less up to one beat (0.3 / 4 s here), and
     the WARNING reports the same lag.
     """
     run = _run(dump_after=0.3, stall=1.5)
@@ -354,7 +361,9 @@ def test_a_stall_logs_one_warning_and_one_late_beat() -> None:
     assert "WARNING" in warning
     [late] = [lag for lag in run.lags if lag >= 0.001]
     assert 1.5 - 0.3 / 4 <= late <= 1.5
-    seconds = re.search(rf"{WARNING_TEXT} ([\d.]+)s", warning).group(1)
+    found = re.search(rf"{WARNING_TEXT} ([\d.]+)s", warning)
+    assert found is not None, warning
+    seconds = found.group(1)
     assert seconds == f"{late:.1f}", (warning, late)
 
 
@@ -374,7 +383,7 @@ def test_zero_arms_nothing_and_still_reports_the_lag() -> None:
 
 
 @pytest.mark.parametrize("dump_after", [-1.0, math.nan, math.inf])
-def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after) -> None:
+def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after: float) -> None:
     run = _run(dump_after=dump_after)
 
     assert run.arms == []
@@ -382,7 +391,9 @@ def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after) -> None:
 
 
 def test_a_threshold_under_the_floor_is_raised_to_it() -> None:
-    """Each beat re-arms faulthandler's timer, which starts a thread, and a beat
+    """A threshold under the floor of 0.2 s is raised to it, with a WARNING.
+
+    Each beat re-arms faulthandler's timer, which starts a thread, and a beat
     runs every quarter of the threshold: 0.01 s would start 400 threads a
     second and dump at any 10 ms pause. The threshold is raised to 0.2 s, a
     beat every 0.05 s, with a WARNING naming the setting.
@@ -406,9 +417,12 @@ def test_no_dump_comes_after_the_watchdog_stops() -> None:
 
 
 def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path: Path) -> None:
-    """Started with the worker's background tasks, read from the setting, and
-    cancelled at shutdown: after the server's shutdown the loop stalls for a
-    second, three times the threshold, and no dump names that stall.
+    """The server dumps a stalled worker's stacks, and nothing after its shutdown.
+
+    The watchdog is started with the worker's background tasks, read from the
+    setting, and cancelled at shutdown: after the server's shutdown the loop
+    stalls for a second, three times the threshold, and no dump names that
+    stall.
     """
     stdout, stderr = _run_real(
         _SERVER_CHILD,
@@ -439,7 +453,9 @@ def test_an_arm_that_fails_is_tried_again_at_the_next_beat() -> None:
 
 
 def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing() -> None:
-    """Every arm after the first fails, at each beat, and leaves the first timer
+    """A watchdog that cannot arm still reports the lag, and dumps nothing.
+
+    Every arm after the first fails, at each beat, and leaves the first timer
     armed: the watchdog cancels it, or it would write the stacks of a loop that
     never stalled 0.3 s later. One ERROR says so; the lag and the WARNING are
     reported as with the dump off.
