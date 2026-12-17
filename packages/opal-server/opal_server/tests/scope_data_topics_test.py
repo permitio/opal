@@ -13,7 +13,7 @@ data entries to serve.
 """
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
@@ -40,7 +40,14 @@ from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authentic
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
+
+    import httpx2
+    from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_common.tests.redaction_fixtures import CapturedLogs
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 _URL = "http://data.example.test/acme"
 _HEADERS = {"Authorization": "Bearer sentinel-token-value"}
@@ -68,7 +75,7 @@ def _scope(
 
 
 class _Scopes:
-    def __init__(self, scopes=()) -> None:
+    def __init__(self, scopes: Iterable[Scope] = ()) -> None:
         self.records = {scope.scope_id: scope for scope in scopes}
         self.unreadable = False
         self.put_fails = False
@@ -100,7 +107,7 @@ class _PubSub:
         self.published: list[Any] = []
         self.sync_request_fails = False
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC and self.sync_request_fails:
             msg = "the broadcaster is down"
             raise ConnectionError(msg)
@@ -115,19 +122,33 @@ class _PubSub:
 
 
 class _Server:
-    def __init__(self, tmp_path: Path, scopes=(), claims: dict | None = None) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        scopes: Iterable[Scope] = (),
+        claims: dict[str, Any] | None = None,
+    ) -> None:
         self.store = _Scopes(scopes)
         self.pubsub = _PubSub()
-        service = ScopesService(base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub)
+        scope_repository = cast("ScopeRepository", self.store)
+        pubsub_endpoint = cast("PubSubEndpoint", self.pubsub)
+        service = ScopesService(
+            base_dir=tmp_path, scopes=scope_repository, pubsub_endpoint=pubsub_endpoint
+        )
         app = FastAPI()
         app.include_router(
-            init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
+            init_scope_router(
+                scope_repository,
+                cast("JWTAuthenticator", _Authenticator(claims)),
+                pubsub_endpoint,
+                service,
+            ),
             prefix="/scopes",
         )
         self.app = app
         self.client = TestClient(app, raise_server_exceptions=False)
 
-    def put(self, scope: Scope):
+    def put(self, scope: Scope) -> httpx2.Response:
         return self.client.put("/scopes", json=scope.model_dump(mode="json"), headers=_HEADERS)
 
 
@@ -136,7 +157,9 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
-    async def publish_now(self, topics, data=None) -> None:
+    async def publish_now(
+        self: ServerSideTopicPublisher, topics: TopicList, data: object = None
+    ) -> None:
         await self._publish_impl(topics, data)
 
     # The data update routes publish in a task of their own; publish within the
@@ -173,9 +196,11 @@ def _entry_topics(data: dict[str, Any]) -> list[list[str]]:
     ],
 )
 def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
-    tmp_path: Path, claims, topics, published
+    tmp_path: Path, claims: dict[str, Any] | None, topics: list[str], published: list[str]
 ) -> None:
-    """The channel and the entries' topics are both what the scope's clients
+    """The channel and the entries' topics are both ones the scope's clients subscribe to.
+
+    The channel and the entries' topics are both what the scope's clients
     subscribe to, so they do not drop the entries.
     """
     server = _Server(tmp_path, [_scope()], claims)
@@ -243,7 +268,9 @@ def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path: P
 def test_a_scope_that_is_not_stored_has_no_data_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
+    """The server's own OPAL_DATA_CONFIG_SOURCES entries are not the scope's.
+
+    Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
     scope's and whose topics no client of a scope takes.
     """
     server_entries = DataSourceConfig(entries=[DataSourceEntry(url=_URL, topics=["policy_data"])])
@@ -273,9 +300,11 @@ def _external_source(monkeypatch: pytest.MonkeyPatch, url: str) -> str:
     ids=["no-header", "not-bearer", "no-token"],
 )
 def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
 ) -> None:
-    """With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, and authentication
+    """Without external fetch and with authentication off, the redirect carries no ``token=None``.
+
+    With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, and authentication
     off, a request can come without a bearer token; the redirect then goes to
     the external source URL as configured, not with ``token=None``.
     """
@@ -316,7 +345,7 @@ class _ExternalSource:
         self.app = FastAPI()
 
         @self.app.get("/config")
-        async def config(request: Request):
+        async def config(request: Request) -> JSONResponse:
             self.requests.append(
                 {
                     "authorization": request.headers.get("authorization"),
@@ -329,7 +358,7 @@ class _ExternalSource:
 _EXTERNAL_CONFIG = {"entries": [{"url": "https://data.example.com/eu", "topics": ["policy_data"]}]}
 
 
-async def _get_ghost(server: _Server, headers) -> httpx.Response:
+async def _get_ghost(server: _Server, headers: dict[str, str]) -> httpx.Response:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=server.app), base_url="http://opal-server"
     ) as client:
@@ -346,9 +375,11 @@ async def _get_ghost(server: _Server, headers) -> httpx.Response:
 )
 @pytest.mark.asyncio
 async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers, sent
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], sent: str | None
 ) -> None:
-    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
+    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH covers this route as it does GET /data/config.
+
+    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
     as it does GET /data/config: the server fetches the external config with
     the caller's token in a header (none without one), and serves it; no
     redirect, no token in a URL.
@@ -387,7 +418,9 @@ async def test_by_default_a_source_that_fails_is_a_502(
     [["policy_data"], ["acme:data:policy_data"]],
     ids=["plain", "already-prefixed"],
 )
-def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path: Path, authored) -> None:
+def test_a_new_scope_s_data_entries_go_to_its_connected_clients(
+    tmp_path: Path, authored: list[str]
+) -> None:
     entries = [
         _entry(
             authored,
@@ -435,7 +468,7 @@ def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path: Path, 
     ],
 )
 def test_a_put_publishes_data_entries_only_when_they_are_new_or_changed(
-    tmp_path: Path, stored, put, published
+    tmp_path: Path, stored: Scope | None, put: Scope, published: list[list[str]]
 ) -> None:
     server = _Server(tmp_path, [stored] if stored else [])
 
@@ -455,7 +488,7 @@ def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path:
     assert len(server.pubsub.data_updates()) == 1
 
 
-def _not_published_warnings(logs) -> list[str]:
+def _not_published_warnings(logs: CapturedLogs) -> list[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [
         r["message"]
@@ -479,7 +512,9 @@ def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path: 
 
 
 def test_a_put_stored_before_its_store_failed_is_not_published_by_its_retry(tmp_path: Path) -> None:
-    """The store kept the record but answered an error: the retry finds the
+    """The store kept the record but answered an error: the retry publishes nothing.
+
+    The store kept the record but answered an error: the retry finds the
     data stored and publishes nothing, so the failed request's WARNING is what
     says the clients get the entries only at their next connect.
     """
@@ -514,9 +549,11 @@ def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path: 
     ],
 )
 def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(
-    tmp_path: Path, topics
+    tmp_path: Path, topics: list[str]
 ) -> None:
-    """``acme:data:other:data:policy_data`` is also a topic of scope
+    """A topic that is also another scope's, not in the token's allowed_scopes, is refused.
+
+    ``acme:data:other:data:policy_data`` is also a topic of scope
     ``acme:data:other``, which the token's allowed_scopes does not list: the
     PUT is refused, as POST /scopes/{scope_id}/data/update refuses it.
     """
@@ -534,9 +571,11 @@ def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(
 
 @pytest.mark.parametrize("external", [False, True], ids=["inline", "redirect"])
 def test_a_scope_not_stored_gets_404_with_the_setting_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, external: bool
 ) -> None:
-    """Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
+    """A scope that is not stored gets 404.
+
+    Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
     the caller's token) nor an empty config: 404, for a scope that is not
     stored.
     """
