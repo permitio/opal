@@ -749,9 +749,9 @@ jobs:
   # On a release only, when any job failed or was cancelled: a notice to the security Slack channel
   # that names those jobs, through .github/scripts/notify.sh and the webhook of the release-notify
   # environment. A release runs on its tag, which the security-scan environment refuses: it admits
-  # master only, and it holds the CI GitHub App's key as well. release-notify admits the release
-  # tags and holds only the webhook; until it holds the webhook, notify.sh warns that it posted
-  # nothing. A dry run on a pull request, or a run someone cancelled, posts nothing.
+  # master only. release-notify admits the release tags and holds only the webhook; until it holds
+  # the webhook, notify.sh warns that it posted nothing. A dry run on a pull request, or a run
+  # someone cancelled, posts nothing.
   notify:
     needs:
       - version
