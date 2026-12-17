@@ -44,6 +44,9 @@ def statsd_reset() -> Iterator[None]:
     }
     client.namespace = None
     yield
+    # The socket the test's configure_metrics opened is the test's to close.
+    if client.socket is not saved["socket"]:
+        client.close_socket()
     client.namespace = saved["namespace"]
     client.host = saved["host"]
     client.port = saved["port"]
