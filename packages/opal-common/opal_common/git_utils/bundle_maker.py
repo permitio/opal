@@ -1,10 +1,12 @@
 import json
 from functools import partial
 from pathlib import Path
+from typing import cast
 
-from ddtrace import tracer
-from git import Repo
-from git.objects import Commit
+from ddtrace.trace import tracer
+from git import Repo  # noqa: TC002  # inspect.signature evaluates annotations
+from git.diff import Diff  # noqa: TC002  # inspect.signature evaluates annotations
+from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.engine import get_rego_package, is_data_module, is_policy_module
 from opal_common.git_utils.commit_viewer import (
     CommitViewer,
@@ -30,9 +32,7 @@ from opal_common.schemas.policy import (
 
 
 def _is_opa_bundle_manifest(text: str) -> bool:
-    """An OPA bundle's .manifest is a JSON object; OPAL's lists paths, one per
-    line.
-    """
+    """An OPA bundle's .manifest is a JSON object; OPAL's lists paths, one per line."""
     try:
         return isinstance(json.loads(text), dict)
     except ValueError:
@@ -40,14 +40,16 @@ def _is_opa_bundle_manifest(text: str) -> bool:
 
 
 class BundleMaker:
-    """creates a policy bundle based on:
+    """Creates a policy bundle.
 
+    It is based on:
     - the current state of the policy git repo
     - filtering criteria on the policy git repo (specific directories, specific file types, etc)
 
     there are two types of bundles:
     - a full/complete bundle, representing the state of the repo at one commit
-    - a diff bundle, representing only the *changes* made to the policy between two commits (the diff).
+    - a diff bundle, representing only the *changes* made to the policy between two commits
+      (the diff).
     """
 
     def __init__(
@@ -66,9 +68,12 @@ class BundleMaker:
                 if the entire repo is relevant, pass Path(".") as the directory
                 (all paths are relative to the repo root).
             extensions (Optional[List[str]]): optional filtering on file extensions.
+            root_manifest_path (str): the root manifest, relative to the repo root: a manifest
+                file, or a directory holding a ".manifest" file.
             bundle_ignore (Optional[List[str]]): optional ignoring of files using glob paths.
-                Note that the std lib's implementation of Path does not support interpreting double asterisks (**)
-                in glob paths as recursive directories so globs will need to explicitly match those directories.
+                Note that the std lib's implementation of Path does not support interpreting
+                double asterisks (**) in glob paths as recursive directories so globs will
+                need to explicitly match those directories.
                 Issue: https://github.com/python/cpython/pull/101398
         """
         self._repo = repo
@@ -86,9 +91,43 @@ class BundleMaker:
             diff.b_path, bundle_ignore
         )
 
+    def _skip_manifest_entry(
+        self,
+        viewer: CommitViewer,
+        directory: VersionedDirectory,
+        path_entry: Path,
+        visited_paths: list[Path],
+    ) -> bool:
+        """Whether a manifest leaves ``path_entry`` out, which it logs.
+
+        An entry is left out when it is outside the manifest's directory, does
+        not exist, is ignored (bundle_ignore), or was referenced before.
+        """
+        if path_entry.is_absolute() or directory.path.resolve() not in path_entry.resolve().parents:
+            # Block absolute paths or paths with ".." (CommitViewer ignores those anyway,
+            # but be explicit)
+            logger.warning(f"  Path '{path_entry}' is outside current .manifest directory")
+            return True
+
+        if not viewer.exists(path_entry):
+            logger.warning(f"  Path '{path_entry}' does not exist")
+            return True
+
+        ignore_path_match = find_ignore_match(Path(path_entry), self._bundle_ignore)
+        if ignore_path_match is not None:
+            logger.warning(f"  Path'{path_entry} is ignored by ignore glob '{ignore_path_match}'")
+            return True
+
+        if path_entry in visited_paths:
+            logger.warning(f"  Path '{path_entry}' has redundant references")
+            return True
+
+        return False
+
     def _get_explicit_manifest(self, viewer: CommitViewer) -> list[str] | None:
-        """Rego policies often have dependencies (import statements) between
-        policies. Since the OPAL client is limited by the OPA REST api and this
+        """Rego policies often have dependencies (import statements) between policies.
+
+        Since the OPAL client is limited by the OPA REST api and this
         api currently does not allow to load bundles (multiple policies
         together), OPAL client can only load one policy at a time.
 
@@ -107,20 +146,21 @@ class BundleMaker:
         containing a ".manifest" file, those would be recursively
         expanded to compile the final manifest list.
         """
-        visited_paths = []
+        visited_paths: list[Path] = []
 
         def _compile_manifest_file(
-            dir: VersionedDirectory,
+            directory: VersionedDirectory,
             manifest_file_name: str = ".manifest",
-            _branch: list[str] = [],
+            _branch: list[str] | None = None,
         ) -> list[str]:
-            explicit_manifest: list[Path] = []
-            manifest_file_path = dir.path / manifest_file_name
-            _branch.append(str(manifest_file_path))
+            branch = [] if _branch is None else _branch
+            explicit_manifest: list[str] = []
+            manifest_file_path = directory.path / manifest_file_name
+            branch.append(str(manifest_file_path))
 
-            logger.debug(f"Compiling manifest file {' -> '.join(_branch)}")
+            logger.debug(f"Compiling manifest file {' -> '.join(branch)}")
             try:
-                manifest_file = viewer.get_file(dir.path / manifest_file_name)
+                manifest_file = viewer.get_file(directory.path / manifest_file_name)
                 if manifest_file is None:
                     logger.info(f"Manifest file {manifest_file_path} not found, assuming empty")
                 else:
@@ -131,42 +171,21 @@ class BundleMaker:
                             "(JSON), not a list of paths: no explicit order"
                         )
                         return []
-                    for path_entry in manifest_text.splitlines():
+                    for line in manifest_text.splitlines():
                         # Path is relative to current directory, make it absolute
-                        path_entry = dir.path / path_entry
+                        path_entry = directory.path / line
 
-                        if (
-                            path_entry.is_absolute()
-                            or dir.path.resolve() not in path_entry.resolve().parents
-                        ):
-                            # Block absolute paths or paths with ".." (CommitViewer ignores those anyway, but be explicit)
-                            logger.warning(
-                                f"  Path '{path_entry}' is outside current .manifest directory"
-                            )
-                            continue
-
-                        if not viewer.exists(path_entry):
-                            logger.warning(f"  Path '{path_entry}' does not exist")
-                            continue
-
-                        ignore_path_match = find_ignore_match(Path(path_entry), self._bundle_ignore)
-                        if ignore_path_match != None:
-                            logger.warning(
-                                f"  Path'{path_entry} is ignored by ignore glob '{ignore_path_match}'"
-                            )
-                            continue
-
-                        if path_entry in visited_paths:
-                            logger.warning(f"  Path '{path_entry}' has redundant references")
+                        if self._skip_manifest_entry(viewer, directory, path_entry, visited_paths):
                             continue
 
                         visited_paths.append(path_entry)
 
                         dir_entry = viewer.get_directory(path_entry)
                         if dir_entry is not None:
-                            # Reference to another directory, try to recursively load its manifest file
+                            # Reference to another directory, try to recursively load its
+                            # manifest file
                             explicit_manifest += _compile_manifest_file(
-                                dir_entry, _branch=list(_branch)
+                                dir_entry, _branch=list(branch)
                             )
                             continue
 
@@ -174,7 +193,7 @@ class BundleMaker:
                         explicit_manifest.append(str(path_entry))
                         logger.debug(f"  Path '{path_entry}' was added to explicit manifest")
 
-            except Exception:
+            except Exception:  # noqa: BLE001  # logged with its traceback; the manifest is then empty
                 logger.exception(f"   Failed to compile manifest file '{manifest_file_path}'")
                 return []
 
@@ -182,15 +201,21 @@ class BundleMaker:
 
         root_manifest = viewer.get_node(self._root_manifest_path)
         if isinstance(root_manifest, VersionedFile):
-            # Root manifest is supplied in old-fashioned way (as file path) - support for backward compatibility
+            # Root manifest is supplied in old-fashioned way (as file path) - support for
+            # backward compatibility
             logger.info(f"Using root manifest file path (old-fashioned): '{root_manifest.path}'")
+            # The folder of a file the viewer found is a directory the viewer has.
+            root_directory = cast(
+                "VersionedDirectory", viewer.get_directory(root_manifest.path.parent)
+            )
             return _compile_manifest_file(
-                viewer.get_directory(root_manifest.path.parent),
+                root_directory,
                 manifest_file_name=root_manifest.path.name,
             )
 
         if isinstance(root_manifest, VersionedDirectory):
-            # Root manifest is supplied in new-fashioned way (as a directory path containing ".manifest" file)
+            # Root manifest is supplied in new-fashioned way (as a directory path containing
+            # ".manifest" file)
             logger.info(f"Using root manifest dir path (new-fashioned): '{root_manifest.path}'")
             return _compile_manifest_file(root_manifest)
 
@@ -202,7 +227,9 @@ class BundleMaker:
     def _sort_manifest(
         self, unsorted_manifest: list[str], explicit_sorting: list[str] | None
     ) -> list[str]:
-        """The way this sorting works, is assuming that explicit_sorting does
+        """Sorts the manifest as explicit_sorting does.
+
+        The way this sorting works, is assuming that explicit_sorting does
         NOT necessarily contains all the policies found in the manifest, or
         that even "policies" mentioned in it actually exists in the actual
         generated manifest.
@@ -210,7 +237,7 @@ class BundleMaker:
         We must ensure that all items in unsorted_manifest must also
         exist in the output list.
         """
-        if not explicit_sorting:
+        if explicit_sorting is None or not explicit_sorting:
             return unsorted_manifest
 
         # casting to Path
@@ -224,14 +251,17 @@ class BundleMaker:
         return [str(path) for path in sorted_paths]
 
     def make_bundle(self, commit: Commit) -> PolicyBundle:
-        """Creates a *complete* bundle of all the policy and data modules found
-        in the policy repo, when the repo HEAD is at the given `commit`.
+        """Creates a *complete* bundle of all the policy and data modules found in the policy repo.
+
+        That is when the repo HEAD is at the given `commit`.
 
         Args:
-            commit (Commit): the commit the repo should be checked out on to search for policy files.
+            commit (Commit): the commit the repo should be checked out on to search for
+                policy files.
 
         Returns:
-            bundle (PolicyBundle): the bundle of policy modules found in the repo (checked out on `commit`)
+            bundle (PolicyBundle): the bundle of policy modules found in the repo
+                (checked out on `commit`)
         """
         data_modules = []
         policy_modules = []
@@ -239,17 +269,17 @@ class BundleMaker:
 
         with CommitViewer(commit) as viewer:
 
-            def filter(f):
+            def is_bundled(f: VersionedFile) -> bool:
                 return (
                     self._has_extension(f)
                     and self._is_under_directories(f)
-                    and self._find_ignore_match(f.path) == None
+                    and self._find_ignore_match(f.path) is None
                 )
 
             explicit_manifest = self._get_explicit_manifest(viewer)
             logger.debug(f"Explicit manifest to be used: {explicit_manifest}")
 
-            for source_file in viewer.files(filter):
+            for source_file in viewer.files(is_bundled):
                 with tracer.trace("bundle_maker.git_file_read", resource=str(source_file.path)):
                     contents = source_file.read()
                 path = source_file.path
@@ -275,8 +305,9 @@ class BundleMaker:
             )
 
     def make_diff_bundle(self, old_commit: Commit, new_commit: Commit) -> PolicyBundle:
-        """Creates a *diff* bundle of all the policy and data modules that were
-        changed (either added, renamed, modified or deleted) between the
+        """Creates a *diff* bundle of all the policy and data modules that were changed.
+
+        That is either added, renamed, modified or deleted between the
         `old_commit` and `new_commit`. essentially all the relevant files when
         running `git diff old_commit..new_commit`.
 
@@ -291,7 +322,7 @@ class BundleMaker:
                 its last known commit as the `old_commit`, and only new state
                 (the diff from the client known commit to the server newest commit)
                 will be returned back.
-            commit (Commit): represents the newest known commit in the server (the new state).
+            new_commit (Commit): represents the newest known commit in the server (the new state).
 
         Returns:
             bundle (PolicyBundle): a diff bundle containing only the policy modules changed
@@ -306,21 +337,22 @@ class BundleMaker:
 
         with DiffViewer(old_commit, new_commit) as viewer:
 
-            def filter(diff):
+            def is_bundled(diff: Diff) -> bool:
                 return (
                     self._diffed_file_has_extension(diff)
                     and self._diffed_file_is_under_directories(diff)
-                    and self._diffed_file_find_ignore_match(diff) == None
+                    and self._diffed_file_find_ignore_match(diff) is None
                 )
 
-            for source_file in viewer.added_or_modified_files(filter):
+            for source_file in viewer.added_or_modified_files(is_bundled):
                 contents = source_file.read()
                 path = source_file.path
 
                 if is_data_module(path):
                     data_modules.append(
                         # in OPA, the data module path is the containing directory
-                        # i.e: /path/to/data.json will put the json contents under "/path/to" in the opa tree
+                        # i.e: /path/to/data.json will put the json contents under "/path/to"
+                        # in the opa tree
                         DataModule(path=str(path.parent), data=contents)
                     )
                     manifest.append(str(path))
@@ -334,18 +366,19 @@ class BundleMaker:
                     )
                     manifest.append(str(path))
 
-            for source_file in viewer.deleted_files(filter):
+            for source_file in viewer.deleted_files(is_bundled):
                 path = source_file.path
 
                 if is_data_module(path):
                     # in OPA, the data module path is the containing directory (see above)
                     deleted_data_modules.append(str(path.parent))
                 elif is_policy_module(path):
-                    deleted_policy_modules.append(path)
+                    deleted_policy_modules.append(str(path))
 
             if deleted_data_modules or deleted_policy_modules:
                 deleted_policies = self._sort_manifest(deleted_policy_modules, explicit_manifest)
-                deleted_policies.reverse()  # when removed, dependent policies should be removed first
+                # when removed, dependent policies should be removed first
+                deleted_policies.reverse()
 
                 deleted_files = DeletedFiles(
                     data_modules=deleted_data_modules,

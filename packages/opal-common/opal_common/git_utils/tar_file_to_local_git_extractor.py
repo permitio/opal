@@ -3,16 +3,24 @@ import glob
 import hashlib
 import os
 import shutil
-import tarfile
+import tarfile  # noqa: TC003  # inspect.signature evaluates annotations
 import tempfile
 from pathlib import Path, PurePosixPath
+from typing import Literal, cast
 
 import git
-from git.objects import Commit
+from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafe
 
+# The paths here stay str, handled with os.path: pathlib would normalize them
+# (a trailing slash, "./"), Path.resolve follows links where os.path.abspath
+# does not, and an OSError of a Path-taking call, logged, shows the Path's repr.
+
 GIT_FOLDER = ".git"
+
+# The modes TarFile.open reads a file with.
+type _TarReadMode = Literal["r", "r:*", "r:", "r:gz", "r:bz2", "r:xz"]
 
 # Passed to each git command run on the local repo: git runs no file system
 # monitor and no hook, whatever the repo's config says.
@@ -35,13 +43,15 @@ def _in_git_folder(member: tarfile.TarInfo) -> bool:
 
 
 def _paths_to_add(work_tree: str, pattern: str) -> list[str]:
-    """The paths in ``work_tree`` that the add pattern matches, names that
-    start with a dot included, but for ``.git``.
+    """The paths in ``work_tree`` that the add pattern matches.
+
+    Names that start with a dot included, but for ``.git``.
 
     GitPython's own expansion of a pattern skips the names that start
     with a dot, such as the .manifest at an OPA bundle's root.
     """
-    matched = glob.glob(pattern, root_dir=work_tree, include_hidden=True)
+    # Path.glob takes neither root_dir nor include_hidden.
+    matched = glob.glob(pattern, root_dir=work_tree, include_hidden=True)  # noqa: PTH207
     return [path for path in matched if not _names_git_folder(path)]
 
 
@@ -59,31 +69,34 @@ def _remove_folder(path: str) -> None:
 
 
 def _update_folder_prefix(clone_path: str) -> str:
-    """The name of each folder a bundle is extracted into, next to the clone,
-    starts with this.
+    """The name of each folder a bundle is extracted into, next to the clone, starts with this.
 
     It starts with a dot, so that it never matches the clone path's
     pattern (``<prefix>-*``).
     """
-    return f".{os.path.basename(clone_path)}."
+    return f".{os.path.basename(clone_path)}."  # noqa: PTH119  # str paths: see above
 
 
 def _temp_folder_prefix(clone_path: str) -> str:
-    """The name of each folder a bundle is extracted into in the system temp
-    folder, used when the clone's parent cannot be written, starts with this.
+    """The start of the name of each folder a bundle is extracted into in the system temp folder.
+
+    Such a folder is used when the clone's parent cannot be written.
 
     It names the clone's full path (hashed), so that clones of the same
     name elsewhere do not share it.
     """
-    digest = hashlib.sha256(os.path.abspath(clone_path).encode()).hexdigest()[:12]
-    return f".{os.path.basename(clone_path)}-{digest}."
+    full_path = os.path.abspath(clone_path)  # noqa: PTH100  # str paths: see above
+    digest = hashlib.sha256(full_path.encode()).hexdigest()[:12]
+    return f".{os.path.basename(clone_path)}-{digest}."  # noqa: PTH119  # str paths: see above
 
 
 def _make_staging_folder(clone_path: str) -> str:
-    """A new folder to extract a bundle into: next to the clone or, when the
-    clone's parent cannot be written, in the system temp folder.
+    """A new folder to extract a bundle into.
+
+    It is next to the clone or, when the clone's parent cannot be written, in
+    the system temp folder.
     """
-    parent = os.path.dirname(clone_path)
+    parent = os.path.dirname(clone_path)  # noqa: PTH120  # str paths: see above
     try:
         return tempfile.mkdtemp(prefix=_update_folder_prefix(clone_path), dir=parent)
     except OSError as error:
@@ -100,11 +113,12 @@ def _make_staging_folder(clone_path: str) -> str:
 
 
 def _remove_unfinished_update_folders(clone_path: str) -> None:
-    """Removes the folders that updates of the clone left, next to it or in the
-    system temp folder, when the process stopped before they finished.
+    """Removes the folders that updates of the clone left, next to it or in the system temp folder.
+
+    Those the updates left when the process stopped before they finished.
     """
     places = [
-        (os.path.dirname(clone_path), _update_folder_prefix(clone_path)),
+        (os.path.dirname(clone_path), _update_folder_prefix(clone_path)),  # noqa: PTH120  # str paths: see above
         (tempfile.gettempdir(), _temp_folder_prefix(clone_path)),
     ]
     stale = []
@@ -131,21 +145,23 @@ def _remove_unfinished_update_folders(clone_path: str) -> None:
 
 
 def _remove_stale_index_lock(clone_path: str) -> None:
-    """Removes the index lock a git process left in the clone when it was
-    killed while it wrote the index; run at startup, before any update.
+    """Removes the index lock a git process left in the clone; run at startup, before any update.
+
+    A git process leaves it when it was killed while it wrote the index.
     """
-    lock = os.path.join(clone_path, GIT_FOLDER, "index.lock")
+    lock = os.path.join(clone_path, GIT_FOLDER, "index.lock")  # noqa: PTH118  # str paths: see above
     if os.path.lexists(lock):
         logger.warning(
             "Removing {lock}, left by a write of the policy repo's index that did not finish",
             lock=lock,
         )
-        os.remove(lock)
+        os.remove(lock)  # noqa: PTH107  # str paths: see above
 
 
 class TarFileToLocalGitExtractor:
-    """This class takes tar file from remote api source and extract it to local
-    git, so we could manage update to opal clients.
+    """This class takes tar file from remote api source and extract it to local git.
+
+    So we could manage update to opal clients.
 
     Each bundle is extracted into a new folder next to the local repo and
     committed from there; only then do its files replace the repo's. A
@@ -163,15 +179,16 @@ class TarFileToLocalGitExtractor:
         self,
         local_clone_path: str,
         tmp_bundle_path: Path,
-        policy_bundle_git_add_pattern="*",
+        policy_bundle_git_add_pattern: str = "*",
     ) -> None:
         self.local_clone_path = local_clone_path
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
 
     def create_local_git(self, commit_msg: str = "Init") -> git.Repo:
-        """Commits the bundle to the local repo, which it creates if needed,
-        and replaces the repo's files with the bundle's; run at startup.
+        """Commits the bundle to the local repo, and replaces the repo's files with the bundle's.
+
+        The repo is created if needed; run at startup.
 
         A repo that has commits, as a restart finds it, gets a commit only if
         the bundle's files differ from its last commit's. Folders that
@@ -190,17 +207,18 @@ class TarFileToLocalGitExtractor:
             existing.close()
         if not has_commits:
             git.Repo.init(self.local_clone_path).close()
-        _remove_unfinished_update_folders(os.path.abspath(self.local_clone_path))
-        _remove_stale_index_lock(os.path.abspath(self.local_clone_path))
+        clone_path = os.path.abspath(self.local_clone_path)  # noqa: PTH100  # str paths: see above
+        _remove_unfinished_update_folders(clone_path)
+        _remove_stale_index_lock(clone_path)
         local_git, _, _ = self._apply_bundle(commit_msg)
         return local_git
 
     def extract_bundle_to_local_git(
         self, commit_msg: str
     ) -> tuple[git.Repo, Commit | None, Commit | None]:
-        """Commits the bundle to the local repo, unless its files are those of
-        the repo's last commit, and replaces the repo's files with the
-        bundle's.
+        """Commits the bundle to the local repo, and replaces the repo's files with the bundle's.
+
+        It makes no commit when its files are those of the repo's last commit.
 
         Args:
             commit_msg(str):  text of the commit msg
@@ -220,21 +238,21 @@ class TarFileToLocalGitExtractor:
         return self._apply_bundle(commit_msg)
 
     def _apply_bundle(self, commit_msg: str) -> tuple[git.Repo, Commit | None, Commit | None]:
-        """Extracts the bundle into a new folder next to the local repo (or in
-        the system temp folder, when the repo's parent cannot be written),
-        commits it to the repo from there, and then moves its files in place of
-        the repo's.
+        """Extracts the bundle into a new folder next to the local repo and commits it from there.
+
+        The folder is in the system temp folder when the repo's parent cannot
+        be written. Its files are then moved in place of the repo's.
 
         No commit is made (and None is returned for it) when the bundle's
         files are those of the last commit.
         """
-        clone_path = os.path.abspath(self.local_clone_path)
+        clone_path = os.path.abspath(self.local_clone_path)  # noqa: PTH100  # str paths: see above
         staging = _make_staging_folder(clone_path)
         try:
             self.extract_bundle_tar(staging)
             prev_hash, new_hash = self._commit_from(
                 staging,
-                os.path.join(clone_path, GIT_FOLDER),
+                os.path.join(clone_path, GIT_FOLDER),  # noqa: PTH118  # str paths: see above
                 commit_msg,
             )
         except Exception:
@@ -242,16 +260,17 @@ class TarFileToLocalGitExtractor:
             raise
         self._replace_files(clone_path, staging)
         local_git = _open_repo(clone_path)
-        prev_commit = local_git.commit(prev_hash) if prev_hash else None
-        new_commit = local_git.commit(new_hash) if new_hash else None
+        prev_commit = local_git.commit(prev_hash) if prev_hash is not None and prev_hash else None
+        new_commit = local_git.commit(new_hash) if new_hash is not None and new_hash else None
         return local_git, prev_commit, new_commit
 
     def _commit_from(
         self, work_tree: str, git_dir: str, commit_msg: str
     ) -> tuple[str | None, str | None]:
-        """Commits the files in ``work_tree`` that the add pattern matches,
-        names that start with a dot included, to the repo of ``git_dir``, with
-        no hook run; ``.git`` is never committed.
+        """Commits the files in ``work_tree`` the add pattern matches to the repo of ``git_dir``.
+
+        Names that start with a dot are included, no hook is run; ``.git`` is
+        never committed.
 
         The commit holds exactly those files: the index starts empty, so a
         file the last commit has and ``work_tree`` lacks is left out.
@@ -270,10 +289,11 @@ class TarFileToLocalGitExtractor:
             ValueError: the add pattern matches no file in ``work_tree``:
                 nothing, or only folders that hold no file.
         """
-        os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))
+        os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))  # noqa: PTH118, PTH211  # str paths: see above
         repo = _open_repo(work_tree)
         try:
-            prev_commit = repo.head.commit if len(repo.heads) > 0 else None
+            # GitPython builds HEAD's commit with property(), which leaves it untyped.
+            prev_commit = cast("Commit", repo.head.commit) if len(repo.heads) > 0 else None
             prev_hash = prev_commit.hexsha if prev_commit is not None else None
             paths = _paths_to_add(work_tree, self.policy_bundle_git_add_pattern)
             index = repo.index
@@ -308,27 +328,27 @@ class TarFileToLocalGitExtractor:
 
     @staticmethod
     def _replace_files(clone_path: str, staging: str) -> None:
-        """Moves the files in ``staging`` in place of those of the local repo,
-        whose .git folder stays.
+        """Moves the files in ``staging`` in place of those of the local repo, whose .git stays.
 
         The policy is served from the repo's commits, not from these
         files: a failure here is logged, and the next bundle replaces
         them again.
         """
         try:
-            for name in os.listdir(clone_path):
-                path = os.path.join(clone_path, name)
+            for name in os.listdir(clone_path):  # noqa: PTH208  # str paths: see above
+                path = os.path.join(clone_path, name)  # noqa: PTH118  # str paths: see above
                 if name == GIT_FOLDER:
                     continue
-                if os.path.isdir(path) and not os.path.islink(path):
+                if Path(path).is_dir() and not Path(path).is_symlink():
                     shutil.rmtree(path)
                 else:
-                    os.remove(path)
-            for name in os.listdir(staging):
+                    os.remove(path)  # noqa: PTH107  # str paths: see above
+            for name in os.listdir(staging):  # noqa: PTH208  # str paths: see above
                 if name != GIT_FOLDER:
                     # A rename, or a copy from the system temp folder on
                     # another file system.
-                    shutil.move(os.path.join(staging, name), os.path.join(clone_path, name))
+                    source = os.path.join(staging, name)  # noqa: PTH118  # str paths: see above
+                    shutil.move(source, os.path.join(clone_path, name))  # noqa: PTH118  # str paths: see above
         except OSError as error:
             logger.warning(
                 "Could not replace the files in {path} with the policy bundle's; "
@@ -338,9 +358,10 @@ class TarFileToLocalGitExtractor:
             )
         _remove_folder(staging)
 
-    def extract_bundle_tar(self, path: str, mode: str = "r:gz") -> None:
-        """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``,
-        leaving out the members in a .git folder or linking into one.
+    def extract_bundle_tar(self, path: str, mode: _TarReadMode = "r:gz") -> None:
+        """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``.
+
+        It leaves out the members in a .git folder or linking into one.
 
         Args:
             path(str): the folder to extract into
@@ -367,17 +388,19 @@ class TarFileToLocalGitExtractor:
                     "or linking into one",
                     count=len(members) - len(kept),
                 )
-            tar_file.extractall(path=path, members=kept)
+            tar_file.extractall(path=path, members=kept)  # noqa: S202  # TarSafe checks the members
 
     @staticmethod
-    def is_git_repo(path) -> git.Repo | None:
-        """Checks is this path is a git repo if it is return Repo obj
+    def is_git_repo(path: str) -> git.Repo | None:
+        """Checks is this path is a git repo if it is return Repo obj.
+
         Return:
             Repo obj if it is a git repo if not returns None.
         """
         try:
             local_git = _open_repo(path)
             _ = local_git.git_dir
-            return local_git
-        except Exception:
+        except Exception:  # noqa: BLE001  # a path git cannot open as a repo is no repo here
             return None
+        else:
+            return local_git
