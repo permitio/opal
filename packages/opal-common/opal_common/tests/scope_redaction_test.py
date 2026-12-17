@@ -18,7 +18,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 FAKE_TOKEN = "FAKE-KEY-123"
 FAKE_PASSWORD = "fakepass-FAKE-456"
@@ -43,7 +43,7 @@ AUTHS = {
 }
 
 
-def _scope(auth) -> Scope:
+def _scope(auth: GitHubTokenAuthData | UserPassAuthData | SSHAuthData) -> Scope:
     return Scope(
         scope_id="fake-scope",
         policy=GitPolicyScopeSource(source_type="git", url=REPO_URL, auth=auth),
@@ -56,7 +56,7 @@ def _assert_absent(rendered: str) -> None:
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_scope_repr_and_str_mask_auth_and_url(auth_name) -> None:
+def test_scope_repr_and_str_mask_auth_and_url(auth_name: str) -> None:
     scope = _scope(AUTHS[auth_name])
 
     for rendered in (repr(scope), str(scope), f"{scope}", f"{scope}"):
@@ -67,7 +67,7 @@ def test_scope_repr_and_str_mask_auth_and_url(auth_name) -> None:
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_scope_wire_format_is_unchanged(auth_name) -> None:
+def test_scope_wire_format_is_unchanged(auth_name: str) -> None:
     scope = _scope(AUTHS[auth_name])
     dumped = scope.model_dump()
 
@@ -107,7 +107,7 @@ BAD_SCOPE_INPUTS = {
 
 
 @pytest.mark.parametrize("case", sorted(BAD_SCOPE_INPUTS))
-def test_scope_validation_error_does_not_quote_input(case) -> None:
+def test_scope_validation_error_does_not_quote_input(case: str) -> None:
     payload = {
         "scope_id": "fake-scope",
         "policy": {
@@ -139,7 +139,9 @@ def test_scope_validation_error_does_not_quote_input(case) -> None:
         ),
     ],
 )
-def test_direct_model_validation_error_does_not_quote_input(model, payload) -> None:
+def test_direct_model_validation_error_does_not_quote_input(
+    model: type[BaseModel], payload: dict[str, object]
+) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate(payload)
 

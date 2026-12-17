@@ -23,12 +23,12 @@ URL = "https://data.example.com/users"
 _WARNING = "periodic_update_interval"
 
 
-def _entry(interval):
+def _entry(interval: float | None) -> DataSourceEntryWithPollingInterval:
     return DataSourceEntryWithPollingInterval(url=URL, periodic_update_interval=interval)
 
 
 @pytest.mark.parametrize("interval", [0, 0.0001, 0.5, -3, math.nan, -math.inf])
-def test_an_interval_below_the_minimum_is_raised_to_it_with_a_warning(interval) -> None:
+def test_an_interval_below_the_minimum_is_raised_to_it_with_a_warning(interval: float) -> None:
     with capture_records() as logs:
         entry = _entry(interval)
     assert entry.periodic_update_interval == MIN_PERIODIC_UPDATE_INTERVAL == 1.0
@@ -39,7 +39,7 @@ def test_an_interval_below_the_minimum_is_raised_to_it_with_a_warning(interval) 
 
 
 @pytest.mark.parametrize("interval", [None, 1, 1.0, 30, 3600.5, math.inf])
-def test_an_interval_at_or_above_the_minimum_is_kept(interval) -> None:
+def test_an_interval_at_or_above_the_minimum_is_kept(interval: float | None) -> None:
     with capture_records() as logs:
         entry = _entry(interval)
     assert entry.periodic_update_interval == interval

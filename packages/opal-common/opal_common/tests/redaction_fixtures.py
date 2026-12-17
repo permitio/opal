@@ -1,15 +1,24 @@
-"""Shared helpers for tests asserting that sensitive values stay out of logs,
-wire payloads and error text.
+"""Shared helpers for redaction tests.
+
+The tests assert that sensitive values stay out of logs, wire payloads and error text.
 """
 
-from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import aiohttp
 from loguru import logger
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from loguru import Record
+
+# loguru keeps its global patcher on the logger's core, which its type stubs leave out.
+_core = logger._core  # ty: ignore[missing-attribute]
 
 
 @dataclass
@@ -27,12 +36,12 @@ class CapturedLogs:
         return "\n".join(self.text + self.serialized)
 
 
-def _no_patching(record) -> None:
+def _no_patching(record: Record) -> None:
     pass
 
 
 @contextmanager
-def without_log_patcher() -> Iterator[None]:
+def without_log_patcher() -> Generator[None]:
     """Disables loguru's global patcher, restoring the previous one on exit.
 
     ``configure_logs`` installs a patcher that masks credentials in every
@@ -41,17 +50,17 @@ def without_log_patcher() -> Iterator[None]:
     added later only ever sees masked records, and a test could pass without
     the call-site fix it is meant to check.
     """
-    previous = logger._core.patcher
+    previous = _core.patcher
     logger.configure(patcher=_no_patching)
     try:
         yield
     finally:
         # configure() ignores patcher=None, so restore the attribute itself
-        logger._core.patcher = previous
+        _core.patcher = previous
 
 
 @contextmanager
-def capture_logs() -> Iterator[CapturedLogs]:
+def capture_logs() -> Generator[CapturedLogs]:
     """Captures loguru output in both forms OPAL can write it.
 
     The global patcher ``configure_logs`` installs is disabled while capturing

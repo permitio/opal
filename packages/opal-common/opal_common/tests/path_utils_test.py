@@ -46,29 +46,29 @@ def test_intermediate_directories() -> None:
 
 def test_is_child_of_directories() -> None:
     # parent directories are the top level (relative) dir
-    assert PathUtils.is_child_of_directories(Path(), set(to_paths(["."]))) == False
-    assert PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) == True
-    assert PathUtils.is_child_of_directories(Path("world.txt"), set(to_paths(["."]))) == True
-    assert PathUtils.is_child_of_directories(Path("/world"), set(to_paths(["."]))) == False
+    assert PathUtils.is_child_of_directories(Path(), set(to_paths(["."]))) is False
+    assert PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) is True
+    assert PathUtils.is_child_of_directories(Path("world.txt"), set(to_paths(["."]))) is True
+    assert PathUtils.is_child_of_directories(Path("/world"), set(to_paths(["."]))) is False
 
     # parent directories are the top level (absolute) dir
-    assert PathUtils.is_child_of_directories(Path("/"), set(to_paths(["/"]))) == False
-    assert PathUtils.is_child_of_directories(Path("/hello"), set(to_paths(["/"]))) == True
-    assert PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/"]))) == True
-    assert PathUtils.is_child_of_directories(Path("world"), set(to_paths(["/"]))) == False
+    assert PathUtils.is_child_of_directories(Path("/"), set(to_paths(["/"]))) is False
+    assert PathUtils.is_child_of_directories(Path("/hello"), set(to_paths(["/"]))) is True
+    assert PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/"]))) is True
+    assert PathUtils.is_child_of_directories(Path("world"), set(to_paths(["/"]))) is False
 
     # directories can be files (bad input)
     assert (
         PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/hello.txt"])))
-        == False
+        is False
     )
 
     # some valid input
-    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["some"]))) == True
-    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["."]))) == True
+    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["some"]))) is True
+    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["."]))) is True
     assert (
         PathUtils.is_child_of_directories(Path("some/dir/to/file.txt"), set(to_paths(["some/dir"])))
-        == True
+        is True
     )
 
 

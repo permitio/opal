@@ -8,6 +8,7 @@ proxy log and APM trace in front of it.
 """
 
 import json
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -20,12 +21,12 @@ PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
 
 
 class _Config(BaseModel):
-    headers: dict | None = None
+    headers: dict[Any, Any] | None = None
 
 
 class _Entry(BaseModel):
     url: str
-    config: dict | None = None
+    config: dict[Any, Any] | None = None
     topics: list[str] = ["policy_data"]
 
 
@@ -34,13 +35,15 @@ class _Update(BaseModel):
     reason: str = ""
 
 
-def _client(sanitized: bool) -> TestClient:
+def _client(*, sanitized: bool) -> TestClient:
     app = FastAPI()
     if sanitized:
         register_request_validation_exception_handler(app)
 
-    @app.post("/data/config")
-    async def publish(update: _Update):  # pragma: no cover - body never runs on 422
+    @app.post("/data/config", response_model=None)
+    async def publish(
+        _update: _Update,
+    ) -> dict[str, bool]:  # pragma: no cover - body never runs on 422
         return {"ok": True}
 
     return TestClient(app, raise_server_exceptions=False)
@@ -72,7 +75,7 @@ def _client(sanitized: bool) -> TestClient:
         ),
     ],
 )
-def test_422_does_not_echo_credentials(body, secret) -> None:
+def test_422_does_not_echo_credentials(body: dict[str, object], secret: str) -> None:
     response = _client(sanitized=True).post("/data/config", json=body)
 
     assert response.status_code == 422
