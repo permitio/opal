@@ -1,4 +1,6 @@
-"""Under gunicorn, a server setting a worker would refuse stops gunicorn's
+"""Under gunicorn, a server setting a worker would refuse stops the master first.
+
+Under gunicorn, a server setting a worker would refuse stops gunicorn's
 master before any worker exists, in every mode: the refusal logged once,
 with no Traceback, and exit code 3.
 
@@ -12,6 +14,7 @@ opal-client.
 """
 
 import os
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.tests.keyless_start import (
@@ -22,9 +25,9 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _GUNICORN = [
@@ -41,9 +44,9 @@ _STRONG_SECRET = "w" * 16
 
 
 def _without_opal_client(directory: Path) -> str:
-    """A PYTHONPATH on which ``opal_client`` cannot be imported, as in the
-    server image: ``directory``, which hides it, then this process's
-    PYTHONPATH.
+    """A PYTHONPATH on which ``opal_client`` cannot be imported, as in the server image.
+
+    It is ``directory``, which hides it, then this process's PYTHONPATH.
     """
     package = directory / "opal_client"
     package.mkdir(parents=True)
@@ -79,7 +82,7 @@ def _unreadable_known_hosts(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def _data_sources_topics_not_a_list(tmp_path: Path) -> dict[str, str]:
+def _data_sources_topics_not_a_list(_tmp_path: Path) -> dict[str, str]:
     return {
         "OPAL_AUTH_DISABLED": "true",
         "OPAL_DATA_CONFIG_SOURCES": (
@@ -116,9 +119,11 @@ def _data_sources_topics_not_a_list(tmp_path: Path) -> dict[str, str]:
     ],
 )
 def test_gunicorn_with_four_workers_outside_scopes_logs_a_refusal_once(
-    settings, refusal, tmp_path: Path
+    settings: Callable[[Path], dict[str, str]], refusal: str, tmp_path: Path
 ) -> None:
-    """Mutation: without the checks in ``when_ready``, each of the four
+    """Gunicorn with four workers, outside scopes mode, logs a refusal once.
+
+    Mutation: without the checks in ``when_ready``, each of the four
     workers logs the refusal; without the exit on the settings model's
     error there, the master ends with a Traceback and exit code 1.
     """
