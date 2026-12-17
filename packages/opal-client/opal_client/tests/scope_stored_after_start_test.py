@@ -1,6 +1,7 @@
-"""What a client holds while its scope is not stored: before its first PUT
-/scopes, and after DELETE /scopes removes it. Once the scope is stored, the
-client loads its policy with no restart, and /ready answers 200.
+"""What a client holds while its scope is not stored.
+
+That is before its first PUT /scopes, and after DELETE /scopes removes it. Once the scope is
+stored, the client loads its policy with no restart, and /ready answers 200.
 
 A real OpalServer in scopes mode and a real OpalClient run each in a process
 of their own, as in data_updater_test. The server's scope
@@ -34,9 +35,8 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict, cast, override
 
 import pytest
 import redis
@@ -48,11 +48,16 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaTransactionLogState
 from opal_client.policy_store.schemas import PolicyStoreTypes
-from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
+
+    from opal_common.schemas.policy import PolicyBundle
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379
@@ -101,10 +106,19 @@ pytestmark = [
 ]
 
 
+class _Held(TypedDict):
+    """What the client's policy store holds, as the client's test route answers it."""
+
+    hash: str | None
+    modules: dict[str, str]
+    policy_errors: list[str]
+
+
 class _PolicyKeepingStore(MockPolicyStoreClient):
-    """A policy store that keeps the policy modules of the bundles it is given
-    and counts its transactions as the OPA store does, with the data updater
-    off: it is ready once a policy transaction succeeded.
+    """A policy store that keeps the policy modules of the bundles it is given.
+
+    It counts its transactions as the OPA store does, with the data updater off: it is
+    ready once a policy transaction succeeded.
     """
 
     def __init__(self) -> None:
@@ -114,6 +128,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
         self._modules: dict[str, str] = {}
         self._policy_errors: list[str] = []
 
+    @override
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
         if bundle.old_hash is None:
             self._modules = {}
@@ -124,18 +139,21 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
             self._modules[module.path] = module.rego
         self._hash = bundle.hash
 
+    @override
     async def get_policy_version(self) -> str | None:
         return self._hash
 
+    @override
     async def log_transaction(self, transaction: StoreTransaction) -> None:
         self._state.process_transaction(transaction)
         if transaction.transaction_type == TransactionType.policy and not transaction.success:
             self._policy_errors.append(transaction.error)
 
+    @override
     async def is_ready(self) -> bool:
         return self._state.ready
 
-    def held(self) -> dict:
+    def held(self) -> _Held:
         return {
             "hash": self._hash,
             "modules": self._modules,
@@ -144,9 +162,10 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
 
 
 def _end_with_the_test() -> None:
-    """Ends this process once the test's process is gone. The teardown kills
-    it, but a run can end before its teardown: pytest-timeout ends one with
-    os._exit.
+    """Ends this process once the test's process is gone.
+
+    The teardown kills it, but a run can end before its teardown: pytest-timeout ends one
+    with os._exit.
     """
     test_process = multiprocessing.parent_process()
     if test_process is None:
@@ -161,9 +180,10 @@ def _end_with_the_test() -> None:
 
 
 def _run_server(settings: dict[str, object], port: int) -> None:
-    """A scopes server on ``port``: its leader stores the default scope from
-    POLICY_REPO_URL and syncs every stored scope. One process, so no
-    broadcaster.
+    """A scopes server on ``port``.
+
+    Its leader stores the default scope from POLICY_REPO_URL and syncs every stored scope.
+    One process, so no broadcaster.
     """
     _end_with_the_test()
     for name, value in settings.items():
@@ -186,8 +206,8 @@ def _run_client(scope_id: str, server_port: int, port: int) -> None:
     store = _PolicyKeepingStore()
     client = OpalClient(policy_store_type=PolicyStoreTypes.MOCK, policy_store=store)
 
-    @client.app.get(HELD_POLICY_ROUTE)
-    async def held_policy():
+    @client.app.get(HELD_POLICY_ROUTE, response_model=None)
+    async def held_policy() -> _Held:
         return store.held()
 
     uvicorn.run(client.app, host="127.0.0.1", port=port)
@@ -205,9 +225,10 @@ class _Processes:
         self._started[name] = process
 
     def wait_for(self, what: str, check: Callable[[], bool], seconds: float) -> None:
-        """Waits until ``check`` holds. Fails as soon as a process ended, and
-        after ``seconds``. A check whose request is refused or times out has
-        not held yet.
+        """Waits until ``check`` holds.
+
+        Fails as soon as a process ended, and after ``seconds``. A check whose request is
+        refused or times out has not held yet.
         """
         deadline = time.monotonic() + seconds
         while True:
@@ -229,9 +250,7 @@ class _Processes:
             time.sleep(POLL_SECONDS)
 
     def kill(self) -> list[str]:
-        """Kills every process; returns those still running JOIN_SECONDS
-        later.
-        """
+        """Kills every process; returns those still running JOIN_SECONDS later."""
         for process in self._started.values():
             process.kill()
         running = []
@@ -243,8 +262,8 @@ class _Processes:
 
 
 def _git(*args: str) -> str:
-    result = subprocess.run(
-        [
+    result = subprocess.run(  # noqa: S603  # git, with the test's own arguments
+        [  # noqa: S607  # the git on PATH, as a developer's shell runs it
             "git",
             "-c",
             "user.name=opal-test",
@@ -294,8 +313,9 @@ def _redis(db: int) -> redis.Redis:
 
 
 def _db_without_scopes() -> int:
-    """A database of the Redis that holds no scope: the server stores its
-    default scope there and syncs every scope it finds.
+    """A database of the Redis that holds no scope.
+
+    The server stores its default scope there and syncs every scope it finds.
     """
     for db in range(15, 0, -1):
         with _redis(db) as client:
@@ -323,10 +343,10 @@ class _Stack:
     def wait_for(self, what: str, check: Callable[[], bool]) -> None:
         self.processes.wait_for(what, check, LOAD_SECONDS)
 
-    def held(self) -> dict:
+    def held(self) -> _Held:
         response = requests.get(f"{self.client_url}{HELD_POLICY_ROUTE}", timeout=REQUEST_SECONDS)
         response.raise_for_status()
-        return response.json()
+        return cast("_Held", response.json())
 
     def ready_status(self) -> int:
         return requests.get(f"{self.client_url}/ready", timeout=REQUEST_SECONDS).status_code
@@ -372,10 +392,11 @@ class _Stack:
 
 
 @pytest.fixture
-def start_stack(tmp_path):
-    """Starts a scopes server with OPAL_SCOPES_MISSING_SCOPE set as asked and,
-    once it serves the default scope's policy, a client of a scope that is
-    not stored.
+def start_stack(tmp_path: Path) -> Iterator[Callable[[str], _Stack]]:
+    """Starts a scopes server with OPAL_SCOPES_MISSING_SCOPE set as asked.
+
+    Once it serves the default scope's policy, it starts a client of a scope that is not
+    stored.
     """
     processes = _Processes()
     stored: list[tuple[int, list[str]]] = []
@@ -423,12 +444,15 @@ def start_stack(tmp_path):
     assert not running, f"still running {JOIN_SECONDS}s after SIGKILL: {running}"
 
 
-def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack) -> None:
+def test_not_found_client_holds_no_policy_until_its_scope_is_stored(
+    start_stack: Callable[[str], _Stack],
+) -> None:
     stack = start_stack("not_found")
 
     stack.wait_for("the client's first policy request ends", stack.policy_request_ended)
     held = stack.held()
-    assert held["hash"] is None and held["modules"] == {}, held
+    assert held["hash"] is None, held
+    assert held["modules"] == {}, held
     assert "404" in held["policy_errors"][0], held
     assert stack.ready_status() == 503
 
@@ -442,7 +466,9 @@ def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack)
     stack.wait_for("/ready answers 200", stack.ready_answers(200))
 
 
-def test_default_client_moves_to_its_scope_once_stored(start_stack) -> None:
+def test_default_client_moves_to_its_scope_once_stored(
+    start_stack: Callable[[str], _Stack],
+) -> None:
     stack = start_stack("default")
 
     stack.wait_for("the client loads the default scope's policy", stack.holds(stack.default))
@@ -456,7 +482,9 @@ def test_default_client_moves_to_its_scope_once_stored(start_stack) -> None:
     assert stack.ready_status() == 200
 
 
-def test_not_found_client_keeps_its_policy_once_its_scope_is_deleted(start_stack) -> None:
+def test_not_found_client_keeps_its_policy_once_its_scope_is_deleted(
+    start_stack: Callable[[str], _Stack],
+) -> None:
     stack = start_stack("not_found")
     stack.wait_for("the client's first policy request ends", stack.policy_request_ended)
     stack.store_scope()

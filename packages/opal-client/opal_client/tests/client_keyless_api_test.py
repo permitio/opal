@@ -10,6 +10,8 @@ allows it. A callback with its own config, a default config with no such
 header, or a client that verifies tokens registers as before.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from fastapi.testclient import TestClient
 from opal_client import client as client_module
@@ -20,11 +22,14 @@ from opal_common.authentication.types import JWTAlgorithm
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.tests.redaction_fixtures import capture_logs
 
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
+
 DEFAULT_AUTH = "Bearer default-callback-token-for-tests"
 
 
 @pytest.fixture(autouse=True)
-def default_callback_config(monkeypatch) -> None:
+def default_callback_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "configure_logs", lambda: None)
     monkeypatch.setattr(
         opal_client_config,
@@ -36,26 +41,31 @@ def default_callback_config(monkeypatch) -> None:
     )
 
 
-def _client(monkeypatch, public_key=None) -> OpalClient:
-    """A client with ``public_key``; without one, with OPAL_AUTH_DISABLED, which
-    a client without a key needs to start.
+def _client(
+    monkeypatch: pytest.MonkeyPatch, public_key: PublicKeyTypes | None = None
+) -> OpalClient:
+    """A client with ``public_key``.
+
+    Without one, with OPAL_AUTH_DISABLED, which a client without a key needs to start.
     """
     _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
 
 
-def _registered_urls(client: OpalClient):
+def _registered_urls(client: OpalClient) -> list[str]:
     return [entry.url for entry in client._callbacks_register.all()]
 
 
-def test_no_warning_with_a_key(monkeypatch) -> None:
+def test_no_warning_with_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     with capture_logs() as logs:
         _client(monkeypatch, RSA_KEY.public_key())
 
     assert not [line for line in logs.text if "authentication is off" in line]
 
 
-def test_without_a_key_a_callback_cannot_take_the_default_headers(monkeypatch) -> None:
+def test_without_a_key_a_callback_cannot_take_the_default_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _client(monkeypatch)
     api = TestClient(client.app)
 
@@ -67,7 +77,9 @@ def test_without_a_key_a_callback_cannot_take_the_default_headers(monkeypatch) -
     assert "https://elsewhere.example/x" not in _registered_urls(client)
 
 
-def test_without_a_key_a_callback_with_its_own_config_registers(monkeypatch) -> None:
+def test_without_a_key_a_callback_with_its_own_config_registers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _client(monkeypatch)
     api = TestClient(client.app)
 
@@ -80,7 +92,9 @@ def test_without_a_key_a_callback_with_its_own_config_registers(monkeypatch) -> 
     assert "https://elsewhere.example/x" in _registered_urls(client)
 
 
-def test_the_operator_can_allow_the_default_headers_without_a_key(monkeypatch) -> None:
+def test_the_operator_can_allow_the_default_headers_without_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True)
     client = _client(monkeypatch)
 
@@ -92,7 +106,9 @@ def test_the_operator_can_allow_the_default_headers_without_a_key(monkeypatch) -
     assert DEFAULT_AUTH not in response.text
 
 
-def test_a_default_config_without_credential_headers_is_allowed(monkeypatch) -> None:
+def test_a_default_config_without_credential_headers_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
@@ -107,7 +123,9 @@ def test_a_default_config_without_credential_headers_is_allowed(monkeypatch) -> 
     assert response.status_code == 200
 
 
-def test_with_a_key_a_listener_registers_with_the_default_config(monkeypatch) -> None:
+def test_with_a_key_a_listener_registers_with_the_default_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _client(monkeypatch, RSA_KEY.public_key())
 
     response = TestClient(client.app).post(
@@ -122,7 +140,10 @@ def test_with_a_key_a_listener_registers_with_the_default_config(monkeypatch) ->
         for entry in client._callbacks_register.all()
         if entry.url == "https://elsewhere.example/x"
     ]
-    assert stored[0].config.headers["Authorization"] == DEFAULT_AUTH
+    config = stored[0].config
+    assert config is not None
+    assert config.headers is not None
+    assert config.headers["Authorization"] == DEFAULT_AUTH
 
 
 def test_the_setting_is_off_by_default() -> None:

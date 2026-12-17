@@ -19,20 +19,24 @@ endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
 from opal_client.config import opal_client_config
 from opal_client.policy_store.cedar_client import CedarClient
-from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
 
-def _make_transaction(success: bool, transaction_type: TransactionType) -> StoreTransaction:
+    from opal_client.policy_store.liveness_probe import LivenessProbeMixin
+
+
+def _make_transaction(transaction_type: TransactionType, *, success: bool) -> StoreTransaction:
     return StoreTransaction(
         id="test-id",
         actions=["set_policy_data"],
@@ -44,18 +48,26 @@ def _make_transaction(success: bool, transaction_type: TransactionType) -> Store
 
 def _record_successful_transactions(client: OpaClient) -> None:
     """Mark both policy and data transactions as recently successful."""
-    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.policy))
-    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.data))
+    client._transaction_state.process_transaction(
+        _make_transaction(TransactionType.policy, success=True)
+    )
+    client._transaction_state.process_transaction(
+        _make_transaction(TransactionType.data, success=True)
+    )
 
 
 def _record_successful_cedar_transactions(client: CedarClient) -> None:
-    client._most_recent_policy_transaction = _make_transaction(True, TransactionType.policy)
-    client._most_recent_data_transaction = _make_transaction(True, TransactionType.data)
+    client._most_recent_policy_transaction = _make_transaction(TransactionType.policy, success=True)
+    client._most_recent_data_transaction = _make_transaction(TransactionType.data, success=True)
 
 
 def _record_failed_data_transaction(client: OpaClient) -> None:
-    client._transaction_state.process_transaction(_make_transaction(True, TransactionType.policy))
-    client._transaction_state.process_transaction(_make_transaction(False, TransactionType.data))
+    client._transaction_state.process_transaction(
+        _make_transaction(TransactionType.policy, success=True)
+    )
+    client._transaction_state.process_transaction(
+        _make_transaction(TransactionType.data, success=False)
+    )
 
 
 class _ToggleHealthServer:
@@ -87,9 +99,11 @@ class _ToggleHealthServer:
         # `free_port` would have.
         self._site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await self._site.start()
-        sockets = self._site._server.sockets  # type: ignore[union-attr]
-        assert sockets, "aiohttp site started without a bound socket"
-        self.port = sockets[0].getsockname()[1]
+        addresses = self._runner.addresses
+        assert addresses, "aiohttp site started without a bound socket"
+        port = addresses[0][1]
+        assert isinstance(port, int)
+        self.port = port
         return f"http://127.0.0.1:{self.port}"
 
     async def stop(self) -> None:
@@ -98,7 +112,7 @@ class _ToggleHealthServer:
         if self._runner is not None:
             await self._runner.cleanup()
 
-    async def _handle(self, request: web.Request) -> web.Response:
+    async def _handle(self, _request: web.Request) -> web.Response:
         if self.mode == self.HEALTHY:
             return web.Response(status=200, text="ok")
         if self.mode == self.UNHEALTHY_5XX:
@@ -112,7 +126,7 @@ class _ToggleHealthServer:
 @contextlib.asynccontextmanager
 async def _toggle_server(
     path: str = "/health",
-) -> AsyncIterator[tuple[_ToggleHealthServer, str]]:
+) -> AsyncGenerator[tuple[_ToggleHealthServer, str]]:
     server = _ToggleHealthServer(path)
     base_url = await server.start()
     try:
@@ -122,7 +136,7 @@ async def _toggle_server(
 
 
 @contextlib.asynccontextmanager
-async def _override_config(**overrides):
+async def _override_config(**overrides: object) -> AsyncGenerator[None]:
     saved = {key: getattr(opal_client_config, key) for key in overrides}
     try:
         for key, value in overrides.items():
@@ -134,16 +148,16 @@ async def _override_config(**overrides):
 
 
 async def _wait_for_engine_reachable(
-    client: LivenessProbeMixin, expected: bool, timeout: float = 5.0
+    client: LivenessProbeMixin, *, expected: bool, seconds: float = 5.0
 ) -> None:
     """Poll until the client's engine reachability matches `expected`."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if client._get_engine_reachable() is expected:
             return
         await asyncio.sleep(0.05)
     msg = (
-        f"engine_reachable did not become {expected} within {timeout}s "
+        f"engine_reachable did not become {expected} within {seconds}s "
         f"(actual={client._get_engine_reachable()})"
     )
     raise AssertionError(msg)
@@ -219,7 +233,7 @@ async def test_unhealthy_when_transactions_failed_even_if_engine_reachable() -> 
         _record_failed_data_transaction(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, True)
+            await _wait_for_engine_reachable(client, expected=True)
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
@@ -245,7 +259,7 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx() -> No
         server.mode = _ToggleHealthServer.UNHEALTHY_5XX
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, False)
+            await _wait_for_engine_reachable(client, expected=False)
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
@@ -273,17 +287,17 @@ async def test_unhealthy_when_engine_hangs_then_recovers() -> None:
         try:
             await client.start_liveness_probe()
             # Initially healthy.
-            await _wait_for_engine_reachable(client, True)
+            await _wait_for_engine_reachable(client, expected=True)
             assert await client.is_healthy() is True
 
             # Simulate OPA hang.
             server.mode = _ToggleHealthServer.UNHEALTHY_HANG
-            await _wait_for_engine_reachable(client, False, timeout=10.0)
+            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
             assert await client.is_healthy() is False
 
             # OPA recovers.
             server.mode = _ToggleHealthServer.HEALTHY
-            await _wait_for_engine_reachable(client, True, timeout=10.0)
+            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
             assert await client.is_healthy() is True
         finally:
             await client.stop_liveness_probe()
@@ -302,7 +316,7 @@ async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> Non
         _record_successful_transactions(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, False, timeout=5.0)
+            await _wait_for_engine_reachable(client, expected=False, seconds=5.0)
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
@@ -310,8 +324,9 @@ async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> Non
 
 @pytest.mark.asyncio
 async def test_probe_disabled_keeps_engine_reachable_true() -> None:
-    """With the probe disabled, /healthy is driven only by the transaction
-    state — engine_reachable is never flipped.
+    """With the probe disabled, /healthy is driven only by the transaction state.
+
+    engine_reachable is never flipped.
     """
     async with _override_config(POLICY_STORE_LIVENESS_PROBE_ENABLED=False):
         client = _make_client("http://127.0.0.1:1")  # unreachable on purpose
@@ -396,7 +411,7 @@ async def test_probe_ignores_oauth_failures() -> None:
             _record_successful_transactions(client)
             try:
                 await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, True, timeout=5.0)
+                await _wait_for_engine_reachable(client, expected=True, seconds=5.0)
                 assert await client.is_healthy() is True
             finally:
                 await client.stop_liveness_probe()
@@ -417,15 +432,15 @@ async def test_recovery_after_cedar_returns() -> None:
         _record_successful_cedar_transactions(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, True)
+            await _wait_for_engine_reachable(client, expected=True)
             assert await client.is_healthy() is True
 
             server.mode = _ToggleHealthServer.UNHEALTHY_5XX
-            await _wait_for_engine_reachable(client, False, timeout=10.0)
+            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
             assert await client.is_healthy() is False
 
             server.mode = _ToggleHealthServer.HEALTHY
-            await _wait_for_engine_reachable(client, True, timeout=10.0)
+            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
             assert await client.is_healthy() is True
         finally:
             await client.stop_liveness_probe()

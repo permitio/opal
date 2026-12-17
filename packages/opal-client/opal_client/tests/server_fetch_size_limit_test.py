@@ -1,5 +1,6 @@
-"""OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES also bounds what the client reads
-from the OPAL server: the data-sources config and the policy bundle.
+"""OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES also bounds what the client reads from the OPAL server.
+
+That is the data-sources config and the policy bundle.
 
 As for data sources, the body is counted as decompressed while it is read,
 and a bigger one is refused with a WARNING that names the (masked) URL and
@@ -12,7 +13,7 @@ logged without its body. Either way it is retried as before.
 
 import gzip
 import json
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
@@ -27,10 +28,13 @@ from opal_common.config import opal_common_config
 from opal_common.http_utils import FetchedResponseTooLargeError
 from opal_common.tests.redaction_fixtures import capture_logs
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterable
+
 LIMIT = 2000
 
 
-def _config(padding: int) -> dict:
+def _config(padding: int) -> dict[str, object]:
     return {
         "entries": [
             {
@@ -43,7 +47,7 @@ def _config(padding: int) -> dict:
     }
 
 
-def _bundle(padding: int) -> dict:
+def _bundle(padding: int) -> dict[str, object]:
     return {
         "manifest": ["data.json"],
         "hash": "abc123",
@@ -59,10 +63,10 @@ class OpalServerStandIn:
         self.bundle_requests = 0
         self.bundle_error: Callable[[], web.Response] | None = None
 
-    async def data_config(self, request):
+    async def data_config(self, _request: web.Request) -> web.Response:
         return web.json_response(_config(self.config_padding))
 
-    async def policy(self, request):
+    async def policy(self, _request: web.Request) -> web.Response:
         self.bundle_requests += 1
         if self.bundle_error is not None:
             return self.bundle_error()
@@ -76,7 +80,9 @@ class OpalServerStandIn:
 
 
 @pytest_asyncio.fixture
-async def opal_server(monkeypatch):
+async def opal_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[OpalServerStandIn, str]]:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT, raising=False)
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", "default")
     stand_in = OpalServerStandIn()
@@ -89,7 +95,7 @@ async def opal_server(monkeypatch):
 
 
 @pytest.fixture
-def quick_bundle_attempts(monkeypatch) -> int:
+def quick_bundle_attempts(monkeypatch: pytest.MonkeyPatch) -> int:
     attempts = 2
     monkeypatch.setattr(
         opal_client_config,
@@ -110,7 +116,7 @@ def _data_updater(base_url: str) -> DataUpdater:
     )
 
 
-def _size_warnings(lines):
+def _size_warnings(lines: Iterable[str]) -> list[str]:
     return [
         line
         for line in lines
@@ -119,7 +125,9 @@ def _size_warnings(lines):
 
 
 @pytest.mark.asyncio
-async def test_a_data_sources_config_within_the_limit_is_read(opal_server) -> None:
+async def test_a_data_sources_config_within_the_limit_is_read(
+    opal_server: tuple[OpalServerStandIn, str],
+) -> None:
     _, base_url = opal_server
 
     config = await _data_updater(base_url).get_policy_data_config()
@@ -128,7 +136,9 @@ async def test_a_data_sources_config_within_the_limit_is_read(opal_server) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_data_sources_config_over_the_limit_is_refused(opal_server) -> None:
+async def test_a_data_sources_config_over_the_limit_is_refused(
+    opal_server: tuple[OpalServerStandIn, str],
+) -> None:
     stand_in, base_url = opal_server
     stand_in.config_padding = LIMIT
 
@@ -141,16 +151,21 @@ async def test_a_data_sources_config_over_the_limit_is_refused(opal_server) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_policy_bundle_within_the_limit_is_read(opal_server) -> None:
+async def test_a_policy_bundle_within_the_limit_is_read(
+    opal_server: tuple[OpalServerStandIn, str],
+) -> None:
     _, base_url = opal_server
 
     bundle = await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
 
+    assert bundle is not None
     assert bundle.hash == "abc123"
 
 
 @pytest.mark.asyncio
-async def test_a_policy_bundle_over_the_limit_is_refused_once(opal_server) -> None:
+async def test_a_policy_bundle_over_the_limit_is_refused_once(
+    opal_server: tuple[OpalServerStandIn, str],
+) -> None:
     stand_in, base_url = opal_server
     stand_in.bundle_padding = LIMIT
 
@@ -163,13 +178,13 @@ async def test_a_policy_bundle_over_the_limit_is_refused_once(opal_server) -> No
     assert f"{base_url}/policy" in warnings[0]
 
 
-def _bundle_errors(lines):
+def _bundle_errors(lines: Iterable[str]) -> list[str]:
     return [line for line in lines if "Unexpected response code 500" in line]
 
 
 @pytest.mark.asyncio
 async def test_a_policy_bundle_error_answer_is_read_only_up_to_the_limit(
-    opal_server, quick_bundle_attempts
+    opal_server: tuple[OpalServerStandIn, str], quick_bundle_attempts: int
 ) -> None:
     stand_in, base_url = opal_server
     inflated = gzip.compress(b"E" * (50 * LIMIT))
