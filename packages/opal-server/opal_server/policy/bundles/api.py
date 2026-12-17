@@ -2,9 +2,10 @@ import asyncio
 import os
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator  # noqa: TC003  # FastAPI reads get_repo's signature
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import (
     APIRouter,
@@ -14,11 +15,9 @@ from fastapi import (
     Request,
     status,
 )
-from git.objects.commit import Commit
 from git.repo import Repo
 from opal_common.async_utils import run_sync
-from opal_common.authentication.deps import JWTAuthenticator
-from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads refuse's signature
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
@@ -28,6 +27,12 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.security import PeerType
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_fetcher import base_hash_not_reached, diff_base_commit
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from git.objects.commit import Commit
+    from opal_common.authentication.deps import JWTAuthenticator
 
 router = APIRouter()
 
@@ -50,10 +55,11 @@ _first_held_at: OrderedDict[str, float] = OrderedDict()
 
 
 class PolicyPullAsker:
-    """Asks the servers' repo watchers to pull the policy repo, as a push
-    webhook does (``publish`` sends POLICY_REPO_WEBHOOK_TOPIC; with a
-    broadcaster, every server's leader gets it), for the GET /policy requests
-    whose base_hash this server's clone has not reached.
+    """Asks the servers' repo watchers to pull the policy repo, as a push webhook does.
+
+    ``publish`` sends POLICY_REPO_WEBHOOK_TOPIC; with a broadcaster, every
+    server's leader gets it. It asks for the GET /policy requests whose
+    base_hash this server's clone has not reached.
 
     One per app (server.py puts it in ``app.state.policy_pull``), so one per
     worker. It asks at most once per _RETRY_AFTER_SECONDS: the pull it asked
@@ -68,13 +74,15 @@ class PolicyPullAsker:
         self._sending: set[asyncio.Future[object]] = set()
 
     async def ask(self) -> str:
-        """Ask for a pull, unless this worker asked within the last
-        _RETRY_AFTER_SECONDS; what came of it, for a log line.
+        """Ask for a pull, unless this worker asked within the last _RETRY_AFTER_SECONDS.
 
         The request waits for the ask at most _RETRY_AFTER_SECONDS, so that a
         slow broadcaster does not hold it, and never cancels it: an ask still
         being sent then may still go out. An ask that fails, then or later,
         is logged, and the next call asks again.
+
+        Returns:
+            What came of it, for a log line.
         """
         now = time.monotonic()
         asked_at = self._asked_at
@@ -109,25 +117,40 @@ class PolicyPullAsker:
 
 
 def policy_pull_asker(request: Request) -> PolicyPullAsker | None:
-    """The app's PolicyPullAsker; None for an app that has none."""
-    return getattr(request.app.state, "policy_pull", None)
+    """The app's PolicyPullAsker; None for an app that has none.
+
+    Args:
+        request: The request to the app.
+
+    Returns:
+        The asker, or None.
+    """
+    asker = getattr(request.app.state, "policy_pull", None)
+    return asker if isinstance(asker, PolicyPullAsker) else None
 
 
 def refuse_scoped_and_listener_tokens(
     authenticator: JWTAuthenticator,
 ) -> Callable[..., None]:
-    """A dependency of the bundle routes that authenticates the caller and
-    refuses (403) a listener token and a token with an ``allowed_scopes``
-    claim.
+    """Create a dependency of the bundle routes that refuses listener and scoped tokens.
+
+    The dependency authenticates the caller and refuses (403) a listener token
+    and a token with an ``allowed_scopes`` claim.
 
     GET /policy serves the bundle of the server's own policy repo. A token
     held to some scopes gets its scope's bundle from GET
     /scopes/{scope_id}/policy; a listener token is for an opal-client's
     own API, as ``/ws`` and GET /data/config hold it. With authentication
     off the claims are empty, and nothing is refused.
+
+    Args:
+        authenticator: Authenticates the caller.
+
+    Returns:
+        The dependency.
     """
 
-    def refuse(claims: JWTClaims = Depends(authenticator)) -> None:
+    def refuse(claims: Annotated[JWTClaims, Depends(authenticator)]) -> None:
         if claims.get("peer_type") == PeerType.listener:
             logger.warning(
                 "Refused GET /policy to a listener token: a listener token is for "
@@ -158,35 +181,45 @@ def refuse_scoped_and_listener_tokens(
     return refuse
 
 
-async def get_repo() -> AsyncIterator[Repo]:
-    """The policy repo's clone, at the location the server's configuration
-    gives, closed once the request is answered: an open git.Repo keeps `git
-    cat-file` processes, and the packs they read, until it is closed.
-
-    It takes no parameters: FastAPI would make each a query parameter of
-    the routes that depend on it. The routes of a request share one
-    (FastAPI caches a dependency per request).
-    """
+def _policy_repo_clone_path() -> str | None:
+    """The path of the policy repo's clone, or None until a clone with a .git exists."""
     clone_path_finder = RepoClonePathFinder(
         base_clone_path=opal_server_config.POLICY_REPO_CLONE_PATH,
         clone_subdirectory_prefix=opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX,
         use_fixed_path=opal_server_config.POLICY_REPO_REUSE_CLONE_PATH,
     )
     repo_path = clone_path_finder.get_clone_path()
+    if repo_path is None or repo_path == "":
+        return None
+    # At the moment opal server answers 503 until it finishes cloning the policy repo;
+    # signaling to the client that the repo is ready would be a fix for later.
+    if not (Path(repo_path) / ".git").exists():
+        return None
+    return repo_path
 
-    policy_repo_not_found_error = HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="policy repo was not found",
-    )
 
-    if not repo_path:
-        raise policy_repo_not_found_error
+async def get_repo() -> AsyncIterator[Repo]:
+    """Yield the policy repo's clone, at the location the server's configuration gives.
 
-    git_path = Path(os.path.join(repo_path, Path(".git")))
-    # TODO: at the moment opal server will 503 until it finishes cloning the policy repo
-    # we might fix this in the future by signaling to the client that the repo is ready
-    if not git_path.exists():
-        raise policy_repo_not_found_error
+    It is closed once the request is answered: an open git.Repo keeps `git
+    cat-file` processes, and the packs they read, until it is closed.
+
+    It takes no parameters: FastAPI would make each a query parameter of
+    the routes that depend on it. The routes of a request share one
+    (FastAPI caches a dependency per request).
+
+    Yields:
+        The clone, as a git.Repo.
+
+    Raises:
+        HTTPException: 503, while the server has no clone of the policy repo.
+    """
+    repo_path = _policy_repo_clone_path()
+    if repo_path is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="policy repo was not found",
+        )
     repo = Repo(repo_path)
     try:
         yield repo
@@ -195,16 +228,35 @@ async def get_repo() -> AsyncIterator[Repo]:
 
 
 def normalize_path(path: str) -> Path:
+    """Return ``path`` relative to the repo's root, without its leading slash.
+
+    Args:
+        path: A path the request names.
+
+    Returns:
+        The path, relative.
+    """
     return Path(path[1:]) if path.startswith("/") else Path(path)
 
 
 async def get_input_paths_or_throw(
-    repo: Repo = Depends(get_repo),
-    paths: list[str] | None = Query(None, alias="path"),
+    repo: Annotated[Repo, Depends(get_repo)],
+    paths: Annotated[list[str] | None, Query(alias="path")] = None,
 ) -> list[Path]:
     """Validates the :path query param, and return valid paths.
 
     if an invalid path is provided, will throw 404.
+
+    Args:
+        repo: The policy repo's clone.
+        paths: The ``path`` query parameters.
+
+    Returns:
+        The paths, relative to the repo's root; the root alone without any.
+
+    Raises:
+        HTTPException: 503 while the clone has no branch yet, 404 for a path
+            the clone's head does not have.
     """
     input_paths = [normalize_path(p) for p in paths or []]
 
@@ -230,9 +282,10 @@ async def get_input_paths_or_throw(
 
 
 def _first_held(base_hash: str, now: float) -> float:
-    """When a request on this worker first sent ``base_hash``, within
-    _FIRST_HELD_SECONDS before ``now`` (this request's time, epoch seconds):
-    a client held that commit then, so it was pushed before.
+    """When a request on this worker first sent ``base_hash``, within _FIRST_HELD_SECONDS.
+
+    That is within _FIRST_HELD_SECONDS before ``now`` (this request's time,
+    epoch seconds): a client held that commit then, so it was pushed before.
 
     So a fetch dated after it, which still did not bring the commit, shows
     that the branch does not hold it to every request with that base_hash,
@@ -254,10 +307,12 @@ async def _refuse_a_bundle_behind_the_client(
     head: Commit,
     asker: PolicyPullAsker | None,
 ) -> None:
-    """The 503 with Retry-After, after asking for a pull (``asker``), when the
-    clone has not reached ``base_hash`` (base_hash_not_reached) and its fetch
-    record (last_fetch_time) is not dated after the first time a request on
-    this worker sent that base_hash (_first_held).
+    """Answer 503 with Retry-After, after asking for a pull, to a client ahead of the clone.
+
+    That is after asking for a pull (``asker``), when the clone has not reached
+    ``base_hash`` (base_hash_not_reached) and its fetch record
+    (last_fetch_time) is not dated after the first time a request on this
+    worker sent that base_hash (_first_held).
 
     Every server's clone is fetched on its own schedule: a client that holds
     such a commit most likely got it from a server whose clone was fetched
@@ -284,7 +339,7 @@ async def _refuse_a_bundle_behind_the_client(
         return
     if not await run_sync(base_hash_not_reached, repo, base_hash, head):
         return
-    fetched = await run_sync(last_fetch_time, repo.git_dir)
+    fetched = await run_sync(last_fetch_time, os.fspath(repo.git_dir))
     if fetched is None:
         return
     now = time.time()
@@ -314,25 +369,29 @@ async def _refuse_a_bundle_behind_the_client(
 
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
-    repo: Repo = Depends(get_repo),
-    input_paths: list[Path] = Depends(get_input_paths_or_throw),
-    base_hash: str | None = Query(
-        None,
-        description=(
-            "hash of the previous bundle already downloaded. When it is the full "
-            "hash of a commit in the history of the policy repo's tracked branch, "
-            "the server returns a diff bundle. From a git policy repository whose "
-            "clone has a fetch record, when it is the full hash of a commit the "
-            "server's clone has not reached (one the clone does not have, or one "
-            "whose history holds the clone's head: a newer commit, from a server "
-            "whose clone was fetched later) and no fetch of the clone is dated "
-            "after the first request in the last 60 seconds that sent it, the "
-            "server asks for a pull and answers 503 with Retry-After. Otherwise "
-            "(an API bundle source included) the full bundle."
+    *,
+    repo: Annotated[Repo, Depends(get_repo)],
+    input_paths: Annotated[list[Path], Depends(get_input_paths_or_throw)],
+    base_hash: Annotated[
+        str | None,
+        Query(
+            description=(
+                "hash of the previous bundle already downloaded. When it is the full "
+                "hash of a commit in the history of the policy repo's tracked branch, "
+                "the server returns a diff bundle. From a git policy repository whose "
+                "clone has a fetch record, when it is the full hash of a commit the "
+                "server's clone has not reached (one the clone does not have, or one "
+                "whose history holds the clone's head: a newer commit, from a server "
+                "whose clone was fetched later) and no fetch of the clone is dated "
+                "after the first request in the last 60 seconds that sent it, the "
+                "server asks for a pull and answers 503 with Retry-After. Otherwise "
+                "(an API bundle source included) the full bundle."
+            ),
         ),
-    ),
-    asker: PolicyPullAsker | None = Depends(policy_pull_asker),
-):
+    ] = None,
+    asker: Annotated[PolicyPullAsker | None, Depends(policy_pull_asker)],
+) -> PolicyBundle:
+    """Serve the policy bundle of the server's policy repo: in full, or a diff from base_hash."""
     maker = BundleMaker(
         repo,
         in_directories=set(input_paths),
@@ -343,7 +402,7 @@ async def get_policy(
     head = repo.head.commit
     base_commit = diff_base_commit(repo, base_hash, head)
     if base_commit is None:
-        if base_hash:
+        if base_hash is not None and base_hash != "":
             await _refuse_a_bundle_behind_the_client(repo, base_hash, head, asker)
             logger.info(
                 "base_hash is not the full hash of a commit in the history of the "
