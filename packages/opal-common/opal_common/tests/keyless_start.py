@@ -133,7 +133,9 @@ def _first_status(process: subprocess.Popen[bytes], url: str) -> int | None:
                 # An http URL opens as an http.client.HTTPResponse.
                 return cast("int", response.status)
         except urllib.error.HTTPError as error:
-            return error.code
+            # The error holds the answer's open body: closing it releases the socket.
+            with error:
+                return error.code
         except OSError:
             # Not listening yet.
             time.sleep(0.1)
