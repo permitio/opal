@@ -1,11 +1,19 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
-from git import Repo
-from git.objects import Commit
-from opal_common.git_utils.commit_viewer import CommitViewer, VersionedNode
+from opal_common.git_utils.commit_viewer import CommitViewer
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from git import Repo
+    from git.objects import Commit
+    from opal_common.git_utils.commit_viewer import VersionedNode
+    from opal_common.git_utils.tests.conftest import Helpers
 
 
-def node_paths(nodes: list[VersionedNode]) -> list[Path]:
+def node_paths(nodes: Iterable[VersionedNode]) -> list[Path]:
     return [node.path for node in nodes]
 
 
@@ -44,9 +52,7 @@ def test_commit_viewer_node_filters(local_repo: Repo) -> None:
 
 
 def test_commit_viewer_file_filters(local_repo: Repo) -> None:
-    """Check files() returns only the file paths we expect (and no directory
-    paths).
-    """
+    """Check files() returns only the file paths we expect (and no directory paths)."""
     repo: Repo = local_repo
 
     with CommitViewer(repo.head.commit) as viewer:
@@ -89,9 +95,7 @@ def test_commit_viewer_file_filters(local_repo: Repo) -> None:
 
 
 def test_commit_viewer_directory_filters(local_repo: Repo) -> None:
-    """Check directories() returns only the directory paths we expect (and no
-    file paths).
-    """
+    """Check directories() returns only the directory paths we expect (and no file paths)."""
     repo: Repo = local_repo
 
     with CommitViewer(repo.head.commit) as viewer:
@@ -120,16 +124,15 @@ def test_commit_viewer_directory_filters(local_repo: Repo) -> None:
         assert Path("some") in paths
 
 
-def test_file_removed_file_does_not_exist(local_repo: Repo, helpers) -> None:
-    """Check that viewing the repository from the perspective of two different
-    commits yields different results.
+def test_file_removed_file_does_not_exist(local_repo: Repo, helpers: Helpers) -> None:
+    """Check that viewing the repository from two different commits yields different results.
 
     More specifically, if in the 2nd commit we removed a file from the
     repo, we will see the file when viewing from the 1st commit
     perspective, and won't see the file from the 2nd commit perspective.
     """
     repo: Repo = local_repo
-    previous_head: Commit = repo.head.commit
+    previous_head = cast("Commit", repo.head.commit)
 
     with CommitViewer(previous_head) as viewer:
         paths = node_paths(list(viewer.files(lambda node: str(node.path).startswith("some"))))
@@ -137,10 +140,10 @@ def test_file_removed_file_does_not_exist(local_repo: Repo, helpers) -> None:
         assert Path("some/dir/to/file.rego") in paths
 
     helpers.create_delete_file_commit(
-        local_repo, Path(local_repo.working_tree_dir) / "some/dir/to/file.rego"
+        local_repo, Path(local_repo.working_dir) / "some/dir/to/file.rego"
     )
 
-    new_head: Commit = repo.head.commit
+    new_head = cast("Commit", repo.head.commit)
     assert previous_head != new_head
 
     with CommitViewer(new_head) as viewer:

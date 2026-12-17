@@ -1,14 +1,18 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
-from git import Diff, Repo
-from git.objects import Commit
-from opal_common.git_utils.commit_viewer import VersionedFile
 from opal_common.git_utils.diff_viewer import (
     DiffViewer,
     diffed_file_is_under_directories,
 )
+
+if TYPE_CHECKING:
+    from git import Diff, Repo
+    from git.objects import Commit
+    from opal_common.git_utils.commit_viewer import VersionedFile
 
 
 def diff_paths(diffs: list[Diff]) -> list[Path]:
@@ -61,9 +65,7 @@ def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]
 def test_diff_viewer_filter_by_change_type(
     repo_with_diffs: tuple[Repo, Commit, Commit],
 ) -> None:
-    """Test added(), deleted(), renamed(), modified() return only appropriate
-    diffs.
-    """
+    """Test added(), deleted(), renamed(), modified() return only appropriate diffs."""
     _repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
         # we added 1 file, we expect the added() generator to return only 1 diff
@@ -117,9 +119,10 @@ def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]
     ],
 )
 def test_diff_viewer_returns_the_files_of_each_change_type(
-    repo_with_diffs: tuple[Repo, Commit, Commit], method, expected
+    repo_with_diffs: tuple[Repo, Commit, Commit], method: str, expected: list[str]
 ) -> None:
-    """added_files() and modified_files() return the new version of the files,
+    """added_files() and modified_files() return the new version of the files.
+
     deleted_files() the old one; a renamed file is in both the added and the
     deleted ones.
     """
