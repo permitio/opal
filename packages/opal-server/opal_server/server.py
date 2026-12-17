@@ -798,7 +798,7 @@ class OpalServer:
                     self._graceful_shutdown()
 
             # The library's context manager has no public accessor for its broadcaster.
-            broadcaster = context._event_broadcaster  # noqa: SLF001
+            broadcaster = context._event_broadcaster  # noqa: SLF001  # no public accessor
             broadcaster.get_reader_task().add_done_callback(_restart_if_reader_died)
         # No done-callback for the scopes reason: the context exists
         # for scopes only on a ReconnectingBroadcaster (see _arm_listening_context),
