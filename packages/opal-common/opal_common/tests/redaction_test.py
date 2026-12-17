@@ -1,5 +1,6 @@
-"""Regression tests for credential redaction in repr/str of credential-bearing
-models (follow-up to #901 / #902).
+"""Regression tests for credential redaction in repr/str of credential-bearing models.
+
+They follow up #901 / #902.
 
 OPAL logs via loguru. Credentials leaked because log statements interpolated
 whole models (e.g. ``logger.info("... {entry}", entry=entry)``) or relied on
@@ -10,33 +11,42 @@ protected at once - while leaving ``.model_dump()`` / ``.model_dump_json()`` (th
 untouched.
 """
 
+from typing import TYPE_CHECKING, Never
+
 import pytest
 from loguru import logger
+from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchConfig,
 )
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.git_utils import env
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.redaction_fixtures import without_log_patcher
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    from pydantic import BaseModel
 
 SECRET_TOKEN = "Bearer super-secret-token-must-not-leak"
 
 
 @pytest.fixture(autouse=True)
-def _no_global_log_patcher():
-    """The sinks below must see the models' own rendering, not what the patcher
-    an earlier ``configure_logs()`` installed makes of it.
+def _no_global_log_patcher() -> Iterator[None]:
+    """The sinks below must see the models' own rendering.
+
+    Not what the patcher an earlier ``configure_logs()`` installed makes of it.
     """
     with without_log_patcher():
         yield
 
 
-def _models():
-    """One instance of each credential-bearing model, all carrying
-    SECRET_TOKEN.
-    """
+def _models() -> dict[str, BaseModel]:
+    """One instance of each credential-bearing model, all carrying SECRET_TOKEN."""
     return {
         "HttpFetcherConfig": HttpFetcherConfig(
             headers={"Authorization": SECRET_TOKEN}, data={"payload": SECRET_TOKEN}
@@ -62,9 +72,10 @@ def _models():
 
 
 @pytest.mark.parametrize(("name", "model"), list(_models().items()))
-def test_repr_and_str_redact_secrets(name, model) -> None:
-    """Repr() / str() (used by f-strings and ``"{}".format``) must never expose
-    the secret, and must show it was redacted.
+def test_repr_and_str_redact_secrets(name: str, model: BaseModel) -> None:
+    """Repr() / str() (used by f-strings and ``"{}".format``) must never expose the secret.
+
+    They must also show it was redacted.
     """
     assert SECRET_TOKEN not in repr(model), f"secret leaked in repr({name})"
     assert SECRET_TOKEN not in str(model), f"secret leaked in str({name})"
@@ -73,8 +84,10 @@ def test_repr_and_str_redact_secrets(name, model) -> None:
 
 
 def test_wire_serialization_is_not_redacted() -> None:
-    """Redaction is only for human/log rendering - ``.model_dump()`` (the transport
-    format) must still carry the real values so fetching keeps working.
+    """Redaction is only for human/log rendering.
+
+    ``.model_dump()`` (the transport format) must still carry the real values so
+    fetching keeps working.
     """
     cfg = HttpFetcherConfig(headers={"Authorization": SECRET_TOKEN})
     entry = DataSourceEntry(
@@ -87,11 +100,10 @@ def test_wire_serialization_is_not_redacted() -> None:
 
 
 def test_nested_container_models_redact_transitively() -> None:
-    """The objects actually published on the wire are containers like
-    ``DataUpdate`` that hold ``DataSourceEntry`` objects.
+    """The objects actually published on the wire are containers like ``DataUpdate``.
 
-    They carry no mixin themselves but must still redact via nested
-    repr.
+    Those containers hold ``DataSourceEntry`` objects. They carry no mixin
+    themselves but must still redact via nested repr.
     """
     update = DataUpdate(
         reason="test",
@@ -112,11 +124,10 @@ def test_nested_container_models_redact_transitively() -> None:
 
 
 def test_loguru_serialize_does_not_leak() -> None:
-    """The actual #901 scenario: a sink with ``serialize=True`` dumps the full
-    record (including ``extra``) as JSON.
+    """The actual #901 scenario: a sink with ``serialize=True`` dumps the full record as JSON.
 
-    Interpolating or binding any of these models must not put the secret
-    on the wire.
+    The record it dumps includes ``extra``. Interpolating or binding any of
+    these models must not put the secret on the wire.
     """
     captured: list[str] = []
     sink_id = logger.add(
@@ -136,10 +147,9 @@ def test_loguru_serialize_does_not_leak() -> None:
 
 
 def test_loguru_diagnose_does_not_leak_model_value() -> None:
-    """With ``diagnose=True`` loguru renders local variable *values* in
-    tracebacks (the #901-class vector).
+    """With ``diagnose=True`` loguru renders local variable *values* in tracebacks.
 
-    The model's own value must render redacted.
+    That is the #901-class vector. The model's own value must render redacted.
     """
     captured: list[str] = []
     sink_id = logger.add(
@@ -158,7 +168,7 @@ def test_loguru_diagnose_does_not_leak_model_value() -> None:
             # diagnose evaluates that sub-expression and renders the raw dict,
             # which the model-layer mixin documents it cannot protect. Rendering
             # ``entry`` exercises exactly what the mixin defends.
-            raise ValueError(entry)
+            _raise_value_error(entry)
         except ValueError:
             logger.exception("failed while handling entry")
     finally:
@@ -166,6 +176,10 @@ def test_loguru_diagnose_does_not_leak_model_value() -> None:
 
     combined = "\n".join(captured)
     assert SECRET_TOKEN not in combined, "secret leaked through loguru diagnose=True"
+
+
+def _raise_value_error(value: object) -> Never:
+    raise ValueError(value)
 
 
 @pytest.mark.parametrize(
@@ -219,14 +233,15 @@ def test_loguru_diagnose_does_not_leak_model_value() -> None:
         ("", ""),
     ],
 )
-def test_redact_url(url, expected) -> None:
+def test_redact_url(url: str, expected: str) -> None:
     # expected values never contain a secret, so equality fully validates
     assert redact_url(url) == expected
 
 
 def test_redact_url_in_text_masks_query_token_with_userinfo() -> None:
-    """When a known URL carries *both* userinfo and a sensitive query param,
-    the query token must still be masked (regression: the userinfo regex used
+    """When a known URL carries *both* userinfo and a sensitive query param.
+
+    The query token must still be masked (regression: the userinfo regex used
     to run first and destroy the verbatim URL before the query scrub could
     match).
     """
@@ -239,8 +254,9 @@ def test_redact_url_in_text_masks_query_token_with_userinfo() -> None:
 
 
 def test_redact_url_in_text_scrubs_creds_not_in_known_url() -> None:
-    """The regex scrub must catch a credentialed URL even when it differs from
-    the URL we passed (e.g. git injected creds / normalized the string).
+    """The regex scrub must catch a credentialed URL even when it differs from the URL we passed.
+
+    For example, git injected creds / normalized the string.
     """
     # self.url has no creds, but git prints a credentialed variant
     text = "fatal: could not read from 'https://x-access-token:LEAKED@github.com/o/r.git/'"
@@ -249,14 +265,11 @@ def test_redact_url_in_text_scrubs_creds_not_in_known_url() -> None:
     assert "https://***@github.com/o/r.git/" in scrubbed
 
 
-def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path) -> None:
-    """On SSH clones GIT_TRACE/GIT_CURL_VERBOSE add verbose protocol/host
-    disclosure to logs; they must only be set when LOG_DIAGNOSE is explicitly
-    enabled.
-    """
-    from opal_common.config import opal_common_config
-    from opal_common.git_utils import env
+def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path: Path) -> None:
+    """On SSH clones GIT_TRACE/GIT_CURL_VERBOSE add verbose protocol/host disclosure to logs.
 
+    They must only be set when LOG_DIAGNOSE is explicitly enabled.
+    """
     ssh_url = "git@github.com:org/repo.git"
     original_diagnose = opal_common_config.LOG_DIAGNOSE
     original_key_file = opal_common_config.GIT_SSH_KEY_FILE
