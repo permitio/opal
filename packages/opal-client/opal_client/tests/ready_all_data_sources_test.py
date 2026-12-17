@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
+    from opal_common.fetcher.events import FetcherConfig
     from opal_common.tests.redaction_fixtures import CapturedLogs
 
 A = "https://data.example/a"
@@ -109,8 +110,12 @@ class DataSources(DataFetcher):
 
     @override
     async def handle_url(
-        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
     ) -> JsonableValue:
+        assert url is not None
         self.asked[url].set()
         if self._scripted[url]:
             gate, fails = self._scripted[url].popleft()
@@ -187,7 +192,7 @@ class Client:
         self.opal_client = OpalClient(
             policy_store=self.store,
             data_updater=self.updater,
-            policy_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+            policy_updater=False,
             inline_opa_enabled=False,
             store_backup_path=store_backup_path,
         )
@@ -616,8 +621,8 @@ async def test_without_a_data_updater_ready_answers_as_with_the_setting_off(
     store = OpaClient(opa_server_url="http://127.0.0.1:1", data_updater_enabled=False)
     opal_client = OpalClient(
         policy_store=store,
-        data_updater=data_updater,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
-        policy_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+        data_updater=data_updater,
+        policy_updater=False,
         inline_opa_enabled=False,
     )
 

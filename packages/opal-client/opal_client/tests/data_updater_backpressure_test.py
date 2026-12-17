@@ -19,7 +19,7 @@ cancelled.
 """
 
 import asyncio
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 import pytest
 from opal_client.data.fetcher import DataFetcher
@@ -29,6 +29,9 @@ from opal_client.policy_store.base_policy_store_client import (
     JsonableValue,
 )
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
+
+if TYPE_CHECKING:
+    from opal_common.fetcher.events import FetcherConfig
 
 DATA_TOPICS = ["policy_data"]
 
@@ -119,8 +122,12 @@ class _InstantFetcher(DataFetcher):
 
     @override
     async def handle_url(
-        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
     ) -> JsonableValue:
+        assert url is not None
         return {"value": url}
 
 
@@ -367,8 +374,12 @@ class _FailingFetcher(DataFetcher):
 
     @override
     async def handle_url(
-        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
     ) -> JsonableValue:
+        assert url is not None
         if url.endswith("/fail"):
             msg = f"cannot reach {url}"
             raise ConnectionError(msg)

@@ -27,15 +27,15 @@ class ObjectUtils:
         return inspect.getmembers(obj, is_instance)
 
     @classmethod
-    def get_class_members_who_derive_of(
-        cls, obj: object, parent_class: type
-    ) -> list[tuple[str, type]]:
+    def get_class_members_who_derive_of[T](
+        cls, obj: object, parent_class: type[T]
+    ) -> list[tuple[str, type[T]]]:
         """The ``(name, class)`` members of ``obj`` that are subclasses of ``parent_class``.
 
         ``parent_class`` itself is left out.
         """
 
-        def derives(x: object) -> TypeGuard[type]:
+        def derives(x: object) -> TypeGuard[type[T]]:
             return (
                 inspect.isclass(x)
                 and cls.is_derived_of(x, parent_class)
@@ -45,9 +45,9 @@ class ObjectUtils:
         return inspect.getmembers(obj, derives)
 
 
-def emport_objects_by_class(
-    from_path: str, cls: type, import_items: list[str] | None = None
-) -> list[tuple[str, type]]:
+def emport_objects_by_class[T](
+    from_path: str, cls: type[T], import_items: list[str] | None = None
+) -> list[tuple[str, type[T]]]:
     """Wrap __import__ to import modules and filter only classes deriving from the given cls.
 
     Return a flat list of objects without the modules themselves.
@@ -62,7 +62,7 @@ def emport_objects_by_class(
         a flat list of (name, class) pairs, filtered according to the
         given cls
     """
-    results: list[tuple[str, type]] = []
+    results: list[tuple[str, type[T]]] = []
     import_items = import_items or ["*"]
     module_obj = __import__(from_path, globals(), locals(), import_items, 0)
     # direct objects

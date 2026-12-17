@@ -35,6 +35,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from opal_common.fetcher.events import FetcherConfig
     from opal_common.schemas.data import JsonableValue
 
 TOPIC = "policy_data"
@@ -57,8 +58,12 @@ class _Sources(DataFetcher):
 
     @override
     async def handle_url(
-        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None = None,
+        data: JsonableValue | None = None,
     ) -> JsonableValue:
+        assert url is not None
         self.asked[url] += 1
         if url in self.refusing:
             msg = f"host of {url} resolves to 127.0.0.1"

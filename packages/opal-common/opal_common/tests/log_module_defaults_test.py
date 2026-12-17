@@ -12,6 +12,7 @@ stay filtered.
 """
 
 import textwrap
+from typing import cast
 
 import pytest
 from loguru import logger
@@ -48,9 +49,10 @@ FAILING_STARTUP = textwrap.dedent(
 
 def _default_module_filter() -> ModuleFilter:
     entries = opal_common_config.entries
+    # Both settings are lists of module names (confi.list), typed object on ConfiEntry.
     return ModuleFilter(
-        exclude_list=entries["LOG_MODULE_EXCLUDE_LIST"].default,
-        include_list=entries["LOG_MODULE_INCLUDE_LIST"].default,
+        exclude_list=cast("list[str]", entries["LOG_MODULE_EXCLUDE_LIST"].default),
+        include_list=cast("list[str]", entries["LOG_MODULE_INCLUDE_LIST"].default),
     )
 
 

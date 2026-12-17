@@ -4,7 +4,7 @@ import logging
 import multiprocessing
 import os
 from multiprocessing import Event, Process
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 import uvicorn
@@ -136,12 +136,12 @@ def setup_client(event: EventType, port: int) -> None:
         policy_store_type=PolicyStoreTypes.MOCK,
         policy_store=policy_store,
         data_updater=data_updater,
-        policy_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+        policy_updater=False,
     )
 
     # route to read what the store holds
     @client.app.get(CLIENT_STORE_ROUTE, response_model=None)
-    async def get_store_data() -> dict[str, Any]:
+    async def get_store_data() -> object:
         store = client.policy_store
         assert isinstance(store, MockPolicyStoreClient)
         return await store.get_data()

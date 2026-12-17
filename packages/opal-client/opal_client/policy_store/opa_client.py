@@ -3,7 +3,7 @@ import functools
 import json
 import ssl
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from types import CoroutineType  # noqa: TC003  # inspect.signature() evaluates annotations
 from typing import (
     TYPE_CHECKING,
@@ -50,6 +50,7 @@ from pydantic import (
 from tenacity import retry
 
 if TYPE_CHECKING:
+    from opal_client.utils import SslContextKwargs
     from tenacity.stop import stop_base
     from tenacity.wait import wait_base
 
@@ -62,12 +63,6 @@ class _RetryConfig(TypedDict):
 
 
 RETRY_CONFIG = cast("_RetryConfig", opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig())
-
-
-class _SslContextKwargs(TypedDict, total=False):
-    """The ``ssl`` argument of an aiohttp request, set only with a custom SSL context."""
-
-    ssl: ssl.SSLContext
 
 
 class _OAuthToken(TypedDict):
@@ -545,7 +540,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         # custom SSL context
         self._custom_ssl_context = self._get_custom_ssl_context()
-        self._ssl_context_kwargs: _SslContextKwargs = (
+        self._ssl_context_kwargs: SslContextKwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
@@ -818,7 +813,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @staticmethod
     async def _attempt_operations_with_postponed_failure_retry(
-        ops: list[Callable[[], Awaitable[Response | None]]],
+        ops: Sequence[Callable[[], Awaitable[Response | None]]],
     ) -> None:
         """Attempt to execute the given operations in the given order.
 
