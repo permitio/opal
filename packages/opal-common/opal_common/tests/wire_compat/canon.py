@@ -24,7 +24,7 @@ This module is imported by both the v1 generator and the v2 test suite, so it
 must not import pydantic and must behave identically on both.
 """
 
-import datetime as _datetime
+import datetime as dt
 import enum as _enum
 import pathlib as _pathlib
 import uuid as _uuid
@@ -32,11 +32,31 @@ from typing import Any
 
 _PLAIN = (str, int, float, bool, type(None))
 
+# The other types a dump holds, each with its tag and its rendering. They are
+# tried in this order: a datetime is also a date, so it comes first.
+_TAGGED = (
+    (dt.datetime, "__datetime__", lambda value: value.isoformat()),
+    (dt.date, "__date__", lambda value: value.isoformat()),
+    (dt.timedelta, "__timedelta__", lambda value: value.total_seconds()),
+    (_pathlib.PurePath, "__path__", str),
+    (_uuid.UUID, "__uuid__", str),
+    (bytes, "__bytes__", lambda value: value.decode("utf-8", "replace")),
+)
 
-def canonical(value: Any) -> Any:
-    """Render a python-mode dump into a JSON-safe, type-preserving
-    structure.
-    """
+
+def _canonical_collection(value: list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any]) -> object:
+    items = [canonical(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        # sets have no wire order; sort by repr so the diff is stable
+        items = sorted(items, key=repr)
+        return {"__set__": items}
+    if isinstance(value, tuple):
+        return {"__tuple__": items}
+    return items
+
+
+def canonical(value: object) -> object:
+    """Render a python-mode dump into a JSON-safe, type-preserving structure."""
     # bool is an int subclass; check enum first since IntEnum/StrEnum are too
     if isinstance(value, _enum.Enum):
         return {
@@ -48,26 +68,10 @@ def canonical(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(k): canonical(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        items = [canonical(v) for v in value]
-        if isinstance(value, (set, frozenset)):
-            # sets have no wire order; sort by repr so the diff is stable
-            items = sorted(items, key=repr)
-            return {"__set__": items}
-        if isinstance(value, tuple):
-            return {"__tuple__": items}
-        return items
-    if isinstance(value, _datetime.datetime):
-        return {"__datetime__": value.isoformat()}
-    if isinstance(value, _datetime.date):
-        return {"__date__": value.isoformat()}
-    if isinstance(value, _datetime.timedelta):
-        return {"__timedelta__": value.total_seconds()}
-    if isinstance(value, _pathlib.PurePath):
-        return {"__path__": str(value)}
-    if isinstance(value, _uuid.UUID):
-        return {"__uuid__": str(value)}
-    if isinstance(value, bytes):
-        return {"__bytes__": value.decode("utf-8", "replace")}
+        return _canonical_collection(value)
+    for kind, tag, render in _TAGGED:
+        if isinstance(value, kind):
+            return {tag: render(value)}
     # A BaseModel here means the dump did not go all the way down, which is
     # itself worth seeing in a diff - record the type without importing pydantic.
     return {"__object__": type(value).__name__, "repr": repr(value)}

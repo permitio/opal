@@ -105,11 +105,11 @@ RESULTS = run_all()
 
 
 @pytest.mark.skipif(
-    not pydantic.VERSION.startswith("2."),
+    not pydantic.VERSION.startswith("2."),  # ty: ignore[redundant-condition-strict]  # for a v1 run
     reason="this pins the pydantic v2 column; run provider_conformance.py for v1",
 )
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_provider_shape_matches_the_documented_contract(shape) -> None:
+def test_provider_shape_matches_the_documented_contract(shape: str) -> None:
     assert shape in EXPECTED, (
         f"{shape} has no documented expectation. Add it to EXPECTED with the "
         "reason, and to write_your_own_fetch_provider.mdx if it breaks."
@@ -149,7 +149,10 @@ def test_provider_shape_matches_the_documented_contract(shape) -> None:
     )
 
 
-@pytest.mark.skipif(not pydantic.VERSION.startswith("2."), reason="v2 column only")
+@pytest.mark.skipif(
+    not pydantic.VERSION.startswith("2."),  # ty: ignore[redundant-condition-strict]  # for a v1 run
+    reason="v2 column only",
+)
 def test_only_the_documented_shapes_break() -> None:
     """The headline claim: exactly two shapes need author action."""
     broken = sorted(n for n, r in RESULTS.items() if r["status"] == "broken")
