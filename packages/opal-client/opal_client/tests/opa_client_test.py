@@ -1,8 +1,8 @@
 import asyncio
 import functools
 import json
-import os
 import random
+from typing import TYPE_CHECKING, TypedDict
 
 import aiohttp
 import pytest
@@ -19,6 +19,10 @@ from opal_client.policy_store.opa_client import (
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import RetryError
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+    from pathlib import Path
 
 TEST_CA_CERT = """-----BEGIN CERTIFICATE-----
 MIIBdjCCAR2gAwIBAgIUaQ/M1qL0GzsTMChEAJsLLFgz7a4wCgYIKoZIzj0EAwIw
@@ -41,17 +45,18 @@ def test_constuctor_should_panic_tls_configured_without_all_parts() -> None:
             oauth_client_id=None,
             oauth_client_secret=None,
             oauth_server=None,
-            data_updater_enabled=None,
+            data_updater_enabled=False,
             tls_client_cert=None,
             tls_client_key=None,
             tls_ca=None,
         )
 
 
-def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmpdir) -> None:
-    ca_path = os.path.join(tmpdir, "ca.pem")
-    with open(ca_path, "w") as ca:
-        ca.write(TEST_CA_CERT)
+def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(
+    tmp_path: Path,
+) -> None:
+    ca_path = tmp_path / "ca.pem"
+    ca_path.write_text(TEST_CA_CERT)
 
     c = OpaClient(
         "http://example.com",
@@ -60,12 +65,12 @@ def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmp
         oauth_client_id=None,
         oauth_client_secret=None,
         oauth_server=None,
-        data_updater_enabled=None,
+        data_updater_enabled=False,
         tls_client_cert=None,
         tls_client_key=None,
-        tls_ca=ca_path,
+        tls_ca=str(ca_path),
     )
-    assert c._custom_ssl_context != None
+    assert c._custom_ssl_context is not None
     certs = c._custom_ssl_context.get_ca_certs(binary_form=False)
     assert len(certs) == 1
 
@@ -73,26 +78,34 @@ def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmp
 @pytest.mark.asyncio
 async def test_attempt_operations_with_postponed_failure_retry() -> None:
     class OrderStrictOps:
-        def __init__(self, loadable=True) -> None:
+        def __init__(self, *, loadable: bool = True) -> None:
+            self._random = random.SystemRandom()
             self.next_allowed_module = 0
-            self.badly_ordered_bundle = list(range(random.randint(5, 25)))
+            self.badly_ordered_bundle = list(range(self._random.randint(5, 25)))
 
             if not loadable:
-                # Remove a random module from the bundle, so dependent modules won't be able to ever load
-                self.badly_ordered_bundle.pop(random.randint(0, len(self.badly_ordered_bundle) - 2))
+                # Remove a random module from the bundle, so dependent modules won't be able
+                # to ever load
+                self.badly_ordered_bundle.pop(
+                    self._random.randint(0, len(self.badly_ordered_bundle) - 2)
+                )
 
-            random.shuffle(self.badly_ordered_bundle)
+            self._random.shuffle(self.badly_ordered_bundle)
 
         async def _policy_op(self, module: int) -> Response:
             if self.next_allowed_module == module:
                 self.next_allowed_module += 1
                 return Response(status_code=status.HTTP_200_OK)
             return Response(
-                status_code=random.choice([status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]),
-                content=f"Module {module} is in bad order, can't load before {self.next_allowed_module}",
+                status_code=self._random.choice(
+                    [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]
+                ),
+                content=(
+                    f"Module {module} is in bad order, can't load before {self.next_allowed_module}"
+                ),
             )
 
-        def get_badly_ordered_ops(self):
+        def get_badly_ordered_ops(self) -> list[Callable[[], Awaitable[Response]]]:
             return [
                 functools.partial(self._policy_op, module) for module in self.badly_ordered_bundle
             ]
@@ -130,7 +143,7 @@ async def test_attempt_operations_with_postponed_failure_retry() -> None:
         ),
     ],
 )
-def test_should_ignore_path(ignore_paths, expected) -> None:
+def test_should_ignore_path(ignore_paths: list[str], expected: list[bool]) -> None:
     paths = ["myFolder", "myFolder/file.txt", "otherFolder", "otherFolder/file.txt"]
 
     assert [should_ignore_path(path, ignore_paths) for path in paths] == expected
@@ -161,7 +174,9 @@ def test_should_ignore_path(ignore_paths, expected) -> None:
         ),
     ],
 )
-def test_negated_path_wins_over_the_paths_to_ignore(ignore_paths, expected) -> None:
+def test_negated_path_wins_over_the_paths_to_ignore(
+    ignore_paths: list[str], expected: list[bool]
+) -> None:
     paths = [
         "myFolder/file.txt",
         "myFolder/subFolder",
@@ -197,18 +212,26 @@ PROXY_502_PAGE = """<html>
 """
 
 
+class _Reply(TypedDict, total=False):
+    status: int
+    text: str
+    body: bytes
+    content_type: str
+
+
 class PolicyStoreStandIn:
-    """Answers every request with one reply, as a policy store, or a proxy in
-    front of one, would.
+    """Answers every request with one reply.
+
+    It does so as a policy store, or a proxy in front of one, would.
     """
 
     def __init__(self) -> None:
-        self.reply = {"status": 200, "text": "{}", "content_type": "application/json"}
+        self.reply: _Reply = {"status": 200, "text": "{}", "content_type": "application/json"}
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", self._answer)
         self.server = TestServer(app)
 
-    async def _answer(self, request):
+    async def _answer(self, _request: web.Request) -> web.Response:
         return web.Response(**self.reply)
 
     @property
@@ -217,7 +240,7 @@ class PolicyStoreStandIn:
 
 
 @pytest_asyncio.fixture
-async def store():
+async def store() -> AsyncIterator[PolicyStoreStandIn]:
     stand_in = PolicyStoreStandIn()
     await stand_in.server.start_server()
     try:
@@ -226,12 +249,21 @@ async def store():
         await stand_in.server.close()
 
 
-async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Response:
-    """``body`` as text is sent as UTF-8 and says so; as bytes, as they are,
-    with no charset.
+async def _proxy(
+    store: PolicyStoreStandIn,
+    status_code: int,
+    body: str | bytes,
+    content_type: str,
+    accepted: tuple[int, ...] = (200,),
+) -> Response:
+    """Has the store answer ``body``, and proxies its reply.
+
+    ``body`` as text is sent as UTF-8 and says so; as bytes, as they are, with no charset.
     """
-    payload = {"body": body} if isinstance(body, bytes) else {"text": body}
-    store.reply = dict(status=status_code, content_type=content_type, **payload)
+    if isinstance(body, bytes):
+        store.reply = {"status": status_code, "content_type": content_type, "body": body}
+    else:
+        store.reply = {"status": status_code, "content_type": content_type, "text": body}
     async with aiohttp.ClientSession() as session, session.get(store.url) as raw_response:
         return await proxy_response_unless_invalid(raw_response, list(accepted))
 
@@ -263,9 +295,9 @@ async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Res
     ids=["cedar-agent-422", "proxy-502-page", "json-type-not-json", "not-utf-8"],
 )
 async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
-    store, status_code, body, content_type, start
+    store: PolicyStoreStandIn, status_code: int, body: str | bytes, content_type: str, start: str
 ) -> None:
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match=f"unexpected status code: {status_code},") as raised:
         await _proxy(store, status_code, body, content_type)
 
     message = str(raised.value)
@@ -274,9 +306,9 @@ async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
 
 
 @pytest.mark.asyncio
-async def test_json_error_reply_keeps_its_message(store) -> None:
+async def test_json_error_reply_keeps_its_message(store: PolicyStoreStandIn) -> None:
     error = {"code": "invalid_parameter", "message": "error(s) occurred"}
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="unexpected status code: 400,") as raised:
         await _proxy(store, 400, json.dumps(error), "application/json")
 
     assert str(raised.value) == (
@@ -286,7 +318,7 @@ async def test_json_error_reply_keeps_its_message(store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_accepted_status_returns_the_reply_as_is(store) -> None:
+async def test_accepted_status_returns_the_reply_as_is(store: PolicyStoreStandIn) -> None:
     response = await _proxy(store, 400, "<p>bad policy</p>", "text/html", (200, 400))
 
     assert response.status_code == 400
@@ -294,9 +326,9 @@ async def test_accepted_status_returns_the_reply_as_is(store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_error_reply_excerpt_is_bounded(store) -> None:
+async def test_error_reply_excerpt_is_bounded(store: PolicyStoreStandIn) -> None:
     body = "<p>" + "x" * 10_000 + "</p>"
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="unexpected status code: 502,") as raised:
         await _proxy(store, 502, body, "text/html")
 
     message = str(raised.value)
@@ -306,9 +338,9 @@ async def test_error_reply_excerpt_is_bounded(store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_error_reply_excerpt_masks_an_echoed_credential(store) -> None:
+async def test_error_reply_excerpt_masks_an_echoed_credential(store: PolicyStoreStandIn) -> None:
     page = "<h1>502 Bad Gateway</h1><pre>Authorization: Bearer FAKE-KEY-123</pre>"
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="unexpected status code: 502,") as raised:
         await _proxy(store, 502, page, "text/html")
 
     message = str(raised.value)
@@ -318,11 +350,11 @@ async def test_error_reply_excerpt_masks_an_echoed_credential(store) -> None:
 
 @pytest.mark.asyncio
 async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
-    store, monkeypatch
+    store: PolicyStoreStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real_sleep = asyncio.sleep
 
-    async def no_wait(delay, *args, **kwargs) -> None:
+    async def no_wait(_delay: float, *_args: object, **_kwargs: object) -> None:
         await real_sleep(0)
 
     # the client retries with a module-level config fixed at import; skip its waits

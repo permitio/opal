@@ -4,9 +4,9 @@ import logging
 import multiprocessing
 import os
 from multiprocessing import Event, Process
+from typing import TYPE_CHECKING, Any
 
 import pytest
-import requests
 import uvicorn
 from aiohttp import ClientSession
 from fastapi_websocket_pubsub import PubSubClient
@@ -14,6 +14,7 @@ from opal_client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.data.updater import DataSourceEntry, DataUpdate, DataUpdater
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
@@ -32,6 +33,12 @@ from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from pydantic_core import to_jsonable_python
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from multiprocessing.synchronize import Event as EventType
+
+logger = logging.getLogger(__name__)
 
 # A port of its own, so that another run's server cannot answer this one's.
 # Kept in the environment so that the server process, which imports this module
@@ -73,7 +80,7 @@ PATCH_ENTRIES = [
 CLIENT_STORE_ROUTE = "/check_store"
 
 
-def setup_server(event) -> None:
+def setup_server(event: EventType) -> None:
     # Server without git watcher and with a test specific url for data, and without broadcasting
     server = OpalServer(
         init_policy_watcher=False,
@@ -86,8 +93,8 @@ def setup_server(event) -> None:
     callbacks = []
 
     # add a url to fetch data from
-    @server_app.get(DATA_ROUTE)
-    def fetchable_data():
+    @server_app.get(DATA_ROUTE, response_model=None)
+    def fetchable_data() -> dict[str, str]:
         return TEST_DATA
 
     # route to report completion to
@@ -105,15 +112,16 @@ def setup_server(event) -> None:
     def check() -> int:
         return len(callbacks)
 
-    @server_app.on_event("startup")
     async def startup_event() -> None:
         # signal the server is ready
         event.set()
 
+    server_app.router.add_event_handler("startup", startup_event)
+
     uvicorn.run(server_app, port=PORT)
 
 
-def setup_client(event, port) -> None:
+def setup_client(event: EventType, port: int) -> None:
     # the server, which serves the data, is on localhost
     opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
     # config to use mock OPA
@@ -129,31 +137,36 @@ def setup_client(event, port) -> None:
         policy_store_type=PolicyStoreTypes.MOCK,
         policy_store=policy_store,
         data_updater=data_updater,
-        policy_updater=False,
+        policy_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
     )
 
     # route to read what the store holds
-    @client.app.get(CLIENT_STORE_ROUTE)
-    async def get_store_data():
-        return await client.policy_store.get_data()
+    @client.app.get(CLIENT_STORE_ROUTE, response_model=None)
+    async def get_store_data() -> dict[str, Any]:
+        store = client.policy_store
+        assert isinstance(store, MockPolicyStoreClient)
+        return await store.get_data()
 
-    @client.app.on_event("startup")
     async def startup_event() -> None:
-        await client.policy_store.wait_for_data()
+        store = client.policy_store
+        assert isinstance(store, MockPolicyStoreClient)
+        await store.wait_for_data()
         # signal the client holds data
         event.set()
+
+    client.app.router.add_event_handler("startup", startup_event)
 
     uvicorn.run(client.app, port=port)
 
 
 @pytest.fixture(autouse=True)
-def allow_local_addresses(monkeypatch) -> None:
+def allow_local_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test server, which serves the data, is on localhost."""
     monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
 
 
 @pytest.fixture(scope="module")
-def server():
+def server() -> Iterator[EventType]:
     event = Event()
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(event,), daemon=True)
@@ -166,10 +179,12 @@ def server():
 
 
 @pytest.fixture(scope="module")
-def client_store_url(server):
-    """Runs a full OpalClient app as a separate process, and yields the url of
-    its store route once its store holds data.
+def client_store_url(request: pytest.FixtureRequest) -> Iterator[str]:
+    """Runs a full OpalClient app as a separate process, with ``server`` running.
+
+    Yields the url of its store route once its store holds data.
     """
+    request.getfixturevalue("server")
     port = free_port()
     event = Event()
     proc = Process(target=setup_client, args=(event, port), daemon=True)
@@ -185,33 +200,39 @@ def client_store_url(server):
 
 
 async def _wait_until_subscribed(updater: DataUpdater) -> None:
-    """Waits until the updater's pub/sub client has subscribed, so that an
-    update published next reaches it.
+    """Waits until the updater's pub/sub client has subscribed.
+
+    So that an update published next reaches it.
     """
-    while updater._client is None:
+    while updater._client is None:  # noqa: ASYNC110  # the updater has no event for its client
         await asyncio.sleep(0.05)
     await asyncio.wait_for(updater._client.wait_until_ready(), 10)
 
 
-async def _wait_for_data(policy_store, timeout: float) -> None:
-    """Waits for the next write to the mock store, then clears its event so
-    that the following wait waits for the following write.
+async def _wait_for_data(policy_store: MockPolicyStoreClient) -> None:
+    """Waits for the next write to the mock store, then clears its event.
+
+    So that the following wait waits for the following write.
     """
-    await asyncio.wait_for(policy_store.wait_for_data(), timeout)
+    await policy_store.wait_for_data()
     policy_store.has_data_event.clear()
 
 
 async def _callback_count() -> int:
     async with ClientSession() as session:
         res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
-        return await res.json()
+        count = await res.json()
+        assert isinstance(count, int)
+        return count
 
 
-async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
-    """Polls the server's callback count until it reaches ``expected`` or the
-    timeout passes, and returns the last count.
+async def _wait_for_callback_count(expected: int, seconds: float = 15) -> int:
+    """Polls the server's callback count until it reaches ``expected`` or ``seconds`` pass.
+
+    Returns:
+        The last count.
     """
-    deadline = asyncio.get_running_loop().time() + timeout
+    deadline = asyncio.get_running_loop().time() + seconds
     count = await _callback_count()
     while count < expected and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.1)
@@ -219,34 +240,35 @@ async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
     return count
 
 
-def trigger_update(entries) -> None:
-    """Publishes a data update of ``entries`` whose callback is the server's
-    report route.
-    """
+def trigger_update(entries: list[DataSourceEntry]) -> None:
+    """Publishes a data update of ``entries`` whose callback is the server's report route."""
 
     async def run() -> None:
         callback = UpdateCallback(callbacks=[DATA_UPDATE_CALLBACK_URL])
         update = DataUpdate(reason="Test", entries=entries, callback=callback)
         async with PubSubClient(
             server_uri=UPDATES_URL,
-            methods_class=TenantAwareRpcEventClientMethods,
+            methods_class=TenantAwareRpcEventClientMethods,  # ty: ignore[invalid-argument-type]  # the library takes the class; its annotation says an instance
             additional_headers=[get_authorization_header(opal_client_config.CLIENT_TOKEN)],
         ) as client:
             # Channel must be ready before we can publish on it
             await asyncio.wait_for(client.wait_until_ready(), 5)
-            logging.info("Publishing data event")
+            logger.info("Publishing data event")
             await client.publish(DATA_TOPICS, data=update)
 
     asyncio.run(run())
 
 
 @pytest.mark.asyncio
-async def test_data_updater(server) -> None:
-    """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
-    server trigger a Data-update and check our policy store gets the update.
+@pytest.mark.usefixtures("server")
+async def test_data_updater() -> None:
+    """Disable auto-update on connect (fetch_on_connect=False).
+
+    Connect to OPAL-server trigger a Data-update and check our policy store gets the update.
     """
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
+    assert isinstance(policy_store, MockPolicyStoreClient)
     updater = DataUpdater(
         pubsub_url=UPDATES_URL,
         policy_store=policy_store,
@@ -264,7 +286,8 @@ async def test_data_updater(server) -> None:
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater
-            await _wait_for_data(policy_store, 60)
+            async with asyncio.timeout(60):
+                await _wait_for_data(policy_store)
     # cleanup
     finally:
         await updater.stop()
@@ -287,43 +310,47 @@ async def test_data_updater(server) -> None:
     )
 
     headers = {"content-type": "application/json"}
-    # trigger an update
-    res = requests.post(
-        DATA_UPDATE_ROUTE,
-        data=json.dumps(update, default=to_jsonable_python),
-        headers=headers,
-    )
-    assert res.status_code == 200
-    # value field is not specified for add operation should fail
-    res = requests.post(
-        DATA_UPDATE_ROUTE,
-        data=json.dumps(
-            {
-                "reason": "Test_Patch",
-                "entries": [
-                    {
-                        "url": "",
-                        "data": [{"op": "add", "path": "/"}],
-                        "dst_path": "/",
-                        "topics": DATA_TOPICS,
-                        "save_method": "PATCH",
-                    }
-                ],
-            },
-            default=to_jsonable_python,
-        ),
-        headers=headers,
-    )
-    assert res.status_code == 422, res.text
+    async with ClientSession() as session:
+        # trigger an update
+        res = await session.post(
+            DATA_UPDATE_ROUTE,
+            data=json.dumps(update, default=to_jsonable_python),
+            headers=headers,
+        )
+        assert res.status == 200
+        # value field is not specified for add operation should fail
+        res = await session.post(
+            DATA_UPDATE_ROUTE,
+            data=json.dumps(
+                {
+                    "reason": "Test_Patch",
+                    "entries": [
+                        {
+                            "url": "",
+                            "data": [{"op": "add", "path": "/"}],
+                            "dst_path": "/",
+                            "topics": DATA_TOPICS,
+                            "save_method": "PATCH",
+                        }
+                    ],
+                },
+                default=to_jsonable_python,
+            ),
+            headers=headers,
+        )
+        assert res.status == 422, await res.text()
 
 
 @pytest.mark.asyncio
-async def test_data_updater_with_report_callback(server) -> None:
-    """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
-    server trigger a Data-update and check our policy store gets the update.
+@pytest.mark.usefixtures("server")
+async def test_data_updater_with_report_callback() -> None:
+    """Disable auto-update on connect (fetch_on_connect=False).
+
+    Connect to OPAL-server trigger a Data-update and check our policy store gets the update.
     """
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
+    assert isinstance(policy_store, MockPolicyStoreClient)
     updater = DataUpdater(
         pubsub_url=UPDATES_URL,
         policy_store=policy_store,
@@ -342,7 +369,8 @@ async def test_data_updater_with_report_callback(server) -> None:
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater
-            await _wait_for_data(policy_store, 15)
+            async with asyncio.timeout(15):
+                await _wait_for_data(policy_store)
             # we get one callback per update
             assert await _wait_for_callback_count(count_before + 1) == count_before + 1
     # cleanup
@@ -353,10 +381,12 @@ async def test_data_updater_with_report_callback(server) -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_get_initial_data(server) -> None:
+@pytest.mark.usefixtures("server")
+async def test_client_get_initial_data() -> None:
     """Connect to OPAL-server and make sure data is fetched on-connect."""
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
+    assert isinstance(policy_store, MockPolicyStoreClient)
     updater = DataUpdater(
         pubsub_url=UPDATES_URL,
         data_sources_config_url=DATA_CONFIG_URL,
@@ -376,9 +406,10 @@ async def test_client_get_initial_data(server) -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_connect_to_server_data_updates(client_store_url) -> None:
-    """A full OpalClient app starts its data updater in its startup event: it
-    connects to a real OPAL-server and loads the server's data sources.
+async def test_client_connect_to_server_data_updates(client_store_url: str) -> None:
+    """A full OpalClient app starts its data updater in its startup event.
+
+    It connects to a real OPAL-server and loads the server's data sources.
     """
     async with ClientSession() as session:
         res = await session.get(client_store_url)

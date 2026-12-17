@@ -1,5 +1,4 @@
-"""opal-client refuses to start without a public key, unless authentication
-is turned off on purpose.
+"""opal-client refuses to start without a public key, unless authentication is off on purpose.
 
 Without ``OPAL_AUTH_PUBLIC_KEY`` the client's API (the update triggers,
 ``/callbacks``, ``/policy-store/config``) would take requests without a
@@ -28,14 +27,15 @@ ways that work. Cedar with token authentication, or none, starts as before.
 
 import base64
 import json
+import re
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jwt.algorithms import RSAAlgorithm
+from jwt.algorithms import get_default_algorithms
 from opal_client import client as client_module
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
@@ -52,6 +52,9 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_common.tests.log_capture import capture_records
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
@@ -83,11 +86,11 @@ _SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 
 
 @pytest.fixture(autouse=True)
-def keep_log_sinks(monkeypatch) -> None:
+def keep_log_sinks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "configure_logs", lambda: None)
 
 
-def _settings(monkeypatch, with_key: bool, auth_disabled: bool) -> None:
+def _settings(monkeypatch: pytest.MonkeyPatch, *, with_key: bool, auth_disabled: bool) -> None:
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -97,14 +100,14 @@ def _settings(monkeypatch, with_key: bool, auth_disabled: bool) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
 
 
-def _client(**kwargs) -> OpalClient:
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
+def _client(**kwargs: Any) -> OpalClient:
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
 
 
-def test_without_a_public_key_the_client_refuses_to_start(monkeypatch) -> None:
+def test_without_a_public_key_the_client_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_key=False, auth_disabled=False)
 
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with capture_records() as logs, pytest.raises(ValueError, match=re.escape(_NO_KEY)) as refusal:
         _client()
 
     message = str(refusal.value)
@@ -115,10 +118,13 @@ def test_without_a_public_key_the_client_refuses_to_start(monkeypatch) -> None:
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch) -> None:
+def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_key=True, auth_disabled=True)
 
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match=re.escape(_CONTRADICTION)) as refusal,
+    ):
         _client()
 
     message = str(refusal.value)
@@ -128,7 +134,9 @@ def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch) -> None:
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch) -> None:
+def test_auth_disabled_without_a_key_starts_with_authentication_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_key=False, auth_disabled=True)
 
     with capture_records() as logs:
@@ -144,7 +152,7 @@ def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch)
     assert "OPAL_AUTH_PUBLIC_KEY" in warning["message"]
 
 
-def test_a_verifier_passed_in_is_not_checked(monkeypatch) -> None:
+def test_a_verifier_passed_in_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_key=False, auth_disabled=False)
     verifier = JWTVerifier(
         public_key=None,
@@ -156,12 +164,14 @@ def test_a_verifier_passed_in_is_not_checked(monkeypatch) -> None:
     assert not _client(verifier=verifier).verifier.enabled
 
 
-def _key_set_settings(monkeypatch, signing_kid: str | None, verification_keys: str | None) -> None:
+def _key_set_settings(
+    monkeypatch: pytest.MonkeyPatch, signing_kid: str | None, verification_keys: str | None
+) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
     monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
 
 
-def _token(private_key, kid: str) -> str:
+def _token(private_key: rsa.RSAPrivateKey, kid: str) -> str:
     claims = {
         "aud": opal_common_config.AUTH_JWT_AUDIENCE,
         "iss": opal_common_config.AUTH_JWT_ISSUER,
@@ -170,9 +180,9 @@ def _token(private_key, kid: str) -> str:
     return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": kid})
 
 
-def test_the_client_verifies_with_its_key_settings(monkeypatch) -> None:
+def test_the_client_verifies_with_its_key_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_key=True, auth_disabled=False)
-    further = RSAAlgorithm.to_jwk(FURTHER_KEY.public_key(), as_dict=True)
+    further = get_default_algorithms()["RS256"].to_jwk(FURTHER_KEY.public_key(), as_dict=True)
     keys = json.dumps({"keys": [{**further, "kid": "b", "alg": "RS256"}]})
     _key_set_settings(monkeypatch, "a", keys)
     verifier = _client().verifier
@@ -183,10 +193,13 @@ def test_the_client_verifies_with_its_key_settings(monkeypatch) -> None:
         verifier.verify(_token(RSA_KEY, "z"))
 
 
-def test_further_keys_it_cannot_use_stop_the_client_with_one_error(monkeypatch) -> None:
-    """The start check refuses, with one ERROR, before the verifier is built:
-    the verifier's own refusal would be logged a second time where an engine
-    starts the client (opal_client.main).
+def test_further_keys_it_cannot_use_stop_the_client_with_one_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start check refuses, with one ERROR, before the verifier is built.
+
+    The verifier's own refusal would be logged a second time where an engine starts the
+    client (opal_client.main).
     """
     _settings(monkeypatch, with_key=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, _SYMMETRIC_KEYS)
@@ -201,7 +214,7 @@ def test_further_keys_it_cannot_use_stop_the_client_with_one_error(monkeypatch) 
     assert logged["message"] == message
 
 
-def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path) -> None:
+def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path: Path) -> None:
     env = keyless_env(
         **_STANDALONE,
         OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
@@ -217,9 +230,9 @@ def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path) -
 
 
 def _rsa_public_key(directory: Path, algorithm: str) -> dict[str, str]:
-    """RSA_KEY's public key, written to a file in ``directory`` in the
-    setting's default format (OpenSSH), for tokens signed with
-    ``algorithm``.
+    """RSA_KEY's public key, for tokens signed with ``algorithm``.
+
+    It is written to a file in ``directory`` in the setting's default format (OpenSSH).
     """
     path = directory / "opal-auth-key.pub"
     path.write_bytes(
@@ -230,7 +243,7 @@ def _rsa_public_key(directory: Path, algorithm: str) -> dict[str, str]:
     return {"OPAL_AUTH_PUBLIC_KEY": str(path), "OPAL_AUTH_JWT_ALGORITHM": algorithm}
 
 
-def test_opal_client_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_path) -> None:
+def test_opal_client_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_path: Path) -> None:
     """Two API workers: the command ends at once with the key's refusal.
 
     Mutation: without the key check in ``run``, uvicorn starts the workers,
@@ -252,9 +265,10 @@ def test_opal_client_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_p
     assert "Starting OPAL client" not in result.stdout
 
 
-def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path) -> None:
-    """A symmetric key in OPAL_AUTH_VERIFICATION_KEYS, with two API workers:
-    the command ends at once with the refusal, which does not repeat the key.
+def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path: Path) -> None:
+    """A symmetric key in OPAL_AUTH_VERIFICATION_KEYS, with two API workers.
+
+    The command ends at once with the refusal, which does not repeat the key.
 
     Mutation: without the key set in ``public_key_refusal``, ``run`` starts
     uvicorn, and ends only when its workers stop on the key set.
@@ -277,11 +291,12 @@ def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path) -> None
     assert "Starting OPAL client" not in result.stdout
 
 
-def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path) -> None:
-    """The app started with ``uvicorn --workers 2`` directly, which no check of
-    ``opal-client run`` guards: each worker logs the refusal once and exits
-    with status 3, which uvicorn's supervisor takes as a failed start, so it
-    stops instead of starting the worker again.
+def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path: Path) -> None:
+    """The app started with ``uvicorn --workers 2`` directly.
+
+    No check of ``opal-client run`` guards it: each worker logs the refusal once and exits
+    with status 3, which uvicorn's supervisor takes as a failed start, so it stops instead
+    of starting the worker again.
 
     Mutation: without the exit in opal_client.main, a worker ends with a
     Traceback and status 1, and uvicorn starts it again without end.
@@ -297,9 +312,8 @@ def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path) ->
     assert "Traceback" not in result.stderr
 
 
-def test_under_uvicorn_the_error_is_in_the_log_on_stderr(tmp_path) -> None:
-    """Gunicorn's master refuses before it starts the client
-    (gunicorn_master_refusal_test.py).
+def test_under_uvicorn_the_error_is_in_the_log_on_stderr(tmp_path: Path) -> None:
+    """Gunicorn's master refuses before it starts the client (gunicorn_master_refusal_test.py).
 
     Mutation: without the exit in opal_client.main, uvicorn ends with a
     Traceback and exit code 1; logging the refusal there again puts it in the
@@ -315,12 +329,12 @@ def test_under_uvicorn_the_error_is_in_the_log_on_stderr(tmp_path) -> None:
     assert "Traceback" not in result.stderr
 
 
-def test_under_uvicorn_a_key_for_its_algorithm_starts_the_client(tmp_path) -> None:
-    """RSA_KEY's public key for RS256, with two workers: the client's API
-    answers ``GET /healthcheck`` (503, with no policy store beside it), and
-    its log has no ERROR. (Not under gunicorn: on macOS its forked workers
-    of the client can abort on Objective-C's fork-safety check before they
-    answer.).
+def test_under_uvicorn_a_key_for_its_algorithm_starts_the_client(tmp_path: Path) -> None:
+    """RSA_KEY's public key for RS256, with two workers.
+
+    The client's API answers ``GET /healthcheck`` (503, with no policy store beside it), and
+    its log has no ERROR. (Not under gunicorn: on macOS its forked workers of the client can
+    abort on Objective-C's fork-safety check before they answer.).
 
     Mutation: a key check that refuses a key able to verify the algorithm,
     or an exit in opal_client.main on a start nothing refused, ends the
@@ -344,18 +358,19 @@ def test_under_uvicorn_a_key_for_its_algorithm_starts_the_client(tmp_path) -> No
 @pytest.mark.parametrize(
     "command",
     [["print-config"], ["generate-secret"], ["run", "--help"]],
-    ids=lambda command: " ".join(command),
+    ids=" ".join,
 )
-def test_other_commands_work_without_keys(command, tmp_path) -> None:
+def test_other_commands_work_without_keys(command: list[str], tmp_path: Path) -> None:
     result = run([*_CLI, *command], keyless_env(), tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert "Cannot start" not in result.stderr
 
 
-def _cedar_store(monkeypatch, auth_type: PolicyStoreAuth) -> None:
-    """Cedar as the policy store, with the inline agent on (the default), a
-    store token, and the TLS files an OPA setup would have.
+def _cedar_store(monkeypatch: pytest.MonkeyPatch, auth_type: PolicyStoreAuth) -> None:
+    """Cedar as the policy store, with the inline agent on (the default).
+
+    It has a store token, and the TLS files an OPA setup would have.
     """
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TYPE", PolicyStoreTypes.CEDAR)
     monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_ENABLED", True)
@@ -365,11 +380,14 @@ def _cedar_store(monkeypatch, auth_type: PolicyStoreAuth) -> None:
         monkeypatch.setattr(opal_client_config, setting, f"/certs/{setting.lower()}.pem")
 
 
-def test_tls_policy_store_auth_with_cedar_refuses_to_start(monkeypatch) -> None:
+def test_tls_policy_store_auth_with_cedar_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_key=True, auth_disabled=False)
     _cedar_store(monkeypatch, PolicyStoreAuth.TLS)
 
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match=re.escape(_CEDAR_TLS)) as refusal,
+    ):
         _client()
 
     message = str(refusal.value)
@@ -381,7 +399,9 @@ def test_tls_policy_store_auth_with_cedar_refuses_to_start(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("auth_type", [PolicyStoreAuth.NONE, PolicyStoreAuth.TOKEN])
-def test_cedar_with_token_or_no_policy_store_auth_starts(monkeypatch, auth_type) -> None:
+def test_cedar_with_token_or_no_policy_store_auth_starts(
+    monkeypatch: pytest.MonkeyPatch, auth_type: PolicyStoreAuth
+) -> None:
     _settings(monkeypatch, with_key=True, auth_disabled=False)
     _cedar_store(monkeypatch, auth_type)
 
@@ -391,7 +411,7 @@ def test_cedar_with_token_or_no_policy_store_auth_starts(monkeypatch, auth_type)
     assert client.engine_runner
 
 
-def test_under_uvicorn_tls_with_cedar_stops_the_client_with_the_error(tmp_path) -> None:
+def test_under_uvicorn_tls_with_cedar_stops_the_client_with_the_error(tmp_path: Path) -> None:
     env = keyless_env(
         **_STANDALONE,
         OPAL_AUTH_DISABLED="true",

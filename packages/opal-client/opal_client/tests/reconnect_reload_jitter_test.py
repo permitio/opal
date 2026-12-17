@@ -17,6 +17,7 @@ none. Each then follows the updater from event to event.
 
 import asyncio
 import socket
+from typing import TYPE_CHECKING, Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -35,12 +36,21 @@ from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+
+    from fastapi_websocket_pubsub import PubSubClient
+
 AN_HOUR = 3600
 #: How long a test waits for an event before it fails. Only a broken wait gets there.
 STUCK = 30
 #: The directory of a fetch queued after the others: once the server is asked
 #: for it, it was asked for everything queued before.
 LAST = "last-fetch"
+
+type _OnConnect = Callable[[PubSubClient, RpcChannel], Coroutine[object, object, None]]
+type _Requests = Callable[[], Awaitable[int]]
+type _MakeUpdater = Callable[..., tuple[DataUpdater | PolicyUpdater, _OnConnect, _Requests]]
 
 
 class PolicyServer:
@@ -64,7 +74,7 @@ class PolicyServer:
 
 
 @pytest_asyncio.fixture
-async def policy_server(monkeypatch):
+async def policy_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PolicyServer]:
     stand_in = PolicyServer()
     await stand_in.server.start_server()
     base_url = str(stand_in.server.make_url("")).rstrip("/")
@@ -76,9 +86,14 @@ async def policy_server(monkeypatch):
         await stand_in.server.close()
 
 
-def _data_updater(_policy_server=None, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
-    """A data updater, its on_connect, and the count of its requests for the
-    data sources configuration.
+def _data_updater(
+    _policy_server: PolicyServer | None = None,
+    pubsub_url: str = "ws://127.0.0.1:1/ws",
+    **kwargs: Any,
+) -> tuple[DataUpdater, _OnConnect, _Requests]:
+    """A data updater, its on_connect, and the count of its requests.
+
+    The requests counted are those for the data sources configuration.
     """
     updater = DataUpdater(
         token="client-token",
@@ -98,9 +113,12 @@ def _data_updater(_policy_server=None, pubsub_url="ws://127.0.0.1:1/ws", **kwarg
     return updater, updater.on_connect, requests
 
 
-def _policy_updater(policy_server, pubsub_url="ws://127.0.0.1:1/ws", **kwargs):
-    """A policy updater, its on_connect, and the count of its requests for a
-    policy bundle, once every fetch it has queued ran.
+def _policy_updater(
+    policy_server: PolicyServer, pubsub_url: str = "ws://127.0.0.1:1/ws", **kwargs: Any
+) -> tuple[PolicyUpdater, _OnConnect, _Requests]:
+    """A policy updater, its on_connect, and the count of its requests.
+
+    The requests counted are those for a policy bundle, once every fetch it has queued ran.
     """
     updater = PolicyUpdater(
         token="client-token",
@@ -133,11 +151,11 @@ class Draws:
     """Stands in for the ``random`` module: each draw gives ``delay``."""
 
     def __init__(self) -> None:
-        self.delay = AN_HOUR
-        self.ranges = []
+        self.delay: float = AN_HOUR
+        self.ranges: list[tuple[float, float]] = []
         self._drawn = asyncio.Event()
 
-    def uniform(self, low, high):
+    def uniform(self, low: float, high: float) -> float:
         self.ranges.append((low, high))
         self._drawn.set()
         return self.delay
@@ -150,7 +168,7 @@ class Draws:
 
 
 @pytest_asyncio.fixture
-async def draws(monkeypatch):
+async def draws(monkeypatch: pytest.MonkeyPatch) -> Draws:
     stand_in = Draws()
     # this module's draws only: the retries of a connection attempt draw too
     monkeypatch.setattr(pubsub_connection, "random", stand_in)
@@ -161,12 +179,12 @@ def _channel() -> RpcChannel:
     return RpcChannel(RpcMethodsBase(), AsyncMock())
 
 
-async def _connect(on_connect) -> None:
+async def _connect(on_connect: _OnConnect) -> None:
     async with asyncio.timeout(STUCK):
         await on_connect(MagicMock(), _channel())
 
 
-async def _ended(task: asyncio.Task) -> None:
+async def _ended(task: asyncio.Task[None]) -> None:
     """Waits for ``task`` to end, however it does."""
     done, _ = await asyncio.wait({task}, timeout=STUCK)
     assert done, "the wait did not end"
@@ -174,7 +192,9 @@ async def _ended(task: asyncio.Task) -> None:
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_server, draws) -> None:
+async def test_a_reconnect_reloads_after_the_time_drawn(
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
+) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     assert await requests() == 1
@@ -190,7 +210,7 @@ async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_ser
 @pytest.mark.asyncio
 @UPDATERS
 async def test_a_reconnect_does_not_reload_during_the_wait(
-    make_updater, policy_server, draws
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
 ) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
@@ -209,7 +229,7 @@ async def test_a_reconnect_does_not_reload_during_the_wait(
 @pytest.mark.asyncio
 @UPDATERS
 async def test_the_first_connect_after_a_reset_reloads_at_once(
-    make_updater, policy_server, draws
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
 ) -> None:
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
@@ -223,7 +243,12 @@ async def test_the_first_connect_after_a_reset_reloads_at_once(
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_zero_turns_the_wait_off(make_updater, policy_server, draws, monkeypatch) -> None:
+async def test_zero_turns_the_wait_off(
+    make_updater: _MakeUpdater,
+    policy_server: PolicyServer,
+    draws: Draws,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0)
     _, on_connect, requests = make_updater(policy_server)
 
@@ -240,7 +265,9 @@ def test_the_default_wait_is_at_most_five_seconds() -> None:
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_server, draws) -> None:
+async def test_stop_ends_the_wait_and_skips_the_reload(
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
+) -> None:
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     reconnect = asyncio.create_task(on_connect(MagicMock(), _channel()))
@@ -256,7 +283,7 @@ async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_serv
 @pytest.mark.asyncio
 @UPDATERS
 async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
-    make_updater, policy_server, draws
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
 ) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
@@ -272,8 +299,9 @@ async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
 
 
 class PubSubServer:
-    """A pub/sub server that can close its clients' connections, as a worker
-    of the OPAL server does after a gap of its broadcast channel.
+    """A pub/sub server that can close its clients' connections.
+
+    It does so as a worker of the OPAL server does after a gap of its broadcast channel.
     """
 
     def __init__(self) -> None:
@@ -285,11 +313,11 @@ class PubSubServer:
         self._socket = socket.create_server(("127.0.0.1", 0))
         self.url = f"ws://127.0.0.1:{self._socket.getsockname()[1]}/ws"
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         self._serving = asyncio.create_task(self._server.serve([self._socket]))
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: object) -> None:
         self._server.should_exit = True
         await self._serving
 
@@ -301,14 +329,15 @@ class PubSubServer:
 @pytest.mark.asyncio
 @UPDATERS
 async def test_a_connection_closed_during_the_wait_is_made_again(
-    make_updater, policy_server, draws
+    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
 ) -> None:
-    """The servers of a fleet resync their clients one after the other, so a
-    client that just connected again can lose that connection too.
-    """
-    connections = asyncio.Queue()
+    """The servers of a fleet resync their clients one after the other.
 
-    async def on_connect(client, channel) -> None:
+    So a client that just connected again can lose that connection too.
+    """
+    connections: asyncio.Queue[str] = asyncio.Queue()
+
+    async def on_connect(_client: PubSubClient, channel: RpcChannel) -> None:
         connections.put_nowait(channel.id)
 
     async def next_connection() -> str:

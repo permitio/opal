@@ -19,8 +19,10 @@ cancelled.
 """
 
 import asyncio
+from typing import Any, override
 
 import pytest
+from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
@@ -32,9 +34,7 @@ DATA_TOPICS = ["policy_data"]
 
 
 class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
-    """A slow policy store that records the peak number of concurrent
-    writes.
-    """
+    """A slow policy store that records the peak number of concurrent writes."""
 
     def __init__(self, write_delay: float = 0.2) -> None:
         super().__init__()
@@ -52,56 +52,79 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
         finally:
             self.active -= 1
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
         await self._slow_write()
 
-    async def patch_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
+    async def patch_policy_data(self, *_args: Any, **_kwargs: Any) -> None:
         await self._slow_write()
 
     # --- unused abstract surface ---
-    async def set_policy(self, *a, **k) -> None: ...
+    @override
+    async def set_policy(self, *a: Any, **k: Any) -> None: ...
 
-    async def get_policy(self, *a, **k) -> None: ...
+    @override
+    async def get_policy(self, *a: Any, **k: Any) -> None: ...
 
-    async def delete_policy(self, *a, **k) -> None: ...
+    @override
+    async def delete_policy(self, *a: Any, **k: Any) -> None: ...
 
-    async def get_policy_module_ids(self, *a, **k) -> None: ...
+    @override
+    async def get_policy_module_ids(self, *a: Any, **k: Any) -> list[str]:
+        return []
 
-    async def set_policies(self, *a, **k) -> None: ...
+    @override
+    async def set_policies(self, *a: Any, **k: Any) -> None: ...
 
-    async def get_policy_version(self, *a, **k) -> None:
+    @override
+    async def get_policy_version(self, *a: Any, **k: Any) -> None:
         return None
 
-    async def get_data(self, *a, **k):
+    @override
+    async def get_data(self, *a: Any, **k: Any) -> dict[str, Any]:
         return {}
 
-    async def delete_policy_data(self, *a, **k) -> None: ...
+    @override
+    async def delete_policy_data(self, *a: Any, **k: Any) -> None: ...
 
-    async def get_data_with_input(self, *a, **k) -> None: ...
+    @override
+    async def get_data_with_input(self, *a: Any, **k: Any) -> dict[str, Any]:
+        return {}
 
-    async def init_healthcheck_policy(self, *a, **k) -> None: ...
+    @override
+    async def init_healthcheck_policy(self, *a: Any, **k: Any) -> None: ...
 
-    async def log_transaction(self, *a, **k) -> None: ...
+    @override
+    async def log_transaction(self, *a: Any, **k: Any) -> None: ...
 
-    async def is_ready(self, *a, **k) -> bool:
+    @override
+    async def is_ready(self, *a: Any, **k: Any) -> bool:
         return True
 
-    async def is_healthy(self, *a, **k) -> bool:
+    @override
+    async def is_healthy(self, *a: Any, **k: Any) -> bool:
         return True
 
-    async def full_export(self, *a, **k) -> None: ...
+    @override
+    async def full_export(self, *a: Any, **k: Any) -> None: ...
 
-    async def full_import(self, *a, **k) -> None: ...
+    @override
+    async def full_import(self, *a: Any, **k: Any) -> None: ...
 
 
-class _InstantFetcher:
+class _InstantFetcher(DataFetcher):
     """Stand-in DataFetcher that returns a small dataset without real I/O."""
 
-    async def handle_url(self, url: str, config=None, data=None):
+    @override
+    async def handle_url(
+        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+    ) -> JsonableValue:
         return {"value": url}
 
 
-def _make_updater(store, cap: int) -> DataUpdater:
+def _make_updater(store: BasePolicyStoreClient, cap: int) -> DataUpdater:
     return DataUpdater(
         pubsub_url="ws://localhost:7000/ws",
         policy_store=store,
@@ -114,8 +137,9 @@ def _make_updater(store, cap: int) -> DataUpdater:
 
 @pytest.mark.asyncio
 async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
-    """A burst of N updates must never exceed `cap` concurrent writes, and all
-    N must still be applied (no silent dropping).
+    """A burst of N updates must never exceed `cap` concurrent writes.
+
+    And all N must still be applied (no silent dropping).
     """
     cap = 3
     burst = 30
@@ -149,8 +173,9 @@ async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
 
 
 class _PathGatedStore(_SlowConcurrencyTrackingStore):
-    """A policy store that holds every write to `held_path` until `release`
-    is set, and writes any other path at once.
+    """A policy store that holds every write to `held_path` until `release` is set.
+
+    It writes any other path at once.
     """
 
     def __init__(self, held_path: str) -> None:
@@ -159,7 +184,10 @@ class _PathGatedStore(_SlowConcurrencyTrackingStore):
         self.release = asyncio.Event()
         self.other_path_written = asyncio.Event()
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
         if path == self._held_path:
             await self.release.wait()
         else:
@@ -186,8 +214,9 @@ def _data_update(update_id: str, *dst_paths: str) -> DataUpdate:
 
 @pytest.mark.asyncio
 async def test_updates_queued_on_one_path_do_not_hold_back_another_path() -> None:
-    """Updates that wait for one path's lock hold no slot, so with more of
-    them queued than the cap, an update to another path is still written.
+    """Updates that wait for one path's lock hold no slot.
+
+    So with more of them queued than the cap, an update to another path is still written.
     """
     cap = 10
     store = _PathGatedStore(held_path="/shared")
@@ -210,9 +239,10 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path() -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap", [0, -1])
-async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap) -> None:
-    """A cap of 0 or less turns the cap off: every update of a burst is
-    written at once, and none waits for a slot that never comes.
+async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap: int) -> None:
+    """A cap of 0 or less turns the cap off.
+
+    Every update of a burst is written at once, and none waits for a slot that never comes.
     """
     burst = 12
     store = _SlowConcurrencyTrackingStore(write_delay=0.2)
@@ -231,20 +261,25 @@ async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap) -> None:
 
 
 class _FirstWriteGatedStore(_SlowConcurrencyTrackingStore):
-    """A policy store that holds its first write until `release` is set and
-    records the data of every write in the order it was saved.
+    """A policy store that holds its first write until `release` is set.
+
+    It records the data of every write in the order it was saved.
     """
 
     def __init__(self) -> None:
         super().__init__(write_delay=0)
         self.release = asyncio.Event()
         self.first_write_started = asyncio.Event()
-        self.saved: list[JsonableValue] = []
+        self.saved: list[dict[str, Any]] = []
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
         if not self.first_write_started.is_set():
             self.first_write_started.set()
             await self.release.wait()
+        assert isinstance(policy_data, dict), "the fetcher returns a document"
         self.saved.append(policy_data)
 
 
@@ -265,13 +300,14 @@ async def _let_tasks_run() -> None:
     ids=["one-spelling", "spellings-of-one-path"],
 )
 async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
-    cap, spellings
+    cap: int, spellings: tuple[str, str, str, str]
 ) -> None:
-    """A slow update writes /shared. One update to /shared arrives while it
-    writes and two more in the loop turn its write ends: the three are saved
-    in the order they arrived, so the last to arrive is the value kept. This
-    holds with no cap, with one update slot, and with slots to spare, and
-    for dst_paths that spell /shared differently.
+    """A slow update writes /shared.
+
+    One update to /shared arrives while it writes and two more in the loop turn its write
+    ends: the three are saved in the order they arrived, so the last to arrive is the value
+    kept. This holds with no cap, with one update slot, and with slots to spare, and for
+    dst_paths that spell /shared differently.
     """
     slow, first, second, third = spellings
     store = _FirstWriteGatedStore()
@@ -296,10 +332,11 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
 
 @pytest.mark.asyncio
 async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() -> None:
-    """With one update slot, updates whose entries write a parent path and its
-    children, in different orders, all finish: each update holds one path at a
-    time and takes the slot after it, so waiting for a path in turn closes no
-    cycle with the slot.
+    """With one update slot, updates over a parent path and its children all finish.
+
+    With one update slot, updates whose entries write a parent path and its children, in
+    different orders, all finish: each update holds one path at a time and takes the slot
+    after it, so waiting for a path in turn closes no cycle with the slot.
     """
     path_orders = [
         ["/users", "/users/alice", "/groups"],
@@ -325,10 +362,13 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() 
     assert store.peak_active == 1
 
 
-class _FailingFetcher:
+class _FailingFetcher(DataFetcher):
     """Stand-in DataFetcher whose fetch of a url ending in /fail raises."""
 
-    async def handle_url(self, url: str, config=None, data=None):
+    @override
+    async def handle_url(
+        self, url: str, config: dict[str, Any] | None = None, data: JsonableValue | None = None
+    ) -> JsonableValue:
         if url.endswith("/fail"):
             msg = f"cannot reach {url}"
             raise ConnectionError(msg)
@@ -336,8 +376,9 @@ class _FailingFetcher:
 
 
 class _RecordingStore(_SlowConcurrencyTrackingStore):
-    """A policy store that refuses every write to /bad, holds every write to
-    /slow until `release` is set, and records the paths it saved.
+    """A policy store that refuses every write to /bad.
+
+    It holds every write to /slow until `release` is set, and records the paths it saved.
     """
 
     def __init__(self) -> None:
@@ -346,7 +387,10 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
         self.slow_write_started = asyncio.Event()
         self.saved_paths: list[str] = []
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
         if path == "/bad":
             msg = "the store refused the write"
             raise RuntimeError(msg)
@@ -358,8 +402,10 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
 
 @pytest.mark.asyncio
 async def test_a_failed_fetch_or_save_gives_its_slot_back() -> None:
-    """With one update slot, an entry whose fetch fails and one whose save
-    fails each give the slot back: an update after them is saved.
+    """A failed fetch or save gives its update slot back.
+
+    With one update slot, an entry whose fetch fails and one whose save fails each give the
+    slot back: an update after them is saved.
     """
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
@@ -377,8 +423,10 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back() -> None:
 
 @pytest.mark.asyncio
 async def test_cancelled_updates_give_their_slot_back() -> None:
-    """With one update slot, an update that holds it in a slow write and one
-    that waits for it are both cancelled: a later update is saved.
+    """Cancelled updates give their update slot back.
+
+    With one update slot, an update that holds it in a slow write and one that waits for it
+    are both cancelled: a later update is saved.
     """
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
