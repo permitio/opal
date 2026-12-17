@@ -1,7 +1,8 @@
+from typing import TYPE_CHECKING, Any
+
 import aiohttp
 from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
-from opal_client.logger import logger
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
     FetchCertificateError,
@@ -9,6 +10,7 @@ from opal_common.http_utils import (
     certificate_failure,
     read_limited_json,
 )
+from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
@@ -19,6 +21,11 @@ from opal_common.utils import (
 )
 from pydantic import ValidationError
 from tenacity import retry, retry_if_exception
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from opal_client.utils import SslContextKwargs
 
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
@@ -33,7 +40,12 @@ def _retry_on_fetch_errors(error: BaseException) -> bool:
     )
 
 
-def force_valid_bundle(bundle) -> PolicyBundle:
+def force_valid_bundle(bundle: dict[str, Any]) -> PolicyBundle:
+    """Returns the server's JSON response as a PolicyBundle.
+
+    Raises:
+        ValidationError: if the response is not a valid bundle (logged without its contents).
+    """
     try:
         return PolicyBundle(**bundle)
     except ValidationError as e:
@@ -45,10 +57,12 @@ def force_valid_bundle(bundle) -> PolicyBundle:
 class PolicyFetcher:
     """Fetches policy from backend."""
 
-    def __init__(self, backend_url=None, token=None) -> None:
-        """Args:
-        backend_url (str): Defaults to opal_client_config.SERVER_URL.
-        token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
+    def __init__(self, backend_url: str | None = None, token: str | None = None) -> None:
+        """Sets the server and token the policy is fetched with.
+
+        Args:
+            backend_url: Defaults to opal_client_config.SERVER_URL.
+            token: Defaults to opal_client_config.CLIENT_TOKEN.
         """
         self._token = token or opal_client_config.CLIENT_TOKEN
         self._backend_url = backend_url or opal_client_config.SERVER_URL
@@ -67,18 +81,32 @@ class PolicyFetcher:
 
         # custom SSL context (for self-signed certificates)
         self._custom_ssl_context = get_custom_ssl_context()
-        self._ssl_context_kwargs = (
+        self._ssl_context_kwargs: SslContextKwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
     @property
-    def policy_endpoint_url(self):
+    def policy_endpoint_url(self) -> str:
+        """The URL of the server's policy endpoint (the scope's, with a scope id)."""
         return self._policy_endpoint_url
 
     async def fetch_policy_bundle(
-        self, directories: list[str] = ["."], base_hash: str | None = None
+        self,
+        directories: list[str] = ["."],  # noqa: B006  # public default, never mutated
+        base_hash: str | None = None,
     ) -> PolicyBundle | None:
-        attempter = retry(**self._retry_config)(self._fetch_policy_bundle)
+        """Fetches the policy bundle, retrying as OPAL_POLICY_UPDATER_CONN_RETRY says.
+
+        Args:
+            directories: the policy repo directories the bundle holds.
+            base_hash: the hash of the bundle the client has, for a bundle of the changes since.
+
+        Returns:
+            The bundle.
+        """
+        attempter: Callable[..., Awaitable[PolicyBundle | None]] = retry(**self._retry_config)(
+            self._fetch_policy_bundle
+        )
         try:
             return await attempter(directories=directories, base_hash=base_hash)
         except Exception as err:
@@ -89,7 +117,7 @@ class PolicyFetcher:
             raise
 
     async def _fetch_policy_bundle(
-        self, directories: list[str] = ["."], base_hash: str | None = None
+        self, directories: list[str], base_hash: str | None = None
     ) -> PolicyBundle | None:
         """Fetches the bundle.
 
