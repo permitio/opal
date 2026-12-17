@@ -106,9 +106,7 @@ def test_a_token_without_exp_is_refused_by_default_and_with_true(monkeypatch, wr
 @pytest.mark.asyncio
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.usefixtures("server_keys")
-async def test_ws_refuses_a_token_without_exp_by_default_and_with_true(
-    monkeypatch, written
-):
+async def test_ws_refuses_a_token_without_exp_by_default_and_with_true(monkeypatch, written):
     _require_exp(monkeypatch, written)
     server = _server()
     async with _serving(server.app) as host:

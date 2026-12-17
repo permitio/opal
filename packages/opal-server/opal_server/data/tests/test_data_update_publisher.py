@@ -75,9 +75,7 @@ async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_sta
         reason="test reason",
         entries=[
             DataSourceEntry(url="http://example.com/a", topics=["a/b"]),
-            DataSourceEntry(
-                url="https://user:s3cret@example.com/b?token=FAKE-TOKEN", topics=[]
-            ),
+            DataSourceEntry(url="https://user:s3cret@example.com/b?token=FAKE-TOKEN", topics=[]),
         ],
     )
 
@@ -156,9 +154,7 @@ class _Client:
     def reports(self) -> List[List[str]]:
         """The URLs of the entries each report covers."""
         calls = self._updater._send_reports.await_args_list
-        return sorted(
-            sorted(report.entry.url for report in call.args[0]) for call in calls
-        )
+        return sorted(sorted(report.entry.url for report in call.args[0]) for call in calls)
 
 
 @pytest.mark.asyncio
@@ -170,9 +166,7 @@ class _Client:
     ],
     ids=["on both entries' topics", "on their parent topic"],
 )
-async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
-    client_topics, reports
-):
+async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(client_topics, reports):
     """A client gets an update once for each of its topics the update is
     published on, and sends a report for each delivery. Each delivery holds
     only the entries on its topic, so the client fetches, and reports, each
@@ -206,16 +200,12 @@ def _keyed_entry(url: str, topics: List[str]) -> Tuple[DataSourceEntry, str]:
     """An entry on ``topics`` whose fetch sends an Authorization header made
     for this run, and the header's value."""
     key = f"Bearer {secrets.token_urlsafe(24)}"
-    entry = DataSourceEntry(
-        url=url, topics=topics, config={"headers": {"Authorization": key}}
-    )
+    entry = DataSourceEntry(url=url, topics=topics, config={"headers": {"Authorization": key}})
     return entry, key
 
 
 def _inline_entry(topic: str, pad: int) -> DataSourceEntry:
-    return DataSourceEntry(
-        url="", topics=[topic], dst_path=f"/{topic}", data={"pad": "x" * pad}
-    )
+    return DataSourceEntry(url="", topics=[topic], dst_path=f"/{topic}", data={"pad": "x" * pad})
 
 
 async def _publish(update: DataUpdate) -> _RecordingPublisher:
@@ -343,9 +333,7 @@ def test_the_checks_before_publishing_measure_the_too_big_part(limits):
     ``PUT /scopes`` runs before it stores a scope, refuse what
     ``publish_data_updates`` would."""
     limits(2000, POSTGRES)
-    update = DataUpdate(
-        entries=[_inline_entry("small", 10), _inline_entry("big", 9000)]
-    )
+    update = DataUpdate(entries=[_inline_entry("small", 10), _inline_entry("big", 9000)])
 
     with pytest.raises(DataUpdateTooLarge):
         refuse_oversized_data_update(update)

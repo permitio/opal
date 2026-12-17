@@ -43,9 +43,7 @@ async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
-    local_time_off_utc, clock
-):
+async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(local_time_off_utc, clock):
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})

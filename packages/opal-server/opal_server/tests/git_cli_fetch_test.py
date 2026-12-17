@@ -149,9 +149,7 @@ async def test_git_clones_and_fetches(git_origin, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", ["index", "count"])
-async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(
-    git_origin, tmp_path, branch
-):
+async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(git_origin, tmp_path, branch):
     """The scope's branch is looked up by its ref name, so a branch named like
     a method of Python's list (``index``) is that branch."""
     git_origin.branch(branch)
@@ -197,10 +195,7 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
     assert GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id] == fetched
     assert fetcher.callbacks.updates == updates
     assert {"op": "fetch", "reason": "timeout"} in _failures(emitted)
-    assert (
-        GitPolicyFetcher.source_backoff[fetcher.clone_source_id].consecutive_failures
-        == 1
-    )
+    assert GitPolicyFetcher.source_backoff[fetcher.clone_source_id].consecutive_failures == 1
     assert not git_op_in_flight(fetcher.clone_source_id)
     git_http.stall_after = None
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -302,9 +297,7 @@ async def test_stalled_clones_hold_a_healthy_clone_one_fetch_timeout_a_round(
     assert healthy.callbacks.updates == [(None, head)]
     assert _in_flight(stalled) == 4
     assert not any(sync.done() for sync in syncs)
-    await _until(
-        lambda: all(processes_with(f"{marker}-{i}.git") for i in range(len(stalled)))
-    )
+    await _until(lambda: all(processes_with(f"{marker}-{i}.git") for i in range(len(stalled))))
     clock.advance(clone_timeout)
     async with asyncio.timeout(30):
         await asyncio.gather(*syncs)
@@ -359,13 +352,9 @@ async def test_an_op_gives_its_slot_back_at_its_slot_timeout_and_runs_on(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     slot_timeout, timeout = _AN_HOUR, 4 * _AN_HOUR
     clock = LoopClock()
-    stalled, key = _stalled_clone(
-        blackhole, tmp_path / "stalled", timeout, slot_timeout
-    )
+    stalled, key = _stalled_clone(blackhole, tmp_path / "stalled", timeout, slot_timeout)
     await _until(lambda: processes_with(key))
-    healthy = asyncio.ensure_future(
-        _clone_on_a_slot(git_origin.url, tmp_path / "healthy")
-    )
+    healthy = asyncio.ensure_future(_clone_on_a_slot(git_origin.url, tmp_path / "healthy"))
     await _until(lambda: _waiting_for_a_slot() == 1)
 
     clock.advance(slot_timeout)
@@ -396,13 +385,9 @@ async def test_without_a_positive_finite_slot_timeout_an_op_holds_its_slot(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     timeout = 2 * _AN_HOUR
     clock = LoopClock()
-    stalled, key = _stalled_clone(
-        blackhole, tmp_path / "stalled", timeout, slot_timeout
-    )
+    stalled, key = _stalled_clone(blackhole, tmp_path / "stalled", timeout, slot_timeout)
     await _until(lambda: processes_with(key))
-    healthy = asyncio.ensure_future(
-        _clone_on_a_slot(git_origin.url, tmp_path / "healthy")
-    )
+    healthy = asyncio.ensure_future(_clone_on_a_slot(git_origin.url, tmp_path / "healthy"))
     ended = []
     stalled.add_done_callback(lambda _: ended.append("stalled"))
     healthy.add_done_callback(lambda _: ended.append("healthy"))
@@ -485,12 +470,8 @@ async def test_a_member_that_outlives_sigkill_keeps_its_clone_in_flight_until_it
             await sync
 
         assert git_op_in_flight(fetcher.clone_source_id)
-        later = asyncio.ensure_future(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        )
-        await _until(
-            lambda: fetcher.clone_source_id in git_fetcher_module._op_gone_waiters
-        )
+        later = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+        await _until(lambda: fetcher.clone_source_id in git_fetcher_module._op_gone_waiters)
         assert git_op_in_flight(fetcher.clone_source_id) and not later.done()
     finally:
         release.touch()
@@ -574,9 +555,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
         "SCOPES_POLICY_CLONE_WAIT_SECONDS",
         api_module._CLONE_WAIT_MAX_SECONDS,
     )
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 0.0)
     source = _source(git_origin.url)
     scope = Scope(scope_id="scope-1", policy=source, data={"entries": []})
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, source)
@@ -605,9 +584,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
             _Scopes(scope),
             _NoAuth(),
             None,
-            ScopesService(
-                base_dir=tmp_path, scopes=_Scopes(scope), pubsub_endpoint=None
-            ),
+            ScopesService(base_dir=tmp_path, scopes=_Scopes(scope), pubsub_endpoint=None),
         ),
         prefix="/scopes",
     )
@@ -619,9 +596,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
         await _until(started.exists)
         assert not clone.exists()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://t"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             asked = asyncio.ensure_future(client.get("/scopes/scope-1/policy"))
             # The request's own attempt, and two more while it is held.
             await _until(lambda: asked.done() or len(attempts) >= 3)
@@ -639,9 +614,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
 
 
 @pytest.mark.asyncio
-async def test_scopes_git_fetch_timeout_zero_syncs_with_the_cli(
-    git_origin, tmp_path, monkeypatch
-):
+async def test_scopes_git_fetch_timeout_zero_syncs_with_the_cli(git_origin, tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))
     await fetcher.fetch_and_notify_on_changes()
@@ -850,11 +823,7 @@ async def test_auth_a_source_cannot_use_is_refused(
         auth = GitHubTokenAuthData(token="the-token")
         message = "github_token auth needs an http(s) URL"
     else:
-        url = (
-            git_origin.url
-            if problem == "userpass on file://"
-            else "git://127.0.0.1:1/repo.git"
-        )
+        url = git_origin.url if problem == "userpass on file://" else "git://127.0.0.1:1/repo.git"
         auth = UserPassAuthData(username="alice", password="pw")
         message = "userpass auth needs an http(s) URL"
     source = _source(url, auth)
@@ -874,9 +843,7 @@ async def test_auth_a_source_cannot_use_is_refused(
 
     assert _failures(emitted) == [{"op": op, "reason": "source_refused"}]
     assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
-    assert any(
-        r["level"].name == "WARNING" and message in r["message"] for r in records
-    ), records
+    assert any(r["level"].name == "WARNING" and message in r["message"] for r in records), records
     assert not ssh_started.exists()
     if op == "clone":
         assert not clone.exists()
@@ -906,9 +873,7 @@ def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
     monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGitPolicyFetcher)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="no readable file"):
         task_module.ScopesPolicyWatcherTask.preload_scopes()
     assert events == []
@@ -916,18 +881,14 @@ def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["fetch", "clone"])
-async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
-    op, git_origin, tmp_path
-):
+async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(op, git_origin, tmp_path):
     """An op refused before anything runs (a remote name git cannot be given)
     still calls on_gone, or its source would stay in flight, and be skipped,
     for good."""
     key = f"bad-remote-{uuid.uuid4().hex}"
     source = _source(git_origin.url)
     if op == "fetch":
-        refused = partial(
-            cli_fetch, tmp_path, "--upload-pack=x", source, prune=False, timeout=5
-        )
+        refused = partial(cli_fetch, tmp_path, "--upload-pack=x", source, prune=False, timeout=5)
     else:
         refused = partial(
             cli_clone,
@@ -945,9 +906,7 @@ async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
 # server.py's own startup handlers use FastAPI's deprecated on_event; not what
 # this test is about.
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
-def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
-    tmp_path, monkeypatch
-):
+def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(tmp_path, monkeypatch):
     import opal_server.server as server_module
 
     monkeypatch.setattr(server_module, "configure_logs", lambda: None)
@@ -1001,9 +960,7 @@ async def test_a_fetch_whose_fetch_head_cannot_be_written_still_counts_as_one(
         logger.remove(sink)
 
     assert fetcher.callbacks.updates[-1][1] == new
-    started, succeeded = GitPolicyFetcher.branch_attempts[fetcher.clone_source_id][
-        "master"
-    ]
+    started, succeeded = GitPolicyFetcher.branch_attempts[fetcher.clone_source_id]["master"]
     assert succeeded and started > before
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
     assert [r["message"] for r in records if "FETCH_HEAD" in r["message"]]

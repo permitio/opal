@@ -41,9 +41,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 PG_NOTIFY_MAX_PAYLOAD = 8000
 # Data whose broadcast Postgres's NOTIFY refuses, and data well under that.
@@ -89,14 +87,10 @@ TRANSPORT_ERRORS = [
         redis.exceptions.BusyLoadingError("Redis is loading the dataset in memory"),
         id="redis BusyLoadingError",
     ),
-    pytest.param(
-        aiokafka.errors.KafkaConnectionError(), id="aiokafka KafkaConnectionError"
-    ),
+    pytest.param(aiokafka.errors.KafkaConnectionError(), id="aiokafka KafkaConnectionError"),
     pytest.param(aiokafka.errors.KafkaTimeoutError(), id="aiokafka KafkaTimeoutError"),
     pytest.param(aiokafka.errors.NodeNotReadyError(), id="aiokafka NodeNotReadyError"),
-    pytest.param(
-        aiokafka.errors.RequestTimedOutError(), id="aiokafka RequestTimedOutError"
-    ),
+    pytest.param(aiokafka.errors.RequestTimedOutError(), id="aiokafka RequestTimedOutError"),
 ]
 
 REFUSALS = [
@@ -147,14 +141,11 @@ class _PgLikeChannel(Broadcast):
     async def publish(self, channel: str, message: str) -> None:
         backbone = self._backbone
         if backbone.error is not None and (
-            backbone.fail_after is None
-            or len(backbone.published) >= backbone.fail_after
+            backbone.fail_after is None or len(backbone.published) >= backbone.fail_after
         ):
             raise backbone.error
         if len(message.encode()) >= PG_NOTIFY_MAX_PAYLOAD:
-            raise asyncpg.exceptions.InvalidParameterValueError(
-                "payload string too long"
-            )
+            raise asyncpg.exceptions.InvalidParameterValueError("payload string too long")
         backbone.published.append(json.loads(message))
         await super().publish(channel, message)
 
@@ -164,12 +155,8 @@ def bounds(monkeypatch):
     """Set the replay buffer's bounds for the servers a test builds."""
 
     def set_bounds(broadcasts: int = 10_000, max_bytes: int = 64 * 1024 * 1024):
-        monkeypatch.setattr(
-            opal_server_config, "BROADCAST_REPLAY_BUFFER_SIZE", broadcasts
-        )
-        monkeypatch.setattr(
-            opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes
-        )
+        monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_SIZE", broadcasts)
+        monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes)
 
     set_bounds()
     return set_bounds
@@ -443,9 +430,7 @@ async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error
     backbone.error = error
     with capture_logs() as logs:
         await _replay(pubsub)
-    (line,) = _lines(logs, "Failed to replay") + _lines(
-        logs, "Dropped a buffered broadcast"
-    )
+    (line,) = _lines(logs, "Failed to replay") + _lines(logs, "Dropped a buffered broadcast")
     assert _names(line, error)
 
 

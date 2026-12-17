@@ -21,9 +21,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 
 async def _connect(host: str, token: str):
@@ -43,9 +41,7 @@ def _connections(pubsub) -> int:
     [{"peer_type": "listener"}, {"peer_type": "listener", "allowed_scopes": ["a"]}],
     ids=["listener", "scoped listener"],
 )
-async def test_a_listener_token_is_refused_at_the_handshake(
-    monkeypatch, scopes, claims
-):
+async def test_a_listener_token_is_refused_at_the_handshake(monkeypatch, scopes, claims):
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     with capture_records() as logs:

@@ -97,10 +97,7 @@ def git_runs(monkeypatch):
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
-        config = {
-            env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
-            for i in range(count)
-        }
+        config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
         runs.append(
             {
                 "args": list(args),
@@ -150,9 +147,7 @@ async def test_ssh_connects_to_the_checked_address_keeping_the_name_for_its_key(
     assert f"HostName={_ADDRESS}" in options
     assert f"HostKeyAlias={alias}" in options
     assert "CheckHostIP=no" in options
-    assert any(
-        _NAME in arg or "Pinned.Example.Test" in arg for arg in git_runs[0]["args"]
-    )
+    assert any(_NAME in arg or "Pinned.Example.Test" in arg for arg in git_runs[0]["args"])
 
 
 @pytest.mark.parametrize(
@@ -163,9 +158,7 @@ async def test_ssh_connects_to_the_checked_address_keeping_the_name_for_its_key(
     ],
 )
 @pytest.mark.asyncio
-async def test_git_protocol_connects_to_the_checked_address(
-    url, given, names, git_runs, tmp_path
-):
+async def test_git_protocol_connects_to_the_checked_address(url, given, names, git_runs, tmp_path):
     with pytest.raises(_GitStopped):
         await _fetcher(tmp_path, url)._clone_measured()
 
@@ -224,9 +217,7 @@ async def test_an_ssh_source_is_fetched_from_the_checked_address(
 ):
     """Ssh reaches the local sshd only through the checked address, and records
     its key under the source's own name and port."""
-    user = subprocess.run(
-        ["id", "-un"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     url = f"ssh://{user}@{_NAME}:{sshd.port}{git_origin.path}"
     auth = SSHAuthData(username="git", private_key=sshd.client_key)
     fetcher = _fetcher(tmp_path, url, auth)
@@ -234,9 +225,7 @@ async def test_an_ssh_source_is_fetched_from_the_checked_address(
     await fetcher.fetch_and_notify_on_changes()
 
     assert fetcher._discover_repository(fetcher._repo_path)
-    record = git_cli.host_key_record(
-        fetcher._repo_path.parent, _NAME, sshd.port
-    ).read_text()
+    record = git_cli.host_key_record(fetcher._repo_path.parent, _NAME, sshd.port).read_text()
     assert record.startswith(f"[{_NAME}]:{sshd.port} ")
 
 

@@ -90,9 +90,7 @@ def start(
     ``OPAL_AUTH_DISABLED``; ``required`` None for the setting's default;
     ``repo_url`` its ``OPAL_POLICY_REPO_URL``."""
     with_keys = not auth_disabled
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None
-    )
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -101,9 +99,7 @@ def start(
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     if required is None:
         required = _default_requirement(monkeypatch)
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", secret)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", source)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
@@ -116,12 +112,8 @@ def start(
     )
 
 
-@pytest.mark.parametrize(
-    "secret", [None, "", "Q" * 15], ids=["unset", "empty", "15 characters"]
-)
-def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
-    monkeypatch, secret
-):
+@pytest.mark.parametrize("secret", [None, "", "Q" * 15], ids=["unset", "empty", "15 characters"])
+def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(monkeypatch, secret):
     with capture_records() as logs, pytest.raises(ValueError) as refusal:
         start(monkeypatch, secret)
 
@@ -153,9 +145,7 @@ def test_an_api_policy_source_is_not_checked(monkeypatch):
 
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, "Q" * 5], ids=["no secret", "5 characters"])
-def test_without_a_repository_url_the_secret_is_not_checked(
-    monkeypatch, repo_url, secret
-):
+def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_url, secret):
     """Keys and a git source, but no ``OPAL_POLICY_REPO_URL``: POST /webhook
     starts no policy check (see the next test), so the server starts with
     neither a refusal nor a warning.
@@ -174,9 +164,7 @@ def test_without_a_repository_url_the_secret_is_not_checked(
     [(None, False), ("", False), (REPO_URL, True)],
     ids=["no URL", "empty URL", "URL"],
 )
-@pytest.mark.parametrize(
-    "match_sender_url", [True, False], ids=["sender matched", "any sender"]
-)
+@pytest.mark.parametrize("match_sender_url", [True, False], ids=["sender matched", "any sender"])
 def test_post_webhook_starts_a_check_only_with_a_repository_url(
     monkeypatch, repo_url, starts_check, match_sender_url
 ):
@@ -218,9 +206,7 @@ def engine_starts(monkeypatch) -> List[dict]:
     """The options of each uvicorn.run, which is replaced: it would start the
     server."""
     started: List[dict] = []
-    monkeypatch.setattr(
-        uvicorn, "run", lambda app_path, **options: started.append(options)
-    )
+    monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
     return started
 
 
@@ -251,9 +237,7 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", "Q" * 5)
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", 2)
 

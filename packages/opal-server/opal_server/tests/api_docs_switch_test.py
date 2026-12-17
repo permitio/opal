@@ -47,8 +47,6 @@ def test_the_docs_are_on_by_default(monkeypatch):
     assert OpalServerConfig(prefix="OPAL_").API_DOCS_ENABLED is True
 
 
-@pytest.mark.parametrize(
-    "route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)]
-)
+@pytest.mark.parametrize("route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)])
 def test_the_pages_are_opals_own(route, script):
     assert script.integrity in _client().get(route).text

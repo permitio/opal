@@ -66,9 +66,9 @@ async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch)
         *, scope_id, force_fetch, notify_on_changes, honor_backoff, expected_source_id
     ):
         assert honor_backoff is True, "a periodic pass must honour the backoff"
-        assert expected_source_id == GitPolicyFetcher.source_id(
-            listed[scope_id].policy
-        ), "a pass must name the clone it listed the scope under"
+        assert expected_source_id == GitPolicyFetcher.source_id(listed[scope_id].policy), (
+            "a pass must name the clone it listed the scope under"
+        )
         in_flight[force_fetch] += 1
         peak[force_fetch] = max(peak[force_fetch], in_flight[force_fetch])
         await loop_turns()  # every sync that may run beside this one starts
@@ -84,9 +84,7 @@ async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch)
     assert peak[False] <= 2, (
         f"phase 2 exceeded SCOPES_GIT_MAX_WORKERS (is the max(,32) floor back?): peak={peak[False]}"
     )
-    assert peak[False] > 1, (
-        f"phase 2 ran serially, not concurrently: peak={peak[False]}"
-    )
+    assert peak[False] > 1, f"phase 2 ran serially, not concurrently: peak={peak[False]}"
 
 
 class _ExplodingFetcher:
@@ -124,9 +122,7 @@ def _errors(records):
 
 
 def _debug_tracebacks(records):
-    return [
-        r for r in records if r["level"].name == "DEBUG" and r["exception"] is not None
-    ]
+    return [r for r in records if r["level"].name == "DEBUG" and r["exception"] is not None]
 
 
 @pytest.mark.asyncio
@@ -175,15 +171,13 @@ async def test_sync_scopes_pass_wrapper_also_stays_traceback_free(
     monkeypatch.setattr(ScopesService, "sync_scope", _boom)
     service = ScopesService(
         base_dir=Path(tmp_path),
-        scopes=FakeScopeRepository(
-            [_scope("s1", BROKEN_URL), _scope("s2", BROKEN_URL)]
-        ),
+        scopes=FakeScopeRepository([_scope("s1", BROKEN_URL), _scope("s2", BROKEN_URL)]),
         pubsub_endpoint=None,
     )
     await service.sync_scopes(notify_on_changes=False)
     errors = _errors(captured_logs)
-    assert len(errors) == 2 and all(
-        "RuntimeError: store hiccup" in r["message"] for r in errors
-    ), [r["message"] for r in captured_logs]
+    assert len(errors) == 2 and all("RuntimeError: store hiccup" in r["message"] for r in errors), [
+        r["message"] for r in captured_logs
+    ]
     assert all(r["exception"] is None for r in errors)
     assert len(_debug_tracebacks(captured_logs)) == 2, "one DEBUG traceback per failure"

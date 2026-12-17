@@ -100,9 +100,7 @@ class _Clones:
         self.alive = []
         self._answering = answering
 
-    async def __call__(
-        self, url, path, source, *, timeout, on_gone, on_started, **kwargs
-    ):
+    async def __call__(self, url, path, source, *, timeout, on_gone, on_started, **kwargs):
         self.started.append(url)
         on_started()
         if self._answering and len(self.started) >= self._answering:
@@ -155,9 +153,7 @@ async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_names_of_other_addresses_keep_their_own_shares(
-    names, silent_remote, tmp_path
-):
+async def test_names_of_other_addresses_keep_their_own_shares(names, silent_remote, tmp_path):
     addresses = names
     for n in range(4):
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test", names))
@@ -176,9 +172,7 @@ async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_
     assert git_op_in_flight(fetcher._source_id)
 
     for _ in range(5):
-        await _fetcher(
-            tmp_path, "scope-a", "a.example.test", names
-        ).fetch_and_notify_on_changes()
+        await _fetcher(tmp_path, "scope-a", "a.example.test", names).fetch_and_notify_on_changes()
 
     assert len(silent_remote) == 1
 
@@ -195,9 +189,7 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
     for n in range(1, 6):
         addresses[f"a{n}.example.test"] = f"192.0.2.{100 + n}"
         with pytest.raises(GitConcurrencyLimitExceeded, match="scope-a"):
-            await _fetcher(
-                tmp_path, "scope-a", f"a{n}.example.test", names
-            )._clone_measured()
+            await _fetcher(tmp_path, "scope-a", f"a{n}.example.test", names)._clone_measured()
 
     assert silent_remote == ["https://a0.example.test/org/r.git"]
 
@@ -247,9 +239,7 @@ async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
 
 
 @pytest.mark.asyncio
-async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
-    names, silent_remote, tmp_path
-):
+async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(names, silent_remote, tmp_path):
     await _hang(_fetcher(tmp_path, "scope-a", "a.example.test", names))
     looked_up.clear()
 
@@ -260,9 +250,7 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
 
 
 @pytest.mark.asyncio
-async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
-    names, tmp_path, monkeypatch
-):
+async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(names, tmp_path, monkeypatch):
     """The scope's op waits for the only git slot, which a repack holds for
     longer than that op may run (its bound, a little over its timeout of an
     hour). A sync of the scope outside a pass, refused for that op, waits
@@ -276,9 +264,7 @@ async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     clock = LoopClock()
     gate = threading.Event()
-    repack = asyncio.create_task(
-        git_fetcher_module.run_in_git_executor(gate.wait, timeout=0)
-    )
+    repack = asyncio.create_task(git_fetcher_module.run_in_git_executor(gate.wait, timeout=0))
     await until(git_fetcher_module._get_live_ops_semaphore().locked)
     queued = asyncio.create_task(
         _fetcher(tmp_path, "scope-s", "s.example.test", names)._clone_measured()
@@ -319,9 +305,7 @@ class _Store:
 def _on(scope_id: str, url: str, branch: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
@@ -371,9 +355,7 @@ async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
         pubsub_endpoint=None,
     )
     await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
-    clone = GitPolicyFetcher.repo_clone_path(
-        base, (await service._scopes.get("sibling")).policy
-    )
+    clone = GitPolicyFetcher.repo_clone_path(base, (await service._scopes.get("sibling")).policy)
     pushed = git_origin.commit("dev")
 
     old = GitPolicyFetcher(base, "moved", _on("moved", old_origin.url, "master").policy)

@@ -77,9 +77,7 @@ def _assert_full(bundle: PolicyBundle, head: str, *absent: str):
 
 
 @pytest.mark.asyncio
-async def test_a_full_hash_from_the_scopes_own_history_gets_a_diff(
-    git_origin, tmp_path
-):
+async def test_a_full_hash_from_the_scopes_own_history_gets_a_diff(git_origin, tmp_path):
     fetcher, first, head, _ = await _clone(git_origin, tmp_path)
 
     bundle = fetcher.make_bundle(first)
@@ -127,9 +125,7 @@ async def test_another_branchs_commit_gets_the_full_bundle(git_origin, tmp_path)
         "x" * 10_000,
     ],
 )
-async def test_a_name_that_is_not_a_full_hash_gets_the_full_bundle(
-    git_origin, tmp_path, name
-):
+async def test_a_name_that_is_not_a_full_hash_gets_the_full_bundle(git_origin, tmp_path, name):
     fetcher, _, head, dev_head = await _clone(git_origin, tmp_path)
 
     _assert_full(fetcher.make_bundle(name), head, dev_head)
@@ -145,9 +141,7 @@ async def test_a_short_hash_gets_the_full_bundle(git_origin, tmp_path, length):
 
 
 @pytest.mark.asyncio
-async def test_a_hash_that_is_not_in_the_clone_gets_the_full_bundle(
-    git_origin, tmp_path
-):
+async def test_a_hash_that_is_not_in_the_clone_gets_the_full_bundle(git_origin, tmp_path):
     fetcher, first, head, dev_head = await _clone(git_origin, tmp_path)
 
     for base_hash in ("0" * 40, "f" * 40, first.upper(), first + "0", first + "^"):
@@ -185,9 +179,7 @@ async def test_the_hash_of_a_tag_object_gets_the_full_bundle(git_origin, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_head_a_force_push_took_off_the_branch_gets_the_full_bundle(
-    git_origin, tmp_path
-):
+async def test_a_head_a_force_push_took_off_the_branch_gets_the_full_bundle(git_origin, tmp_path):
     """A client's last bundle may be of a commit a force-push has since taken
     off the scope's branch: it is no longer in the branch's history, so the
     client gets the full bundle once."""
@@ -232,9 +224,7 @@ async def test_a_base_hash_ahead_of_the_clone_never_gets_an_older_bundle(
     Mutation: building the bundle without waiting serves the full bundle of
     H1, and the client goes back to it.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3)
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
 
@@ -380,10 +370,7 @@ async def test_requests_ahead_of_the_clone_ride_one_sync_request(
 
     async with bed.client() as client:
         requests = asyncio.gather(
-            *(
-                client.get("/scopes/live/policy", params={"base_hash": new})
-                for _ in range(5)
-            )
+            *(client.get("/scopes/live/policy", params={"base_hash": new}) for _ in range(5))
         )
         await until(lambda: scopes_api._clone_wait_inflight == 5)
         all_wait.set()
@@ -508,9 +495,7 @@ async def test_a_holder_s_request_ahead_of_the_clone_past_its_share_is_a_503_at_
     bed.leader.on_publish = leader
 
     async with bed.client() as client:
-        first = asyncio.ensure_future(
-            client.get("/scopes/live/policy", params={"base_hash": new})
-        )
+        first = asyncio.ensure_future(client.get("/scopes/live/policy", params={"base_hash": new}))
         await until(lambda: scopes_api._clone_wait_inflight == 1)
         second = await client.get("/scopes/live/policy", params={"base_hash": new})
         second_answered.set()
@@ -609,9 +594,7 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", recorded)
     monkeypatch.setattr(Request, "is_disconnected", hung_up)
-    monkeypatch.setattr(
-        metrics, "event", lambda title, message, tags=None: events.append(message)
-    )
+    monkeypatch.setattr(metrics, "event", lambda title, message, tags=None: events.append(message))
 
     r, held = await _get_held(bed, **({"base_hash": new} if client == "ahead" else {}))
 
@@ -765,9 +748,7 @@ async def test_a_client_ahead_of_a_clone_being_made_is_not_served_its_older_head
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     under_way = _CloneUnderWay(bed)
     new = origin.commit("master")
-    landing = asyncio.ensure_future(
-        under_way.put_in_place_once_waited_for(started_now=False)
-    )
+    landing = asyncio.ensure_future(under_way.put_in_place_once_waited_for(started_now=False))
 
     r = await _get(bed, base_hash=new)
     await landing
@@ -791,9 +772,7 @@ async def test_a_clone_that_started_after_the_request_shows_a_commit_gone(
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 40.0)
     bed, _, head = await _bed(tmp_path, git_http, make_origin)
     under_way = _CloneUnderWay(bed)
-    landing = asyncio.ensure_future(
-        under_way.put_in_place_once_waited_for(started_now=True)
-    )
+    landing = asyncio.ensure_future(under_way.put_in_place_once_waited_for(started_now=True))
 
     r = await _get(bed, base_hash="f" * 40)
     await landing

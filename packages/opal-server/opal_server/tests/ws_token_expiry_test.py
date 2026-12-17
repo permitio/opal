@@ -30,9 +30,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # How long the tokens here live, in seconds. The server waits for a token's
 # expiry on the event loop's clock, which the tests move on.
@@ -70,8 +68,7 @@ def _connections(pubsub) -> int:
 def _expiry_waits() -> int:
     """How many connections the server is due to close at their expiry."""
     return sum(
-        task.get_coro().__name__ == _close_when_expired.__name__
-        for task in asyncio.all_tasks()
+        task.get_coro().__name__ == _close_when_expired.__name__ for task in asyncio.all_tasks()
     )
 
 
@@ -157,9 +154,7 @@ def test_exp_is_read_as_the_verifier_reads_it(claims, expected):
     assert _expiry_of(claims) == expected
 
 
-@pytest.mark.parametrize(
-    "exp", ["soon", "1700000000.5", [1], None, float("inf")], ids=repr
-)
+@pytest.mark.parametrize("exp", ["soon", "1700000000.5", [1], None, float("inf")], ids=repr)
 def test_an_exp_that_cannot_be_read_is_an_error(exp):
     with pytest.raises(ValueError, match="exp"):
         _expiry_of({"exp": exp})

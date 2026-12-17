@@ -34,9 +34,7 @@ _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"
 
 @pytest.fixture(autouse=True)
 def _keys(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key"))
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", None)
 
 
@@ -79,9 +77,7 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
 ):
     """The setting applies to every SSH policy repository, with
     POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's)."""
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     source = GitPolicySource(
         remote_source_url=_SSH_URL,
         local_clone_path=str(tmp_path / "clone"),
@@ -97,9 +93,7 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
 
 
 @pytest.mark.asyncio
-async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
-    tmp_path, monkeypatch
-):
+async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(tmp_path, monkeypatch):
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
     the branch is not in it."""
     origin = tmp_path / "origin"
@@ -123,9 +117,7 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
-    tmp_path, monkeypatch
-):
+async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(tmp_path, monkeypatch):
     """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
     its remote is another repository's: the ERROR names the clone's remote,
     without the password in its URL."""
@@ -162,9 +154,7 @@ class _Broken(BasePolicySource):
 
 
 @pytest.mark.asyncio
-async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
-    tmp_path, monkeypatch
-):
+async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(tmp_path, monkeypatch):
     source = _Broken(remote_source_url="x", local_clone_path=str(tmp_path))
 
     with capture_records() as logs:
@@ -244,9 +234,7 @@ def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
     result = CliRunner().invoke(cli.app, ["run", "--engine-type", engine_type])
 
     assert result.exit_code == 1, result.output
-    assert result.stderr == (
-        f"{_POLICY_REPO_REFUSAL}{str(missing)!r}: no readable file there\n"
-    )
+    assert result.stderr == (f"{_POLICY_REPO_REFUSAL}{str(missing)!r}: no readable file there\n")
     assert started == []
 
 

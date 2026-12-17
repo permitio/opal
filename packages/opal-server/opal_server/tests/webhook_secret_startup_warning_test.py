@@ -64,9 +64,7 @@ def test_without_a_secret_the_server_warns(monkeypatch, starting, secret):
 
 
 @pytest.mark.parametrize("secret", ["Z", SHORT_SECRET, "Q" * 15])
-def test_a_secret_shorter_than_16_characters_gets_a_warning(
-    monkeypatch, starting, secret
-):
+def test_a_secret_shorter_than_16_characters_gets_a_warning(monkeypatch, starting, secret):
     [line] = _warnings(monkeypatch, starting, secret)
     assert "shorter than 16 characters" in line
     assert secret not in line
@@ -84,9 +82,7 @@ def test_an_api_policy_source_gets_none(monkeypatch, starting):
 
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, SHORT_SECRET], ids=["unset", "short"])
-def test_without_a_repository_url_there_is_none(
-    monkeypatch, starting, secret, repo_url
-):
+def test_without_a_repository_url_there_is_none(monkeypatch, starting, secret, repo_url):
     """POST /webhook starts no policy check without ``OPAL_POLICY_REPO_URL``,
     so there is nothing to warn about."""
     assert _warnings(monkeypatch, starting, secret, repo_url=repo_url) == []

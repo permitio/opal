@@ -126,9 +126,7 @@ def master_logs(monkeypatch):
         root.setLevel(logging.WARNING)
         logs = MasterLogs()
         logger.add(
-            lambda m: logs.default_records.append(
-                (m.record["level"].name, m.record["message"])
-            ),
+            lambda m: logs.default_records.append((m.record["level"].name, m.record["message"])),
             level="DEBUG",
             filter=lambda r: r["thread"].id == logs.thread_id,
         )
@@ -202,9 +200,7 @@ def stub_preload(monkeypatch, preload_sandbox):
     monkeypatch.setattr(task_module, "ScopesService", _FakeScopesService)
     monkeypatch.setattr(task_module, "drain_git_ops", lambda timeout: True)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(
-        task_module.GitPolicyFetcher, "reset_caches", staticmethod(lambda: None)
-    )
+    monkeypatch.setattr(task_module.GitPolicyFetcher, "reset_caches", staticmethod(lambda: None))
 
 
 def _settings_source_line():
@@ -279,9 +275,7 @@ def test_default_handler_sees_records_when_configure_logs_is_skipped(
     assert ("WARNING", "Finished pre loading scopes...") in master_logs.default_records
     if scopes:
         assert ("DEBUG", "fake sync detail") in master_logs.default_records
-        clone_line = (
-            f"Could not clone repo at {redact_url(CREDENTIALED_REMOTE)}: {CLONE_ERROR}"
-        )
+        clone_line = f"Could not clone repo at {redact_url(CREDENTIALED_REMOTE)}: {CLONE_ERROR}"
         assert ("ERROR", clone_line) in master_logs.default_records
         redis_line = f"Connecting to Redis: {CREDENTIALED_REDIS_URL}"
         assert ("DEBUG", redis_line) in master_logs.default_records
@@ -363,9 +357,7 @@ def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
     ]
 
 
-def test_preload_scopes_configures_logging_when_nothing_did(
-    master_logs, stub_preload, monkeypatch
-):
+def test_preload_scopes_configures_logging_when_nothing_did(master_logs, stub_preload, monkeypatch):
     """A custom GUNICORN_CONF may call preload_scopes() without when_ready's
     configure_logs(); the preload then configures logging itself."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -442,9 +434,7 @@ def test_a_server_checks_the_git_settings_once_logging_is_configured(
     assert len(_git_settings_errors(master_logs.configured())) == 1
 
 
-def test_preload_scopes_keeps_logging_already_configured(
-    master_logs, stub_preload, monkeypatch
-):
+def test_preload_scopes_keeps_logging_already_configured(master_logs, stub_preload, monkeypatch):
     """Once logging is configured (as when_ready does), preload must not
     replace the sinks already in place."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)

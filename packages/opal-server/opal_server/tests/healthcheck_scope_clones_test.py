@@ -108,9 +108,7 @@ def _fresh(monkeypatch, tmp_path):
 @pytest.fixture
 def required(monkeypatch):
     def _set(*urls: str) -> None:
-        monkeypatch.setattr(
-            opal_server_config, "SCOPES_READY_REQUIRED_REPOS", list(urls)
-        )
+        monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", list(urls))
 
     return _set
 
@@ -189,9 +187,7 @@ def test_healthcheck_waits_for_the_clone_of_a_required_repo(probe, required, tmp
     assert landed.status_code == 200 and landed.json() == {"status": "ok"}
 
 
-def test_every_required_repo_is_waited_for_in_the_settings_order(
-    probe, required, tmp_path
-):
+def test_every_required_repo_is_waited_for_in_the_settings_order(probe, required, tmp_path):
     required(_URL, _OTHER)
     ids = [_id(_URL)] + [_id(_OTHER)]
     assert _missing(probe(), ids) == 2
@@ -205,9 +201,7 @@ def test_a_repo_named_twice_is_waited_for_once(probe, required):
 
 
 @pytest.mark.parametrize("leftover", ["no .git", "corrupt config"])
-def test_what_a_clone_still_writing_leaves_is_not_landed(
-    probe, required, tmp_path, leftover
-):
+def test_what_a_clone_still_writing_leaves_is_not_landed(probe, required, tmp_path, leftover):
     required(_URL)
     sid = _id(_URL)
     if leftover == "no .git":
@@ -219,9 +213,7 @@ def test_what_a_clone_still_writing_leaves_is_not_landed(
     assert probe().status_code == 503
 
 
-def test_readiness_stays_200_after_the_clone_is_deleted_once_landed(
-    probe, required, tmp_path
-):
+def test_readiness_stays_200_after_the_clone_is_deleted_once_landed(probe, required, tmp_path):
     """A clone deleted to be cloned again (an invalid repository, say), or a
     remote that is down, must not take a Ready worker out of service."""
     required(_URL)
@@ -234,25 +226,17 @@ def test_readiness_stays_200_after_the_clone_is_deleted_once_landed(
 
 def test_healthcheck_ignores_clones_with_no_required_repos(probe, gauges):
     assert probe().json() == {"status": "ok"}
-    assert not [
-        n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"
-    ]
+    assert not [n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"]
 
 
-def test_healthcheck_ignores_required_repos_with_scopes_off(
-    probe, required, gauges, monkeypatch
-):
+def test_healthcheck_ignores_required_repos_with_scopes_off(probe, required, gauges, monkeypatch):
     required(_URL)
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     assert probe().json() == {"status": "ok"}
-    assert not [
-        n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"
-    ]
+    assert not [n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"]
 
 
-def test_the_missing_clones_are_logged_once_each_per_process(
-    probe, required, tmp_path, warned
-):
+def test_the_missing_clones_are_logged_once_each_per_process(probe, required, tmp_path, warned):
     """The log names the missing clones, as their directories on disk do:
 
     once per clone per process, not at every probe.
@@ -263,11 +247,7 @@ def test_the_missing_clones_are_logged_once_each_per_process(
     _landed(tmp_path, _id(_URL))
     probe()
 
-    lines = [
-        r["message"]
-        for r in warned
-        if "Readiness waits for the required" in r["message"]
-    ]
+    lines = [r["message"] for r in warned if "Readiness waits for the required" in r["message"]]
     assert len(lines) == 1, lines
     assert all(sid in lines[0] for sid in [_id(_URL)] + [_id(_OTHER)])
 
@@ -279,11 +259,7 @@ def test_a_clone_missing_later_is_logged_on_its_own(probe, required, warned):
     probe()
     probe()
 
-    lines = [
-        r["message"]
-        for r in warned
-        if "Readiness waits for the required" in r["message"]
-    ]
+    lines = [r["message"] for r in warned if "Readiness waits for the required" in r["message"]]
     assert len(lines) == 2, lines
     assert _id(_URL) in lines[0] and _id(_OTHER) not in lines[0]
     assert _id(_OTHER) in lines[1] and _id(_URL) not in lines[1]
@@ -312,18 +288,14 @@ def test_broadcaster_503_still_wins(probe, required):
     assert response.json() == {"status": "error", "broadcaster": "unhealthy"}
 
 
-def test_ready_clones_missing_gauge_counts_the_missing_clones(
-    probe, required, gauges, tmp_path
-):
+def test_ready_clones_missing_gauge_counts_the_missing_clones(probe, required, gauges, tmp_path):
     required(_URL, _OTHER)
     _landed(tmp_path, _id(_URL))
     probe()
     _landed(tmp_path, _id(_OTHER))
     probe()
 
-    readings = [
-        (v, t) for n, v, t in gauges if n == "opal_server.scopes.ready_clones_missing"
-    ]
+    readings = [(v, t) for n, v, t in gauges if n == "opal_server.scopes.ready_clones_missing"]
     assert readings == [(1, {"pid": str(os.getpid())}), (0, {"pid": str(os.getpid())})]
 
 
@@ -360,9 +332,7 @@ def _with_ids(*scopes: Scope) -> List[Tuple[Scope, str]]:
     return [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
 
 
-def test_one_landed_clone_of_a_required_url_is_enough_for_a_new_server(
-    required, tmp_path
-):
+def test_one_landed_clone_of_a_required_url_is_enough_for_a_new_server(required, tmp_path):
     """A new server whose preload read two scopes on a required URL with other
     credentials: once one of their clones has landed, the other one never
     landing does not keep the server from starting. Until one has landed,
@@ -385,9 +355,7 @@ def test_one_landed_clone_of_a_required_url_is_enough_for_a_new_server(
     assert latch.missing(tmp_path) == [_id(_OTHER)]
 
 
-def test_a_worker_that_ran_no_pass_counts_the_clone_a_rotated_token_made(
-    required, tmp_path
-):
+def test_a_worker_that_ran_no_pass_counts_the_clone_a_rotated_token_made(required, tmp_path):
     """A worker that is not the leader runs no sync pass: the clones it knows
     the scopes use are the preload's. A clone of the URL made since, for a
     token rotated after the preload's clone failed, is found by its remote
@@ -399,9 +367,7 @@ def test_a_worker_that_ran_no_pass_counts_the_clone_a_rotated_token_made(
     required(_URL)
     preloaded = _with_ids(_scope_with_a_token("a", _URL))
     old_sid = preloaded[0][1]
-    new_sid = GitPolicyFetcher.source_id(
-        _scope_with_a_token("a", _URL, token="u" * 40).policy
-    )
+    new_sid = GitPolicyFetcher.source_id(_scope_with_a_token("a", _URL, token="u" * 40).policy)
     latch = RequiredClonesLatch()
     latch.note_stored_sources(preloaded)
     assert latch.missing(tmp_path) == [old_sid]
@@ -413,9 +379,7 @@ def test_a_worker_that_ran_no_pass_counts_the_clone_a_rotated_token_made(
     assert latch.missing(tmp_path) == []
 
 
-def test_a_rotated_token_after_the_clone_landed_keeps_the_worker_ready(
-    required, tmp_path
-):
+def test_a_rotated_token_after_the_clone_landed_keeps_the_worker_ready(required, tmp_path):
     """The leader's clone landed and the latch saw it; the token was then
     rotated and the orphan sweep removed the old clone. A pass naming only
     the new clone, still being made, does not take the worker out of
@@ -467,9 +431,7 @@ def test_a_worker_that_ran_no_pass_since_a_scope_was_stored_finds_its_clone_by_i
 
     # A clone being made beside its place, and a clone of another URL: none.
     _cloned_from(tmp_path, f".{sid}.clone-x1", _URL, landed=True)
-    _cloned_from(
-        tmp_path, "e" * 64 + "-0", _OTHER.replace("other", "third"), landed=True
-    )
+    _cloned_from(tmp_path, "e" * 64 + "-0", _OTHER.replace("other", "third"), landed=True)
     assert latch.missing(tmp_path) == [_id(_URL)] + [_id(_OTHER)]
 
     _cloned_from(tmp_path, sid, _URL, landed=False)
@@ -610,9 +572,7 @@ def test_a_found_clone_removed_before_it_landed_stops_counting(required, tmp_pat
     assert latch.missing(tmp_path) == [_id(_URL)]
 
 
-def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(
-    required, tmp_path
-):
+def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(required, tmp_path):
     """A clone keeps its remote's URL without the password or token in it
     (stored_remote_url), so a required URL written with one finds its clone
     by that."""
@@ -622,9 +582,7 @@ def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(
     assert RequiredClonesLatch().missing(tmp_path) == []
 
 
-def test_the_urls_own_clone_on_disk_is_named_until_a_clone_of_the_url_lands(
-    required, tmp_path
-):
+def test_the_urls_own_clone_on_disk_is_named_until_a_clone_of_the_url_lands(required, tmp_path):
     """A source without credentials on the URL uses the URL's own clone: while
     it is on disk, landed or not (here an earlier release's clone just
     started, its remote not written yet), it is the clone the log names. A
@@ -718,9 +676,7 @@ def test_a_forked_worker_inherits_the_latch(tmp_path):
     ],
     ids=["json-list", "json-list-of-two", "opening", "closing", "empty", "blank"],
 )
-def test_a_setting_that_cannot_name_a_repository_stops_a_scopes_server(
-    monkeypatch, value
-):
+def test_a_setting_that_cannot_name_a_repository_stops_a_scopes_server(monkeypatch, value):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", value)
     with pytest.raises(ValueError, match="OPAL_SCOPES_READY_REQUIRED_REPOS") as e:
@@ -732,9 +688,7 @@ def test_the_server_refuses_to_start_on_such_a_setting(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", ["[x.git]"])
     with pytest.raises(ValueError, match="comma-separated"):
-        OpalServer(
-            init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False
-        )
+        OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
 
 
 def test_the_setting_is_not_checked_with_scopes_off(monkeypatch):
@@ -835,9 +789,7 @@ def test_a_json_array_read_from_the_environment_passes_as_written(monkeypatch, u
     [(f"{_URL},", 2), (f"{_URL}, ", 2), (f"{_URL},,{_OTHER}", 2), ("   ", 1)],
     ids=["trailing-comma", "trailing-comma-space", "two-commas", "spaces"],
 )
-def test_a_blank_entry_read_from_the_environment_stops_a_scopes_server(
-    monkeypatch, raw, position
-):
+def test_a_blank_entry_read_from_the_environment_stops_a_scopes_server(monkeypatch, raw, position):
     """Read as is, a blank entry names the clone of an empty URL, which nothing
     makes; the list parser keeps some blanks and drops others."""
     _as_read(monkeypatch, raw)
@@ -884,11 +836,7 @@ def warned():
 
 
 def _unmatched(records) -> List[str]:
-    return [
-        r["message"]
-        for r in records
-        if "no stored scope's policy source" in r["message"]
-    ]
+    return [r["message"] for r in records if "no stored scope's policy source" in r["message"]]
 
 
 def test_a_required_url_no_stored_scope_uses_is_warned_about_once(required, warned):

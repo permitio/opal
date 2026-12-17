@@ -209,9 +209,7 @@ def _populating():
 
 
 def _ready():
-    return PolicyBundle(
-        manifest=[], hash="cloned-head", data_modules=[], policy_modules=[]
-    )
+    return PolicyBundle(manifest=[], hash="cloned-head", data_modules=[], policy_modules=[])
 
 
 def _wrong_branch():
@@ -276,10 +274,7 @@ async def _open_once_every_request_waits(gate, emitted, requests, timeout=20.0):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     try:
-        while (
-            scopes_api._clone_wait_inflight + _wait_outcomes(emitted).count("shed")
-            < requests
-        ):
+        while scopes_api._clone_wait_inflight + _wait_outcomes(emitted).count("shed") < requests:
             if loop.time() >= deadline:
                 return False
             await asyncio.sleep(0.005)
@@ -316,9 +311,7 @@ def bed(tmp_path, monkeypatch):
     test is the arithmetic that runs in production, and how long a request
     was held is exact.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     class Bed:
         wait = 0.2
@@ -330,15 +323,11 @@ def bed(tmp_path, monkeypatch):
 
         def set_wait(self, seconds):
             self.wait = seconds
-            monkeypatch.setattr(
-                opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", seconds
-            )
+            monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", seconds)
 
         def set_poll(self, seconds):
             self.poll = seconds
-            monkeypatch.setattr(
-                "opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds
-            )
+            monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds)
 
         def install(self, *outcomes):
             fake, calls = _scripted_make_bundle(*outcomes)
@@ -509,13 +498,9 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     Mutation: `if remaining <= 0:` in place of `if not (remaining > 0):` never
     returns, and the wait_for fails this test.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(
-        "opal_server.scopes.api._bounded_clone_wait", lambda: float("nan")
-    )
+    monkeypatch.setattr("opal_server.scopes.api._bounded_clone_wait", lambda: float("nan"))
     fake, calls = _scripted_make_bundle(_populating)
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
 
@@ -535,9 +520,7 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     assert _wait_outcomes(emitted) == ["timeout"], _wait_outcomes(emitted)
 
 
-def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(
-    logs, monkeypatch
-):
+def test_an_oversized_wait_is_clamped_below_the_load_balancer_timeout(logs, monkeypatch):
     """A hold longer than the ALB idle timeout produces the 504 the hold exists
     to prevent, so the ceiling is enforced in code, not just in prose.
 
@@ -595,9 +578,7 @@ def test_the_poll_interval_matches_what_the_docs_promise():
     # Adjacent string literals wrapped across source lines are joined first:
     # the formatter splits the description mid-sentence, so the phrase exists in the
     # value but not in the raw bytes.
-    config_py = re.sub(
-        r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text()
-    )
+    config_py = re.sub(r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text())
     for name, text in (("config.py", config_py), ("configuration.mdx", _MDX_TEXT())):
         assert "once a second" in text, (
             f"{name} no longer states the poll cadence, so the only "
@@ -619,9 +600,7 @@ def test_the_clamp_ceiling_matches_what_the_docs_promise():
     """
     assert scopes_api._CLONE_WAIT_MAX_SECONDS == 55.0
 
-    config_py = re.sub(
-        r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text()
-    )
+    config_py = re.sub(r'"\s*\n\s*"', "", Path(server_config_module.__file__).read_text())
     for name, text in (("config.py", config_py), ("configuration.mdx", _MDX_TEXT())):
         assert "55s" in text, (
             f"{name} no longer states the clamp ceiling, so the only "
@@ -629,9 +608,7 @@ def test_the_clamp_ceiling_matches_what_the_docs_promise():
         )
 
 
-def test_clone_that_finishes_mid_wait_is_served_instead_of_503(
-    bed, emitted, sleeps, logs
-):
+def test_clone_that_finishes_mid_wait_is_served_instead_of_503(bed, emitted, sleeps, logs):
     """The whole point: a clone that completes inside the budget produces a
     200, not a 503 the client will not act on.
 
@@ -702,9 +679,7 @@ def test_every_poll_re_sends_the_clients_base_hash(bed):
 # --- expiry --------------------------------------------------------------
 
 
-def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
-    bed, emitted, sleeps, logs
-):
+def test_wait_expiry_falls_through_to_the_unchanged_503_contract(bed, emitted, sleeps, logs):
     """When the clone outlives the budget the answer must be exactly what it
     was before this change — same status, same Retry-After, same event.
 
@@ -873,9 +848,7 @@ def cli_clone(git_origin, tmp_path, monkeypatch):
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "after_scan", [False, True], ids=["before-the-scan", "after-the-scan"]
-)
+@pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 @pytest.mark.parametrize("lands_at", [1, 2], ids=["first-attempt", "first-poll"])
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
     cli_clone, monkeypatch, emitted, lands_at, after_scan
@@ -910,9 +883,7 @@ async def test_a_cli_clone_put_in_place_mid_check_is_served(
 
     monkeypatch.setattr(scopes_api, "clone_under_way", lands_while_looking)
 
-    bundle = await scopes_api._make_bundle_waiting_for_clone(
-        cli_clone.fetcher, None, "live"
-    )
+    bundle = await scopes_api._make_bundle_waiting_for_clone(cli_clone.fetcher, None, "live")
 
     assert bundle.hash == cli_clone.head
     assert len(looked) == lands_at
@@ -962,9 +933,7 @@ async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitt
     assert _wait_outcomes(emitted) == ["error"]
 
 
-def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
-    bed, cli_clone, emitted, monkeypatch
-):
+def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(bed, cli_clone, emitted, monkeypatch):
     """Where flock fails (a network filesystem without local locks, say),
     nothing tells a running clone's directory from a dead one's, and the
     request is held as for a clone under way.
@@ -1059,9 +1028,7 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed, monkeypatch):
     resp = bed.client().get("/scopes/live/policy")
 
     assert resp.status_code == 200
-    assert [at - attempts[0] for at in attempts] == pytest.approx(
-        [0, bed.poll, 2 * bed.poll]
-    )
+    assert [at - attempts[0] for at in attempts] == pytest.approx([0, bed.poll, 2 * bed.poll])
 
 
 @pytest.mark.asyncio
@@ -1082,9 +1049,7 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     Mutation: dropping the cap check serves all 5 (no shed count) and fails.
     Dropping the try/finally decrement leaves the gauge above 0 at the end.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     # Longer than _open_once_every_request_waits gives the requests to get
     # there, so that no held request times out first.
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
@@ -1155,9 +1120,7 @@ def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap, share):
 
 
 @pytest.mark.asyncio
-async def test_one_scope_holds_at_most_its_share_of_the_cap(
-    tmp_path, monkeypatch, emitted
-):
+async def test_one_scope_holds_at_most_its_share_of_the_cap(tmp_path, monkeypatch, emitted):
     """A client of one scope can send requests that each hold a slot for the
     whole wait. Were the cap one count for every scope, they would take every
     slot of the worker, and every other scope's requests would get the
@@ -1168,9 +1131,7 @@ async def test_one_scope_holds_at_most_its_share_of_the_cap(
     Mutation: dropping the per-scope check holds all 4 of scope a's
     requests, and one of scope b's is shed by the cap of 8 instead.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
     # A share of 2 per scope.
@@ -1207,9 +1168,7 @@ async def _held_and_shed(tmp_path, monkeypatch, emitted, requests):
     """Send ``requests`` ((scope id, claims) pairs) at once to a server with
     authentication on, a cap of 8 and so a share of 2, while every clone is
     still being populated; the status codes they got, in order."""
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 8)
@@ -1267,9 +1226,7 @@ async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
 
 
 @pytest.mark.asyncio
-async def test_two_tokens_of_one_scope_each_hold_their_own_share(
-    tmp_path, monkeypatch, emitted
-):
+async def test_two_tokens_of_one_scope_each_hold_their_own_share(tmp_path, monkeypatch, emitted):
     first = {"sub": "first", "allowed_scopes": ["a"]}
     second = {"sub": "second", "allowed_scopes": ["a"]}
     requests = [("a", first)] * 3 + [("a", second)] * 3
@@ -1281,9 +1238,7 @@ async def test_two_tokens_of_one_scope_each_hold_their_own_share(
 
 
 @pytest.mark.asyncio
-async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
-    tmp_path, monkeypatch, emitted
-):
+async def test_tokens_without_a_sub_share_by_the_scopes_they_list(tmp_path, monkeypatch, emitted):
     """A token with no sub claim (not one POST /token makes) is counted by
     the scopes its allowed_scopes lists: two such tokens that list the same
     scopes share one share, whichever of them they name."""
@@ -1309,9 +1264,7 @@ async def test_a_cap_of_zero_means_no_cap(tmp_path, monkeypatch, emitted):
     turning the escape hatch into "never wait at all" — the exact inversion of
     what the description promises. Fails here.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     # Longer than _open_once_every_request_waits gives the requests to get
     # there, so that no held request times out first.
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
@@ -1370,9 +1323,7 @@ def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(bed, monkeypatch):
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_disconnected_client_stops_being_waited_for(
-    tmp_path, monkeypatch, emitted
-):
+async def test_a_disconnected_client_stops_being_waited_for(tmp_path, monkeypatch, emitted):
     """A PDP that has already given up (or a load balancer that cut the
     connection) is still holding a capped slot and will still trigger a full
     bundle build on release — for a response nobody will read.
@@ -1385,9 +1336,7 @@ async def test_a_disconnected_client_stops_being_waited_for(
     Mutation: removing the `is_disconnected` check runs to the deadline and
     fails on both the outcome and the poll count.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
 
@@ -1433,9 +1382,7 @@ async def test_a_disconnected_client_stops_being_waited_for(
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_request_releases_its_slot_and_is_counted(
-    tmp_path, monkeypatch, emitted
-):
+async def test_a_cancelled_request_releases_its_slot_and_is_counted(tmp_path, monkeypatch, emitted):
     """Cancellation is the normal way a server-side wait ends when the ASGI
     server tears a connection down. It must not leak the capped slot, and it
     must be visible: a fleet whose waits are all being cancelled looks
@@ -1452,9 +1399,7 @@ async def test_a_cancelled_request_releases_its_slot_and_is_counted(
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
 
     task = asyncio.create_task(
-        scopes_api._make_bundle_waiting_for_clone(
-            _fetcher(tmp_path), None, "live", None
-        )
+        scopes_api._make_bundle_waiting_for_clone(_fetcher(tmp_path), None, "live", None)
     )
     await until(lambda: scopes_api._clone_wait_inflight == 1)
     task.cancel()

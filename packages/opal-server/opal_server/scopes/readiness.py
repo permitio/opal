@@ -185,10 +185,7 @@ def clones_on_disk_of(clones: Path, url: str) -> List[str]:
             continue
         config = Path(entry.path) / ".git" / "config"
         try:
-            if (
-                config.is_file()
-                and pygit2.Config(str(config))["remote.origin.url"] in wanted
-            ):
+            if config.is_file() and pygit2.Config(str(config))["remote.origin.url"] in wanted:
                 found.append(entry.name)
         except KeyError, OSError, pygit2.GitError:
             continue
@@ -244,9 +241,7 @@ class RequiredClonesLatch:
         last sync pass, for a scope stored or a token rotated since.
         """
         named = list(
-            dict.fromkeys(
-                self._stored.get(url, []) + GitPolicyFetcher.repo_source_ids(url)
-            )
+            dict.fromkeys(self._stored.get(url, []) + GitPolicyFetcher.repo_source_ids(url))
         )
         for source_id in named:
             if clone_landed(clones / source_id / ".git"):
@@ -291,9 +286,7 @@ class RequiredClonesLatch:
                 continue
             landed = self._a_landed_clone(url, clones)
             if landed is None:
-                missing.extend(
-                    sid for sid in self._waited_for(url, clones) if sid not in missing
-                )
+                missing.extend(sid for sid in self._waited_for(url, clones) if sid not in missing)
                 continue
             self._landed.add(url)
             logger.info(

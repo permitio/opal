@@ -140,8 +140,7 @@ async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path):
     readings = _values(emitted, "opal_server.scopes.count")
     assert readings, "sync_scopes emitted no scope count"
     assert readings[-1][0] == 3, (
-        "scope count reflects the poll-updates filter (got "
-        f"{readings[-1][0]}, expected all 3)"
+        f"scope count reflects the poll-updates filter (got {readings[-1][0]}, expected all 3)"
     )
 
 

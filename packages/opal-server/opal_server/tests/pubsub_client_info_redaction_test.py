@@ -50,15 +50,11 @@ SECRET_WORD_PARAMS = [
 
 
 def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
-    values = {
-        name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)
-    }
+    values = {name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)}
     query = "&".join(f"{name}={value}" for name, value in values.items())
     tracker = ClientTracker()
 
-    with tracker.new_client(
-        "10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")
-    ) as client_info:
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")) as client_info:
         assert client_info.query_params == {
             **{name: "***" for name in SECRET_WORD_PARAMS},
             "region": "eu-1",

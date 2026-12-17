@@ -249,11 +249,7 @@ def _dumps_naming(function: str, stderr: str) -> list[str]:
 
 
 def _child_env(**settings: str) -> dict[str, str]:
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("OPAL_")
-    }
+    env = {name: value for name, value in os.environ.items() if not name.startswith("OPAL_")}
     env["OPAL_AUTH_DISABLED"] = "true"
     env.update(settings)
     return env
@@ -438,9 +434,7 @@ def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing():
     armed: the watchdog cancels it, or it would write the stacks of a loop that
     never stalled 0.3 s later. One ERROR says so; the lag and the WARNING are
     reported as with the dump off."""
-    run = _run(
-        dump_after=0.3, run_before=1.0, stall=1.5, failing_arms=range(2, sys.maxsize)
-    )
+    run = _run(dump_after=0.3, run_before=1.0, stall=1.5, failing_arms=range(2, sys.maxsize))
 
     assert run.dumps == []
     [late] = [lag for lag in run.lags if lag >= 0.001]

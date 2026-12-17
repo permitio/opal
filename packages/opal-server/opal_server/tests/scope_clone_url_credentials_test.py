@@ -43,9 +43,7 @@ def _basic(user: str, password: str) -> str:
 
 
 def _fetcher(url: str) -> GitPolicyFetcher:
-    source = GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    source = GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
     return GitPolicyFetcher(
         Path(opal_server_config.BASE_DIR), "scope-1", source, callbacks=_Updates()
     )
@@ -131,9 +129,7 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
     per_credentials, git_http, make_origin, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     origin = make_origin(git_http.root / "repo.git")
     git_http.authorization = _basic("x-access-token", _TOKEN)
     url = git_http.url("repo.git", userinfo=f"x-access-token:{_TOKEN}")

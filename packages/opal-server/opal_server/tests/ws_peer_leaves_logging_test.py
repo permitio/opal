@@ -105,9 +105,7 @@ def _errors(logs, library_logs):
         if r["level"].no >= logging.ERROR or r["exception"] is not None
     ]
     theirs = [
-        r.getMessage()
-        for r in library_logs.records
-        if r.levelno >= logging.ERROR or r.exc_info
+        r.getMessage() for r in library_logs.records if r.levelno >= logging.ERROR or r.exc_info
     ]
     return ours + theirs
 
@@ -216,12 +214,8 @@ def _starlette_closed_send_error() -> RuntimeError:
             _starlette_closed_send_error(),
             id="closed by the server",
         ),
-        pytest.param(
-            WebSocketState.DISCONNECTED, WebSocketDisconnect(1006), id="dropped"
-        ),
-        pytest.param(
-            WebSocketState.CONNECTED, WebSocketDisconnect(1006), id="disconnect"
-        ),
+        pytest.param(WebSocketState.DISCONNECTED, WebSocketDisconnect(1006), id="dropped"),
+        pytest.param(WebSocketState.CONNECTED, WebSocketDisconnect(1006), id="disconnect"),
         pytest.param(WebSocketState.CONNECTED, ClientDisconnected(), id="client gone"),
     ],
 )
@@ -252,9 +246,7 @@ async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(websoc
 @pytest.mark.asyncio
 async def test_any_other_failure_to_deliver_is_still_an_error():
     with capture_records() as logs:
-        await _deliver(
-            _Channel(_Socket(WebSocketState.DISCONNECTED)), ValueError("bad data")
-        )
+        await _deliver(_Channel(_Socket(WebSocketState.DISCONNECTED)), ValueError("bad data"))
 
     [line] = starting_with(logs.emitted, _DELIVERY_FAILED)
     assert line["level"].name == "ERROR"

@@ -148,9 +148,7 @@ async def _pass(clock: LoopClock, seconds: float) -> None:
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
 
 
 @pytest.mark.asyncio

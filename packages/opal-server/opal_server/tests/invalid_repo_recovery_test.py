@@ -166,9 +166,7 @@ class _PoisonRepo:
     """Any attribute access means the shared cached handle was touched."""
 
     def __getattr__(self, name):
-        raise AssertionError(
-            "shared cached handle was read outside lock_source (UAF hazard)"
-        )
+        raise AssertionError("shared cached handle was read outside lock_source (UAF hazard)")
 
 
 def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):

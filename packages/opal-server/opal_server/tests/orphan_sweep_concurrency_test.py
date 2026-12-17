@@ -91,9 +91,7 @@ def _commit(path: Path, text: str) -> None:
 def _scope(scope_id: str, url: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="main", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="main", auth=NoAuthData()),
     )
 
 
@@ -260,9 +258,7 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
     walker.start()
     try:
         for name in names:
-            assert await asyncio.to_thread(
-                reclaim_clone_dir_unless_busy, str(clones / name)
-            )
+            assert await asyncio.to_thread(reclaim_clone_dir_unless_busy, str(clones / name))
     finally:
         stop.set()
         walker.join()
@@ -271,9 +267,7 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
     assert {p.name for p in clones.iterdir()} == set()
 
 
-def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(
-    tmp_path, monkeypatch
-):
+def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(tmp_path, monkeypatch):
     """The reflog removal thread deletes a clone's set-aside reflogs outside
     every lock; the sweep removing that clone at the same time never fails, and
     neither does the thread."""

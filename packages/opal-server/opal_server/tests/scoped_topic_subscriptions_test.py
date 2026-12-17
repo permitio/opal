@@ -63,9 +63,7 @@ TIMEOUT = 30  # only ends a wait for something that never comes
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 A_POLICY = "tenant-a:policy:."
 A_DATA = "tenant-a:data:policy_data"
@@ -299,9 +297,7 @@ async def test_a_refusal_is_logged_with_the_topics_refused():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
-async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(
-    count, shown, suffix
-):
+async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(count, shown, suffix):
     topics = _numbered("tenant-b:data:t", count)
     with capture_logs() as logs:
         with pytest.raises(Unauthorized) as refusal:
@@ -326,9 +322,7 @@ async def test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes(length, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "claims", [{}, {"client_id": "client-1"}, {"peer_type": "datasource"}]
-)
+@pytest.mark.parametrize("claims", [{}, {"client_id": "client-1"}, {"peer_type": "datasource"}])
 async def test_a_token_without_allowed_scopes_is_not_affected(claims):
     await _check([A_POLICY, B_DATA, "policy_data"], claims)
 
@@ -572,9 +566,7 @@ async def test_a_publish_on_another_scopes_topics_is_refused():
     again by itself."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        async with _peer(
-            host, _token(peer_type="datasource"), [A_DATA, B_DATA]
-        ) as listener:
+        async with _peer(host, _token(peer_type="datasource"), [A_DATA, B_DATA]) as listener:
             token = _token(allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
                 with pytest.raises(RpcChannelClosedException):
@@ -592,9 +584,7 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes():
     publishes on another scope's."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        async with _peer(
-            host, _token(peer_type="datasource"), [A_DATA, B_DATA]
-        ) as listener:
+        async with _peer(host, _token(peer_type="datasource"), [A_DATA, B_DATA]) as listener:
             token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
                 with pytest.raises(RpcChannelClosedException):
@@ -773,9 +763,7 @@ async def test_a_token_is_refused_scope_shaped_topics(monkeypatch, scopes, claim
             assert not set(SCOPE_SHAPED_TOPICS) & _subscribed(pubsub)
 
 
-BOTH_MODES = pytest.mark.parametrize(
-    "scopes", [False, True], ids=["without scopes", "with scopes"]
-)
+BOTH_MODES = pytest.mark.parametrize("scopes", [False, True], ids=["without scopes", "with scopes"])
 
 
 @pytest.mark.asyncio
@@ -827,9 +815,7 @@ async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, c
     ],
     ids=["client", "no peer_type", "peer_type Datasource", "peer_type a list"],
 )
-async def test_without_scopes_an_unscoped_token_still_may_not_publish(
-    monkeypatch, claims
-):
+async def test_without_scopes_an_unscoped_token_still_may_not_publish(monkeypatch, claims):
     """Publishing on a topic shaped like a scope's needs a datasource token
     there too; the server closes the publishing peer's connection."""
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
@@ -930,13 +916,9 @@ async def test_the_broadcaster_relays_scope_updates_between_workers():
         async with _peer(host, token, [A_POLICY, A_DATA]) as peer:
             assert await peer.subscribe(B_DATA) is False
             await _wait_for(lambda: bus.subscriber_count() >= 1)
-            async with ScopedServerSideTopicPublisher(
-                worker_2.endpoint, "tenant-b"
-            ) as publisher:
+            async with ScopedServerSideTopicPublisher(worker_2.endpoint, "tenant-b") as publisher:
                 await publisher.publish(["data:policy_data"], {})
-            async with ScopedServerSideTopicPublisher(
-                worker_2.endpoint, "tenant-a"
-            ) as publisher:
+            async with ScopedServerSideTopicPublisher(worker_2.endpoint, "tenant-a") as publisher:
                 await publisher.publish(["policy:.", "data:policy_data"], {})
             # The receiving worker relays each broadcast in a task of its own,
             # so the two may arrive in either order.
@@ -992,9 +974,7 @@ async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(monkeypatch)
         monkeypatch.setattr(opal_client_config, "SERVER_URL", f"http://{host}")
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", token)
         # the data entry is on this test's server, on the loopback address
-        monkeypatch.setattr(
-            opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True
-        )
+        monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
         store = MockPolicyStoreClient()
         policy_updater = PolicyUpdater(
             token=token, pubsub_url=f"ws://{host}/ws", policy_store=store
@@ -1011,9 +991,7 @@ async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(monkeypatch)
         try:
             await _wait_for(lambda: {A_POLICY, A_DATA} <= _subscribed(pubsub))
             await _wait_for(lambda: bundles_served == ["tenant-a"])
-            async with ScopedServerSideTopicPublisher(
-                pubsub.endpoint, "tenant-a"
-            ) as publisher:
+            async with ScopedServerSideTopicPublisher(pubsub.endpoint, "tenant-a") as publisher:
                 await publisher.publish(
                     ["policy:."],
                     PolicyUpdateMessage(

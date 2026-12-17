@@ -59,9 +59,7 @@ class RequestBodyLimitMiddleware:
             declared = _declared_length(scope)
         except ValueError:
             self._log_refusal(scope, "its Content-Length is not a number of bytes")
-            response = _error(
-                status.HTTP_400_BAD_REQUEST, "Invalid Content-Length header"
-            )
+            response = _error(status.HTTP_400_BAD_REQUEST, "Invalid Content-Length header")
             await response(scope, receive, send)
             return
         if declared is not None and declared > self.max_body_bytes:

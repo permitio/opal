@@ -92,9 +92,7 @@ class _Server:
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
-        service = ScopesService(
-            base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub
-        )
+        service = ScopesService(base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub)
         app = FastAPI()
         app.include_router(
             init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
@@ -137,9 +135,7 @@ def _datasource(**claims: Any) -> Dict[str, Any]:
 # (claims, the scope the request names, what the routes that manage scopes
 # answer, what the policy and data routes answer)
 _CASES = [
-    pytest.param(
-        _datasource(allowed_scopes=["acme"]), "acme", _ALLOWED, _ALLOWED, id="in-list"
-    ),
+    pytest.param(_datasource(allowed_scopes=["acme"]), "acme", _ALLOWED, _ALLOWED, id="in-list"),
     pytest.param(
         _datasource(allowed_scopes=["acme"]),
         "other",
@@ -265,9 +261,7 @@ def _manage(server: _Server, route: str, scope_id: str) -> Response:
                     }
                 ],
             }
-            return client.post(
-                f"/scopes/{scope_id}/data/update", json=update, headers=_HEADERS
-            )
+            return client.post(f"/scopes/{scope_id}/data/update", json=update, headers=_HEADERS)
     raise AssertionError(f"no such route in this test: {route}")
 
 
@@ -283,20 +277,18 @@ def _manage_acted(server: _Server, route: str, scope_id: str, response) -> bool:
                 and stored.policy.branch == "release"
             )
         case "GET /scopes/{id}":
-            served = _scope(scope_id).model_dump(
-                mode="json", exclude={"policy": {"auth"}}
-            )
+            served = _scope(scope_id).model_dump(mode="json", exclude={"policy": {"auth"}})
             return response.status_code == 200 and response.json() == served
         case "DELETE /scopes/{id}":
             return response.status_code == 204 and scope_id not in server.store.records
         case "POST /scopes/{id}/refresh":
-            return response.status_code == 200 and [
-                data["scope_id"] for _, data in published
-            ] == [scope_id]
+            return response.status_code == 200 and [data["scope_id"] for _, data in published] == [
+                scope_id
+            ]
         case "POST /scopes/{id}/data/update":
-            return response.status_code == 200 and [
-                list(topics) for topics, _ in published
-            ] == [[f"{scope_id}:data:policy_data"]]
+            return response.status_code == 200 and [list(topics) for topics, _ in published] == [
+                [f"{scope_id}:data:policy_data"]
+            ]
     raise AssertionError(f"no such route in this test: {route}")
 
 
@@ -327,9 +319,7 @@ def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
 
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
 def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path, route):
-    server = _Server(
-        tmp_path, {"peer_type": "client", "allowed_scopes": ["acme", "other"]}
-    )
+    server = _Server(tmp_path, {"peer_type": "client", "allowed_scopes": ["acme", "other"]})
 
     response = _manage(server, route, "other")
 
@@ -405,9 +395,7 @@ def _listed(response: Response) -> List[str]:
             id="a-listed-scope-not-stored",
         ),
         pytest.param(_datasource(allowed_scopes=[]), [], id="empty-list"),
-        pytest.param(
-            _datasource(allowed_scopes=["acme:prod"]), ["acme:prod"], id="colon"
-        ),
+        pytest.param(_datasource(allowed_scopes=["acme:prod"]), ["acme:prod"], id="colon"),
         pytest.param(_datasource(allowed_scopes=["acme"]), ["acme"], id="colon-prefix"),
         pytest.param(_datasource(), _STORED, id="no-claim"),
         pytest.param(None, _STORED, id="auth-disabled"),
@@ -425,9 +413,7 @@ def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed):
 def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_path):
     unconfined = _Server(tmp_path, _datasource()).client.get("/scopes").json()
     confined = (
-        _Server(tmp_path, _datasource(allowed_scopes=["acme:prod"]))
-        .client.get("/scopes")
-        .json()
+        _Server(tmp_path, _datasource(allowed_scopes=["acme:prod"])).client.get("/scopes").json()
     )
 
     assert confined == [s for s in unconfined if s["scope_id"] == "acme:prod"]
@@ -492,9 +478,7 @@ def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, c
     response = server.client.post("/scopes/refresh", headers=_HEADERS)
 
     assert response.status_code == 200
-    assert server.pubsub.published == [
-        (opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)
-    ]
+    assert server.pubsub.published == [(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)]
 
 
 # --- POST /scopes/{scope_id}/data/update: the topics it publishes on ---------
@@ -573,9 +557,7 @@ def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
         ),
     ],
 )
-def test_a_scope_data_update_may_not_reach_another_scope_s_topic(
-    tmp_path, entry_topics, foreign
-):
+def test_a_scope_data_update_may_not_reach_another_scope_s_topic(tmp_path, entry_topics, foreign):
     """The route prefixes each topic with "<scope_id>:data:", and a topic that
     holds ":data:" or ":policy:" itself would then also be a topic of another
     scope ("acme:data:other"), which the token's claim does not list.

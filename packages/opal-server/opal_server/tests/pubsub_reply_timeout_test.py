@@ -51,9 +51,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # A limit that runs out only once a test moves the loop's clock past it. The
 # token of a test's peer lives 300 seconds, which such a move must not pass.
@@ -155,9 +153,7 @@ async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber():
         async with _scoped_peer(host, _NeverAcknowledges()):
 
             async def notify_scope():
-                async with ScopedServerSideTopicPublisher(
-                    pubsub.endpoint, "tenant-a"
-                ) as publisher:
+                async with ScopedServerSideTopicPublisher(pubsub.endpoint, "tenant-a") as publisher:
                     await publisher.publish(["data:policy_data"], {"n": 1})
 
             await asyncio.wait_for(notify_scope(), STUCK_AFTER)
@@ -173,9 +169,7 @@ async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection():
                 async def publish_all():
                     answers = await asyncio.gather(
                         *(
-                            publisher.other.publish(
-                                topics=[A_DATA], data={"n": n}, sync=True
-                            )
+                            publisher.other.publish(topics=[A_DATA], data={"n": n}, sync=True)
                             for n in range(20)
                         )
                     )
@@ -245,9 +239,7 @@ def test_the_default_limits():
 
 
 def _update(topic: str, n: int) -> dict:
-    entry = DataSourceEntry(
-        url=f"https://example.invalid/data/{n}", topics=[topic], dst_path="/x"
-    )
+    entry = DataSourceEntry(url=f"https://example.invalid/data/{n}", topics=[topic], dst_path="/x")
     return DataUpdate(entries=[entry], reason=f"update {n}").model_dump(mode="json")
 
 
@@ -269,17 +261,13 @@ async def _server(pubsub: PubSub):
             JWTAuthenticator(_signer()),
         )
     )
-    keepalive = PeriodicPublisher(
-        publisher, 0.1, opal_server_config.BROADCAST_KEEPALIVE_TOPIC
-    )
+    keepalive = PeriodicPublisher(publisher, 0.1, opal_server_config.BROADCAST_KEEPALIVE_TOPIC)
     keepalives: asyncio.Queue = asyncio.Queue()
 
     async def note_keepalive(subscription, data) -> None:
         keepalives.put_nowait(data)
 
-    await pubsub.endpoint.subscribe(
-        [opal_server_config.BROADCAST_KEEPALIVE_TOPIC], note_keepalive
-    )
+    await pubsub.endpoint.subscribe([opal_server_config.BROADCAST_KEEPALIVE_TOPIC], note_keepalive)
     async with _serving(app) as host:
         keepalive.start()
         try:
@@ -291,9 +279,7 @@ async def _server(pubsub: PubSub):
 async def _post(host: str, body: dict) -> int:
     headers = dict([get_authorization_header(_token(peer_type="datasource"))])
     async with httpx.AsyncClient(base_url=f"http://{host}") as http:
-        response = await http.post(
-            opal_server_config.DATA_CONFIG_ROUTE, json=body, headers=headers
-        )
+        response = await http.post(opal_server_config.DATA_CONFIG_ROUTE, json=body, headers=headers)
     return response.status_code
 
 
@@ -317,9 +303,7 @@ async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscri
                     assert await _post(host, _update(A_DATA, 1)) == 200
                     assert await a_peer.topics_up_to(A_DATA) == [A_DATA]
                     # Only the silent peer's delivery is left to run out of time.
-                    await _wait_for(
-                        lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER
-                    )
+                    await _wait_for(lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER)
                     clock.advance(REPLY_TIMEOUT)
                     await _wait_for(
                         lambda: len(pubsub.notifier._topics[A_DATA]) == subscribers,

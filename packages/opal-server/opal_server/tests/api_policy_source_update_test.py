@@ -86,12 +86,8 @@ def clone_path(request, monkeypatch, tmp_path) -> str:
     """Where the server's configuration places the clone, which ``GET /policy``
     serves."""
     fixed = request.param == "fixed path"
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone")
-    )
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone"
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone"))
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone")
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", fixed)
     return RepoClonePathFinder(
         base_clone_path=str(tmp_path / "regoclone"),
@@ -120,9 +116,7 @@ def _served(client: TestClient) -> Tuple[str, Dict[str, str]]:
     return bundle["hash"], modules
 
 
-def _source(
-    server: TestServer, clone_path: str, tmp_path: Path, **options
-) -> ApiPolicySource:
+def _source(server: TestServer, clone_path: str, tmp_path: Path, **options) -> ApiPolicySource:
     return ApiPolicySource(
         remote_source_url=str(server.make_url("")).rstrip("/"),
         local_clone_path=clone_path,
@@ -272,9 +266,7 @@ async def test_a_restart_serves_the_bundle_that_changed_while_it_was_down(
         assert _served(client)[0] == v2_hash
 
         restarted_again = _source(server, clone_path, tmp_path)
-        await asyncio.wait_for(
-            restarted_again.get_initial_policy_state_from_remote(), 30
-        )
+        await asyncio.wait_for(restarted_again.get_initial_policy_state_from_remote(), 30)
         assert _served(client)[0] == v2_hash
 
 
@@ -429,17 +421,13 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
             source = _source(server, clone_path, tmp_path, max_bundle_bytes=LIMIT)
             with monkeypatch.context() as patch:
                 patch.setattr(asyncio, "sleep", fake_sleep)
-                await asyncio.wait_for(
-                    source.get_initial_policy_state_from_remote(), 30
-                )
+                await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
     finally:
         logger.remove(sink)
 
     assert waits == [5, 10, 20, 40, 80, 160, 300, 300, 5, 300]
     assert _served(client)[1] == {"policy.rego": V1["policy.rego"]}
-    too_large = [
-        record for record in records if f"over {LIMIT} bytes" in record["message"]
-    ]
+    too_large = [record for record in records if f"over {LIMIT} bytes" in record["message"]]
     assert len(too_large) == 9
     assert all(record["exception"] is None for record in too_large)
     assert "again in 5 seconds" in too_large[0]["message"]
@@ -500,9 +488,7 @@ async def test_a_bundle_committed_with_an_index_left_unwritten_reaches_clients(
     updates: List[Tuple[str, str, List[str]]] = []
 
     async def on_new_policy(old, new):
-        updates.append(
-            (old.hexsha, new.hexsha, sorted(d.b_path for d in old.diff(new)))
-        )
+        updates.append((old.hexsha, new.hexsha, sorted(d.b_path for d in old.diff(new))))
 
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)

@@ -165,13 +165,9 @@ def test_the_clone_id_is_the_same_in_every_process():
         f"url={_URL!r}, branch='main', "
         "auth=UserPassAuthData(username='u', password='p'))))"
     )
-    ran = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
-    assert ran.stdout.strip() == _id(
-        _source(UserPassAuthData(username="u", password="p"))
-    )
+    assert ran.stdout.strip() == _id(_source(UserPassAuthData(username="u", password="p")))
 
 
 def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch):
@@ -210,9 +206,7 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about which clone a scope is served (scope_policy_fresh_fetch_test).
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
     source = _source(GitHubTokenAuthData(token="tenant-b-token"))
     upstream = tmp_path / "upstream"
     _git("init", "-q", "-b", "main", str(upstream))
@@ -225,9 +219,7 @@ def served(tmp_path, monkeypatch):
     _git("remote", "set-url", "origin", _URL, cwd=clone)
     write_clone_id_marker(clone / ".git", clone.name)
     scopes = _Scopes()
-    scopes.stored["tenant-b"] = Scope(
-        scope_id="tenant-b", policy=source, data={"entries": []}
-    )
+    scopes.stored["tenant-b"] = Scope(scope_id="tenant-b", policy=source, data={"entries": []})
     signer = JWTSigner(
         private_key=PRIVATE_KEY,
         public_key=PRIVATE_KEY.public_key(),
@@ -254,10 +246,7 @@ def served(tmp_path, monkeypatch):
 def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
     """A token held to tenant-a stores tenant-a with tenant-b's URL: the policy
     route does not serve the clone tenant-b's token fetched."""
-    own = {
-        "Authorization": "Bearer "
-        + _token(peer_type="datasource", allowed_scopes=["tenant-a"])
-    }
+    own = {"Authorization": "Bearer " + _token(peer_type="datasource", allowed_scopes=["tenant-a"])}
     put = served.put(
         "/scopes",
         headers=own,
@@ -274,10 +263,7 @@ def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
     )
     assert put.status_code == 201, put.text
 
-    client = {
-        "Authorization": "Bearer "
-        + _token(peer_type="client", allowed_scopes=["tenant-a"])
-    }
+    client = {"Authorization": "Bearer " + _token(peer_type="client", allowed_scopes=["tenant-a"])}
     got = served.get("/scopes/tenant-a/policy", headers=client)
 
     assert "tenant-b-only" not in got.text
@@ -285,10 +271,7 @@ def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
 
 
 def test_the_scope_whose_credentials_made_the_clone_is_still_served(served):
-    client = {
-        "Authorization": "Bearer "
-        + _token(peer_type="client", allowed_scopes=["tenant-b"])
-    }
+    client = {"Authorization": "Bearer " + _token(peer_type="client", allowed_scopes=["tenant-b"])}
     got = served.get("/scopes/tenant-b/policy", headers=client)
 
     assert got.status_code == 200, got.text

@@ -251,9 +251,7 @@ def setup_server(event, webhook_config):
     async def publish(event):
         events.append(event)
 
-    validate_git_secret_or_throw = validate_git_secret_or_throw_factory(
-        SECRET, webhook_config
-    )
+    validate_git_secret_or_throw = validate_git_secret_or_throw_factory(SECRET, webhook_config)
 
     webhook_router = get_webhook_router(
         [Depends(validate_git_secret_or_throw)],

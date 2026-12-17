@@ -147,9 +147,7 @@ class FakeRedis:
         return f"redis://{at}127.0.0.1:{self.port}"
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(
-            self._serve, "127.0.0.1", self.port, ssl=self.tls
-        )
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port, ssl=self.tls)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
@@ -169,9 +167,7 @@ class FakeRedis:
         does."""
         receivers = [s for s in self.sessions if channel in s.channels]
         for session in receivers:
-            session.writer.write(
-                _array(_bulk("message"), _bulk(channel), _bulk(message))
-            )
+            session.writer.write(_array(_bulk("message"), _bulk(channel), _bulk(message)))
         return len(receivers)
 
     async def __aenter__(self) -> "FakeRedis":
@@ -186,9 +182,7 @@ class FakeRedis:
         self.accepts += 1
         if self.on_accept == "reset":
             sock = writer.get_extra_info("socket")
-            sock.setsockopt(
-                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
-            )
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             writer.close()
             return
         if self.on_accept == "close":
@@ -291,9 +285,7 @@ def _self_signed(directory: Path) -> Path:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-            ),
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
             critical=False,
         )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -451,9 +443,7 @@ async def _record(calls: list) -> None:
 @pytest.mark.asyncio
 async def test_a_refused_redis_counts_toward_max_retries():
     gave_up = []
-    broadcaster = _reconnecting(
-        f"redis://127.0.0.1:{_free_port()}", reconnect_max_retries=3
-    )
+    broadcaster = _reconnecting(f"redis://127.0.0.1:{_free_port()}", reconnect_max_retries=3)
     broadcaster.set_give_up_callback(lambda: _record(gave_up))
     with capture_logs() as logs:
         task = await broadcaster.start_reader_task()
@@ -517,9 +507,7 @@ async def test_a_redis_restart_is_a_gap_with_a_resync():
     ids=["password", "percent-hex", "acl-user"],
 )
 @pytest.mark.asyncio
-async def test_every_reconnect_authenticates_before_it_subscribes(
-    userinfo, users, auth
-):
+async def test_every_reconnect_authenticates_before_it_subscribes(userinfo, users, auth):
     async with FakeRedis(users=users) as fake:
         broadcaster = _reconnecting(fake.url(userinfo))
         async with broadcaster.get_listening_context():
@@ -545,9 +533,7 @@ async def test_the_url_database_number_is_selected_on_every_connection():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
             fake.drop()
             await _wait_for(lambda: fake.subscribes == 2 and fake.sessions)
-            await broadcaster.__broadcast_notifications__(
-                _Subscription("policy_data"), {"x": 1}
-            )
+            await broadcaster.__broadcast_notifications__(_Subscription("policy_data"), {"x": 1})
             await _wait_for(lambda: fake.published)
         sessions = fake.closed_sessions + fake.sessions
     used = {"SUBSCRIBE": 0, "PUBLISH": 0}
@@ -761,9 +747,7 @@ def test_a_known_url_parameter_is_accepted():
 @pytest.mark.parametrize(
     "reconnect, expected", [(True, EndOnLossBroadcast), (False, ResubscribingBroadcast)]
 )
-def test_the_server_picks_the_broadcast_type_for_its_reader(
-    monkeypatch, reconnect, expected
-):
+def test_the_server_picks_the_broadcast_type_for_its_reader(monkeypatch, reconnect, expected):
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", reconnect)
     pubsub = PubSub(signer=object(), broadcaster_uri="redis://localhost:6379")
     assert pubsub.broadcaster._broadcast_type is expected
@@ -802,9 +786,7 @@ def time_limits(monkeypatch):
     [("AUTH", "did not connect"), ("SUBSCRIBE", "did not confirm SUBSCRIBE")],
 )
 @pytest.mark.asyncio
-async def test_a_redis_silent_at_a_command_is_a_counted_attempt(
-    command, says, time_limits
-):
+async def test_a_redis_silent_at_a_command_is_a_counted_attempt(command, says, time_limits):
     clock = LoopClock()
     gave_up = []
     async with FakeRedis(users={"default": "secret"}) as fake:
@@ -881,18 +863,14 @@ async def test_a_publish_that_never_completes_fails_into_the_replay_buffer(
 ):
     """The publish's own limit fails it, well before the connection's socket
     timeouts would."""
-    monkeypatch.setattr(
-        broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 10 * PUBLISH_TIMEOUT
-    )
+    monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 10 * PUBLISH_TIMEOUT)
     clock = LoopClock()
     async with FakeRedis() as fake:
         broadcaster = _reconnecting(fake.url())
         fake.mute.add("PUBLISH")
         with capture_logs() as logs:
             publishing = asyncio.ensure_future(
-                broadcaster.__broadcast_notifications__(
-                    _Subscription("policy_data"), {"x": 1}
-                )
+                broadcaster.__broadcast_notifications__(_Subscription("policy_data"), {"x": 1})
             )
             await _wait_for(lambda: fake.count("PUBLISH") == 1)
             assert not publishing.done()
@@ -918,8 +896,7 @@ async def test_every_redis_connection_has_tcp_keepalive():
 
 def test_the_url_cannot_change_the_timeouts_or_the_keepalive():
     options = connection_options(
-        "redis://localhost:6379?socket_timeout=600&socket_keepalive=no"
-        "&health_check_interval=1"
+        "redis://localhost:6379?socket_timeout=600&socket_keepalive=no&health_check_interval=1"
     )
     connection = ConnectionPool(**options).make_connection()
     assert connection.socket_timeout == broadcast_redis.CONNECT_TIMEOUT_SECONDS
@@ -955,9 +932,7 @@ async def test_rediss_authenticates_inside_tls(tls_cert):
 
 
 @pytest.mark.asyncio
-async def test_rediss_with_a_ca_that_did_not_sign_the_certificate_fails_closed(
-    tls_cert, tmp_path
-):
+async def test_rediss_with_a_ca_that_did_not_sign_the_certificate_fails_closed(tls_cert, tmp_path):
     other_ca = _self_signed(tmp_path / "other")
     gave_up = []
     async with FakeRedis(users={"default": "secret"}, tls=tls_cert.context) as fake:
@@ -1071,14 +1046,10 @@ async def test_the_reader_and_the_publishes_share_the_pool():
 async def test_a_publish_after_redis_closed_the_idle_connection_succeeds():
     async with FakeRedis() as fake:
         broadcaster = _reconnecting(fake.url())
-        await broadcaster.__broadcast_notifications__(
-            _Subscription("policy_data"), {"x": 1}
-        )
+        await broadcaster.__broadcast_notifications__(_Subscription("policy_data"), {"x": 1})
         fake.drop()
         await _wait_for(lambda: not fake.sessions)
-        await broadcaster.__broadcast_notifications__(
-            _Subscription("policy_data"), {"x": 2}
-        )
+        await broadcaster.__broadcast_notifications__(_Subscription("policy_data"), {"x": 2})
         assert list(broadcaster._outbound_buffer) == []
     assert len(fake.published) == 2
     assert fake.accepts == 2
@@ -1101,9 +1072,7 @@ async def test_a_connection_whose_auth_timed_out_is_not_reused(time_limits):
     clock = LoopClock()
     async with FakeRedis(users={"default": "secret"}) as fake:
         fake.mute.add("AUTH")
-        connecting = asyncio.ensure_future(
-            RedisBroadcastBackend(fake.url(":secret")).connect()
-        )
+        connecting = asyncio.ensure_future(RedisBroadcastBackend(fake.url(":secret")).connect())
         await _wait_for(lambda: fake.count("AUTH") == 1)
         clock.advance(CONNECT_TIMEOUT)
         with pytest.raises(RedisTimeoutError, match="did not connect"):
@@ -1146,9 +1115,7 @@ class _FreezingProxy:
             frozen.set()
 
     async def _handle(self, client_reader, client_writer) -> None:
-        server_reader, server_writer = await asyncio.open_connection(
-            "127.0.0.1", self.target_port
-        )
+        server_reader, server_writer = await asyncio.open_connection("127.0.0.1", self.target_port)
         self._writers += [client_writer, server_writer]
         frozen = asyncio.Event()
         self._frozen.append(frozen)

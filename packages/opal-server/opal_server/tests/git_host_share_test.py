@@ -214,9 +214,7 @@ async def test_the_refusal_ends_once_the_hung_ops_return(releases):
 
     first.set()
     second.set()
-    await _wait_until(
-        lambda: not git_op_in_flight(first_key) and not git_op_in_flight(second_key)
-    )
+    await _wait_until(lambda: not git_op_in_flight(first_key) and not git_op_in_flight(second_key))
 
     await _answer()
     await _together(3)
@@ -447,9 +445,7 @@ async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once():
     """
     for n in range(2):
         with pytest.raises(TimeoutError):
-            await _clone(
-                f"clone-stopped-{n}", timeout=0.05, slot_timeout=0.1, gone_after=0.15
-            )
+            await _clone(f"clone-stopped-{n}", timeout=0.05, slot_timeout=0.1, gone_after=0.15)
         await _cli(False, f"cli-answer-{n}")
 
     await _together(3)
@@ -533,9 +529,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
 
     first.set()
     second.set()
-    await _wait_until(
-        lambda: not git_op_in_flight(first_key) and not git_op_in_flight(second_key)
-    )
+    await _wait_until(lambda: not git_op_in_flight(first_key) and not git_op_in_flight(second_key))
     assert drain_git_ops(0)
 
 
@@ -680,9 +674,7 @@ class _HeldOps:
 
         self._ends[name] = end
         self._ops[name] = asyncio.ensure_future(
-            run_git_cli_op(
-                _op, timeout=30, busy_key=f"held-{name}-{next(_keys)}", hosts=hosts
-            )
+            run_git_cli_op(_op, timeout=30, busy_key=f"held-{name}-{next(_keys)}", hosts=hosts)
         )
 
     async def end(self, name: str) -> None:
@@ -961,9 +953,7 @@ class _Store:
 def _scope_at(scope_id: str, url: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="main", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="main", auth=NoAuthData()),
     )
 
 
@@ -993,16 +983,11 @@ async def _stop(sync_pass: asyncio.Future) -> None:
 
 
 def _on(host: str, prefix: str, count: int) -> List[Scope]:
-    return [
-        _scope_at(name, f"https://{host}/org/{name}.git")
-        for name in _named(prefix, count)
-    ]
+    return [_scope_at(name, f"https://{host}/org/{name}.git") for name in _named(prefix, count)]
 
 
 @pytest.mark.asyncio
-async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
-    tmp_path, monkeypatch
-):
+async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(tmp_path, monkeypatch):
     """A pass takes a SCOPES_GIT_MAX_WORKERS slot for each scope it syncs in
     its first phase before that scope's git op asks for a live one; with its
     scopes on two hosts, one host's scopes first in line leave a slot, which
@@ -1012,9 +997,7 @@ async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
     slot of the pass, and the other host's scope waits for them.
     """
     scopes = _on(_HOST, "a", 12) + _on(_OTHER, "b", 1)
-    sync_pass, started, end = _held_pass(
-        tmp_path, monkeypatch, scopes, ends_at_once={"b0"}
-    )
+    sync_pass, started, end = _held_pass(tmp_path, monkeypatch, scopes, ends_at_once={"b0"})
     try:
         await _wait_until(lambda: "b0" in started)
         await _settle()

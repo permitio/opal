@@ -188,9 +188,7 @@ def _handed_over(given: str, bin_dir: Path) -> Optional[str]:
         timeout=60,
     )
     lines = done.stderr.decode("utf-8", "surrogateescape").split("\n")
-    proxy = [
-        line[len("proxy-host ") :] for line in lines if line.startswith("proxy-host ")
-    ]
+    proxy = [line[len("proxy-host ") :] for line in lines if line.startswith("proxy-host ")]
     ssh = [line[len("ssh-arg ") :] for line in lines if line.startswith("ssh-arg ")]
     if not proxy and not ssh:
         return None

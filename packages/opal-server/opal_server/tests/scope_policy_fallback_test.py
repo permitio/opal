@@ -56,9 +56,7 @@ def _client(repo, base_dir):
 
 
 def _default_bundle():
-    return PolicyBundle(
-        manifest=[], hash="default-head", data_modules=[], policy_modules=[]
-    )
+    return PolicyBundle(manifest=[], hash="default-head", data_modules=[], policy_modules=[])
 
 
 @pytest.mark.parametrize(
@@ -70,9 +68,7 @@ def _default_bundle():
     ],
     ids=["clone-dir-gone", "oserror-mid-tree-walk", "object-store-giterror"],
 )
-def test_a_live_scope_whose_clone_fails_returns_retryable_503(
-    tmp_path, monkeypatch, fault
-):
+def test_a_live_scope_whose_clone_fails_returns_retryable_503(tmp_path, monkeypatch, fault):
     """A stored scope whose clone dir is gone before the repository opens or
     during the tree walk, or whose object store fails, answers 503
     Retry-After 5: never the default scope's bundle, which is stored and
@@ -87,9 +83,7 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(
         return _default_bundle()
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     resp = _client(repo, tmp_path).get("/scopes/live/policy")
 
@@ -224,13 +218,9 @@ def _gut_object_store(git_dir):
     (git_dir / "objects" / "pack").mkdir(parents=True)
 
 
-def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
-    tmp_path, monkeypatch
-):
+def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     _local_origin(tmp_path / "origin", ["main"])
     live = _scope("live", str(tmp_path / "origin"), branch="main")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, live.policy)
@@ -243,9 +233,7 @@ def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
     assert resp.headers["retry-after"] == "5"
 
 
-def test_branch_head_with_no_remote_refs_is_transient_not_permanent(
-    tmp_path, monkeypatch
-):
+def test_branch_head_with_no_remote_refs_is_transient_not_permanent(tmp_path, monkeypatch):
     """_clone() rmtree's the destination and clones INTO the final path, so for
     the whole duration of a recovery re-clone the dir exists with NO
     refs/remotes/<remote>/* at all. That is indistinguishable from a wrong
@@ -258,9 +246,7 @@ def test_branch_head_with_no_remote_refs_is_transient_not_permanent(
 
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
-        lambda path: _FakeRepo(
-            _raise(KeyError("no such ref")), refs=[], path=tmp_path / "g"
-        ),
+        lambda path: _FakeRepo(_raise(KeyError("no such ref")), refs=[], path=tmp_path / "g"),
     )
     with pytest.raises(CloneNotPopulatedError):
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
@@ -287,9 +273,7 @@ def test_packed_remote_refs_count_as_a_populated_clone(tmp_path, monkeypatch):
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
 
 
-def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
-    tmp_path, monkeypatch
-):
+def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(tmp_path, monkeypatch):
     """Remote-tracking refs on disk do not make a clone populated: an earlier
     release cloned in place and wrote them one at a time, so until its first
     clone or fetch had finished a missing branch is a clone in progress
@@ -306,9 +290,7 @@ def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
     git_dir = tmp_path / "g"
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
-        lambda path: _FakeRepo(
-            _raise(KeyError("no such ref")), path=git_dir, landed=False
-        ),
+        lambda path: _FakeRepo(_raise(KeyError("no such ref")), path=git_dir, landed=False),
     )
     with pytest.raises(CloneNotPopulatedError):
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
@@ -341,9 +323,7 @@ def test_a_landed_clone_with_an_empty_fetch_head_is_populated(
     git_dir = tmp_path / "g"
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
-        lambda path: _FakeRepo(
-            _raise(KeyError("no such ref")), path=git_dir, landed=False
-        ),
+        lambda path: _FakeRepo(_raise(KeyError("no such ref")), path=git_dir, landed=False),
     )
     git_dir.mkdir()
     if fetch_head is not None:
@@ -385,9 +365,7 @@ def _origin_whose_head_names_no_branch(path):
 
 @pytest.mark.parametrize("remote", ["head-names-no-branch", "empty"])
 @pytest.mark.asyncio
-async def test_a_finished_clone_lacking_the_branch_is_the_409(
-    tmp_path, monkeypatch, remote
-):
+async def test_a_finished_clone_lacking_the_branch_is_the_409(tmp_path, monkeypatch, remote):
     """A clone this server made says so in its config once the clone call
     returned, whatever it holds: no checkout and an empty FETCH_HEAD (a remote
     whose HEAD names a branch it does not have), or no refs at all (an empty
@@ -419,16 +397,12 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
         fetcher._get_current_branch_head()
 
 
-def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
-    tmp_path, monkeypatch
-):
+def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(tmp_path, monkeypatch):
     """End to end on a real clone whose origin lacks the scope's branch: as
     an earlier release left it mid-clone, the route answers 503 Retry-After
     30; once it finished (its checkout written), the 409."""
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     _local_origin(tmp_path / "origin", ["aaa"])
     live = _scope("live", str(tmp_path / "origin"), branch="main")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, live.policy)
@@ -458,9 +432,7 @@ async def test_a_cli_clone_in_progress_never_answers_409(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     origin = make_origin(git_http.root / "repo.git")
@@ -505,9 +477,7 @@ def test_unknown_scope_without_a_default_is_404_not_500(tmp_path, monkeypatch):
     Mutation: restoring `raise ScopeNotFoundError(scope_id)` fails here.
     """
     repo = FakeScopeRepository([])  # no scopes at all, "default" included
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     resp = _client(repo, tmp_path).get("/scopes/ghost/policy")
 
@@ -541,9 +511,7 @@ def test_default_bundle_build_does_not_block_the_event_loop(tmp_path, monkeypatc
         return _default_bundle()
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     resp = _client(repo, tmp_path).get("/scopes/ghost/policy")
 
@@ -554,9 +522,7 @@ def test_default_bundle_build_does_not_block_the_event_loop(tmp_path, monkeypatc
     )
 
 
-def test_transient_fault_building_the_default_bundle_is_503_not_404(
-    tmp_path, monkeypatch
-):
+def test_transient_fault_building_the_default_bundle_is_503_not_404(tmp_path, monkeypatch):
     """A "default" scope that EXISTS but whose clone is momentarily unavailable
     is a transient fault, not "no such scope".
 
@@ -575,9 +541,7 @@ def test_transient_fault_building_the_default_bundle_is_503_not_404(
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     resp = _client(repo, tmp_path).get("/scopes/ghost/policy")
 
@@ -645,9 +609,7 @@ def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["hash"] == head
-    assert [m["package_name"] for m in resp.json()["policy_modules"]] == [
-        "default_scope"
-    ]
+    assert [m["package_name"] for m in resp.json()["policy_modules"]] == ["default_scope"]
 
 
 @pytest.mark.parametrize("neighbour", ["other-credentials", "no-credentials"])
@@ -666,9 +628,7 @@ def test_the_fallback_reads_the_default_scope_s_clone_not_a_neighbour_s(
     _serve_clones_from(tmp_path, monkeypatch)
     url, auth = _DEFAULT_SOURCES[credentials]
     default = _scope("default", url, auth=auth)
-    neighbour_auth = (
-        _OTHER_CREDENTIALS[credentials] if neighbour == "other-credentials" else None
-    )
+    neighbour_auth = _OTHER_CREDENTIALS[credentials] if neighbour == "other-credentials" else None
     other = _scope("tenant", url, auth=neighbour_auth)
     default_head = _clone_where_a_sync_puts_it(
         tmp_path, default, tmp_path / "default-origin", b"package default_scope\n"
@@ -678,12 +638,8 @@ def test_the_fallback_reads_the_default_scope_s_clone_not_a_neighbour_s(
     )
     assert default_head != other_head
 
-    resp = _client(FakeScopeRepository([default, other]), tmp_path).get(
-        "/scopes/ghost/policy"
-    )
+    resp = _client(FakeScopeRepository([default, other]), tmp_path).get("/scopes/ghost/policy")
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["hash"] == default_head
-    assert [m["package_name"] for m in resp.json()["policy_modules"]] == [
-        "default_scope"
-    ]
+    assert [m["package_name"] for m in resp.json()["policy_modules"]] == ["default_scope"]

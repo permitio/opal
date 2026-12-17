@@ -117,9 +117,7 @@ def _without_input(error: pydantic.ValidationError) -> str:
             f"(more than {PROBLEMS_LISTED}, so not listed)"
         )
     problems = []
-    for problem in error.errors(
-        include_url=False, include_context=False, include_input=False
-    ):
+    for problem in error.errors(include_url=False, include_context=False, include_input=False):
         where = _shortened(".".join(str(part) for part in problem["loc"]))
         problems.append(f"{where}: {problem['msg']}" if where else problem["msg"])
     plural = "" if count == 1 else "s"
@@ -297,9 +295,7 @@ class OpalStatistics:
             opal_server_config.STATISTICS_WAKEUP_CHANNEL,
             SyncRequest(requesting_worker_id=self._worker_id).model_dump(),
         )
-        self._periodic_keepalive_task = asyncio.create_task(
-            self._periodic_server_keepalive()
-        )
+        self._periodic_keepalive_task = asyncio.create_task(self._periodic_server_keepalive())
 
     async def stop(self):
         if self._periodic_keepalive_task:
@@ -343,9 +339,7 @@ class OpalStatistics:
 
         if self._worker_id == request.requesting_worker_id:
             # skip my own requests
-            logger.debug(
-                f"IGNORING my own stats wakeup message: {request.requesting_worker_id}"
-            )
+            logger.debug(f"IGNORING my own stats wakeup message: {request.requesting_worker_id}")
             return
 
         logger.debug(f"received stats wakeup message: {request.requesting_worker_id}")
@@ -355,9 +349,7 @@ class OpalStatistics:
             await asyncio.sleep(uniform(MIN_TIME_TO_WAIT, MAX_TIME_TO_WAIT))
             # if didn't get any other message it means that this server is the first one to pass the sleep
             if request.requesting_worker_id not in self._received_sync_messages:
-                logger.info(
-                    f"[{request.requesting_worker_id}] respond with my own stats"
-                )
+                logger.info(f"[{request.requesting_worker_id}] respond with my own stats")
                 self._publish(
                     opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
                     SyncResponse(
@@ -417,15 +409,12 @@ class OpalStatistics:
             subscription (Subscription): not used, we get it from callbacks.
             stat_msg (ChannelStats): statistics data for channel, rpc_id - channel identifier; client_id - client identifier
         """
-        stats = _parsed(
-            ChannelStats, stats_message, "Got invalid statistics message from client"
-        )
+        stats = _parsed(ChannelStats, stats_message, "Got invalid statistics message from client")
         if stats is None:
             return
         try:
             logger.info(
-                "Set client statistics {client_id} on channel {rpc_id} with "
-                "topics {topics}",
+                "Set client statistics {client_id} on channel {rpc_id} with topics {topics}",
                 client_id=topic_for_log(stats.client_id),
                 rpc_id=topic_for_log(stats.rpc_id),
                 topics=topics_for_log(stats.topics),
@@ -500,9 +489,7 @@ class OpalStatistics:
         client_id = self._rpc_id_to_client_id.pop(rpc_id)
         self._state_bytes -= self._record_bytes.pop(rpc_id, 0)
         self._full = False
-        records = [
-            r for r in self._state.clients.get(client_id, []) if r.rpc_id != rpc_id
-        ]
+        records = [r for r in self._state.clients.get(client_id, []) if r.rpc_id != rpc_id]
         if records:
             self._state.clients[client_id] = records
         else:
@@ -541,9 +528,7 @@ class OpalStatistics:
             )
 
 
-def init_statistics_router(
-    stats: Optional[OpalStatistics], authenticator: JWTAuthenticator
-):
+def init_statistics_router(stats: Optional[OpalStatistics], authenticator: JWTAuthenticator):
     """Initializes the routes where a datasource peer can inquire what opal
     clients are currently connected to the server and on what topics they are
     registered.

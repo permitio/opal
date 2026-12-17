@@ -243,8 +243,7 @@ class MissingScopeReporter:
             # _post handles every failure of the POST itself; this is a bug.
             metrics.increment(WEBHOOK_METRIC, tags={"outcome": "error"})
             logger.error(
-                "Missing-scope webhook could not report scope {scope_id} to {url}: "
-                "{error}",
+                "Missing-scope webhook could not report scope {scope_id} to {url}: {error}",
                 scope_id=scope_id,
                 url=_shown(url),
                 error=_describe(error, url, token),

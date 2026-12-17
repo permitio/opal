@@ -51,9 +51,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 SLOTS = 3
@@ -121,9 +119,7 @@ async def _peers(host: str, tokens: List[str]) -> AsyncIterator[list]:
 async def _report(peers: list, client_id: str) -> None:
     """Each peer reports a record with ``client_id``."""
     for number, peer in enumerate(peers):
-        published = await peer.client.publish(
-            [STATS], _record(number, client_id=client_id)
-        )
+        published = await peer.client.publish([STATS], _record(number, client_id=client_id))
         assert published.result is True
 
 
@@ -201,9 +197,7 @@ async def test_another_tokens_synced_records_leave_a_clients_own_record_kept(
     response = SyncResponse(
         requesting_worker_id="worker-1",
         clients={
-            "client-a": [
-                ChannelStats(**_reported(n, reporter="token-b")) for n in range(SLOTS)
-            ]
+            "client-a": [ChannelStats(**_reported(n, reporter="token-b")) for n in range(SLOTS)]
         },
         rpc_id_to_client_id={f"rpc-{n}": "client-a" for n in range(SLOTS)},
     )

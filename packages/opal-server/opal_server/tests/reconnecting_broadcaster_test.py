@@ -94,13 +94,9 @@ class FakeBus:
         fail_publish_after=None,
     ):
         self.fail_connect = fail_connect  # permanently refuse to connect
-        self.fail_connect_times = (
-            fail_connect_times  # refuse the first N connects, then succeed
-        )
+        self.fail_connect_times = fail_connect_times  # refuse the first N connects, then succeed
         self.fail_subscribe_times = fail_subscribe_times  # fail the first N subscribes
-        self.connect_gate = (
-            connect_gate  # asyncio.Event; if set, connect awaits it (slow connect)
-        )
+        self.connect_gate = connect_gate  # asyncio.Event; if set, connect awaits it (slow connect)
         # publish raises once this many payloads have published (transport fails mid-drain)
         self.fail_publish_after = fail_publish_after
         self.connects = 0
@@ -490,9 +486,7 @@ async def test_reader_survives_slow_connect(monkeypatch):
         await loop_turns()
         assert not task.done()  # still pending mid-connect
         assert bus.subscribes == 0  # not subscribed until the connect completes
-        assert (
-            broadcaster.is_reader_healthy() is True
-        )  # healthy while connecting slowly
+        assert broadcaster.is_reader_healthy() is True  # healthy while connecting slowly
         gate.set()  # the slow connection finally completes
         await _wait_for(lambda: bus.subscribes >= 1)
         assert not task.done()
@@ -518,9 +512,7 @@ async def test_reader_reconnects_when_subscribe_fails():
     )
     task = await broadcaster.start_reader_task()
     try:
-        await _wait_for(
-            lambda: bus.subscribes >= 2
-        )  # first subscribe failed, then retried
+        await _wait_for(lambda: bus.subscribes >= 2)  # first subscribe failed, then retried
         assert not task.done()
         await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
         await _wait_for(lambda: notifier.notified)
@@ -597,9 +589,7 @@ async def test_a_reader_cancelled_while_it_waits_to_reconnect_stops_all_its_task
     """
     bus = FakeBus()
     notifier = _StuckNotifier()
-    broadcaster = _waiting_to_reconnect(
-        bus, notifier=notifier, resync_settle_seconds=60
-    )
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier, resync_settle_seconds=60)
     await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
     reader = await broadcaster.start_reader_task()
     recovery = None
@@ -659,9 +649,7 @@ async def test_a_reader_cancelled_while_it_waits_to_give_up_stops_its_delivery()
             await _wait_for(lambda: notifier.deliveries)
             [delivery] = notifier.deliveries
             await bus.fail_read()
-            await _wait_for(
-                lambda: starting_with(logs.deployed, "Restarting the worker in")
-            )
+            await _wait_for(lambda: starting_with(logs.deployed, "Restarting the worker in"))
             ended = []
             delivery.add_done_callback(lambda _: ended.append("delivery"))
             reader.add_done_callback(lambda _: ended.append("reader"))
@@ -849,18 +837,12 @@ async def test_skips_own_broadcasts():
     # A broadcast tagged with our own notifier id must not be re-delivered to our local
     # notifier (it was already delivered locally when first published).
     notifier = FakeNotifier()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=notifier, channel="test"
-    )
-    own = BroadcastNotification(
-        notifier_id=broadcaster._id, topics=["policy_data"], data={"x": 1}
-    )
+    broadcaster = ReconnectingBroadcaster("memory://", notifier=notifier, channel="test")
+    own = BroadcastNotification(notifier_id=broadcaster._id, topics=["policy_data"], data={"x": 1})
     await broadcaster._handle_broadcast_event(_Event(own.model_dump_json()))
     assert notifier.notified == []
 
-    other = BroadcastNotification(
-        notifier_id="other-server", topics=["policy_data"], data={"x": 2}
-    )
+    other = BroadcastNotification(notifier_id="other-server", topics=["policy_data"], data={"x": 2})
     await broadcaster._handle_broadcast_event(_Event(other.model_dump_json()))
     await _wait_for(lambda: notifier.notified)
     assert notifier.notified[0][0] == ["policy_data"]
@@ -904,16 +886,12 @@ _UPDATE_WITH_HEADERS = {
 )
 async def test_malformed_broadcast_log_hides_payload(message):
     notifier = FakeNotifier()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=notifier, channel="test"
-    )
+    broadcaster = ReconnectingBroadcaster("memory://", notifier=notifier, channel="test")
     with capture_logs() as logs:
         await broadcaster._handle_broadcast_event(_Event(message))
 
     assert notifier.notified == []
-    assert any("Dropping malformed incoming broadcast" in line for line in logs.text), (
-        logs.text
-    )
+    assert any("Dropping malformed incoming broadcast" in line for line in logs.text), logs.text
     assert _FAKE_AUTH_HEADER not in logs.combined
 
 
@@ -1418,9 +1396,7 @@ async def _unwind_gap(dummy):
 
 
 FREEZING = "Broadcaster backbone gap; freezing publish"
-_GAP_WARNING = re.compile(
-    rf"{re.escape(FREEZING)}|Backbone recovered; froze \d+ publish\(es\)"
-)
+_GAP_WARNING = re.compile(rf"{re.escape(FREEZING)}|Backbone recovered; froze \d+ publish\(es\)")
 
 
 def _recovered(count):
@@ -1433,8 +1409,7 @@ def _gap_warnings(logs):
     return [
         match[0]
         for record in logs.emitted
-        if record["level"].name == "WARNING"
-        and (match := _GAP_WARNING.match(record["message"]))
+        if record["level"].name == "WARNING" and (match := _GAP_WARNING.match(record["message"]))
     ]
 
 
@@ -1462,10 +1437,7 @@ async def test_would_freeze_matrix():
         assert endpoint.would_freeze(["tenant-a:data:policy_data"]) is True
         # exempt topics keep flowing mid-gap: "__" internals and the explicit exempt set
         assert endpoint.would_freeze(["__opal_stats_server_keepalive"]) is False
-        assert (
-            _endpoint(b, FakeNotifier(), exempt=["webhook"]).would_freeze(["webhook"])
-            is False
-        )
+        assert _endpoint(b, FakeNotifier(), exempt=["webhook"]).would_freeze(["webhook"]) is False
         # a mixed list containing any non-exempt topic still freezes (consistency wins)
         assert endpoint.would_freeze(["__opal_stats_wakeup", "policy_data"]) is True
         # an EMPTY topic list must not slip past the gate (all([]) is True)
@@ -1725,9 +1697,7 @@ async def test_a_worker_that_gives_up_early_says_when_it_restarts(monkeypatch):
 
     with capture_records() as logs:
         task = await broadcaster.start_reader_task()
-        await _wait_for(
-            lambda: starting_with(logs.deployed, "Restarting the worker in")
-        )
+        await _wait_for(lambda: starting_with(logs.deployed, "Restarting the worker in"))
         clock.advance(AN_HOUR)
         await asyncio.wait_for(task, STUCK_AFTER)
 

@@ -72,9 +72,7 @@ FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _SYMMETRIC_SECRET = base64.urlsafe_b64encode(b"0" * 32).rstrip(b"=").decode()
 _SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 _REPEATED_KID_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS has two keys with kid 'b'"
-_NOT_ONE_PAIR = (
-    "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
-)
+_NOT_ONE_PAIR = "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
 _NO_PRIVATE_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is set, but OPAL_AUTH_PRIVATE_KEY"
 _NO_PUBLIC_KEY = "Cannot start: OPAL_AUTH_PRIVATE_KEY is set, but OPAL_AUTH_PUBLIC_KEY"
 #: FURTHER_KEY's public key as OPAL_AUTH_PUBLIC_KEY takes it in an environment.
@@ -95,9 +93,7 @@ def _jwks(*keys: dict) -> str:
     return json.dumps({"keys": list(keys)})
 
 
-_SYMMETRIC_KEYS = _jwks(
-    {"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"}
-)
+_SYMMETRIC_KEYS = _jwks({"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"})
 _REPEATED_KID_KEYS = _jwks(_further_jwk("b"), _further_jwk("b"))
 
 
@@ -105,9 +101,7 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None
-    )
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -161,9 +155,7 @@ def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch)
         server = _server()
 
     assert not server.signer.enabled
-    [warning] = [
-        r for r in logs.deployed if r["message"].startswith("Authentication is off:")
-    ]
+    [warning] = [r for r in logs.deployed if r["message"].startswith("Authentication is off:")]
     assert warning["level"].name == "WARNING"
 
 
@@ -257,9 +249,7 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     _settings(monkeypatch, with_keys=True, auth_disabled=auth_disabled)
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", private_key)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
-    monkeypatch.setattr(
-        opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm)
-    )
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm))
 
     with capture_records() as logs, pytest.raises(StartRefused) as refused:
         _server()
@@ -373,18 +363,14 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
     server before it answers.
     """
     port = free_port()
-    bind = (
-        ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", str(port)]
-    )
+    bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", str(port)]
     env = keyless_env(
         **key_files(tmp_path),
         OPAL_AUTH_JWT_ALGORITHM="RS256",
         OPAL_REPO_WATCHER_ENABLED="false",
     )
 
-    status, stderr = first_answer(
-        [*engine, *bind], env, tmp_path, f"http://127.0.0.1:{port}/"
-    )
+    status, stderr = first_answer([*engine, *bind], env, tmp_path, f"http://127.0.0.1:{port}/")
 
     assert status == 200, stderr
     assert error_lines(stderr) == [], stderr
@@ -421,9 +407,7 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
         "key pair mismatch",
     ],
 )
-def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
-    settings, refusal, tmp_path
-):
+def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(settings, refusal, tmp_path):
     """A server with keys that refuses one setting at start: whether its check
     logs the refusal or not, the log has it once, with no Traceback.
 

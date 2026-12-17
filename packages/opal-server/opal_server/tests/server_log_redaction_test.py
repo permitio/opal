@@ -60,15 +60,10 @@ FAKE_HEADER = "Bearer FAKE-KEY-789"
 FAKE_DATA = "FAKE-DATA-PAYLOAD"
 CLIENT_JWT = "fake.client.jwt-abcdefghij"
 
-REPORT_URL = (
-    f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com/v1"
-    f"?token={FAKE_KEY}&region=eu"
-)
+REPORT_URL = f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com/v1?token={FAKE_KEY}&region=eu"
 REDACTED_REPORT_URL = "https://***@data.example.com/v1?token=***&region=eu"
 
-PATCHER_STATES = pytest.mark.parametrize(
-    "scrub", [False, True], ids=["patcher-off", "patcher-on"]
-)
+PATCHER_STATES = pytest.mark.parametrize("scrub", [False, True], ids=["patcher-off", "patcher-on"])
 
 
 @contextmanager
@@ -103,9 +98,7 @@ def _single_record(logs: CapturedLogs, phrase: str) -> Dict[str, Any]:
     return records[0]
 
 
-def _assert_sinks_healthy(
-    capfd: pytest.CaptureFixture[str], sink_ids: List[int]
-) -> None:
+def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: List[int]) -> None:
     """None of the given sinks failed (loguru prints the failure to stderr and
     drops the record).
 
@@ -131,9 +124,7 @@ class FakeAuthenticator:
 
 
 def _client(data_sources_config: ServerDataSourceConfig) -> TestClient:
-    router = data_api.init_data_updates_router(
-        None, data_sources_config, FakeAuthenticator()
-    )
+    router = data_api.init_data_updates_router(None, data_sources_config, FakeAuthenticator())
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -177,8 +168,7 @@ async def test_redis_connect_log_masks_password():
 
     assert any("Connecting to Redis" in line for line in text), text
     assert any(
-        re.search(r"redis://\*\*\*@redis\.example\.com:6379", line)
-        for line in serialized
+        re.search(r"redis://\*\*\*@redis\.example\.com:6379", line) for line in serialized
     ), serialized
     _assert_absent([FAKE_PASSWORD], text, serialized)
 
@@ -200,8 +190,7 @@ def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
     """With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``."""
     external_url = (
-        f"https://{FAKE_USER}:{FAKE_PASSWORD}@config.example.com/sources"
-        f"?api_key={FAKE_KEY}"
+        f"https://{FAKE_USER}:{FAKE_PASSWORD}@config.example.com/sources?api_key={FAKE_KEY}"
     )
     client = _client(ServerDataSourceConfig(external_source_url=external_url))
 
@@ -213,13 +202,9 @@ def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
         )
 
     assert response.status_code == 307
-    assert response.headers["location"] == set_url_query_param(
-        external_url, "token", CLIENT_JWT
-    )
+    assert response.headers["location"] == set_url_query_param(external_url, "token", CLIENT_JWT)
     redirected = _single_record(logs, "Source configuration is available at")
-    assert redirected["extra"] == {
-        "url": "https://***@config.example.com/sources?api_key=***"
-    }
+    assert redirected["extra"] == {"url": "https://***@config.example.com/sources?api_key=***"}
     _assert_absent(
         [
             FAKE_USER,
@@ -252,9 +237,7 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
         audience=AUDIENCE,
         issuer=ISSUER,
     )
-    router = data_api.init_data_updates_router(
-        None, data_sources_config, JWTAuthenticator(signer)
-    )
+    router = data_api.init_data_updates_router(None, data_sources_config, JWTAuthenticator(signer))
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -282,9 +265,7 @@ def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
 
 @WITHOUT_A_BEARER_TOKEN
 def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
-    client = _client_with_auth(
-        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
-    )
+    client = _client_with_auth(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
 
     response = client.get(
         opal_server_config.DATA_CONFIG_ROUTE, headers=headers, follow_redirects=False
@@ -296,9 +277,7 @@ def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
 
 @pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_with_auth_passes_the_clients_token():
-    client = _client_with_auth(
-        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
-    )
+    client = _client_with_auth(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
     token = _token(peer_type="client")
 
     with capture_logs() as logs:
@@ -309,9 +288,7 @@ def test_data_config_redirect_with_auth_passes_the_clients_token():
         )
 
     assert response.status_code == 307
-    assert response.headers["location"] == set_url_query_param(
-        EXTERNAL_SOURCE_URL, "token", token
-    )
+    assert response.headers["location"] == set_url_query_param(EXTERNAL_SOURCE_URL, "token", token)
     _assert_absent([token, token[:5], token[-5:]], logs.text, logs.serialized)
 
 
@@ -351,8 +328,7 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
     "url,expected",
     [
         (
-            f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com:99999/v1"
-            f"?token={FAKE_KEY}",
+            f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com:99999/v1?token={FAKE_KEY}",
             "https://***@data.example.com:99999/v1?token=***",
         ),
         (
@@ -370,9 +346,7 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
     ],
     ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
 )
-def test_default_callback_report_log_masks_a_token_in_an_odd_url(
-    capfd, scrub, url, expected
-):
+def test_default_callback_report_log_masks_a_token_in_an_odd_url(capfd, scrub, url, expected):
     """The report sits in a dict extra, which the patcher leaves alone, so only
     ``redact_url`` masks its entry URLs."""
     client = _client(ServerDataSourceConfig(config=DataSourceConfig(entries=[])))
@@ -536,9 +510,7 @@ WATCHER_ERRORS = pytest.mark.parametrize(
             f"RuntimeError: fetch failed for https://{POLICY_REPO}?token=***&ref=main",
         ),
         (
-            lambda: response_error(
-                {"Authorization": FAKE_HEADER}, url=f"https://{POLICY_REPO}"
-            ),
+            lambda: response_error({"Authorization": FAKE_HEADER}, url=f"https://{POLICY_REPO}"),
             f"ClientResponseError: 502, message='Bad Gateway', url='https://{POLICY_REPO}'",
         ),
         (
@@ -553,9 +525,7 @@ WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.split()[-1]]
 
 @WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_policy_watcher_failure_log_masks_remote_auth(
-    monkeypatch, make_error, kept
-):
+async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch, make_error, kept):
     monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
     watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
 
@@ -679,9 +649,7 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_log
     _assert_absent([FAKE_HEADER], text, serialized)
 
 
-def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(
-    monkeypatch, stdlib_logs_to_loguru
-):
+def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(monkeypatch, stdlib_logs_to_loguru):
     """The inverse, so the test above cannot pass because the records never
     reach loguru in the first place."""
     monkeypatch.setattr(opal_server_config, "NO_RPC_LOGS", False)

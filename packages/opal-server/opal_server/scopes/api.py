@@ -199,9 +199,7 @@ _branch_refresh_publishes: "Set[asyncio.Future[None]]" = set()
 _BRANCH_REFRESH_PUBLISHES_MAX = 1_000
 # Claims whose publish failed after a newer claim replaced them (key, claim):
 # when that newer publish fails too, they are not put back.
-_branch_refresh_failed_claims: "OrderedDict[Tuple[Tuple[str, ...], float], None]" = (
-    OrderedDict()
-)
+_branch_refresh_failed_claims: "OrderedDict[Tuple[Tuple[str, ...], float], None]" = OrderedDict()
 
 _CLONE_WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _BRANCH_REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
@@ -374,9 +372,7 @@ def _bounded_branch_refresh_interval() -> float:
     return interval
 
 
-def _claim_key(
-    scope_id: str, fetcher: GitPolicyFetcher, miss: Exception
-) -> Tuple[str, ...]:
+def _claim_key(scope_id: str, fetcher: GitPolicyFetcher, miss: Exception) -> Tuple[str, ...]:
     """What a miss's sync request is claimed for, so what the interval limits.
 
     A clone without the scope's branch: the scope, the clone and the
@@ -397,9 +393,7 @@ _MISSING = {
 }
 
 
-def _branch_hold(
-    key: Tuple[str, ...], now: float, wait: float
-) -> Optional[Tuple[float, bool]]:
+def _branch_hold(key: Tuple[str, ...], now: float, wait: float) -> Optional[Tuple[float, bool]]:
     """The claim a miss at ``now`` would hold for (the time the sync ``key``
     names was requested; the hold ends ``wait`` after it), and whether it must
     request the sync itself, without the side effects: None for the immediate
@@ -548,9 +542,7 @@ async def _branch_wait_claim(
     try:
         # asyncio.wait neither cancels the publish nor raises its exception,
         # so a TimeoutError of the publish's own is a failed publish.
-        done, _ = await asyncio.wait(
-            {publish}, timeout=max(0.0, deadline - loop.time())
-        )
+        done, _ = await asyncio.wait({publish}, timeout=max(0.0, deadline - loop.time()))
     except asyncio.CancelledError:
         publish.add_done_callback(abandoned)
         raise
@@ -570,8 +562,7 @@ async def _branch_wait_claim(
         return None
     metrics.increment(_BRANCH_REFRESH_METRIC, tags={"outcome": "requested"})
     logger.info(
-        "Scope {scope_id} has no {missing} yet; requested a sync and holding "
-        "the request for it",
+        "Scope {scope_id} has no {missing} yet; requested a sync and holding the request for it",
         scope_id=scope_id,
         missing=missing,
     )
@@ -636,9 +627,7 @@ def _record_fresh_claim(key: _FreshClaimKey, now: float) -> None:
         _fresh_fetch_claims.popitem(last=False)
 
 
-def _fresh_publish_failed(
-    key: _FreshClaimKey, claim: float, exc: BaseException
-) -> None:
+def _fresh_publish_failed(key: _FreshClaimKey, claim: float, exc: BaseException) -> None:
     """A fresh-fetch sync request did not go out: drop its claim, unless a
     newer request replaced it, so that the next request asks again, and the
     requests riding it stop waiting."""
@@ -721,9 +710,7 @@ async def _fresh_fetch_claim(
     return now, None
 
 
-def _count_fresh_fetch(
-    outcome: str, waited: float, scope_id: str, *, ahead: bool
-) -> None:
+def _count_fresh_fetch(outcome: str, waited: float, scope_id: str, *, ahead: bool) -> None:
     metrics.increment(_FRESH_FETCH_METRIC, tags={"outcome": outcome})
     metrics.gauge(_FRESH_FETCH_SECONDS_METRIC, waited, tags={"outcome": outcome})
     logger.info(
@@ -800,9 +787,7 @@ async def _fresh_fetch_wait(
         return None
     loop = asyncio.get_running_loop()
     started = loop.time()
-    recent = await run_sync(
-        fetch_mark_after, repo_path, fetcher.branch, time.time() - wait
-    )
+    recent = await run_sync(fetch_mark_after, repo_path, fetcher.branch, time.time() - wait)
     if recent is False:
         _count_fresh_fetch("failed", loop.time() - started, scope_id, ahead=ahead)
         return "failed"
@@ -859,9 +844,7 @@ async def _fresh_fetch_wait(
             _count_fresh_fetch(outcome, loop.time() - started, scope_id, ahead=ahead)
 
 
-def _first_held(
-    key: _FreshClaimKey, base_hash: str, asked_at: float, wait: float
-) -> float:
+def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: float) -> float:
     """When a request on this worker first sent ``base_hash`` for ``key``,
     within ``wait`` seconds before ``asked_at`` (this request's time, epoch
     seconds): a client held that commit then.
@@ -932,8 +915,7 @@ async def _refuse_a_bundle_behind_the_client(
     raise HTTPException(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=(
-            f"This server's clone of scope {scope_id} has not reached base_hash "
-            "yet, retry shortly"
+            f"This server's clone of scope {scope_id} has not reached base_hash yet, retry shortly"
         ),
         headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
     )
@@ -1110,8 +1092,7 @@ async def _make_bundle_waiting_for_clone(
     share = _share_of_wait_cap(cap) if cap > 0 else 0
     if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
         logger.info(
-            "Scope {scope_id} {waiting_for} wait is at {limit}; answering "
-            "{status} without waiting",
+            "Scope {scope_id} {waiting_for} wait is at {limit}; answering {status} without waiting",
             scope_id=scope_id,
             waiting_for=waiting_for,
             limit=(
@@ -1122,9 +1103,7 @@ async def _make_bundle_waiting_for_clone(
             ),
             status=status_now,
         )
-        metrics.increment(
-            _CLONE_WAIT_METRIC, tags={"outcome": "shed", "for": waiting_for}
-        )
+        metrics.increment(_CLONE_WAIT_METRIC, tags={"outcome": "shed", "for": waiting_for})
         _note_wait(pending, 0.0)
         raise pending
 
@@ -1250,8 +1229,7 @@ async def _make_bundle_waiting_for_clone(
                     continue
             outcome = "served"
             logger.info(
-                "Scope {scope_id} {waiting_for} became available after "
-                "{waited:.1f}s wait",
+                "Scope {scope_id} {waiting_for} became available after {waited:.1f}s wait",
                 scope_id=scope_id,
                 waiting_for=waiting_for,
                 waited=loop.time() - started,
@@ -1301,9 +1279,7 @@ async def _make_bundle_waiting_for_clone(
             _clone_wait_inflight_by_holder[holder] = held_for_holder
         _publish_clone_wait_inflight()
         if outcome is not None:
-            metrics.increment(
-                _CLONE_WAIT_METRIC, tags={"outcome": outcome, "for": waiting_for}
-            )
+            metrics.increment(_CLONE_WAIT_METRIC, tags={"outcome": outcome, "for": waiting_for})
         if outcome in ("served", "timeout"):
             metrics.gauge(
                 _CLONE_WAIT_SECONDS_METRIC,
@@ -1312,9 +1288,7 @@ async def _make_bundle_waiting_for_clone(
             )
 
 
-def _note_wait(
-    exc: Exception, waited_seconds: float, client_disconnected: bool = False
-) -> None:
+def _note_wait(exc: Exception, waited_seconds: float, client_disconnected: bool = False) -> None:
     """Carry the hold on the exception the caller shapes into its 503 or 409.
 
     Only the two wait exceptions declare the attributes; the route reads
@@ -1331,9 +1305,7 @@ def _scoped_data_topics(scope_id: str, topics: List[str]) -> List[str]:
     kept as it is.
     """
     prefix = f"{scope_id}:data:"
-    return [
-        topic if topic.startswith(prefix) else f"{prefix}{topic}" for topic in topics
-    ]
+    return [topic if topic.startswith(prefix) else f"{prefix}{topic}" for topic in topics]
 
 
 def _scoped_data_config(scope_id: str, config: DataSourceConfig) -> DataSourceConfig:
@@ -1400,9 +1372,7 @@ def _scope_for_response(scope: Scope) -> Scope:
     ]
     return scope.model_copy(
         update={
-            "policy": scope.policy.model_copy(
-                update={"url": redact_url(scope.policy.url)}
-            ),
+            "policy": scope.policy.model_copy(update={"url": redact_url(scope.policy.url)}),
             "data": scope.data.model_copy(update={"entries": entries}),
         }
     )
@@ -1425,12 +1395,8 @@ def verify_private_key_or_throw(scope_in: Scope):
                 detail={"error": "private key is expected to contain newlines!"},
             )
 
-        is_pem_key = verify_private_key(
-            auth.private_key, key_format=EncryptionKeyFormat.pem
-        )
-        is_ssh_key = verify_private_key(
-            auth.private_key, key_format=EncryptionKeyFormat.ssh
-        )
+        is_pem_key = verify_private_key(auth.private_key, key_format=EncryptionKeyFormat.pem)
+        is_ssh_key = verify_private_key(auth.private_key, key_format=EncryptionKeyFormat.ssh)
         if not (is_pem_key or is_ssh_key):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1512,18 +1478,14 @@ def verify_branch_or_throw(scope_in: Scope):
         return
     branch = scope_in.policy.branch
     # "origin": the remote every scope fetcher fetches the source as.
-    if not _git_takes_as_a_branch_name(branch) or not _can_be_a_branch(
-        branch, "origin"
-    ):
+    if not _git_takes_as_a_branch_name(branch) or not _can_be_a_branch(branch, "origin"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": f"policy.branch {branch!r} cannot be a git branch name"},
         )
 
 
-def _refuse_a_refused_source(
-    scope_id: str, scope: Scope, refusals: _RefusalLog
-) -> None:
+def _refuse_a_refused_source(scope_id: str, scope: Scope, refusals: _RefusalLog) -> None:
     """Refuse to serve ``scope``'s policy, asked for as scope ``scope_id``,
     when this server's settings refuse its source now (source_url_refusal), as
     every sync of it is refused (check_stored_source): its clone, which an
@@ -1598,9 +1560,7 @@ def init_scope_router(
     # This router's, so that each app (a worker's, a test's) counts its own.
     refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
 
-    def _token_allowed_scopes(
-        claims: JWTClaims, *, level: str = "WARNING"
-    ) -> Optional[List[Any]]:
+    def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> Optional[List[Any]]:
         """The scopes the caller's token is confined to: its ``allowed_scopes``
         claim.
 
@@ -1662,9 +1622,7 @@ def init_scope_router(
         """
         allowed_scopes = _token_allowed_scopes(claims, level=level)
         if allowed_scopes is not None and scope_id not in allowed_scopes:
-            _refuse_scope(
-                scope_id, action, "it is not in the token's allowed_scopes", level=level
-            )
+            _refuse_scope(scope_id, action, "it is not in the token's allowed_scopes", level=level)
 
     def _require_topics_of_allowed_scopes(
         claims: JWTClaims, scope_id: str, topics: List[str], action: str
@@ -1963,18 +1921,14 @@ def init_scope_router(
         try:
             scope = await scopes.get(scope_id)
         except ScopeNotFoundError:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
-            )
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}")
         return _scope_for_response(scope)
 
     @router.delete(
         "/{scope_id}",
         status_code=status.HTTP_204_NO_CONTENT,
     )
-    async def delete_scope(
-        *, scope_id: str, claims: JWTClaims = Depends(authenticator)
-    ):
+    async def delete_scope(*, scope_id: str, claims: JWTClaims = Depends(authenticator)):
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
@@ -2035,9 +1989,7 @@ def init_scope_router(
             return Response(status_code=status.HTTP_200_OK)
 
         except ScopeNotFoundError:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
-            )
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}")
 
     @router.post("/refresh", status_code=status.HTTP_200_OK)
     async def sync_all_scopes(claims: JWTClaims = Depends(authenticator)):
@@ -2092,9 +2044,7 @@ def init_scope_router(
                     "Requested scope {scope_id} not found, returning 404",
                     scope_id=scope_id,
                 )
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
-                )
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}")
             logger.warning(
                 "Requested scope {scope_id} not found, returning default scope",
                 scope_id=scope_id,
@@ -2213,8 +2163,7 @@ def init_scope_router(
                 # wait shed.
                 request_refresh=(
                     _request_refresh
-                    if pubsub_endpoint is not None
-                    and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
+                    if pubsub_endpoint is not None and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
                     else None
                 ),
                 holder=holder,
@@ -2286,9 +2235,7 @@ def init_scope_router(
                 )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    f"Policy clone for scope {scope_id} is being created, retry shortly"
-                ),
+                detail=(f"Policy clone for scope {scope_id} is being created, retry shortly"),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_IN_PROGRESS},
             )
         except BranchHeadNotFoundError as exc:
@@ -2384,8 +2331,7 @@ def init_scope_router(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Policy clone for scope {scope_id} is temporarily "
-                    "unavailable, retry shortly"
+                    f"Policy clone for scope {scope_id} is temporarily unavailable, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
             )
@@ -2432,9 +2378,7 @@ def init_scope_router(
             # for the ordinary case of an unknown scope on a deployment that has
             # no "default" scope at all. get_scope and refresh_scope already
             # answer 404 here; this now matches them.
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
-            )
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}")
         except CloneNotPopulatedError as exc:
             # Its own arm, ahead of the broad tuple that would otherwise catch
             # it (CloneNotPopulatedError subclasses ValueError), for one
@@ -2455,8 +2399,7 @@ def init_scope_router(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Policy clone for scope {scope_id} is temporarily "
-                    "unavailable, retry shortly"
+                    f"Policy clone for scope {scope_id} is temporarily unavailable, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
             )
@@ -2477,8 +2420,7 @@ def init_scope_router(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Policy clone for scope {scope_id} is temporarily "
-                    "unavailable, retry shortly"
+                    f"Policy clone for scope {scope_id} is temporarily unavailable, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
             )
@@ -2505,8 +2447,7 @@ def init_scope_router(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Policy clone for scope {scope_id} is temporarily "
-                    "unavailable, retry shortly"
+                    f"Policy clone for scope {scope_id} is temporarily unavailable, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
             )
@@ -2541,9 +2482,7 @@ def init_scope_router(
         scope_id: str = Path(..., title="Scope ID"),
         authorization: Optional[str] = Header(None),
     ):
-        logger.info(
-            "Serving source configuration for scope {scope_id}", scope_id=scope_id
-        )
+        logger.info("Serving source configuration for scope {scope_id}", scope_id=scope_id)
         try:
             scope = await scopes.get(scope_id)
             return _scoped_data_config(scope_id, scope.data)
@@ -2557,9 +2496,7 @@ def init_scope_router(
                     "Requested scope {scope_id} not found, returning 404",
                     scope_id=scope_id,
                 )
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
-                )
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}")
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
 
@@ -2582,8 +2519,7 @@ def init_scope_router(
                     # The server's own entries are not the scope's, and their
                     # topics are none its clients take.
                     logger.warning(
-                        "Requested scope {scope_id} not found, serving an empty "
-                        "data-source config",
+                        "Requested scope {scope_id} not found, serving an empty data-source config",
                         scope_id=scope_id,
                     )
                     return DataSourceConfig(entries=[])

@@ -86,8 +86,7 @@ _WEBHOOK_URL_REFUSAL = (
 )
 #: How the settings load ends on a missing-scope mode it cannot read.
 _UNREADABLE_MODE = (
-    "Configuration error: OPAL_SCOPES_MISSING_SCOPE='bogus' is not one of "
-    "default, not_found"
+    "Configuration error: OPAL_SCOPES_MISSING_SCOPE='bogus' is not one of default, not_found"
 )
 
 
@@ -146,9 +145,7 @@ def recorded(monkeypatch, tmp_path, git_origin, no_redis) -> Iterator[_Recorded]
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(task_module, "ScopeRepository", _Store)
-    monkeypatch.setattr(
-        task_module, "configure_server_metrics", configure_server_metrics
-    )
+    monkeypatch.setattr(task_module, "configure_server_metrics", configure_server_metrics)
     monkeypatch.setattr(git_fetcher, "cli_clone", cli_clone)
     monkeypatch.setattr(git_fetcher, "cli_fetch", cli_fetch)
     yield seen
@@ -171,9 +168,7 @@ def _settings(
     further keys (``OPAL_AUTH_VERIFICATION_KEYS``), ``OPAL_AUTH_DISABLED``, and
     a git policy source with this webhook secret, which ``required`` says must
     be strong, and this ``OPAL_POLICY_REPO_URL``."""
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None
-    )
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -186,9 +181,7 @@ def _settings(
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", secret)
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required)
 
 
 @pytest.mark.parametrize(
@@ -306,9 +299,7 @@ def test_the_preload_logs_no_webhook_warning_of_its_own(recorded, monkeypatch):
     ],
     ids=["no keys", "short secret", "RSA keys, ES256"],
 )
-def test_under_gunicorn_the_master_refuses_before_the_preload(
-    keys, settings, refusal, tmp_path
-):
+def test_under_gunicorn_the_master_refuses_before_the_preload(keys, settings, refusal, tmp_path):
     """The images' engine, with scopes on: the master stops with the refusal
     in its log once, no Traceback, and exit code 3, and never starts the
     preload (whose scope store here, a Redis on a closed port, would fail it
@@ -363,12 +354,8 @@ def engine_starts(monkeypatch) -> List[str]:
     """The engine of each start of ``opal-server run``: ``uvicorn.run`` and
     ``run_gunicorn`` are replaced, since they would start the server."""
     started: List[str] = []
-    monkeypatch.setattr(
-        uvicorn, "run", lambda *args, **kwargs: started.append("uvicorn")
-    )
-    monkeypatch.setattr(
-        cli, "run_gunicorn", lambda *args, **kwargs: started.append("gunicorn")
-    )
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: started.append("uvicorn"))
+    monkeypatch.setattr(cli, "run_gunicorn", lambda *args, **kwargs: started.append("gunicorn"))
     return started
 
 
@@ -379,9 +366,7 @@ def logs_configured_by_run(monkeypatch) -> List[None]:
     replace the log sinks of the test run."""
     configured: List[None] = []
     monkeypatch.setattr(opal_common_logger, "_logs_configured", False)
-    monkeypatch.setattr(
-        startup_checks, "configure_logs", lambda: configured.append(None)
-    )
+    monkeypatch.setattr(startup_checks, "configure_logs", lambda: configured.append(None))
     return configured
 
 
@@ -396,9 +381,7 @@ def _start_scopes_server(monkeypatch, tmp_path, *, scopes: bool) -> None:
 
 #: For each check a worker runs on the scope settings: a setting it refuses.
 _REFUSED_SCOPE_SETTINGS = [
-    pytest.param(
-        validate_git_cli_settings, "SCOPES_GIT_CLI_KILL_GRACE", -1.0, id="git settings"
-    ),
+    pytest.param(validate_git_cli_settings, "SCOPES_GIT_CLI_KILL_GRACE", -1.0, id="git settings"),
     pytest.param(
         validate_source_url_settings,
         "SCOPES_GIT_ALLOWED_HOSTS",
@@ -517,15 +500,11 @@ def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path):
     Mutation: without the exit in opal_server.main, a worker ends with a
     Traceback and status 1, and uvicorn starts it again without end.
     """
-    env = _scopes_server_env(
-        tmp_path, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL
-    )
+    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL)
 
     result = run([*_UVICORN, "--port", str(free_port())], env, tmp_path)
 
-    refusals = [
-        line for line in error_lines(result.stderr) if _WEBHOOK_URL_REFUSAL in line
-    ]
+    refusals = [line for line in error_lines(result.stderr) if _WEBHOOK_URL_REFUSAL in line]
     assert 1 <= len(refusals) <= 2, result.stderr
     assert "failed to start, stopping the parent process" in result.stderr
     assert "Traceback" not in result.stderr
@@ -543,11 +522,7 @@ def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path):
     result = run([*_CLI, "run"], env, tmp_path)
 
     assert result.returncode == 1, result.stderr
-    [named] = [
-        line
-        for line in result.stderr.splitlines()
-        if "OPAL_SCOPES_MISSING_SCOPE" in line
-    ]
+    [named] = [line for line in result.stderr.splitlines() if "OPAL_SCOPES_MISSING_SCOPE" in line]
     assert named.startswith(_UNREADABLE_MODE), result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
@@ -577,9 +552,7 @@ def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_pat
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
     records = [
-        json.loads(line)["record"]
-        for line in result.stderr.splitlines()
-        if line.startswith("{")
+        json.loads(line)["record"] for line in result.stderr.splitlines() if line.startswith("{")
     ]
     warnings = [
         record["message"]

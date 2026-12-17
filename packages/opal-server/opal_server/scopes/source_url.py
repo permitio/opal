@@ -53,9 +53,7 @@ _REMOTE_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"
 # The ports ssh and git connect to for a URL of each of the other remote
 # schemes that names none.
 _CONNECT_PORTS = {"ssh": 22, "git+ssh": 22, "ssh+git": 22, "git": 9418}
-_ASCII_ALNUM = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-)
+_ASCII_ALNUM = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 _SCHEME_CHARS = _ASCII_ALNUM | frozenset("+.-")
 # The host part of a URL whose host every parser reads the same way, with
 # SCOPES_GIT_ALLOWED_HOSTS set: an optional user (and password), then a host
@@ -168,16 +166,13 @@ def classify_source_url(url: str) -> SourceUrl:
     source = _classify(url)
     if source.kind is SourceKind.REMOTE and _names_an_option(url):
         return _unsupported(
-            "names a host or a user starting with -, which ssh and git would read "
-            "as an option"
+            "names a host or a user starting with -, which ssh and git would read as an option"
         )
     if source.kind is SourceKind.REMOTE and any(
         holds_host_pattern(host) for host in _hosts_written(url)
     ):
         return _unsupported(HOST_PATTERN_PROBLEM)
-    if source.kind is SourceKind.REMOTE and not all(
-        host.isascii() for host in _hosts_written(url)
-    ):
+    if source.kind is SourceKind.REMOTE and not all(host.isascii() for host in _hosts_written(url)):
         return _unsupported(
             "names a host that is not ASCII, which git and the server could look "
             "up as different names: write an internationalized name in its xn-- "
@@ -398,9 +393,7 @@ def check_stored_source(url: str) -> ResolvedHosts:
     if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
         found = {host: _resolved(host, None) for host in sorted(_hosts_connected(url))}
         if any(
-            _is_local_host(address)
-            for addresses in found.values()
-            for address in addresses or ()
+            _is_local_host(address) for addresses in found.values() for address in addresses or ()
         ):
             raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
         resolved = ResolvedHosts(
@@ -437,9 +430,7 @@ def is_policy_repo_url(url: str) -> bool:
 def local_source_allowed(url: str) -> bool:
     """Whether git may read the source at ``url`` from local disk: with
     SCOPES_GIT_ALLOW_LOCAL_SOURCES on, or for POLICY_REPO_URL."""
-    return bool(opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES) or (
-        is_policy_repo_url(url)
-    )
+    return bool(opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES) or (is_policy_repo_url(url))
 
 
 def allowed_hosts() -> Optional[FrozenSet[str]]:
@@ -452,9 +443,7 @@ def allowed_hosts() -> Optional[FrozenSet[str]]:
     entries = opal_server_config.SCOPES_GIT_ALLOWED_HOSTS
     if not entries:
         return None
-    return frozenset(
-        host for host in map(_allowed_host_entry, entries) if host is not None
-    )
+    return frozenset(host for host in map(_allowed_host_entry, entries) if host is not None)
 
 
 def checks_redirects(url: str) -> bool:
@@ -505,9 +494,7 @@ _RESOLVES_LOCAL = (
 # What getaddrinfo answers for a name that has no address (EAI_NODATA is not on
 # every platform). Any other error of its own is a lookup it could not do.
 _NO_ADDRESS_ERRORS = frozenset(
-    code
-    for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
-    if code is not None
+    code for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None)) if code is not None
 )
 
 
@@ -635,9 +622,7 @@ def _is_address(host: str) -> bool:
     return True
 
 
-def _checked_addresses(
-    host: str, port: int, resolved: Optional[ResolvedHosts]
-) -> List[str]:
+def _checked_addresses(host: str, port: int, resolved: Optional[ResolvedHosts]) -> List[str]:
     """The addresses host name ``host`` resolved to at the op's check
     (``resolved``, which check_stored_source refused any local one of), or
     resolves to now without it.

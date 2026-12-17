@@ -446,9 +446,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """
         if self._listen_count <= 0:
             return True
-        return (
-            self._subscription_task is not None and not self._subscription_task.done()
-        )
+        return self._subscription_task is not None and not self._subscription_task.done()
 
     def backbone_gap_generation(self) -> int:
         """Monotonic count of backbone gaps: bumped each time an established
@@ -583,9 +581,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         held, none is under way, no recovery is due to run one, and no
         running listener waits to subscribe."""
         reader = self._subscription_task
-        listener_waits = (
-            reader is not None and not reader.done() and not self._backbone_connected
-        )
+        listener_waits = reader is not None and not reader.done() and not self._backbone_connected
         rerun_replay_due = (
             self._rerun_replay_due_until is not None
             and time.monotonic() < self._rerun_replay_due_until
@@ -775,9 +771,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             try:
                 channel = self._broadcast_type(self._broadcast_url)
                 await channel.connect()
-                logger.info(
-                    f"Broadcaster listener connected to channel '{self._channel}'"
-                )
+                logger.info(f"Broadcaster listener connected to channel '{self._channel}'")
                 async with channel.subscribe(channel=self._channel) as subscriber:
                     # Subscribed: the backbone is reachable, so publishes will fan out to
                     # peers again — reopen the publish gate (see FreezablePubSubEndpoint).
@@ -810,8 +804,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     attempt = 0
                 if sustained:
                     logger.warning(
-                        "Broadcast subscriber ended (backbone connection closed); "
-                        "reconnecting"
+                        "Broadcast subscriber ended (backbone connection closed); reconnecting"
                     )
                 else:
                     attempt += 1
@@ -860,9 +853,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         A subscription that flaps no faster than that reconnects at most as
         often as a worker that gives up restarts (see ``_give_up``).
         """
-        return seconds >= max(
-            self._reconnect_backoff_max, MIN_HELD_SUBSCRIPTION_SECONDS
-        )
+        return seconds >= max(self._reconnect_backoff_max, MIN_HELD_SUBSCRIPTION_SECONDS)
 
     def _log_reconnect(self, attempt: int) -> None:
         """The INFO line of a reconnect after a gap: the failed attempts and
@@ -1020,9 +1011,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 if not self._recovery_rerun_requested:
                     break
                 first_subscription = False
-                logger.info(
-                    "Gap arrived during recovery; rerunning flush + resync once"
-                )
+                logger.info("Gap arrived during recovery; rerunning flush + resync once")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1105,9 +1094,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             no_room = await self._requeue_unsent(list(unsent))
         if after is None:
             gap = self._last_gap_seconds
-            after = "a backbone gap of " + (
-                "an unknown time" if gap is None else f"{gap:.1f}s"
-            )
+            after = "a backbone gap of " + ("an unknown time" if gap is None else f"{gap:.1f}s")
         logger.info(
             "Replayed {replayed} of {buffered} buffered broadcasts after {after}: "
             "{failed} failed (kept for the next replay), {dropped} "
@@ -1138,8 +1125,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             payload = self._payload(topic, data)
         except Exception as e:
             logger.error(
-                "Dropping un-serializable buffered broadcast on topic {topic!r}: "
-                "{error!r}",
+                "Dropping un-serializable buffered broadcast on topic {topic!r}: {error!r}",
                 topic=topic_for_log(topic),
                 error=e,
             )
@@ -1180,8 +1166,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     size = self._payload_bytes(topic, data)
                 except Exception as e:
                     logger.error(
-                        "Dropping un-serializable buffered broadcast on topic "
-                        "{topic!r}: {error!r}",
+                        "Dropping un-serializable buffered broadcast on topic {topic!r}: {error!r}",
                         topic=topic_for_log(topic),
                         error=e,
                     )
@@ -1260,8 +1245,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             # broadcast payload, which can carry DataUpdate fetcher headers.
             # Log only where and why validation failed.
             logger.error(
-                "Dropping malformed incoming broadcast: {count} validation "
-                "error(s) at {errors}",
+                "Dropping malformed incoming broadcast: {count} validation error(s) at {errors}",
                 count=exc.error_count(),
                 errors=[(error["loc"], error["type"]) for error in exc.errors()],
             )
@@ -1298,9 +1282,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # number of attempts (hours of a backbone down, retrying forever) never
         # overflows the float.
         exponent = min(max(attempt - 1, 0), 32)
-        base = min(
-            self._reconnect_backoff_min * (2**exponent), self._reconnect_backoff_max
-        )
+        base = min(self._reconnect_backoff_min * (2**exponent), self._reconnect_backoff_max)
         # Equal jitter, so a fleet of pods does not reconnect to the backbone in lockstep.
         return base / 2 + random.uniform(0, base / 2)
 
@@ -1388,8 +1370,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
             # gate as "exempt".
             return False
         return all(
-            topic.startswith("__") or topic in self._freeze_exempt_topics
-            for topic in topics
+            topic.startswith("__") or topic in self._freeze_exempt_topics for topic in topics
         )
 
     def would_freeze(self, topics) -> bool:
@@ -1421,9 +1402,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
                 self._log_episode_summary()
             self._frozen_gap_generation = generation
             self._frozen_in_episode += 1
-            metrics.increment(
-                FROZEN_PUBLISHES_METRIC, tags={"kind": frozen_publish_kind(topics)}
-            )
+            metrics.increment(FROZEN_PUBLISHES_METRIC, tags={"kind": frozen_publish_kind(topics)})
             log = logger.warning if self._frozen_in_episode == 1 else logger.debug
             log(
                 "Broadcaster backbone gap; freezing publish to preserve fleet consistency "

@@ -45,8 +45,7 @@ def _without_opal_client(directory: Path) -> str:
     package = directory / "opal_client"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
-        "raise ModuleNotFoundError(\"No module named 'opal_client'\", "
-        "name='opal_client')\n"
+        "raise ModuleNotFoundError(\"No module named 'opal_client'\", name='opal_client')\n"
     )
     return os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))
 
@@ -111,9 +110,7 @@ def _data_sources_topics_not_a_list(tmp_path: Path) -> Dict[str, str]:
         ),
     ],
 )
-def test_gunicorn_with_four_workers_outside_scopes_logs_a_refusal_once(
-    settings, refusal, tmp_path
-):
+def test_gunicorn_with_four_workers_outside_scopes_logs_a_refusal_once(settings, refusal, tmp_path):
     """Mutation: without the checks in ``when_ready``, each of the four
     workers logs the refusal; without the exit on the settings model's
     error there, the master ends with a Traceback and exit code 1."""

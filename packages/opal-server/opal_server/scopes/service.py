@@ -67,9 +67,7 @@ def _scope_hosts(scope: Scope) -> Tuple[str, ...]:
     return () if host is None else (host,)
 
 
-def is_rego_source_file(
-    f: VersionedFile, extensions: Optional[List[str]] = None
-) -> bool:
+def is_rego_source_file(f: VersionedFile, extensions: Optional[List[str]] = None) -> bool:
     """Filters only rego files or data.json files."""
     REGO = ".rego"
     JSON = ".json"
@@ -106,9 +104,7 @@ def _notification_build_threads() -> int:
     does not lower; PYTHON_CPU_COUNT sets them, for all of Python.
     """
     cpus = os.process_cpu_count() or 1
-    return min(
-        _NOTIFICATION_BUILD_THREADS_MAX, max(_NOTIFICATION_BUILD_THREADS_MIN, cpus)
-    )
+    return min(_NOTIFICATION_BUILD_THREADS_MAX, max(_NOTIFICATION_BUILD_THREADS_MIN, cpus))
 
 
 def _notification_builds_per_host(threads: int) -> int:
@@ -210,9 +206,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
 
     async def on_update(self, previous_head: str, head: str):
         if previous_head == head and not self._notify_all:
-            logger.debug(
-                f"scope '{self._scope_id}': No new commits, HEAD is at '{head}'"
-            )
+            logger.debug(f"scope '{self._scope_id}': No new commits, HEAD is at '{head}'")
             self.told = True
             return
 
@@ -512,8 +506,7 @@ class ScopesService:
                         else ""
                     )
                     logger.warning(
-                        "Did not sync scope {scope_id}: {err}; the scope's next "
-                        "sync does it{owed}",
+                        "Did not sync scope {scope_id}: {err}; the scope's next sync does it{owed}",
                         scope_id=scope.scope_id,
                         err=e,
                         owed=owed,
@@ -529,8 +522,7 @@ class ScopesService:
                 # specific source; the source, scope and reason are in the
                 # ERROR line.
                 logger.error(
-                    "Could not fetch policy for scope {scope_id} "
-                    "(remote: {url}): {etype}: {err}",
+                    "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
                     scope_id=scope.scope_id,
                     url=redact_url(scope.policy.url),
                     etype=type(e).__name__,
@@ -561,8 +553,7 @@ class ScopesService:
                 # Mirrors sync_scope: only git sources have a clone dir and
                 # fetcher caches to clean up.
                 logger.warning(
-                    f"Scope {scope_id} has a non-git policy source, "
-                    "deleting the scope record only"
+                    f"Scope {scope_id} has a non-git policy source, deleting the scope record only"
                 )
                 await self._scopes.delete(scope_id)
                 return
@@ -619,9 +610,7 @@ class ScopesService:
                 # path; this only guarantees that a delete reclaims at least the
                 # serving pod's copy regardless of broadcaster state.
                 task = asyncio.create_task(
-                    self._purge_local_clone_best_effort(
-                        deleted_source_id, scope_dir, scope_id
-                    )
+                    self._purge_local_clone_best_effort(deleted_source_id, scope_dir, scope_id)
                 )
                 self._local_purges.add(task)
                 task.add_done_callback(self._local_purges.discard)
@@ -680,13 +669,9 @@ class ScopesService:
                 try:
                     try:
                         timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
-                        check = find_scope_sharing_source(
-                            self._scopes, deleted_source_id
-                        )
+                        check = find_scope_sharing_source(self._scopes, deleted_source_id)
                         sharer = await (
-                            asyncio.wait_for(check, timeout=timeout)
-                            if timeout > 0
-                            else check
+                            asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                         )
                     except Exception as e:
                         # KEEP the clone, unlike master. Master purged defensively
@@ -994,9 +979,7 @@ class ScopesService:
                     expected_source_id=GitPolicyFetcher.source_id(scope.policy),
                 )
             except ScopeNotFoundError:
-                logger.info(
-                    f"scope {scope.scope_id} was deleted while sync was queued, skipping"
-                )
+                logger.info(f"scope {scope.scope_id} was deleted while sync was queued, skipping")
             except Exception as e:
                 # sync_scope already logs its own git failures without a
                 # traceback (see there); this catches anything that escaped

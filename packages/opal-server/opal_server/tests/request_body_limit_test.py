@@ -69,9 +69,7 @@ def _server(monkeypatch, tmp_path, limit: Optional[int] = LIMIT) -> OpalServer:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     if limit is not None:
-        monkeypatch.setattr(
-            opal_server_config, "MAX_REQUEST_BODY_BYTES", limit, raising=False
-        )
+        monkeypatch.setattr(opal_server_config, "MAX_REQUEST_BODY_BYTES", limit, raising=False)
     signer = JWTSigner(
         private_key=PRIVATE_KEY,
         public_key=PRIVATE_KEY.public_key(),
@@ -112,9 +110,7 @@ class _Calls:
 
         monkeypatch.setattr(starlette.requests.Request, "body", counting_body)
         monkeypatch.setattr(authentication_deps, "verify_logged_in", counting_verify)
-        monkeypatch.setattr(
-            DataUpdatePublisher, "publish_data_updates", recording_publish
-        )
+        monkeypatch.setattr(DataUpdatePublisher, "publish_data_updates", recording_publish)
 
 
 @pytest.fixture
@@ -186,9 +182,7 @@ async def _send_in_chunks(
 
 
 @pytest.mark.parametrize("method,path", ROUTES_WITH_A_BODY)
-def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
-    client, calls, method, path
-):
+def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(client, calls, method, path):
     response = client.request(
         method,
         path,
@@ -223,12 +217,8 @@ def test_under_the_limit_an_update_without_a_token_gets_401(client, calls):
 
 
 @pytest.mark.parametrize("size", [LIMIT - 1, LIMIT], ids=["under", "at the limit"])
-def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
-    client, calls, size
-):
-    response = client.post(
-        "/data/config", content=_update(size), headers=_datasource_headers()
-    )
+def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(client, calls, size):
+    response = client.post("/data/config", content=_update(size), headers=_datasource_headers())
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
     assert len(calls.published) == 1
@@ -238,9 +228,7 @@ def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
 async def test_a_chunked_body_is_not_read_past_the_limit(server, calls):
     body = _update(100 * 256)
     chunks = [body[start : start + 256] for start in range(0, len(body), 256)]
-    status, response_body, chunks_read = await _send_in_chunks(
-        server.app, "/data/config", chunks
-    )
+    status, response_body, chunks_read = await _send_in_chunks(server.app, "/data/config", chunks)
     assert status == 413
     assert json.loads(response_body) == {"detail": "Request body too large"}
     # The chunk that passes the limit is the last one the app gets.
@@ -257,9 +245,7 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
         server.app,
         "/data/config",
         chunks,
-        headers=(
-            (b"authorization", f"Bearer {_token(peer_type='datasource')}".encode()),
-        ),
+        headers=((b"authorization", f"Bearer {_token(peer_type='datasource')}".encode()),),
     )
     assert status == 200
     assert chunks_read == len(chunks)
@@ -267,9 +253,7 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
 
 
 @pytest.mark.asyncio
-async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(
-    server, calls
-):
+async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(server, calls):
     """The Content-Length alone refuses the request: none of the body is read,
     however little of it follows."""
     status, body, chunks_read = await _send_in_chunks(
@@ -358,9 +342,7 @@ def test_a_refused_request_is_logged_once_without_its_body(client, calls):
 def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client):
     headers = {"content-type": "application/json", "origin": "https://app.example"}
     refused = client.post("/data/config", content=_update(LIMIT + 1), headers=headers)
-    unauthenticated = client.post(
-        "/data/config", content=_update(LIMIT), headers=headers
-    )
+    unauthenticated = client.post("/data/config", content=_update(LIMIT), headers=headers)
     assert refused.status_code == 413
     assert unauthenticated.status_code == 401
     cors = {
@@ -412,9 +394,7 @@ def test_a_websocket_connection_is_not_limited(client):
     }
     with client.websocket_connect("/ws", headers=headers) as websocket:
         websocket.send_text(
-            json.dumps(
-                {"request": {"method": "_ping_", "arguments": {}, "call_id": call_id}}
-            )
+            json.dumps({"request": {"method": "_ping_", "arguments": {}, "call_id": call_id}})
         )
         reply = websocket.receive_json()
     assert reply["response"]["call_id"] == call_id
@@ -483,8 +463,6 @@ async def test_a_response_started_before_the_limit_is_not_cut_short():
         await send({"type": "http.response.body", "body": b"done"})
 
     limited = RequestBodyLimitMiddleware(app, max_body_bytes=LIMIT)
-    status, body, chunks_read = await _send_in_chunks(
-        limited, "/stream", [b"x" * 256] * 8
-    )
+    status, body, chunks_read = await _send_in_chunks(limited, "/stream", [b"x" * 256] * 8)
     assert (status, body) == (200, b"done")
     assert chunks_read == LIMIT // 256 + 1

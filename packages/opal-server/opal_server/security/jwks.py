@@ -49,8 +49,6 @@ class JwksStaticEndpoint:
                 "OPAL_AUTH_JWKS_STATIC_DIR to a directory the server can write."
             )
 
-        @app.api_route(
-            str(self._jwks_url), methods=["GET", "HEAD"], include_in_schema=False
-        )
+        @app.api_route(str(self._jwks_url), methods=["GET", "HEAD"], include_in_schema=False)
         async def jwks() -> FileResponse:
             return FileResponse(filename, media_type="application/json")

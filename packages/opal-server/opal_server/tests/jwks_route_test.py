@@ -65,9 +65,10 @@ def test_the_jwks_is_served(tmp_path):
 
 
 #: OPAL_AUTH_VERIFICATION_KEYS with one further key, ED_KEY's public key.
-FURTHER_JWK = json.loads(
-    get_default_algorithms()["EdDSA"].to_jwk(ED_KEY.public_key())
-) | {"kid": "b", "alg": "EdDSA"}
+FURTHER_JWK = json.loads(get_default_algorithms()["EdDSA"].to_jwk(ED_KEY.public_key())) | {
+    "kid": "b",
+    "alg": "EdDSA",
+}
 
 
 @pytest.mark.parametrize(
@@ -75,9 +76,7 @@ FURTHER_JWK = json.loads(
     [("a", {"kid": "a", "alg": "ES256"}), (None, {})],
     ids=["signing kid", "further keys only"],
 )
-def test_the_jwks_lists_every_public_key_with_its_kid_and_alg(
-    tmp_path, signing_kid, first_key
-):
+def test_the_jwks_lists_every_public_key_with_its_kid_and_alg(tmp_path, signing_kid, first_key):
     signer = JWTSigner(
         private_key=EC_KEY,
         public_key=EC_KEY.public_key(),
@@ -164,9 +163,7 @@ def _where_the_file_is_a_directory(tmp_path) -> str:
 
 
 @pytest.mark.parametrize("static_dir", [_under_a_file, _where_the_file_is_a_directory])
-def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(
-    tmp_path, static_dir
-):
+def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(tmp_path, static_dir):
     """A refusal, which opal_server.main ends with exit code 3, as it does
     every refusal at start: an OSError there ends a uvicorn worker with a
     Traceback and exit code 1, and uvicorn starts it again without end."""

@@ -117,9 +117,7 @@ def scopes(scopes_server, monkeypatch, tmp_path):
     monkeypatch.setattr(required_clones, "_on_disk", {})
     monkeypatch.setattr(required_clones, "_scanned", {})
     monkeypatch.setattr(scopes_server, "health", scopes_server.health)
-    monkeypatch.setattr(
-        scopes_server.pubsub, "broadcaster", _broadcaster(scopes_server)
-    )
+    monkeypatch.setattr(scopes_server.pubsub, "broadcaster", _broadcaster(scopes_server))
     _fresh_health(scopes_server)
     return scopes_server
 
@@ -163,9 +161,7 @@ def _reconnecting(server):
 
 def _heartbeat(base: Path, at: float) -> Path:
     path = base / HEARTBEAT_FILE_NAME
-    path.write_text(
-        json.dumps({"pid": 1, "at": at, "last_attempt_at": None, "last_attempt": None})
-    )
+    path.write_text(json.dumps({"pid": 1, "at": at, "last_attempt_at": None, "last_attempt": None}))
     return path
 
 
@@ -267,15 +263,11 @@ def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
-    scopes_server, monkeypatch
-):
+async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(scopes_server, monkeypatch):
     """The worker restarts itself without waiting for the probe. Patched so
     the test process is not sent SIGTERM."""
     shutdowns = []
-    monkeypatch.setattr(
-        scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1)
-    )
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
     await scopes_server.pubsub.broadcaster._fire_give_up()
     assert shutdowns == [1]
 
@@ -337,9 +329,7 @@ def test_started_waits_for_the_worker_then_for_a_heartbeat_after_it(scopes, tmp_
     assert response.json() == {"status": "ok"}
 
 
-def test_started_waits_for_required_clones_then_stays_200(
-    scopes, tmp_path, monkeypatch
-):
+def test_started_waits_for_required_clones_then_stays_200(scopes, tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED])
     _started(scopes)
     _heartbeat(tmp_path, time.time() + 1)
@@ -478,9 +468,7 @@ def test_the_subscription_503_comes_before_the_clones(scopes, monkeypatch):
 
 def test_readiness_is_503_without_the_ws_route(plain, monkeypatch):
     ws = {"type": "websocket", "path": "/ws", "root_path": "", "headers": []}
-    routes = [
-        route for route in plain.app.router.routes if route.matches(ws)[0] != Match.FULL
-    ]
+    routes = [route for route in plain.app.router.routes if route.matches(ws)[0] != Match.FULL]
     assert len(routes) == len(plain.app.router.routes) - 1, "no /ws route to remove"
     monkeypatch.setattr(plain.app.router, "routes", routes)
     response = _get(plain, "/healthcheck")
@@ -550,9 +538,7 @@ async def _start_worker(server, monkeypatch, context):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_entered_its_listening_context_is_ready(
-    scopes, monkeypatch
-):
+async def test_a_worker_that_entered_its_listening_context_is_ready(scopes, monkeypatch):
     before = time.time()
     await _start_worker(scopes, monkeypatch, _Context(fail=False))
     assert scopes.health.backbone_subscribed is True
@@ -561,9 +547,7 @@ async def test_a_worker_that_entered_its_listening_context_is_ready(
 
 
 @pytest.mark.asyncio
-async def test_a_worker_whose_listening_context_failed_is_not_ready(
-    scopes, monkeypatch
-):
+async def test_a_worker_whose_listening_context_failed_is_not_ready(scopes, monkeypatch):
     await _start_worker(scopes, monkeypatch, _Context(fail=True))
     assert scopes.health.backbone_subscribed is False
     assert scopes.health.started_at is not None
@@ -861,9 +845,7 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
     errors = []
     from opal_server.scopes import loader as loader_module
 
-    monkeypatch.setattr(
-        loader_module.logger, "error", lambda m, *a, **k: errors.append(k)
-    )
+    monkeypatch.setattr(loader_module.logger, "error", lambda m, *a, **k: errors.append(k))
     running = asyncio.create_task(leader.start_server_background_tasks())
     try:
         async with asyncio.timeout(30):
@@ -905,9 +887,7 @@ async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
 
 
 @pytest.mark.asyncio
-async def test_a_leader_with_no_watcher_writes_no_heartbeat(
-    plain, tmp_path, monkeypatch
-):
+async def test_a_leader_with_no_watcher_writes_no_heartbeat(plain, tmp_path, monkeypatch):
     class _Keepalive:
         """A leader with no watcher holds the lock on the keepalive."""
 

@@ -30,9 +30,7 @@ def configured(monkeypatch, tmp_path) -> Path:
     repository is there yet."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
     return clone
 
@@ -66,13 +64,9 @@ def _repo(path: Path, name: str = "root") -> str:
     team = repo.TreeBuilder()
     team.insert("team.rego", repo.create_blob(b"package team\n"), blob_mode)
     root = repo.TreeBuilder()
-    root.insert(
-        f"{name}.rego", repo.create_blob(f"package {name}\n".encode()), blob_mode
-    )
+    root.insert(f"{name}.rego", repo.create_blob(f"package {name}\n".encode()), blob_mode)
     root.insert("team", team.write(), pygit2.enums.FileMode.TREE)
-    commit = repo.create_commit(
-        "HEAD", signature, signature, "commit", root.write(), []
-    )
+    commit = repo.create_commit("HEAD", signature, signature, "commit", root.write(), [])
     repo.free()
     return str(commit)
 

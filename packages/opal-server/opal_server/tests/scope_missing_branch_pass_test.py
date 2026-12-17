@@ -81,9 +81,7 @@ class _PubSub:
         self.published.append((list(topics), data))
 
     def notified_scopes(self):
-        return {
-            topic.split(":", 1)[0] for topics, _ in self.published for topic in topics
-        }
+        return {topic.split(":", 1)[0] for topics, _ in self.published for topic in topics}
 
 
 class _GitOps:
@@ -210,18 +208,14 @@ def _missing_branch_errors(records):
 
 def _scopes_on_missing_branches(origin: git.Repo):
     """One scope on main, then five whose branches the origin lacks."""
-    return [_scope("s-main", origin)] + [
-        _scope(f"s{i}", origin, f"gone-{i}") for i in range(1, 6)
-    ]
+    return [_scope("s-main", origin)] + [_scope(f"s{i}", origin, f"gone-{i}") for i in range(1, 6)]
 
 
 # --- one fetch per clone per pass --------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(
-    tmp_path, git_ops
-):
+async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(tmp_path, git_ops):
     """Mutation: dropping the pass-start check from _should_fetch makes each of
     the five scopes on a missing branch fetch again (six fetches)."""
     origin = _origin(tmp_path / "origin")
@@ -235,9 +229,7 @@ async def test_a_pass_fetches_a_clone_once_for_all_its_missing_branches(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(
-    tmp_path, git_ops
-):
+async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(tmp_path, git_ops):
     """Phase 1 fetches nothing for a clone whose scope was deleted after the
     pass listed it; the first phase-2 scope on a missing branch fetches the
     clone, and the others ride that fetch."""
@@ -256,9 +248,7 @@ async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(
 
 
 @pytest.mark.asyncio
-async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not(
-    tmp_path, git_ops
-):
+async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not(tmp_path, git_ops):
     """The rule lasts one pass. Phase 1 fetches nothing here (its scope is
     gone), so only the pass rule decides: the next pass fetches again and finds
     the branch pushed in between.
@@ -286,9 +276,7 @@ async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not
 
 
 @pytest.mark.asyncio
-async def test_a_branch_pushed_between_passes_is_served_by_the_next_pass(
-    tmp_path, git_ops
-):
+async def test_a_branch_pushed_between_passes_is_served_by_the_next_pass(tmp_path, git_ops):
     """Phase 1's forced fetch of the next pass brings the branch, and the scope
     on it is notified; nothing from the pass before keeps it missing."""
     origin = _origin(tmp_path / "origin")
@@ -373,9 +361,7 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
         _scope("s-new", origin, "new"),
     ]
     store = _Scopes(scopes)
-    svc = ScopesService(
-        base_dir=tmp_path / "opal", scopes=store, pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=tmp_path / "opal", scopes=store, pubsub_endpoint=_PubSub())
     await svc.sync_scope(scope_id="s-main")
     git_ops.fetches.clear()
 
@@ -420,9 +406,7 @@ async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path, git_ops):
     missing-branch arm of `_should_fetch` fetches for every request.
     """
     origin = _origin(tmp_path / "origin")
-    svc = _service(
-        tmp_path, [_scope("s-main", origin), _scope("s-gone", origin, "gone")]
-    )
+    svc = _service(tmp_path, [_scope("s-main", origin), _scope("s-gone", origin, "gone")])
     await svc.sync_scope(scope_id="s-main")
     assert git_ops.clones == [origin.working_tree_dir]
     asked = datetime.datetime.now()
@@ -433,9 +417,7 @@ async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path, git_ops):
 
     assert len(git_ops.fetches) == 1, "a request the last fetch started after fetched"
 
-    await svc.sync_scope(
-        scope_id="s-gone", req_time=datetime.datetime.now(), honor_backoff=True
-    )
+    await svc.sync_scope(scope_id="s-gone", req_time=datetime.datetime.now(), honor_backoff=True)
 
     assert len(git_ops.fetches) == 2
 
@@ -475,9 +457,7 @@ async def test_a_branch_missing_from_two_clones_is_logged_once_for_each(tmp_path
     assert _missing_branch_errors(logs.emitted) == {"production": 2}
     assert sorted(
         r["message"] for r in logs.emitted if r["message"].startswith(_MISSING)
-    ) == sorted(
-        f"{_MISSING}production ({origin.working_tree_dir})" for origin in (a, b)
-    )
+    ) == sorted(f"{_MISSING}production ({origin.working_tree_dir})" for origin in (a, b))
 
 
 @pytest.mark.parametrize(
@@ -599,8 +579,7 @@ async def test_a_blocked_clone_holds_one_phase_two_slot_and_the_other_clones_fin
             await asyncio.wait_for(others_done.wait(), _WAIT)
         except asyncio.TimeoutError:
             pytest.fail(
-                f"with a's lock held, only {sorted(done)} finished; "
-                f"slots per clone: {dict(slots)}"
+                f"with a's lock held, only {sorted(done)} finished; slots per clone: {dict(slots)}"
             )
         assert not sync_pass.done()
         assert done & a_scopes == set()
@@ -670,9 +649,7 @@ async def test_a_scope_whose_sync_raises_mid_group_does_not_skip_the_rest_of_its
 
 
 @pytest.mark.asyncio
-async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint(
-    tmp_path, git_ops
-):
+async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint(tmp_path, git_ops):
     """The pass syncs a scope in the group of the clone it listed it under. A
     scope a PUT moved to another repository since then is skipped there, at
     DEBUG: the repoint's own sync handles it.
@@ -704,9 +681,7 @@ async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint
 
 
 @pytest.mark.asyncio
-async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
-    tmp_path, git_ops
-):
+async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(tmp_path, git_ops):
     """A pass's fetch asks for the branches the scopes it listed track, and
     for the branch of the scope it syncs as that scope reads now: a scope a
     PUT moved to another branch of its clone since the pass read the store is

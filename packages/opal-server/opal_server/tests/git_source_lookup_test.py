@@ -208,9 +208,7 @@ async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
 
 
 @pytest.mark.asyncio
-async def test_the_lookup_does_not_wait_for_the_default_executor(
-    resolver, git_runs, tmp_path
-):
+async def test_the_lookup_does_not_wait_for_the_default_executor(resolver, git_runs, tmp_path):
     """The loop's default executor, which builds policy bundles, is busy: the
     source's lookup does not queue behind it."""
     loop = asyncio.get_running_loop()
@@ -222,18 +220,14 @@ async def test_the_lookup_does_not_wait_for_the_default_executor(
         async with asyncio.timeout(30):  # the executor stays busy until the end
             await _fetcher(tmp_path)._check_source_allowed()
         assert resolver.asked == [_NAME]
-        assert not any(
-            thread.name.startswith("ThreadPoolExecutor") for thread in resolver.threads
-        )
+        assert not any(thread.name.startswith("ThreadPoolExecutor") for thread in resolver.threads)
     finally:
         release.set()
         await blocked
 
 
 @pytest.mark.asyncio
-async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
-    resolver, tmp_path, monkeypatch
-):
+async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(resolver, tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()  # never set: the lookup never ends
 
@@ -248,9 +242,7 @@ async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
 
 
 @pytest.mark.asyncio
-async def test_a_hung_lookup_fails_the_sync_as_a_timeout(
-    resolver, tmp_path, monkeypatch
-):
+async def test_a_hung_lookup_fails_the_sync_as_a_timeout(resolver, tmp_path, monkeypatch):
     """The sync of a scope whose lookup hangs: counted and logged as a
     timeout, naming the lookup, and backed off as one."""
     from opal_common.monitoring import metrics
@@ -346,9 +338,7 @@ async def test_with_no_timeout_the_lookup_is_not_bounded(
 
 
 @pytest.mark.asyncio
-async def test_a_name_that_resolves_to_a_local_address_is_still_refused(
-    resolver, tmp_path
-):
+async def test_a_name_that_resolves_to_a_local_address_is_still_refused(resolver, tmp_path):
     resolver.answers[_NAME] = ["127.0.0.1"]
 
     with pytest.raises(source_url.ScopeSourceRefusedError):
@@ -356,9 +346,7 @@ async def test_a_name_that_resolves_to_a_local_address_is_still_refused(
 
 
 @pytest.mark.asyncio
-async def test_a_forked_worker_gets_lookup_threads_of_its_own(
-    resolver, tmp_path, monkeypatch
-):
+async def test_a_forked_worker_gets_lookup_threads_of_its_own(resolver, tmp_path, monkeypatch):
     """The lookup threads of the master a worker was forked from are not the
     worker's: after the fork handler, lookups run on threads it starts.
 

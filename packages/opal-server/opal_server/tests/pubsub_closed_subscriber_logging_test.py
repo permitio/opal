@@ -21,9 +21,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.pubsub import NOTIFY_CHANNEL_CLOSED_METRIC, _PeerNotifier
 from opal_server.tests.git_clone import ManualClock as _Clock
 
-_WARNING = (
-    "Pub/sub subscriber {subscriber} disconnected with messages still unacknowledged"
-)
+_WARNING = "Pub/sub subscriber {subscriber} disconnected with messages still unacknowledged"
 _DEBUG = "Pub/sub subscriber {subscriber} disconnected before acknowledging a message"
 
 
@@ -39,9 +37,7 @@ class _Channel:
 @pytest.fixture
 def counted(monkeypatch) -> List[str]:
     emitted: List[str] = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda metric, tags=None: emitted.append(metric)
-    )
+    monkeypatch.setattr(metrics, "increment", lambda metric, tags=None: emitted.append(metric))
     return emitted
 
 

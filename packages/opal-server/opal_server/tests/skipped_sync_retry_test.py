@@ -117,9 +117,7 @@ def _record_sync_once(fetcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_pass_sync_skipped_behind_a_running_op_is_not_retried(
-    tmp_path, monkeypatch
-):
+async def test_a_pass_sync_skipped_behind_a_running_op_is_not_retried(tmp_path, monkeypatch):
     fetcher = _fetcher(tmp_path)
     calls = _record_sync_once(fetcher, monkeypatch)
     sid = fetcher.clone_source_id
@@ -143,9 +141,7 @@ async def test_no_retry_when_the_op_outlives_a_fetch_s_bound(tmp_path, monkeypat
     clock = LoopClock()
     _mark_git_op_started(sid)
     try:
-        sync = asyncio.create_task(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        )
+        sync = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, sync)
         await _still_waits_after(clock, cli_op_bound(_AN_HOUR) - 60, sync)
         clock.advance(60)
@@ -208,9 +204,7 @@ async def test_a_sync_that_finds_another_op_once_the_first_ended_says_it_gave_up
     _mark_git_op_started(sid)
     try:
         with capture_records() as captured:
-            task = asyncio.create_task(
-                fetcher.fetch_and_notify_on_changes(force_fetch=True)
-            )
+            task = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
             await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, task)
             assert calls == [True]
             _mark_git_op_done(sid)
@@ -294,9 +288,7 @@ def test_fork_handler_drops_op_gone_waiters(monkeypatch):
     monkeypatch.setattr(git_fetcher, "_git_busy", set())
     monkeypatch.setattr(git_fetcher, "_repack_lock", threading.Lock())
     monkeypatch.setattr(git_fetcher, "_repack_lock_fds", set())
-    monkeypatch.setattr(
-        git_fetcher, "_live_ops_semaphores", weakref.WeakKeyDictionary()
-    )
+    monkeypatch.setattr(git_fetcher, "_live_ops_semaphores", weakref.WeakKeyDictionary())
     git_fetcher._op_gone_waiters["inherited"] = [(None, None)]
     git_fetcher._git_op_bounds["inherited"] = 120.0
     git_fetcher._scope_op_gone_waiters["inherited"] = [(None, None)]
@@ -352,9 +344,7 @@ async def test_a_refresh_behind_a_lingering_op_fetches_after_it(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_cli_sync_behind_a_stopping_op_does_not_wait_past_its_stop(
-    tmp_path, monkeypatch
-):
+async def test_a_cli_sync_behind_a_stopping_op_does_not_wait_past_its_stop(tmp_path, monkeypatch):
     """A git command-line op counts as running until git has been stopped (its
     on_gone), which can be after the op returned.
 
@@ -417,9 +407,7 @@ async def test_a_refresh_right_after_a_fetch_started_syncs_once_git_is_killed(
     )
 
     with capture_records() as captured:
-        refresh = asyncio.create_task(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        )
+        refresh = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, refresh)
         await _still_waits_after(clock, _AN_HOUR + _stopped_with_sigkill(), refresh)
         killed.set()
@@ -433,9 +421,7 @@ async def test_a_refresh_right_after_a_fetch_started_syncs_once_git_is_killed(
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_behind_a_clone_waits_up_to_the_clone_timeout(
-    tmp_path, monkeypatch
-):
+async def test_a_refresh_behind_a_clone_waits_up_to_the_clone_timeout(tmp_path, monkeypatch):
     """A git command-line clone has SCOPES_GIT_CLONE_TIMEOUT, longer than a
     fetch's: a refresh skipped behind one still syncs once the clone ends,
     after SCOPES_GIT_FETCH_TIMEOUT has passed."""
@@ -458,9 +444,7 @@ async def test_a_refresh_behind_a_clone_waits_up_to_the_clone_timeout(
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_behind_a_fetch_waits_up_to_the_fetch_s_bound(
-    tmp_path, monkeypatch
-):
+async def test_a_refresh_behind_a_fetch_waits_up_to_the_fetch_s_bound(tmp_path, monkeypatch):
     """A fetch in flight past its bound (stuck where no signal reaches): the
     refresh gives up once the bound is over."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 5 * _AN_HOUR)
@@ -470,9 +454,7 @@ async def test_a_refresh_behind_a_fetch_waits_up_to_the_fetch_s_bound(
     clock = LoopClock()
     fetch, unstuck = await _start_cli_op(sid, _AN_HOUR)
     try:
-        refresh = asyncio.create_task(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        )
+        refresh = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
         await _waits_for_the_op_of(git_fetcher._op_gone_waiters, sid, refresh)
         await _still_waits_after(clock, cli_op_bound(_AN_HOUR) - 60, refresh)
         clock.advance(60)
@@ -647,9 +629,7 @@ class _HeldClones:
         self._outliving = []
         self.started = asyncio.Event()
 
-    async def __call__(
-        self, url, path, source, *, timeout, on_gone, on_started, **kwargs
-    ):
+    async def __call__(self, url, path, source, *, timeout, on_gone, on_started, **kwargs):
         if not url.startswith("https://held.example.test/"):
             return await self._real(
                 url,
@@ -975,9 +955,7 @@ class _OneScope:
 def _service(base, url):
     scope = Scope(
         scope_id="capped",
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="master", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
     )
     return ScopesService(base_dir=base, scopes=_OneScope(scope), pubsub_endpoint=None)
 
@@ -1010,8 +988,7 @@ async def test_a_pass_s_sync_refused_at_the_cap_is_left_to_the_pass(
             await service.sync_scope(scope_id="capped")
 
     assert _refusals(captured) == [
-        "Skipping scope capped this pass: in-flight git ops (1) reached "
-        "SCOPES_GIT_MAX_ZOMBIES (1)"
+        "Skipping scope capped this pass: in-flight git ops (1) reached SCOPES_GIT_MAX_ZOMBIES (1)"
     ]
 
 

@@ -52,9 +52,7 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _datasource,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 SCOPE = "documents"
@@ -153,10 +151,7 @@ async def _serving(
 
 def _entries(received: List[Any]) -> List[Any]:
     """The url and topics of each entry of each update the subscriber got."""
-    return [
-        [(entry["url"], entry["topics"]) for entry in update["entries"]]
-        for update in received
-    ]
+    return [[(entry["url"], entry["topics"]) for entry in update["entries"]] for update in received]
 
 
 async def _post(app: FastAPI, path: str, update: Any, headers=None) -> Tuple[int, Any]:
@@ -180,9 +175,7 @@ async def _post_data_config(server: _Server, update: Any) -> Tuple[int, Any]:
 
 async def _post_scope_update(server: _Server, tmp_path) -> Tuple[int, Any]:
     scopes = _Scopes([_scope(SCOPE)])
-    service = ScopesService(
-        base_dir=tmp_path, scopes=scopes, pubsub_endpoint=server.endpoint
-    )
+    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=server.endpoint)
     app = FastAPI()
     app.include_router(
         init_scope_router(scopes, _ScopeAuthenticator(None), server.endpoint, service),
@@ -204,9 +197,7 @@ async def _post_route(route: str, server: _Server, tmp_path) -> Tuple[int, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-async def test_a_route_answers_not_delivered_during_a_gap(
-    frozen_counts, tmp_path, route
-):
+async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_path, route):
     async with _serving(freeze=True, backbone="lost") as server:
         status, body = await _post_route(route, server, tmp_path)
         received = server.received
@@ -242,9 +233,7 @@ async def test_a_route_answers_as_before_when_nothing_freezes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
-    frozen_counts, tmp_path, route
-):
+async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(frozen_counts, tmp_path, route):
     """A gap freezes no publish whose topics are all exempt: the update
     reaches its subscriber, is not counted, and the route answers as
     before."""
@@ -267,14 +256,10 @@ async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
             ["policy_data", "tenants"],
             id="an-exempt-and-another-topic",
         ),
-        pytest.param(
-            ["policy_data/users"], ["policy_data/users"], id="exempt-but-not-its-parent"
-        ),
+        pytest.param(["policy_data/users"], ["policy_data/users"], id="exempt-but-not-its-parent"),
     ],
 )
-async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
-    frozen_counts, exempt, topics
-):
+async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(frozen_counts, exempt, topics):
     """The update goes out in one publish, on its topics and their parents
     ('a/b' on 'a' and 'a/b'). Unless every one of those is exempt, a gap
     freezes the whole publish, the exempt topic's subscriber gets nothing
@@ -330,9 +315,7 @@ async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
             server.broadcaster._backbone_connected = False
             await self._publish_impl(topics, data)
 
-        monkeypatch.setattr(
-            ServerSideTopicPublisher, "publish", lose_the_backbone_then_publish
-        )
+        monkeypatch.setattr(ServerSideTopicPublisher, "publish", lose_the_backbone_then_publish)
         status, body = await _post_route(route, server, tmp_path)
         received = server.received
 

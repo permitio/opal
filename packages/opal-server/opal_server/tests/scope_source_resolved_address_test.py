@@ -130,16 +130,12 @@ def test_with_the_setting_on_no_name_is_resolved(resolver, monkeypatch):
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
 
 
 def _config(env) -> dict:
     count = int(env["GIT_CONFIG_COUNT"])
-    pairs = [
-        (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)
-    ]
+    pairs = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
     return pairs
 
 
@@ -151,9 +147,7 @@ def _config(env) -> dict:
         ("https://Repo.Example.Test:8443/org/r.git", 8443),
     ],
 )
-def test_git_fetches_an_http_source_from_the_addresses_checked(
-    url, port, resolver, tmp_path
-):
+def test_git_fetches_an_http_source_from_the_addresses_checked(url, port, resolver, tmp_path):
     answers, _ = resolver
     answers["repo.example.test"] = ["93.184.216.34", "2001:db8::1"]
     source = _source(url)
@@ -192,9 +186,7 @@ def _two_names(resolver) -> None:
         ("https://repo%2Eexample.test%2E/org/r.git", "repo.example.test.", 443),
     ],
 )
-def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(
-    url, host, port, resolver
-):
+def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(url, host, port, resolver):
     """curl percent-decodes the host it is given and connects to that name:
     git is given the addresses that name was checked at, under that name."""
     _two_names(resolver)
@@ -327,9 +319,7 @@ async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address
     source = _source(url)
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match=_SETTING):
-        await git_cli.cli_clone(
-            url, tmp_path / "clone", source, remote="origin", timeout=30
-        )
+        await git_cli.cli_clone(url, tmp_path / "clone", source, remote="origin", timeout=30)
 
     assert not (tmp_path / "clone").exists()
     fd = git_cli.take_clone_lock(tmp_path / "clone")
@@ -379,9 +369,7 @@ def test_only_a_git_that_takes_curlopt_resolve_is_given_the_addresses(
 
 
 @pytest.mark.parametrize("allow", [False, True])
-def test_a_scopes_server_with_a_git_that_cannot_pin_warns_at_start(
-    allow, tmp_path, monkeypatch
-):
+def test_a_scopes_server_with_a_git_that_cannot_pin_warns_at_start(allow, tmp_path, monkeypatch):
     from opal_common.tests.log_capture import capture_records
 
     _git_of_version(tmp_path, monkeypatch, "2.34.1")

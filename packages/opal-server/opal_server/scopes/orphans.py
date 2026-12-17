@@ -162,9 +162,7 @@ class _Undecided(Exception):
     ``unused`` and ``removed`` what it had seen and done by then;
     ``forget``, whether its sightings go with it."""
 
-    def __init__(
-        self, outcome: str, why: str, unused: int = 0, *, forget: bool = True
-    ) -> None:
+    def __init__(self, outcome: str, why: str, unused: int = 0, *, forget: bool = True) -> None:
         super().__init__(why)
         self.outcome = outcome
         self.counted = 0
@@ -288,9 +286,7 @@ async def _bounded(read):
     try:
         return await asyncio.wait_for(read, timeout=timeout)
     except asyncio.TimeoutError:
-        raise _Undecided(
-            "store_error", f"reading the scopes took more than {timeout}s"
-        ) from None
+        raise _Undecided("store_error", f"reading the scopes took more than {timeout}s") from None
 
 
 def _required_source_ids(scopes: Sequence[Scope]) -> Set[str]:
@@ -309,9 +305,7 @@ def _required_source_ids(scopes: Sequence[Scope]) -> Set[str]:
     if not opal_server_config.SCOPES_READY_REQUIRED_REPOS:
         return set()
     stored = required_source_ids(
-        (scope, source_id)
-        for scope in scopes
-        if (source_id := _clone_of(scope)) is not None
+        (scope, source_id) for scope in scopes if (source_id := _clone_of(scope)) is not None
     )
     kept: Set[str] = set()
     for url in opal_server_config.SCOPES_READY_REQUIRED_REPOS:
@@ -405,9 +399,7 @@ class OrphanCloneSweeper:
         else:
             metrics.gauge("opal_server.scopes.orphan_clone_dirs", outcome.unused)
         outcome = replace(outcome, lock_files_removed=lock_files_removed)
-        metrics.increment(
-            "opal_server.scopes.orphan_sweep", tags={"outcome": outcome.outcome}
-        )
+        metrics.increment("opal_server.scopes.orphan_sweep", tags={"outcome": outcome.outcome})
         logger.info(
             "Orphan sweep: {counted} clone dirs, {unused} unused, {removed} removed, "
             "outcome {outcome} ({failed} failed, {busy} kept busy, {used_again} used "
@@ -481,8 +473,7 @@ class OrphanCloneSweeper:
         for name in sorted(links - self._links_warned):
             self._links_warned.add(name)
             logger.warning(
-                "Orphan sweep: {path} is a symlink, not a scope clone: never "
-                "counted or removed",
+                "Orphan sweep: {path} is a symlink, not a scope clone: never counted or removed",
                 path=str(self._clones / name),
             )
         if not counted:
@@ -507,9 +498,7 @@ class OrphanCloneSweeper:
         judged = counted - _required_source_ids(scopes)
         unused = judged - used
         try:
-            self._refuse_unless_vouched(
-                listed, scopes, judged, unused, orphan_sweep_max_share()
-            )
+            self._refuse_unless_vouched(listed, scopes, judged, unused, orphan_sweep_max_share())
         except _Undecided as e:
             e.counted = len(counted)
             raise
@@ -535,10 +524,7 @@ class OrphanCloneSweeper:
                 source_id
                 for source_id, seen in self._first_seen.items()
                 if now - seen >= interval
-                and (
-                    source_id not in self._backoff
-                    or now >= self._backoff[source_id].retry_at
-                )
+                and (source_id not in self._backoff or now >= self._backoff[source_id].retry_at)
             ),
             key=lambda source_id: (self._first_seen[source_id], source_id),
         )
@@ -632,22 +618,18 @@ class OrphanCloneSweeper:
             listed = set(await self._scopes.ids())
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading the scopes failed: {describe_error(e)}"
-            )
+            raise _Undecided("store_error", f"reading the scopes failed: {describe_error(e)}")
         missed = sorted(listed - {scope.scope_id for scope in scopes})
         if len(missed) > _MAX_LISTING_GAP_READS:
             raise _Undecided(
                 "store_inconsistent",
-                f"{len(missed)} scopes listed by key are missing from the "
-                "listing of the records",
+                f"{len(missed)} scopes listed by key are missing from the listing of the records",
             )
         for scope_id in missed:
             if await self._get(scope_id) is not None:
                 raise _Undecided(
                     "store_inconsistent",
-                    f"scope {scope_id} is stored, but the listing of the records "
-                    "missed it",
+                    f"scope {scope_id} is stored, but the listing of the records missed it",
                 )
         return listed, scopes
 
@@ -662,9 +644,7 @@ class OrphanCloneSweeper:
         except ScopeNotFoundError:
             return None
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading scope {scope_id} failed: {describe_error(e)}"
-            )
+            raise _Undecided("store_error", f"reading scope {scope_id} failed: {describe_error(e)}")
 
     async def _user_of(self, source_id: str) -> Optional[str]:
         """The id of a scope stored now whose clone ``source_id`` is: from a
@@ -680,9 +660,7 @@ class OrphanCloneSweeper:
         try:
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading the scopes failed: {describe_error(e)}"
-            )
+            raise _Undecided("store_error", f"reading the scopes failed: {describe_error(e)}")
         for scope in scopes:
             if _clone_of(scope) == source_id:
                 return scope.scope_id
@@ -709,9 +687,7 @@ class OrphanCloneSweeper:
                 )
         return None
 
-    async def _reclaim(
-        self, source_id: str, now: float, interval: float
-    ) -> Optional[str]:
+    async def _reclaim(self, source_id: str, now: float, interval: float) -> Optional[str]:
         """Remove one unused clone that no task of this process holds
         (source_busy): "removed", "busy", "failed", "used" (a scope stored
         since the look uses it), or None when it was gone already.
@@ -792,9 +768,7 @@ class OrphanCloneSweeper:
         )
         return "busy"
 
-    def _back_off(
-        self, source_id: str, now: float, interval: float
-    ) -> Tuple[int, float]:
+    def _back_off(self, source_id: str, now: float, interval: float) -> Tuple[int, float]:
         """Put off the clone's next try: one interval after its first failure
         in a row, then two, four and so on; the failures so far, and the
         wait."""
@@ -817,9 +791,7 @@ class OrphanCloneSweeper:
         )
         return "failed"
 
-    async def _remove_stale_marks(
-        self, source_id: str, branches: Set[str], read_at: float
-    ) -> int:
+    async def _remove_stale_marks(self, source_id: str, branches: Set[str], read_at: float) -> int:
         """remove_stale_fetch_marks for one clone kept, under its lock_source;
         0 while it is busy."""
         if source_busy(source_id):
@@ -830,9 +802,7 @@ class OrphanCloneSweeper:
             try:
                 path = self._clones / source_id
                 try:
-                    removed = await run_sync(
-                        remove_stale_fetch_marks, path, branches, read_at
-                    )
+                    removed = await run_sync(remove_stale_fetch_marks, path, branches, read_at)
                 except OSError as e:
                     logger.warning(
                         "Orphan sweep: could not remove the stale fetch marks of "
@@ -846,8 +816,7 @@ class OrphanCloneSweeper:
                     GitPolicyFetcher.repo_locks.pop(source_id, None)
         if removed:
             logger.debug(
-                "Orphan sweep: removed {count} stale fetch marks of scope clone "
-                "{source_id}",
+                "Orphan sweep: removed {count} stale fetch marks of scope clone {source_id}",
                 count=removed,
                 source_id=source_id,
             )

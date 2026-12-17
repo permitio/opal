@@ -64,9 +64,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 AUTHOR = git.Actor("test", "test@example.com")
 POSTGRES = "postgres://opal:secret@db:5432/opal"
@@ -110,9 +108,7 @@ def _push(repo_dir: Path, count: int) -> Tuple[git.Commit, git.Commit]:
     return old, new
 
 
-def _push_that_moves_a_file(
-    repo_dir: Path, count: int
-) -> Tuple[git.Commit, git.Commit]:
+def _push_that_moves_a_file(repo_dir: Path, count: int) -> Tuple[git.Commit, git.Commit]:
     """A repo at ``repo_dir`` with a push that adds a policy file in each of
     ``count`` directories and moves a file from the second of SIBLINGS to the
     first, its package renamed after its new directory: git sees a file
@@ -226,9 +222,7 @@ class _OldClient(_Client):
     def __init__(self, *subscriptions: str):
         scope_id = opal_client_config.SCOPE_ID
         if scope_id == "default":
-            roots = PathUtils.non_intersecting_directories(
-                [Path(d) for d in subscriptions]
-            )
+            roots = PathUtils.non_intersecting_directories([Path(d) for d in subscriptions])
             topics = [f"policy:{root}" for root in roots]
         else:
             topics = [f"{scope_id}:policy:."]
@@ -257,9 +251,7 @@ def _maker(repo: git.Repo, directories: List[str]) -> BundleMaker:
     return BundleMaker(repo, in_directories=in_directories, extensions=[".rego"])
 
 
-def _bundle(
-    repo_dir: Path, directories: List[str], old: git.Commit, new: git.Commit
-) -> dict:
+def _bundle(repo_dir: Path, directories: List[str], old: git.Commit, new: git.Commit) -> dict:
     """The bundle the server sends a client at ``old`` that fetches
     ``directories``."""
     with git.Repo(repo_dir) as repo:
@@ -269,9 +261,7 @@ def _bundle(
     return bundle.model_dump()
 
 
-def _policy_files(
-    repo_dir: Path, directories: List[str], commit: git.Commit
-) -> Set[str]:
+def _policy_files(repo_dir: Path, directories: List[str], commit: git.Commit) -> Set[str]:
     """The policy files of ``directories`` at ``commit``: what a full bundle
     holds."""
     with git.Repo(repo_dir) as repo:
@@ -308,9 +298,7 @@ async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
-    tmp_path, backbone
-):
+async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(tmp_path, backbone):
     old, new = _push(tmp_path / "repo", MANY)
     with capture_records() as logs:
         await _publish(_worker(backbone), old, new)
@@ -321,9 +309,7 @@ async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
 
 
 @pytest.mark.asyncio
-async def test_each_topic_of_a_split_update_carries_its_own_directory(
-    tmp_path, backbone
-):
+async def test_each_topic_of_a_split_update_carries_its_own_directory(tmp_path, backbone):
     old, new = _push(tmp_path / "repo", MANY)
     await _publish(_worker(backbone), old, new)
 
@@ -351,9 +337,7 @@ async def test_a_split_update_is_logged_once_as_a_warning(tmp_path, backbone):
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
-    tmp_path, backbone
-):
+async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(tmp_path, backbone):
     """The watcher's notification of the whole repo names no directory when
     the repo has no policy file: there is no topic to measure."""
     with git.Repo.init(tmp_path / "repo") as repo:
@@ -570,9 +554,7 @@ async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_w
     _, new = _push(GitPolicyFetcher.repo_clone_path(tmp_path, source), MANY)
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", SCOPE_ID)
     client = client_kind(".")
-    callbacks = NewCommitsCallbacks(
-        tmp_path, SCOPE_ID, source, _worker(backbone).endpoint
-    )
+    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, _worker(backbone).endpoint)
 
     with capture_records() as logs:
         await callbacks.on_update(None, new.hexsha)

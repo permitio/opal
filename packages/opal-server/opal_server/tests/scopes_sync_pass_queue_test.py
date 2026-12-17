@@ -100,11 +100,7 @@ async def test_requests_during_a_pass_share_one_follow_up_pass(records):
         await _settle()
         assert len(passes.calls) == 2
 
-        ends = [
-            r
-            for r in records
-            if r["level"].name == "INFO" and _END_LINE in r["message"]
-        ]
+        ends = [r for r in records if r["level"].name == "INFO" and _END_LINE in r["message"]]
         assert [r["extra"]["requests"] for r in ends] == [1, 3]
         assert all("ended after" in r["message"] for r in ends)
 
@@ -150,24 +146,16 @@ async def test_each_request_is_served_by_a_pass_started_after_it():
 @pytest.mark.asyncio
 async def test_flags_merge_full_and_no_backoff_win():
     async with _queue() as (q, passes):
-        running = asyncio.create_task(
-            q.request(only_poll_updates=True, honor_backoff=True)
-        )
+        running = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
         await passes.started(1)
-        periodic = asyncio.create_task(
-            q.request(only_poll_updates=True, honor_backoff=True)
-        )
-        refresh_all = asyncio.create_task(
-            q.request(only_poll_updates=False, honor_backoff=False)
-        )
+        periodic = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
+        refresh_all = asyncio.create_task(q.request(only_poll_updates=False, honor_backoff=False))
         await _settle()
         passes.release(0)
         await passes.started(2)
         assert passes.calls[1] == (False, False)
 
-        lone_periodic = asyncio.create_task(
-            q.request(only_poll_updates=True, honor_backoff=True)
-        )
+        lone_periodic = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
         await _settle()
         passes.release(1)
         await passes.started(3)
@@ -183,9 +171,7 @@ async def test_flags_merge_full_and_no_backoff_win():
         assert passes.calls[3] == (True, False)
         passes.release(3)
         await asyncio.wait_for(
-            asyncio.gather(
-                running, periodic, refresh_all, lone_periodic, *poll_but_no_backoff
-            ),
+            asyncio.gather(running, periodic, refresh_all, lone_periodic, *poll_but_no_backoff),
             timeout=30,
         )
 

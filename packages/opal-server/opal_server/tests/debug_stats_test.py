@@ -56,9 +56,7 @@ class _ChurningDict(dict):
 
 def test_stats_survive_concurrent_cache_mutation(monkeypatch):
     monkeypatch.setattr(GitPolicyFetcher, "repos", _ChurningDict({"/c/x": object()}))
-    monkeypatch.setattr(
-        GitPolicyFetcher, "repos_last_fetched", _ChurningDict({"sid-1": "ts"})
-    )
+    monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", _ChurningDict({"sid-1": "ts"}))
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", _ChurningDict({"sid-1": 1}))
 
     stats = git_fetcher_cache_stats()  # must not iterate the live dicts

@@ -38,9 +38,7 @@ def _size(record: dict) -> int:
 
 
 def _records(stats: OpalStatistics) -> List[str]:
-    return sorted(
-        record.rpc_id for records in stats.state.clients.values() for record in records
-    )
+    return sorted(record.rpc_id for records in stats.state.clients.values() for record in records)
 
 
 @pytest.fixture
@@ -119,8 +117,7 @@ async def test_another_workers_state_is_taken_up_to_the_limit(limit):
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
     clients: Dict[str, Any] = {
-        f"client-{n}": [ChannelStats(**_record(f"client-{n}", f"rpc-{n}"))]
-        for n in range(5)
+        f"client-{n}": [ChannelStats(**_record(f"client-{n}", f"rpc-{n}"))] for n in range(5)
     }
     response = SyncResponse(
         requesting_worker_id="worker-1",

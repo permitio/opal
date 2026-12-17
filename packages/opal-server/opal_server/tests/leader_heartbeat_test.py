@@ -181,9 +181,7 @@ def test_a_failed_write_leaves_no_temporary_file(base, monkeypatch):
     assert list(base.iterdir()) == []
 
 
-def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(
-    sink, monkeypatch
-):
+def test_each_beat_sends_the_leader_gauge_and_every_third_the_fetch_metrics(sink, monkeypatch):
     emitted = []
     monkeypatch.setattr(health, "emit_repo_fetch_metrics", emitted.append)
     heartbeat = LeaderHeartbeat()
@@ -282,9 +280,7 @@ async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
         heartbeat.beat(1)
         within = _read(base)["at"]
         past = time.monotonic() + 601
-        monkeypatch.setattr(
-            health, "cli_ops_past_bound", lambda: cli_ops_past_bound(now=past)
-        )
+        monkeypatch.setattr(health, "cli_ops_past_bound", lambda: cli_ops_past_bound(now=past))
         assert cli_ops_past_bound(now=past) == 1
         wall.now += 10
         heartbeat.beat(2)
@@ -432,9 +428,7 @@ def test_a_source_that_never_cloned_still_reports_its_failures(base, sink):
 
 
 def test_the_tags_carry_no_url(base, sink):
-    fetcher = GitPolicyFetcher(
-        base, "scope", _source("https://u:hunter2@h.example/r.git")
-    )
+    fetcher = GitPolicyFetcher(base, "scope", _source("https://u:hunter2@h.example/r.git"))
     fetcher._record_source_failure(TimeoutError("timed out"))
     _clone(base, fetcher._source_id, fetch_head_age=1)
     sink.clear()
@@ -446,12 +440,8 @@ def test_the_tags_carry_no_url(base, sink):
 
 
 @pytest.mark.parametrize("backoff_base", [0.0, 30.0])
-def test_fetch_failures_count_with_the_backoff_on_or_off(
-    base, sink, monkeypatch, backoff_base
-):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff_base
-    )
+def test_fetch_failures_count_with_the_backoff_on_or_off(base, sink, monkeypatch, backoff_base):
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff_base)
     fetcher = GitPolicyFetcher(base, "scope", _source())
     _clone(base, fetcher._source_id, fetch_head_age=1)
     for _ in range(3):
@@ -481,9 +471,7 @@ def test_the_failure_counts_survive_the_pre_fork_reset(base):
 
 
 @pytest.mark.asyncio
-async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(
-    base, sink, monkeypatch
-):
+async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(base, sink, monkeypatch):
     """A clone git refuses (no such repository) counts one failure, and the
     heartbeat goes on through it."""
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.02)

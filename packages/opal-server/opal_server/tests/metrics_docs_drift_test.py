@@ -153,8 +153,7 @@ def _tag_names(tags: ast.expr | None) -> frozenset[str] | None:
     if tags is None or (isinstance(tags, ast.Constant) and tags.value is None):
         return frozenset()
     if isinstance(tags, ast.Dict) and all(
-        isinstance(key, ast.Constant) and isinstance(key.value, str)
-        for key in tags.keys
+        isinstance(key, ast.Constant) and isinstance(key.value, str) for key in tags.keys
     ):
         return frozenset(key.value for key in tags.keys)
     return None
@@ -182,10 +181,7 @@ class _MetricCalls(ast.NodeVisitor):
         """The facade function the call sends through, if it is one."""
         func = call.func
         if isinstance(func, ast.Attribute):
-            if (
-                func.attr in _FACADE_FUNCTIONS
-                and ast.unparse(func.value) in self._modules
-            ):
+            if func.attr in _FACADE_FUNCTIONS and ast.unparse(func.value) in self._modules:
                 return func.attr
             return None
         if isinstance(func, ast.Name):
@@ -391,14 +387,10 @@ def test_each_row_gives_the_type_and_tags_the_code_sends():
         if name not in rows:
             continue
         if sent.kinds != {rows[name].kind}:
-            wrong.append(
-                f"`{name}`: Type `{rows[name].kind}`, sent as {sorted(sent.kinds)}"
-            )
+            wrong.append(f"`{name}`: Type `{rows[name].kind}`, sent as {sorted(sent.kinds)}")
         documented = _documented_tags(name, rows)
         if sent.tags != documented:
-            wrong.append(
-                f"`{name}`: Tags {sorted(documented)}, sent with {sorted(sent.tags)}"
-            )
+            wrong.append(f"`{name}`: Tags {sorted(documented)}, sent with {sorted(sent.tags)}")
     assert not wrong, (
         f"{len(wrong)} rows of {_MDX.name} give another type or other tags than "
         f"the code sends: {wrong}. Make the row say what the code sends."

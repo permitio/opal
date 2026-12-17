@@ -70,9 +70,7 @@ def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthentic
         _refuse_bad_request(req)
         claims = {"peer_type": req.type.value, **req.claims}
         jti = uuid4().hex
-        token = signer.sign(
-            sub=req.id, token_lifetime=req.ttl, custom_claims=claims, jti=jti
-        )
+        token = signer.sign(sub=req.id, token_lifetime=req.ttl, custom_claims=claims, jti=jti)
         # The details report the token's own id with its claims, so that
         # OPAL_AUTH_REVOKED_TOKEN_IDS can name it.
         claims["jti"] = jti

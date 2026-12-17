@@ -91,11 +91,7 @@ class RecordingPubSub:
         self.published.append((topics, data))
 
     def syncs(self):
-        return [
-            d
-            for t, d in self.published
-            if t == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-        ]
+        return [d for t, d in self.published if t == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
 
 
 class SlowPubSub(RecordingPubSub):
@@ -119,9 +115,7 @@ def _app(pubsub, *scopes):
 
 
 def _app_with_repository(pubsub, repo):
-    service = ScopesService(
-        base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub
-    )
+    service = ScopesService(base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub)
     app = FastAPI()
     app.include_router(
         init_scope_router(repo, FakeAuthenticator(), pubsub, service),
@@ -171,14 +165,10 @@ def bed(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 64)
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about the clone and branch waits (scope_policy_fresh_fetch_test).
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 10.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", WAIT)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0)
     monkeypatch.setattr(scopes_api, "_CLONE_WAIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight", 0)
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight_by_holder", {})
@@ -279,9 +269,7 @@ def test_a_branch_fetched_while_held_is_served(monkeypatch, emitted):
     assert resp.json()["hash"] == "head"
     assert calls == ["abc", "abc", "abc"], "the client's base_hash was not kept"
     # Not forced: only servers whose clone lacks the branch fetch.
-    assert pubsub.syncs() == [
-        {"scope_id": "live", "force_fetch": False, "honor_backoff": True}
-    ]
+    assert pubsub.syncs() == [{"scope_id": "live", "force_fetch": False, "honor_backoff": True}]
     assert _refreshes(emitted) == ["requested"]
     assert _waits(emitted) == [{"outcome": "served", "for": "branch"}]
 
@@ -359,9 +347,7 @@ def test_after_a_requested_sync_has_had_its_chance_a_miss_is_answered_at_once(
 def test_a_new_interval_requests_again(monkeypatch):
     """An interval shorter than the hold: by the time the first hold runs out
     the interval is over, so the next miss requests a sync of its own."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
     pubsub = RecordingPubSub()
     client = _client(pubsub)
     _script(monkeypatch, _missing)
@@ -446,9 +432,7 @@ async def test_scopes_without_a_clone_share_one_sync_request(monkeypatch, emitte
 
 @pytest.mark.parametrize("interval", [0.0, -1.0, float("nan"), float("inf")])
 def test_a_disabled_interval_keeps_the_immediate_409(monkeypatch, interval):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", interval
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", interval)
     pubsub = RecordingPubSub()
     calls = _script(monkeypatch, _missing, _ready)
 
@@ -527,9 +511,7 @@ def test_a_sync_that_cannot_be_requested_gives_the_interval_back(monkeypatch, em
     assert _refreshes(emitted) == ["publish_failed", "requested"]
 
 
-def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
-    monkeypatch, emitted
-):
+def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(monkeypatch, emitted):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 1)
     pubsub = RecordingPubSub()
     client = _client(pubsub)
@@ -566,15 +548,11 @@ def test_a_clone_that_lands_without_the_branch_is_waited_for(monkeypatch, emitte
     resp = _client(pubsub).get("/scopes/live/policy")
 
     assert resp.status_code == 200
-    assert pubsub.syncs() == [
-        {"scope_id": "live", "force_fetch": False, "honor_backoff": True}
-    ]
+    assert pubsub.syncs() == [{"scope_id": "live", "force_fetch": False, "honor_backoff": True}]
     assert _waits(emitted) == [{"outcome": "served", "for": "branch"}]
 
 
-def test_a_clone_that_lands_without_the_branch_for_good_gets_the_409(
-    monkeypatch, emitted
-):
+def test_a_clone_that_lands_without_the_branch_for_good_gets_the_409(monkeypatch, emitted):
     pubsub = RecordingPubSub()
     _script(monkeypatch, _populating, _missing)
 
@@ -615,16 +593,12 @@ async def test_a_client_that_hangs_up_during_a_branch_wait_is_not_reported(
 
     transport = httpx.ASGITransport(app=_app(RecordingPubSub()))
     with capture_records() as logs:
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://bed"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
             resp = await client.get("/scopes/live/policy")
 
     assert resp.status_code == status
     assert _waits(emitted) == [{"outcome": "disconnected", "for": "branch"}]
-    assert not [
-        r["message"] for r in logs.emitted if r["level"].name in ("WARNING", "ERROR")
-    ]
+    assert not [r["message"] for r in logs.emitted if r["level"].name in ("WARNING", "ERROR")]
     assert not [t for t, _ in emitted["event"] if t == "ScopePolicyUnavailable"], (
         "a client that had hung up still produced a 409 event"
     )
@@ -787,9 +761,7 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = service
-    await task.trigger(
-        None, {"scope_id": "s", "force_fetch": True, "repointed": repointed}
-    )
+    await task.trigger(None, {"scope_id": "s", "force_fetch": True, "repointed": repointed})
 
     assert len(pubsub.published) == publishes
 
@@ -803,17 +775,13 @@ async def test_on_update_names_every_directory_only_for_a_repoint(tmp_path, noti
 
     Mutation: changing `previous_head is None or self._notify_all` back to
     `previous_head is None` fails the repoint case."""
-    source = GitPolicyScopeSource(
-        source_type="git", url="https://git/a.git", auth=NoAuthData()
-    )
+    source = GitPolicyScopeSource(source_type="git", url="https://git/a.git", auth=NoAuthData())
     repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
     _commit(repo, "one/a.rego", "package one\n")
     old = _commit(repo, "two/b.rego", "package two\n").hexsha
     head = _commit(repo, "one/a.rego", "package one\n\ndefault x := 1\n").hexsha
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(
-        tmp_path, "s", source, pubsub, notify_all=notify_all
-    )
+    callbacks = NewCommitsCallbacks(tmp_path, "s", source, pubsub, notify_all=notify_all)
 
     await callbacks.on_update(old, head)
 
@@ -828,9 +796,7 @@ async def test_on_update_names_every_directory_only_for_a_repoint(tmp_path, noti
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
-    monkeypatch, emitted
-):
+async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(monkeypatch, emitted):
     """A request that rides another's sync gets that request's deadline, not a
     fresh one: a branch that does not exist holds requests for at most one
     clone wait after the sync was requested.
@@ -881,9 +847,7 @@ def test_a_branch_miss_late_in_a_clone_wait_keeps_the_clone_waits_deadline(
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(
-    monkeypatch, emitted
-):
+async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(monkeypatch, emitted):
     """The clone lands without the branch, and the request may not wait for it
     (here: no sync can be requested, as on the default-scope path).
 
@@ -903,9 +867,7 @@ async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(
     assert _refreshes(emitted) == []
 
 
-def test_an_in_loop_miss_after_the_sync_had_its_chance_is_answered_at_once(
-    monkeypatch, emitted
-):
+def test_an_in_loop_miss_after_the_sync_had_its_chance_is_answered_at_once(monkeypatch, emitted):
     pubsub = RecordingPubSub()
     client = _client(pubsub)
     _script(monkeypatch, _missing)
@@ -940,9 +902,7 @@ async def test_riders_of_a_failed_publish_are_released(monkeypatch, emitted):
             resp = await client.get("/scopes/live/policy")
             return resp, idle_clock.now - started
 
-        first, (ridden, held) = await asyncio.gather(
-            client.get("/scopes/live/policy"), rider()
-        )
+        first, (ridden, held) = await asyncio.gather(client.get("/scopes/live/policy"), rider())
 
     assert first.status_code == ridden.status_code == 409
     # The publish ends 0.07 s after the rider came, and its polls are 0.02 s apart.
@@ -1001,9 +961,7 @@ def _shared_bed(tmp_path):
 def _git_scope(scope_id, url, branch):
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
@@ -1011,9 +969,7 @@ def _push_branch(origin, branch, marker):
     """Create ``branch`` on the origin from main, with its own marker; return
     its head."""
     origin.git.checkout("-b", branch, "main")
-    head = _commit(
-        origin, "policy/app.rego", f'package app\n\nmarker := "{marker}"\n'
-    ).hexsha
+    head = _commit(origin, "policy/app.rego", f'package app\n\nmarker := "{marker}"\n').hexsha
     origin.git.checkout("main")
     return head
 
@@ -1034,9 +990,7 @@ class SyncingPubSub(RecordingPubSub):
     async def publish(self, topics, data=None):
         await super().publish(topics, data)
         if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC:
-            self.syncs_running.append(
-                asyncio.ensure_future(self._task.trigger(topics, data))
-            )
+            self.syncs_running.append(asyncio.ensure_future(self._task.trigger(topics, data)))
 
 
 @pytest.mark.asyncio
@@ -1112,9 +1066,7 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     recording a fetch's completion time instead of its start fails the third.
     Dropping the coalescing is
     test_a_burst_for_a_missing_branch_costs_one_fetch's."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
     origin, url = _shared_bed(tmp_path)
     scopes = FakeScopeRepository([_git_scope("warm", url, "main")])
     pubsub = RecordingPubSub()
@@ -1138,9 +1090,7 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
         "the coalesced sync fetched again"
     )
     assert len(pubsub.published) == published + 1, "s2's clients were not told"
-    clone = git.Repo(
-        GitPolicyFetcher.repo_clone_path(tmp_path, scopes._scopes["s2"].policy)
-    )
+    clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scopes._scopes["s2"].policy))
     assert clone.commit("refs/remotes/origin/env2").hexsha == env2_head
 
     # 2. A branch pushed after the last fetch started, asked for after the
@@ -1244,9 +1194,7 @@ def test_put_stores_the_record_exactly_as_sent(monkeypatch):
 
     assert repo._scopes["live"] == new
     assert repo._scopes["live"].model_dump() == new.model_dump()
-    purges = [
-        d for t, d in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    ]
+    purges = [d for t, d in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]]
     assert [(p["source_id"], p["reason"]) for p in purges] == [
         (GitPolicyFetcher.source_id(old.policy), "repoint")
     ]
@@ -1265,15 +1213,11 @@ def _route_app(scopes, pubsub, service):
         init_scope_router(scopes, FakeAuthenticator(), pubsub, service),
         prefix="/scopes",
     )
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://bed"
-    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bed")
 
 
 @pytest.mark.asyncio
-async def test_a_held_poll_is_one_ref_lookup(
-    tmp_path, monkeypatch, clear_fetcher_caches
-):
+async def test_a_held_poll_is_one_ref_lookup(tmp_path, monkeypatch, clear_fetcher_caches):
     """A held request polls the scope's one remote-tracking ref and builds a
     bundle only once it is there, and nothing on its path lists every ref: on a
     clone of a repository with tens of thousands of branches, a listing costs
@@ -1405,12 +1349,8 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}]
 
 
-@pytest.mark.parametrize(
-    "making", [_half_made, _populating], ids=["half-made", "populating"]
-)
-def test_a_no_clone_hold_keeps_holding_through_a_clone_being_made(
-    monkeypatch, emitted, making
-):
+@pytest.mark.parametrize("making", [_half_made, _populating], ids=["half-made", "populating"])
+def test_a_no_clone_hold_keeps_holding_through_a_clone_being_made(monkeypatch, emitted, making):
     """A clone that is not a repository yet, then one with no refs yet.
 
     Mutation: leaving InvalidGitRepositoryError or CloneNotPopulatedError out
@@ -1431,9 +1371,7 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(monkeypatch, emitte
     Mutation: letting that lookup's GitError out ends the hold as `error`,
     with an early 503.
     """
-    monkeypatch.setattr(
-        GitPolicyFetcher, "make_bundle", lambda self, base_hash=None: _missing()
-    )
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda self, base_hash=None: _missing())
 
     resp = _client(RecordingPubSub()).get("/scopes/live/policy")
 
@@ -1529,9 +1467,7 @@ async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
-    monkeypatch, emitted
-):
+async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(monkeypatch, emitted):
     """A slow broadcast backend does not hold the request past its hold, and
     the claim is kept, since the publish may still go out.
 
@@ -1577,9 +1513,7 @@ async def test_a_failed_publish_gives_back_only_its_own_claim(monkeypatch, emitt
     Mutation: popping the scope's entry on any failed publish (as before)
     drops both.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
     claims = scopes_api._branch_refresh_requested
 
     async def fails():
@@ -1591,9 +1525,7 @@ async def test_a_failed_publish_gives_back_only_its_own_claim(monkeypatch, emitt
     now = loop.time()
     claims[_key()] = now - WAIT
     assert (
-        await scopes_api._branch_wait_claim(
-            _key(), fails, now, WAIT, now + WAIT, scope_id="live"
-        )
+        await scopes_api._branch_wait_claim(_key(), fails, now, WAIT, now + WAIT, scope_id="live")
         is None
     )
     assert claims[_key()] == now - WAIT
@@ -1607,9 +1539,7 @@ async def test_a_failed_publish_gives_back_only_its_own_claim(monkeypatch, emitt
 
     now = loop.time()
     pending = asyncio.ensure_future(
-        scopes_api._branch_wait_claim(
-            _key(), fails_late, now, WAIT, now + WAIT, scope_id="live"
-        )
+        scopes_api._branch_wait_claim(_key(), fails_late, now, WAIT, now + WAIT, scope_id="live")
     )
     await _until(lambda: claims.get(_key()) == now)  # its claim is recorded
     claims[_key()] = now + 1.0  # a newer request's
@@ -1670,9 +1600,7 @@ async def _not_asked():
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(
-    monkeypatch, emitted
-):
+async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(monkeypatch, emitted):
     """Mutation: only retrieving the exception (as before) leaves the claim for
     the whole interval, with every miss riding a sync that was never sent, and
     nothing counted or logged."""
@@ -1746,9 +1674,7 @@ async def test_a_clone_repair_asks_for_no_sync_while_the_publishes_are_at_the_bo
 
 
 @pytest.mark.asyncio
-async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(
-    monkeypatch, emitted
-):
+async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(monkeypatch, emitted):
     """Mutation: dropping the bound starts one more publish per scope per
     interval, for the life of the worker."""
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 1)
@@ -1845,9 +1771,7 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
         sent.append(notification)
 
     monkeypatch.setattr(NewCommitsCallbacks, "trigger_notification", trigger)
-    callbacks = NewCommitsCallbacks(
-        tmp_path, "live", source, None, notify_all=notify_all
-    )
+    callbacks = NewCommitsCallbacks(tmp_path, "live", source, None, notify_all=notify_all)
     await callbacks.on_update(head if notify_all else None, head)
     [notification] = sent
     assert notification.topics == topics
@@ -1872,17 +1796,13 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch):
     synced = [data for _, data in pubsub.published if data.get("scope_id") == "live"]
     assert synced[-1]["repointed"] is True
     assert synced[-1]["force_fetch"] is True
-    purges = [
-        t for t, _ in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    ]
+    purges = [t for t, _ in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]]
     assert not purges  # the clone stays: only the branch changed
 
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(
-    monkeypatch, emitted
-):
+async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(monkeypatch, emitted):
     """Mutation: `wait_for` (as before) takes it for the hold running out: the
     claim is kept and the request held for a sync never sent."""
 
@@ -1936,9 +1856,7 @@ async def test_riders_of_a_failed_publish_are_released_when_it_restores_a_claim(
         await rider
 
     assert claims[_key()] == seeded
-    assert raised.value.waited_seconds == pytest.approx(
-        scopes_api._CLONE_WAIT_POLL_SECONDS
-    )
+    assert raised.value.waited_seconds == pytest.approx(scopes_api._CLONE_WAIT_POLL_SECONDS)
     assert _waits(emitted) == [{"outcome": "unrequested", "for": "branch"}]
 
 
@@ -1953,9 +1871,7 @@ async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one
     Mutation: releasing on `current != claim` ends the first request
     `unrequested`.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
     claims = scopes_api._branch_refresh_requested
     loop = asyncio.get_running_loop()
     requested = []
@@ -1982,9 +1898,7 @@ async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(
-    monkeypatch, emitted
-):
+async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(monkeypatch, emitted):
     """Mutation: passing a later deadline to the in-loop `_branch_wait_claim`
     holds the request past the clone wait's budget."""
     stuck = asyncio.Event()
@@ -2093,9 +2007,7 @@ def test_a_put_that_loses_the_repoint_flag_says_so(monkeypatch, fails, source):
     app = _app_with_repository(pubsub, repo)
 
     with capture_records() as logs:
-        resp = TestClient(app, raise_server_exceptions=False).put(
-            "/scopes", json=new.model_dump()
-        )
+        resp = TestClient(app, raise_server_exceptions=False).put("/scopes", json=new.model_dump())
 
     assert resp.status_code == 500
     warned = [
@@ -2131,9 +2043,7 @@ async def test_a_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, e
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(
-    monkeypatch, emitted
-):
+async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, emitted):
     """Mutation: skipping a cancelled publish in the done callback keeps the
     claim for the interval."""
     stuck = asyncio.Event()
@@ -2200,9 +2110,7 @@ async def test_a_failed_publish_restores_the_claim_a_request_is_still_riding(
     A `unrequested`; in the abandoned case, so does passing no `previous` to
     the done callback.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
     claims = scopes_api._branch_refresh_requested
     loop = asyncio.get_running_loop()
     release = asyncio.Event()
@@ -2232,9 +2140,7 @@ async def test_a_failed_publish_restores_the_claim_a_request_is_still_riding(
 
     with pytest.raises(BranchHeadNotFoundError):
         await first
-    with pytest.raises(
-        asyncio.CancelledError if abandoned else BranchHeadNotFoundError
-    ):
+    with pytest.raises(asyncio.CancelledError if abandoned else BranchHeadNotFoundError):
         await later
 
     assert _refreshes(emitted) == ["requested", "publish_failed"]
@@ -2272,9 +2178,7 @@ async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
     Mutation: answering the 503 without asking for the sync fails the
     interval-on case.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", interval
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", interval)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", wait)
     origin, url = _shared_bed(tmp_path)
     scope = _git_scope("live", url, "main")
@@ -2298,9 +2202,9 @@ async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
     assert first.headers["retry-after"] == "5"
     assert again.status_code == 503
     if interval and wait:
-        assert requested == [
-            {"scope_id": "live", "force_fetch": False, "honor_backoff": True}
-        ], "one sync per interval"
+        assert requested == [{"scope_id": "live", "force_fetch": False, "honor_backoff": True}], (
+            "one sync per interval"
+        )
         assert _refreshes(emitted) == ["requested"]
         assert repaired.status_code == 200, repaired.text
         assert PolicyBundle(**repaired.json()).hash == origin.head.commit.hexsha

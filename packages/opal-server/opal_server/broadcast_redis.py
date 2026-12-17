@@ -129,9 +129,7 @@ def connection_options(url: str) -> Dict[str, Any]:
 
 def _keepalive_options() -> Dict[int, int]:
     # macOS names the idle timer TCP_KEEPALIVE.
-    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(
-        socket, "TCP_KEEPALIVE", None
-    )
+    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)
     options = {}
     for option, value in (
         (idle, KEEPALIVE_IDLE_SECONDS),
@@ -161,9 +159,7 @@ async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
         raise RedisTimeoutError(f"{failure} within {seconds:g} s") from None
     except RedisConnectionError as error:
         if isinstance(error.__context__, ssl.SSLError):
-            raise RedisConnectionError(
-                f"TLS with Redis failed: {error.__context__}"
-            ) from error
+            raise RedisConnectionError(f"TLS with Redis failed: {error.__context__}") from error
         raise
 
 
@@ -197,9 +193,7 @@ _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _PoolsByUrl]" = (
 def _new_pool(options: Dict[str, Any]) -> ConnectionPool:
     """A pool of at most ``POOL_MAX_CONNECTIONS``; with all of them in use, a
     caller waits for one, within its own time limit."""
-    return _AgingConnectionPool(
-        max_connections=POOL_MAX_CONNECTIONS, timeout=None, **options
-    )
+    return _AgingConnectionPool(max_connections=POOL_MAX_CONNECTIONS, timeout=None, **options)
 
 
 def _shared_pool(url: str, options: Dict[str, Any]) -> ConnectionPool:
@@ -287,9 +281,7 @@ def check_redis_url(url: str) -> None:
         try:
             context = connection.ssl_context.get()
         except (OSError, ValueError) as error:
-            raise ValueError(
-                f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}"
-            ) from None
+            raise ValueError(f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}") from None
         if context.verify_mode == ssl.CERT_NONE or not context.check_hostname:
             logger.warning(
                 "OPAL_BROADCAST_URI turns TLS verification off (ssl_cert_reqs or "
@@ -357,9 +349,7 @@ class RedisBroadcastBackend(BroadcastBackend):
 
     async def publish(self, channel: str, message: Any) -> None:
         client = Redis(connection_pool=self._pool)
-        async with _time_limit(
-            PUBLISH_TIMEOUT_SECONDS, "Redis did not complete a PUBLISH"
-        ):
+        async with _time_limit(PUBLISH_TIMEOUT_SECONDS, "Redis did not complete a PUBLISH"):
             try:
                 await client.publish(channel, message)
             except RedisConnectionError:
@@ -400,15 +390,11 @@ class RedisBroadcastBackend(BroadcastBackend):
         message = await self._pubsub.get_message(timeout=PING_INTERVAL_SECONDS)
         if message is not None:
             return message
-        async with _time_limit(
-            PING_TIMEOUT_SECONDS, "Sending PING to Redis did not end"
-        ):
+        async with _time_limit(PING_TIMEOUT_SECONDS, "Sending PING to Redis did not end"):
             await self._pubsub.ping()
         message = await self._pubsub.get_message(timeout=PING_TIMEOUT_SECONDS)
         if message is None:
-            raise RedisTimeoutError(
-                f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s"
-            )
+            raise RedisTimeoutError(f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s")
         return message
 
     async def _open_subscription(self) -> PubSub:
@@ -442,8 +428,7 @@ class RedisBroadcastBackend(BroadcastBackend):
                 raise
             except Exception as error:
                 logger.warning(
-                    "Redis broadcaster: subscribing again failed (attempt {attempt}): "
-                    "{error}",
+                    "Redis broadcaster: subscribing again failed (attempt {attempt}): {error}",
                     attempt=attempt,
                     error=describe_error(error),
                 )

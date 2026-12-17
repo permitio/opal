@@ -112,9 +112,7 @@ def _put(tmp_path, monkeypatch, scope_id: str):
 
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
-def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
-    tmp_path, monkeypatch, scope_id
-):
+def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(tmp_path, monkeypatch, scope_id):
     response, store, pubsub = _put(tmp_path, monkeypatch, scope_id)
 
     assert response.status_code == 422, response.text
@@ -166,9 +164,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read():
 
 
 @pytest.mark.asyncio
-async def test_a_scope_stored_with_such_an_id_before_is_still_listed(
-    tmp_path, monkeypatch
-):
+async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, monkeypatch):
     repository = ScopeRepository(_RedisDB({"x:data": _record("x:data")}))
     store = _Scopes()
     store.records["x:data"] = await repository.get("x:data")

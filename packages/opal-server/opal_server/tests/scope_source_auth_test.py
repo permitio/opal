@@ -80,12 +80,8 @@ def _assert_refused(tmp_path, monkeypatch, url, auth, error):
     ],
     ids=["ssh-url", "scp-like", "scp-like-with-no-user", "git", "file"],
 )
-def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(
-    tmp_path, monkeypatch, url
-):
-    _assert_refused(
-        tmp_path, monkeypatch, url, None, "userpass auth needs an http(s) URL"
-    )
+def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(tmp_path, monkeypatch, url):
+    _assert_refused(tmp_path, monkeypatch, url, None, "userpass auth needs an http(s) URL")
 
 
 @pytest.mark.parametrize(
@@ -181,9 +177,7 @@ def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, aut
     ],
     ids=["https", "git", "file"],
 )
-def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(
-    tmp_path, monkeypatch, url
-):
+def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(tmp_path, monkeypatch, url):
     """git reaches the URL without ssh, so the key is not used. Not refused:
     such a scope syncs a repository that needs no key, as it did before."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
@@ -206,9 +200,7 @@ def _put_and_warnings(store, tmp_path, scope):
     records = []
     sink = logger.add(lambda m: records.append(m.record), level="WARNING")
     try:
-        response = _client(store, _PubSub(), tmp_path).put(
-            "/scopes", json=scope.model_dump()
-        )
+        response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
     finally:
         logger.remove(sink)
     return response, [r["message"] for r in records if r["level"].name == "WARNING"]

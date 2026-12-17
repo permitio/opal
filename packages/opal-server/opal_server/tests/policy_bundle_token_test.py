@@ -31,9 +31,7 @@ def policy_repo(monkeypatch, tmp_path):
     ``team/team.rego``."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
     _repo(clone)
 

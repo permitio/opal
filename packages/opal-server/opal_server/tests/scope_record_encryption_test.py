@@ -69,9 +69,7 @@ from opal_server.tests.redis_db_reconnect_test import (
 )
 
 _ENVELOPE_FIELDS = {"v", "kid", "nonce", "ct"}
-_FAKE_KEY = (
-    "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n"
-)
+_FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n"
 
 
 def _key(key_id: str, length: int = 32) -> str:
@@ -91,9 +89,7 @@ class _Store:
     ) -> ScopeRepository:
         """A ScopeRepository on this store, made with these settings."""
         self.monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
-        self.monkeypatch.setattr(
-            opal_server_config, "SCOPES_SECRETS_OLD_KEYS", list(old_keys)
-        )
+        self.monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", list(old_keys))
         repository = ScopeRepository(self.db)
         repository._prefix = self.prefix
         return repository
@@ -371,9 +367,7 @@ async def test_two_seals_of_one_record_differ(store):
         "old key id repeated",
     ],
 )
-def test_a_key_setting_that_cannot_work_is_refused_by_name(
-    key, old_keys, setting, monkeypatch
-):
+def test_a_key_setting_that_cannot_work_is_refused_by_name(key, old_keys, setting, monkeypatch):
     """The refusal names the setting and never the key."""
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", old_keys)
@@ -454,9 +448,7 @@ async def test_at_start_plain_records_are_sealed_and_sealed_ones_are_left_as_sto
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_at_start_a_rotation_seals_every_record_with_the_new_key(
-    store, first_start
-):
+async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store, first_start):
     """OPAL_SCOPES_SECRETS_KEY is the new key and the earlier one is among
     OPAL_SCOPES_SECRETS_OLD_KEYS: after the start a server given the new key
     alone reads every record, with the same ids and clone ids.
@@ -486,9 +478,7 @@ async def test_at_start_a_rotation_seals_every_record_with_the_new_key(
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_at_start_the_way_back_stores_every_record_as_its_json(
-    store, first_start
-):
+async def test_at_start_the_way_back_stores_every_record_as_its_json(store, first_start):
     """OPAL_SCOPES_SECRETS_KEY unset and its key among
     OPAL_SCOPES_SECRETS_OLD_KEYS: every record is stored as an earlier
     release stores it, and a server with no key settings reads them all.
@@ -525,9 +515,7 @@ async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stop
     Mutation: without the refusal the start goes on and seals the plain
     record; refusing after the rewrite seals it too.
     """
-    await store.repository(key=_key("k9")).put(
-        _scope("lost", _auth("userpass", _secret()))
-    )
+    await store.repository(key=_key("k9")).put(_scope("lost", _auth("userpass", _secret())))
     await store.repository().put(_scope("plain", _auth("github_token", _secret())))
     plain_before = await store.raw("plain")
     lost_before = await store.raw("lost")
@@ -622,9 +610,7 @@ async def test_at_start_a_record_written_after_it_was_read_keeps_that_write(
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(
-    store, first_start
-):
+async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(store, first_start):
     """However many records a lost key sealed, the refusal stays one line."""
     lost = _key("k9")
     for index in range(7):
@@ -754,16 +740,12 @@ class _Preload:
         self.admin.set(f"{self.prefix}:{scope.scope_id}", scope.model_dump_json())
 
     def store_sealed(self, scope: Scope, key: str) -> None:
-        sealed = RecordKeys(key, []).seal(
-            scope.scope_id, scope.model_dump_json().encode()
-        )
+        sealed = RecordKeys(key, []).seal(scope.scope_id, scope.model_dump_json().encode())
         self.admin.set(f"{self.prefix}:{scope.scope_id}", sealed)
 
     def stored(self) -> Dict[str, bytes]:
         keys = self.admin.scan_iter(match=f"{self.prefix}:*")
-        return {
-            key.decode()[len(self.prefix) + 1 :]: self.admin.get(key) for key in keys
-        }
+        return {key.decode()[len(self.prefix) + 1 :]: self.admin.get(key) for key in keys}
 
     def leader_start(self) -> None:
         """load_scopes, as a worker forked from this preload runs it when it
@@ -806,9 +788,7 @@ def preload(monkeypatch, tmp_path: Path) -> Iterator[_Preload]:
     monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
-    monkeypatch.setattr(
-        opal_server_config, "REDIS_URL", f"redis://{REDIS_HOST}:{REDIS_PORT}"
-    )
+    monkeypatch.setattr(opal_server_config, "REDIS_URL", f"redis://{REDIS_HOST}:{REDIS_PORT}")
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", [])
@@ -844,9 +824,7 @@ def test_the_preload_refuses_a_record_of_a_lost_key_before_its_sync(
 
 
 @requires_redis
-def test_the_preload_seals_the_plain_records_before_its_sync(
-    preload, first_start, monkeypatch
-):
+def test_the_preload_seals_the_plain_records_before_its_sync(preload, first_start, monkeypatch):
     """And the leader forked from it does not rewrite them again.
 
     Mutation: rewriting after the sync leaves the sync reading plain records.

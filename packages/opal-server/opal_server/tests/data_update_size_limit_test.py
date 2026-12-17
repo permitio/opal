@@ -51,9 +51,7 @@ from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
 
 pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:The `copy` method is deprecated:DeprecationWarning"
-    ),
+    pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
     # server.py registers its startup and shutdown callbacks with on_event,
     # which FastAPI deprecates; building a server here is not what is tested.
     pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
@@ -110,8 +108,7 @@ def _on_topics(inline_bytes: Dict[str, int]) -> dict:
 def _dst_paths_by_topics(published: List[Tuple[List[str], Any]]) -> list:
     """Each publish's topics and the destinations of the entries it holds."""
     return sorted(
-        (topics, [entry["dst_path"] for entry in data["entries"]])
-        for topics, data in published
+        (topics, [entry["dst_path"] for entry in data["entries"]]) for topics, data in published
     )
 
 
@@ -338,9 +335,7 @@ def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_by
     assert line["message"].startswith(f"{_REFUSED} ['policy_data']: ")
 
 
-def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
-    tmp_path, max_bytes
-):
+def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(tmp_path, max_bytes):
     max_bytes(5000)
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
@@ -395,9 +390,7 @@ async def test_at_0_a_big_ws_publish_goes_out_with_a_warning():
             listener,
             publisher,
         ):
-            await _accepted(
-                listener, publisher, "policy_data", "x" * FITS_A_DEFAULT_CLIENT
-            )
+            await _accepted(listener, publisher, "policy_data", "x" * FITS_A_DEFAULT_CLIENT)
     [line] = starting_with(logs.emitted, _OVERSIZED)
     assert f"{FITS_A_DEFAULT_CLIENT + 2} bytes" in line["message"]
 
@@ -421,21 +414,15 @@ def _start_server(monkeypatch) -> List[str]:
 
 @pytest.mark.usefixtures("max_bytes")
 def test_at_0_the_server_warns_at_startup(monkeypatch):
-    [line] = [
-        m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
-    ]
+    [line] = [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
     assert "983040" in line
 
 
 @pytest.mark.usefixtures("unset")
 def test_by_default_the_server_does_not_warn_at_startup(monkeypatch):
-    assert not [
-        m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
-    ]
+    assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
 
 
 def test_set_the_server_does_not_warn_at_startup(monkeypatch, max_bytes):
     max_bytes(5000)
-    assert not [
-        m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
-    ]
+    assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]

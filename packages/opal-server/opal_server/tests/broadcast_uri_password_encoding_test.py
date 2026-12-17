@@ -87,9 +87,7 @@ def test_no_warning_for_plain_or_escaped_password(captured_warnings, uri):
     ["redis://:s3cretPw%071lS@redis:6379", "rediss://opal:ab%41cd@redis:6380"],
     ids=["control", "letter"],
 )
-def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(
-    captured_warnings, uri
-):
+def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(captured_warnings, uri):
     """A Redis password is not percent-decoded, as before 0.10, so a ``%`` in
     it reaches Redis as written; the server says so at startup."""
     PubSub(signer=object(), broadcaster_uri=uri)

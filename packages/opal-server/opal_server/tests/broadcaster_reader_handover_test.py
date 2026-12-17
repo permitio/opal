@@ -32,9 +32,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 TIMEOUT = 5.0
 TOPIC = "policy_data"
@@ -60,9 +58,7 @@ class _Backbone:
             connection.receive(channel, message)
 
     def broadcast_from_another_worker(self, channel: str, data: Any) -> None:
-        note = BroadcastNotification(
-            notifier_id=OTHER_WORKER, topics=[TOPIC], data=data
-        )
+        note = BroadcastNotification(notifier_id=OTHER_WORKER, topics=[TOPIC], data=data)
         self.deliver(channel, note.model_dump_json())
 
     async def next_subscription(self) -> None:

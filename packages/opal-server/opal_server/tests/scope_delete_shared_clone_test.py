@@ -60,9 +60,7 @@ class _PubSub:
 def _scope(scope_id: str, branch: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=_URL, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=_URL, branch=branch, auth=NoAuthData()),
         data={"entries": []},
     )
 
@@ -83,9 +81,7 @@ def _setup(tmp_path: Path, branches: List[str]):
     scopes = [_scope(f"dl-{x}", b) for x, b in zip("abc", branches)]
     store = _Store(scopes)
     pubsub = _PubSub()
-    pubsub.purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub
-    )
+    pubsub.purger = LeaderScopePurger(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
     clones = [GitPolicyFetcher.repo_clone_path(tmp_path, s.policy) for s in scopes]
     for clone in clones:

@@ -17,9 +17,7 @@ from typer.testing import CliRunner
 @pytest.fixture
 def uvicorn_options(monkeypatch):
     started = []
-    monkeypatch.setattr(
-        uvicorn, "run", lambda app_path, **options: started.append(options)
-    )
+    monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
     return started
 
 
@@ -28,9 +26,7 @@ def gunicorn_starts(monkeypatch):
     """Replaced in every test, so that a run that picks gunicorn fails the
     test instead of starting a server."""
     started = []
-    monkeypatch.setattr(
-        cli, "run_gunicorn", lambda *args, **kwargs: started.append(args)
-    )
+    monkeypatch.setattr(cli, "run_gunicorn", lambda *args, **kwargs: started.append(args))
     return started
 
 

@@ -73,9 +73,7 @@ def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path):
         "pem pkcs8": _pem(key, serialization.PrivateFormat.PKCS8),
     }
     if key_type != "ed25519":
-        spellings["pem traditional"] = _pem(
-            key, serialization.PrivateFormat.TraditionalOpenSSL
-        )
+        spellings["pem traditional"] = _pem(key, serialization.PrivateFormat.TraditionalOpenSSL)
 
     ids = {name: _id(text) for name, text in spellings.items()}
 
@@ -83,9 +81,7 @@ def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path):
 
 
 def test_two_keys_get_two_clones(tmp_path):
-    assert _id(_ssh_keygen(tmp_path, "ed25519", "a")) != _id(
-        _ssh_keygen(tmp_path, "ed25519", "b")
-    )
+    assert _id(_ssh_keygen(tmp_path, "ed25519", "a")) != _id(_ssh_keygen(tmp_path, "ed25519", "b"))
 
 
 def _der_int(value: int) -> bytes:
@@ -117,9 +113,7 @@ def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own():
     numbers are not checked against each other), and its public half is the
     other key's: it must not share that key's clone."""
     victim = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    other = rsa.generate_private_key(
-        public_exponent=65537, key_size=2048
-    ).private_numbers()
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_numbers()
     forged = _pkcs1(
         victim.public_key().public_numbers().n,
         65537,

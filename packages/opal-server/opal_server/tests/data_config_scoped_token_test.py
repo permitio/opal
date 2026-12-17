@@ -44,9 +44,7 @@ CONFIG = ServerDataSourceConfig(
         ]
     )
 )
-EXTERNAL = ServerDataSourceConfig(
-    external_source_url="https://config.example.com/data/config"
-)
+EXTERNAL = ServerDataSourceConfig(external_source_url="https://config.example.com/data/config")
 
 
 def _token(**claims) -> str:
@@ -63,9 +61,7 @@ def _token(**claims) -> str:
 
 
 def _client(config: ServerDataSourceConfig, with_keys: bool = True) -> TestClient:
-    router = data_api.init_data_updates_router(
-        None, config, JWTAuthenticator(_signer(with_keys))
-    )
+    router = data_api.init_data_updates_router(None, config, JWTAuthenticator(_signer(with_keys)))
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)

@@ -100,9 +100,7 @@ class RedisDB:
     async def get(self, key: str) -> bytes:
         return await self._redis.get(key)
 
-    async def get_many(
-        self, keys: Sequence[Union[bytes, str]]
-    ) -> List[Optional[bytes]]:
+    async def get_many(self, keys: Sequence[Union[bytes, str]]) -> List[Optional[bytes]]:
         """The value of each of ``keys``, in their order, None for a key
         Redis does not hold: up to _SCAN_COUNT GETs per pipeline (one round
         trip), as scan() reads a page.
@@ -131,9 +129,7 @@ class RedisDB:
         """
         cursor = 0
         while True:
-            cursor, keys = await self._redis.scan(
-                cursor, match=pattern, count=_SCAN_COUNT
-            )
+            cursor, keys = await self._redis.scan(cursor, match=pattern, count=_SCAN_COUNT)
             if keys:
                 async with self._redis.pipeline(transaction=False) as pipe:
                     for key in keys:

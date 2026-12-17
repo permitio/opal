@@ -88,9 +88,7 @@ def events(monkeypatch) -> List[str]:
 def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
     """Guards the ordering test's premise: with SCOPES off, nothing in the
     block (including reset_caches) should run at all."""
-    monkeypatch.setattr(
-        task_module, "shutdown_git_executor", lambda: events.append("shutdown")
-    )
+    monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
 
     task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -103,15 +101,9 @@ def test_preload_scopes_drains_before_teardown(monkeypatch, events):
     master's gauges carry the workers' namespace; after the sync it drains the
     git ops, then clears their bookkeeping, then the fetcher caches, so the
     workers it forks inherit none of them."""
-    monkeypatch.setattr(
-        task_module, "configure_server_metrics", lambda: events.append("configure")
-    )
-    monkeypatch.setattr(
-        task_module, "drain_git_ops", lambda t: events.append("drain") or True
-    )
-    monkeypatch.setattr(
-        task_module, "shutdown_git_executor", lambda: events.append("shutdown")
-    )
+    monkeypatch.setattr(task_module, "configure_server_metrics", lambda: events.append("configure"))
+    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: events.append("drain") or True)
+    monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     task_module.ScopesPolicyWatcherTask.preload_scopes()
     assert events == [
@@ -123,9 +115,7 @@ def test_preload_scopes_drains_before_teardown(monkeypatch, events):
     ], events
 
 
-def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
-    monkeypatch, events
-):
+def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeypatch, events):
     """A drain that times out means git threads survive into the forked
     workers, where they can race a worker on the shared clone dir.
 
@@ -205,9 +195,7 @@ class _RedisServer:
         self.port = 0
         self._loop = asyncio.new_event_loop()
         started = threading.Event()
-        self._thread = threading.Thread(
-            target=self._serve, args=(started,), daemon=True
-        )
+        self._thread = threading.Thread(target=self._serve, args=(started,), daemon=True)
         self._thread.start()
         assert started.wait(30), "the Redis stand-in never started"
 
@@ -215,16 +203,11 @@ class _RedisServer:
     def url(self) -> str:
         # The client's own limits, 5 seconds by default, end only a read that
         # never gets its answer.
-        return (
-            f"redis://127.0.0.1:{self.port}/0"
-            "?socket_timeout=30&socket_connect_timeout=30"
-        )
+        return f"redis://127.0.0.1:{self.port}/0?socket_timeout=30&socket_connect_timeout=30"
 
     def _serve(self, started: threading.Event) -> None:
         asyncio.set_event_loop(self._loop)
-        server = self._loop.run_until_complete(
-            asyncio.start_server(self._client, "127.0.0.1", 0)
-        )
+        server = self._loop.run_until_complete(asyncio.start_server(self._client, "127.0.0.1", 0))
         self.port = server.sockets[0].getsockname()[1]
         started.set()
         self._loop.run_forever()
@@ -312,9 +295,7 @@ class _CloseFails:
 
 
 @pytest.mark.parametrize("sync_fails", [False, True], ids=["sync-ok", "sync-failed"])
-def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
-    monkeypatch, sync_fails
-):
+def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(monkeypatch, sync_fails):
     """scripts/gunicorn_conf.py::when_ready calls preload_scopes() unguarded,
     so an error out of it fails the master's start. A failed close of the
     client the preload is done with is logged at WARNING and left: the preload

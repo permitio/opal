@@ -114,9 +114,7 @@ async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk
 
     assert fetcher._discover_repository(fetcher._repo_path)
     disk.free = floor - 1
-    with pytest.raises(
-        LowDiskSpaceError, match=f"SCOPES_GIT_MIN_FREE_BYTES \\({floor} "
-    ):
+    with pytest.raises(LowDiskSpaceError, match=f"SCOPES_GIT_MIN_FREE_BYTES \\({floor} "):
         await _fetcher(tmp_path / "other", git_origin.url)._clone_measured()
 
 
@@ -164,9 +162,7 @@ def test_the_free_space_is_the_filesystem_s(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
-    disk, git_origin, tmp_path
-):
+async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(disk, git_origin, tmp_path):
     disk.free = _FLOOR - 1
     fetcher = _fetcher(tmp_path / "base", git_origin.url)
 
@@ -178,8 +174,7 @@ async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
     assert "SCOPES_GIT_MIN_FREE_BYTES" in message
     assert not fetcher._repo_path.exists()
     assert disk.asked and all(
-        fetcher._repo_path.parent == p or fetcher._repo_path.parent in p.parents
-        for p in disk.asked
+        fetcher._repo_path.parent == p or fetcher._repo_path.parent in p.parents for p in disk.asked
     ), disk.asked
 
 
@@ -244,9 +239,7 @@ async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
 
     with pytest.raises(LowDiskSpaceError) as stopped:
         await asyncio.wait_for(
-            cli_fetch(
-                clone, "origin", _source(git_origin.url), prune=False, timeout=60
-            ),
+            cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60),
             30,
         )
 
@@ -267,9 +260,7 @@ async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
     url = f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}"
 
     with pytest.raises(LowDiskSpaceError):
-        await asyncio.wait_for(
-            cli_clone(url, clone, _source(url), remote="origin", timeout=60), 30
-        )
+        await asyncio.wait_for(cli_clone(url, clone, _source(url), remote="origin", timeout=60), 30)
 
     assert not clone.exists()
     lock = git_cli.clone_lock_path(clone).name
@@ -280,8 +271,6 @@ async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
 async def test_a_git_op_above_the_floor_is_not_stopped(disk, git_origin, tmp_path):
     clone = tmp_path / "clones" / "src"
 
-    await cli_clone(
-        git_origin.url, clone, _source(git_origin.url), remote="origin", timeout=60
-    )
+    await cli_clone(git_origin.url, clone, _source(git_origin.url), remote="origin", timeout=60)
 
     assert _refs(clone)

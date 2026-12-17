@@ -60,9 +60,7 @@ class TooBigForTheBackbone(HTTPException):
 def _broadcast_bytes(topic: str, payload: Any) -> int:
     """How many bytes the broadcast of ``payload`` on ``topic`` takes, as the
     broadcaster sends it to the backbone (with a notifier id of its own)."""
-    notification = BroadcastNotification(
-        notifier_id="0" * 32, topics=[topic], data=payload
-    )
+    notification = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=payload)
     return len(notification.model_dump_json().encode())
 
 
@@ -72,11 +70,7 @@ def largest_broadcast_bytes(update: DataUpdate) -> int:
     (see ``_parts_by_topic``). ``update`` is not changed."""
     parts = _parts_by_topic(update.model_copy(deep=True))
     return max(
-        (
-            _broadcast_bytes(topic, payload)
-            for topics, payload in parts
-            for topic in topics
-        ),
+        (_broadcast_bytes(topic, payload) for topics, payload in parts for topic in topics),
         default=0,
     )
 
@@ -267,9 +261,7 @@ class DataUpdatePublisher:
                 for sub in sub_topics[1:]:
                     current_topic = f"{current_topic}{TOPIC_DELIMITER}{sub}"
                     if prefix:
-                        topic_combos.append(
-                            f"{prefix}{PREFIX_DELIMITER}{current_topic}"
-                        )
+                        topic_combos.append(f"{prefix}{PREFIX_DELIMITER}{current_topic}")
                     else:
                         topic_combos.append(current_topic)
 

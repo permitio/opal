@@ -54,9 +54,7 @@ def _normalize(text: str) -> str:
 
 
 def _declared_description(source: str, key: str) -> str:
-    decl = re.search(
-        r"\n    %s = confi\.\w+\(\n(.*?)\n    \)\n" % re.escape(key), source, re.S
-    )
+    decl = re.search(r"\n    %s = confi\.\w+\(\n(.*?)\n    \)\n" % re.escape(key), source, re.S)
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
     described = re.search(r"description=(.*)$", decl.group(1), re.S)
     assert described, f"{key} has no description= in {_CONFIG_PY.name}"
@@ -104,9 +102,7 @@ def _section_for(mdx: str, key: str) -> str:
     # DIFFERENT key's section (and a renamed heading would still "exist").
     heading = f"#### OPAL_{key}\n"
     start = mdx.find(heading)
-    assert start != -1, (
-        f"OPAL_{key} has no `{heading}` section in {CONFIGURATION_MDX.name}"
-    )
+    assert start != -1, f"OPAL_{key} has no `{heading}` section in {CONFIGURATION_MDX.name}"
     nxt = mdx.find("\n#### ", start + 1)
     return mdx[start : nxt if nxt != -1 else len(mdx)]
 

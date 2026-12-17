@@ -65,9 +65,7 @@ def _origin(path: Path) -> git.Repo:
 def _scope(scope_id: str, url: str, branch: str = "main") -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
@@ -265,9 +263,7 @@ async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
 
 @pytest.mark.parametrize("what", ["invalid clone", "not a clone"])
 @pytest.mark.asyncio
-async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(
-    what, tmp_path, emitted
-):
+async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(what, tmp_path, emitted):
     """The delete before a clone (an invalid clone's, or what is in the way of
     one), skipped while a git op holds the clone, is tried once a pass, not
     once for each scope of the source."""
@@ -300,14 +296,8 @@ async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(
         git_cli.drop_clone_lock(held)
 
     assert clone.exists()
-    assert [t for _, t in emitted if t == {"reason": "clone_busy"}] == [
-        {"reason": "clone_busy"}
-    ]
-    assert [
-        r["message"]
-        for r in records.deployed
-        if r["message"].startswith("Not deleting")
-    ] == [
+    assert [t for _, t in emitted if t == {"reason": "clone_busy"}] == [{"reason": "clone_busy"}]
+    assert [r["message"] for r in records.deployed if r["message"].startswith("Not deleting")] == [
         f"Not deleting {clone} for scope m0: a git op of another process holds its lock"
     ]
 
@@ -325,9 +315,7 @@ def _overwrite_object(clone: Path, oid: str, with_oid: str) -> None:
         data = pack.read_bytes()
         for part in (objects / "pack").glob(f"{pack.stem}.*"):
             part.unlink()
-        subprocess.run(
-            ["git", "-C", str(clone), "unpack-objects", "-q"], input=data, check=True
-        )
+        subprocess.run(["git", "-C", str(clone), "unpack-objects", "-q"], input=data, check=True)
     target = objects / oid[:2] / oid[2:]
     target.unlink()
     target.write_bytes((objects / with_oid[:2] / with_oid[2:]).read_bytes())
@@ -364,9 +352,7 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     url = origin.working_tree_dir
     svc = _service(tmp_path, [_scope("m0", url), _scope("o0", url, "other")])
     await svc.sync_scopes()
-    clone = GitPolicyFetcher.repo_clone_path(
-        tmp_path / "opal", _scope("m0", url).policy
-    )
+    clone = GitPolicyFetcher.repo_clone_path(tmp_path / "opal", _scope("m0", url).policy)
     GitPolicyFetcher.reset_caches()
     _overwrite_object(clone, on_other, on_main)
     # The premise: the origin is intact, the clone reads one branch only.
@@ -377,9 +363,9 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
         await svc.sync_scopes()
 
     assert _readable(clone, on_other)
-    assert [
-        r["message"] for r in records.deployed if r["message"].startswith("Deleting")
-    ] == [f"Deleting invalid repo: {clone}"]
+    assert [r["message"] for r in records.deployed if r["message"].startswith("Deleting")] == [
+        f"Deleting invalid repo: {clone}"
+    ]
 
 
 async def _out_one_timeout(synced: "asyncio.Future", git_runs) -> None:

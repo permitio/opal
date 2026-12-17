@@ -83,17 +83,13 @@ def names(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
 
 
-async def _fetcher_for(
-    op: str, base: Path, origin_url: str, url: str
-) -> GitPolicyFetcher:
+async def _fetcher_for(op: str, base: Path, origin_url: str, url: str) -> GitPolicyFetcher:
     """The fetcher of scope _SCOPE with a source at ``url``. With ``op``
     "fetch", the clone it syncs is there already: one of ``origin_url`` whose
     remote is ``url``."""
     if op == "fetch":
         clone = GitPolicyFetcher.repo_clone_path(base, _source(url))
-        await cli_clone(
-            origin_url, clone, _source(origin_url), remote="origin", timeout=60
-        )
+        await cli_clone(origin_url, clone, _source(origin_url), remote="origin", timeout=60)
         repo = pygit2.Repository(str(clone))
         try:
             repo.remotes.set_url("origin", url)

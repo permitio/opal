@@ -239,9 +239,7 @@ async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
     """
     # The clock of the loop's sleeps and of the broadcaster's own readings.
     clock = LoopClock()
-    monkeypatch.setattr(
-        pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time)
-    )
+    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
     bus = InMemoryBackbone()
     # A settle that ends only once the test moves the clock past it, so the second
     # gap lands while the first recovery is still pending.

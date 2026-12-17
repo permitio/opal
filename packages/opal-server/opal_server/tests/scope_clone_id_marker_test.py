@@ -51,17 +51,13 @@ def _state(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about the clone id marker (scope_policy_fresh_fetch_test).
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
 
 
 @pytest.fixture
 def emitted(monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
+    monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
     return calls
 
 
@@ -107,9 +103,7 @@ def _marker(clone: pathlib.Path) -> dict:
 async def test_a_clone_made_now_says_how_its_id_was_derived(
     per_credentials, git_origin, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     source = _source(git_origin.url)
     head = git_origin.commit("master")
 
@@ -155,9 +149,7 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
-    git_origin, tmp_path
-):
+async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(git_origin, tmp_path):
     """The scope's own clone fails (the repository moved, or its credentials
     cannot read it): the old clone is removed all the same, and nothing is
     served from it."""
@@ -219,9 +211,7 @@ def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_
     assert problem in clone_id_problem(clone)
 
 
-def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(
-    tmp_path, monkeypatch
-):
+def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(tmp_path, monkeypatch):
     """Clones are shared whatever the credentials then, as in earlier releases;
     a marker of either scheme is taken too."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
@@ -292,9 +282,7 @@ def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
     Mutation: re-raising NotADirectoryError, or answering it as a marker
     that cannot be read, fails here.
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     no_marker = _clone_dir(tmp_path / "no-marker")
     (no_marker / ".git").mkdir()
     git_file = _clone_dir(tmp_path / "git-file")

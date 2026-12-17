@@ -336,9 +336,7 @@ async def test_the_base_is_the_configured_key(tmp_path, monkeypatch, clock):
 
 
 @pytest.mark.asyncio
-async def test_a_pass_originated_sync_skips_a_backed_off_source(
-    tmp_path, monkeypatch, emitted
-):
+async def test_a_pass_originated_sync_skips_a_backed_off_source(tmp_path, monkeypatch, emitted):
     """Mutation: ``if honor_backoff and self._backoff_entry() is not None`` ->
     ``if False`` (or dropping the early return). The state is still recorded
     and the gauge still moves, so every schedule test above passes, while the
@@ -355,9 +353,7 @@ async def test_a_pass_originated_sync_skips_a_backed_off_source(
     finally:
         logger.remove(sink)
 
-    assert _counts(emitted, "opal_server.scopes.git_op_skipped") == [
-        {"reason": "backoff"}
-    ]
+    assert _counts(emitted, "opal_server.scopes.git_op_skipped") == [{"reason": "backoff"}]
     assert any("backing off" in r.lower() or "backoff" in r.lower() for r in records)
 
 
@@ -530,9 +526,7 @@ async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch)
     empty_scope_clone(fetcher)
     started = _hang_git(tmp_path, monkeypatch)
 
-    await _sync_past_the_timeout(
-        fetcher.fetch_and_notify_on_changes(force_fetch=True), started
-    )
+    await _sync_past_the_timeout(fetcher.fetch_and_notify_on_changes(force_fetch=True), started)
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
     assert entry.consecutive_failures == 1
@@ -594,9 +588,7 @@ async def test_the_key_disables_the_feature(tmp_path, monkeypatch, emitted, disa
 
 
 @pytest.mark.asyncio
-async def test_the_gauge_is_tagged_by_pid_and_nothing_else(
-    tmp_path, monkeypatch, emitted
-):
+async def test_the_gauge_is_tagged_by_pid_and_nothing_else(tmp_path, monkeypatch, emitted):
     """Mutation: tag the gauge by source_id or scope_id. Every worker in the
     gunicorn pool emits this same series, so an untagged gauge reads as one
     arbitrary worker's count (the reason for the pid tag) — while a per-source
@@ -632,9 +624,7 @@ def test_reset_caches_keeps_the_backoff():
     GitPolicyFetcher.reset_caches()
 
     assert "src" in GitPolicyFetcher.source_backoff
-    assert GitPolicyFetcher.repos_last_fetched == {}, (
-        "the other caches must still clear"
-    )
+    assert GitPolicyFetcher.repos_last_fetched == {}, "the other caches must still clear"
 
 
 @pytest.mark.asyncio
@@ -673,9 +663,7 @@ def _scope(scope_id, url):
 
 
 @pytest.mark.asyncio
-async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
-    tmp_path, monkeypatch
-):
+async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(tmp_path, monkeypatch):
     """Mutation: drop ``honor_backoff=honor_backoff`` from ``_sync_one``'s
     ``sync_scope`` call (or default ``sync_scopes``' parameter to False). This
     is the 2,410-attempts-per-3-hours case: one repo with many scopes, where
@@ -722,9 +710,7 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
-    tmp_path, monkeypatch
-):
+async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(tmp_path, monkeypatch):
     """Mutation: default ``ScopesService.sync_scope``'s ``honor_backoff`` to
     True. POST /scopes/{id}/refresh and PUT /scopes both land here; a customer
     who repairs their repo would get no sync until the backoff expired, with a
@@ -767,9 +753,7 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
-    tmp_path, monkeypatch
-):
+async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(tmp_path, monkeypatch):
     """Mutation: drop the second ``_backoff_entry()`` check — the one taken
     AFTER ``lock_source`` is acquired. Phase 2 runs the duplicates of a source
     concurrently (a semaphore of SCOPES_GIT_MAX_WORKERS), so all of them pass
@@ -794,9 +778,7 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
     fetchers = [_fetcher(tmp_path, scope_id=f"dup-{i}") for i in range(6)]
 
     async with asyncio.timeout(30):
-        await asyncio.gather(
-            *(f.fetch_and_notify_on_changes(honor_backoff=True) for f in fetchers)
-        )
+        await asyncio.gather(*(f.fetch_and_notify_on_changes(honor_backoff=True) for f in fetchers))
 
     assert len(calls) == 1
     entry = GitPolicyFetcher.source_backoff[fetchers[0]._source_id]
@@ -821,9 +803,7 @@ async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
-    tmp_path, emitted
-):
+async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(tmp_path, emitted):
     """Mutations: (a) count ``len(source_backoff)`` instead of live entries —
     an expired entry (kept only so the consecutive-failure count survives) and
     a boot-preload failure for a source the timer never visits would then be
@@ -845,9 +825,7 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
     )
 
     gf._emit_sources_in_backoff()
-    gauges = [
-        c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"
-    ]
+    gauges = [c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"]
     assert gauges and gauges[-1][1] == 1
 
     # And sync_scopes emits it once per pass even with nothing to sync.
@@ -860,9 +838,7 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
     service = ScopesService(base_dir=tmp_path, scopes=_NoScopes(), pubsub_endpoint=None)
     before = len(gauges)
     await service.sync_scopes()
-    gauges = [
-        c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"
-    ]
+    gauges = [c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"]
     assert len(gauges) == before + 1
 
 
@@ -880,9 +856,7 @@ async def test_only_entering_backoff_and_reaching_the_cap_warn(tmp_path, monkeyp
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))
     records, sink = _capture_logs("WARNING")
     try:
-        for _ in range(
-            6
-        ):  # delays: 60,120,240,240,240,240 -> cap reached at #3 (cap configured)
+        for _ in range(6):  # delays: 60,120,240,240,240,240 -> cap reached at #3 (cap configured)
             await fetcher.fetch_and_notify_on_changes()  # explicit path: bypasses
     finally:
         logger.remove(sink)
@@ -917,9 +891,7 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
         return None
 
     monkeypatch.setattr(BasePolicyWatcherTask, "start", _base_start)
-    monkeypatch.setattr(
-        ScopesPolicyWatcherTask, "_periodic_polling", lambda self: asyncio.sleep(0)
-    )
+    monkeypatch.setattr(ScopesPolicyWatcherTask, "_periodic_polling", lambda self: asyncio.sleep(0))
 
     class _Notifier:
         def gen_subscriber_id(self):
@@ -1031,16 +1003,12 @@ def test_forgetting_a_source_re_emits_the_gauge(tmp_path, emitted):
     before = len(emitted["gauge"])
     GitPolicyFetcher.forget_source_backoff(fetcher._source_id)
     gauges = [
-        c
-        for c in emitted["gauge"][before:]
-        if c[0] == "opal_server.scopes.sources_in_backoff"
+        c for c in emitted["gauge"][before:] if c[0] == "opal_server.scopes.sources_in_backoff"
     ]
     assert gauges and gauges[-1][1] == 0
 
 
-def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(
-    tmp_path, monkeypatch
-):
+def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(tmp_path, monkeypatch):
     """Mutation: gate ``purge_local_memory``'s forget on ``git_op_in_flight``
     like ``forget_repo``. The backoff entry holds no handle a lingering pool
     thread could be reading, so the in-flight guard does not apply — and a
@@ -1055,9 +1023,7 @@ def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(
     assert fetcher._source_id not in GitPolicyFetcher.source_backoff
 
 
-def test_the_gauge_reads_zero_while_the_kill_switch_is_on(
-    tmp_path, monkeypatch, emitted
-):
+def test_the_gauge_reads_zero_while_the_kill_switch_is_on(tmp_path, monkeypatch, emitted):
     """Mutation: emit the live count regardless of the kill switch. With the
     key at 0 nothing is skipped, but entries recorded earlier still have a
     future ``next_attempt_at`` — and the per-pass emission would then report
@@ -1070,9 +1036,7 @@ def test_the_gauge_reads_zero_while_the_kill_switch_is_on(
     )
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.0)
     gf._emit_sources_in_backoff()
-    gauges = [
-        c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"
-    ]
+    gauges = [c for c in emitted["gauge"] if c[0] == "opal_server.scopes.sources_in_backoff"]
     assert gauges and gauges[-1][1] == 0
 
 

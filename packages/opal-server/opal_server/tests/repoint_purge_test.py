@@ -58,11 +58,7 @@ def _client(repo, pubsub, base_dir):
 
 
 def _purge_messages(pubsub):
-    return [
-        (t, d)
-        for (t, d) in pubsub.published
-        if t == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    ]
+    return [(t, d) for (t, d) in pubsub.published if t == [opal_server_config.SCOPES_PURGE_CHANNEL]]
 
 
 @pytest.fixture(autouse=True)
@@ -71,9 +67,7 @@ def clear_caches():
 
 
 def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/old.git")
     repo = FakeScopeRepository([old])
     pubsub = FakePubSubEndpoint()
@@ -98,9 +92,7 @@ def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
 
 
 def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/same.git")
     repo = FakeScopeRepository([old])
     pubsub = FakePubSubEndpoint()
@@ -113,16 +105,12 @@ def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch):
 
 
 def test_put_new_scope_publishes_no_purge(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     repo = FakeScopeRepository([])
     pubsub = FakePubSubEndpoint()
     client = _client(repo, pubsub, tmp_path)
 
-    resp = client.put(
-        "/scopes", json=_scope("brand-new", "https://git/x.git").model_dump()
-    )
+    resp = client.put("/scopes", json=_scope("brand-new", "https://git/x.git").model_dump())
 
     assert resp.status_code == 201
     assert _purge_messages(pubsub) == []
@@ -136,9 +124,7 @@ class _AmbiguousPutRepository(FakeScopeRepository):
         raise ConnectionError("connection dropped after the put committed")
 
 
-def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
-    tmp_path, monkeypatch
-):
+def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, monkeypatch):
     """A retry after an ambiguous PUT sees old_source_id == new_source_id
     already (the store was updated) and would never re-trigger the repoint
     purge on its own — the purge must fire from this same call, mirroring
@@ -146,9 +132,7 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(
 
     The error still propagates to the client.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/old.git")
     repo = _AmbiguousPutRepository([old])
     pubsub = FakePubSubEndpoint()
@@ -176,9 +160,7 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
     """A corrupted/unreadable prior record must not 500 the PUT that overwrites
     it; the purge is skipped, and the old clone dir then stays on disk until
     the orphan sweep reclaims it (nothing else will name that source)."""
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     class CorruptedReadRepository(FakeScopeRepository):
         async def get(self, scope_id):

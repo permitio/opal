@@ -280,9 +280,7 @@ def test_a_host_on_the_allowlist_is_taken_whatever_its_case_port_and_user(
         "github.com.other.example:org/repo",
     ],
 )
-def test_a_host_off_the_allowlist_is_refused_naming_the_setting(
-    url, refuse_local, monkeypatch
-):
+def test_a_host_off_the_allowlist_is_refused_naming_the_setting(url, refuse_local, monkeypatch):
     """Exact names: no suffix, subdomain or trailing-dot match."""
     _allow_hosts(monkeypatch, "github.com")
 
@@ -343,9 +341,7 @@ def test_a_local_source_is_decided_by_its_own_setting_alone(monkeypatch):
     assert reason is not None and _LOCAL_SETTING in reason
 
 
-def test_an_allowlist_of_entries_that_are_not_hosts_refuses_every_host(
-    refuse_local, monkeypatch
-):
+def test_an_allowlist_of_entries_that_are_not_hosts_refuses_every_host(refuse_local, monkeypatch):
     """Fails closed: a set list matches only what its valid entries name."""
     _allow_hosts(monkeypatch, "https://github.com", "github.com:22")
 
@@ -356,9 +352,7 @@ def test_an_allowlist_of_entries_that_are_not_hosts_refuses_every_host(
 @pytest.mark.parametrize(
     "entry", ["https://github.com", "github.com:22", "git@github.com", "", "a/b", "[x]"]
 )
-def test_a_scopes_server_does_not_start_with_an_entry_that_is_not_a_host(
-    entry, monkeypatch
-):
+def test_a_scopes_server_does_not_start_with_an_entry_that_is_not_a_host(entry, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     _allow_hosts(monkeypatch, "github.com", entry)
 
@@ -383,9 +377,7 @@ def test_valid_entries_start_and_are_not_checked_outside_scopes_mode(monkeypatch
 def _scope(scope_id: str, url: str, branch: str = "master") -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
@@ -399,9 +391,7 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir) -> TestClient:
 
 
 @pytest.mark.parametrize("url", ["file:///srv/repo.git", "/srv/repo.git", "repo"])
-def test_put_refuses_a_local_source_and_stores_nothing(
-    url, tmp_path, monkeypatch, refuse_local
-):
+def test_put_refuses_a_local_source_and_stores_nothing(url, tmp_path, monkeypatch, refuse_local):
     """For a new scope and for an update of a stored one."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     stored = _scope("s-stored", "https://git.example.com/org/policy.git")
@@ -424,9 +414,7 @@ def test_put_takes_a_local_source_with_the_setting_on(tmp_path, monkeypatch):
     store = _Scopes()
     scope = _scope("s1", "file:///srv/repo.git")
 
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
+    response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
 
     assert response.status_code == 201, response.text
     assert store.scopes == {"s1": scope}
@@ -441,15 +429,11 @@ def test_put_refuses_an_unsupported_url(tmp_path, monkeypatch):
     )
 
     assert response.status_code == 422, response.text
-    assert response.json()["detail"]["error"].startswith(
-        "policy.url names a git remote helper"
-    )
+    assert response.json()["detail"]["error"].startswith("policy.url names a git remote helper")
     assert store.scopes == {}
 
 
-def test_put_checks_the_allowlist_and_never_echoes_the_url(
-    tmp_path, monkeypatch, refuse_local
-):
+def test_put_checks_the_allowlist_and_never_echoes_the_url(tmp_path, monkeypatch, refuse_local):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     _allow_hosts(monkeypatch, "github.com")
     store = _Scopes()
@@ -460,10 +444,7 @@ def test_put_checks_the_allowlist_and_never_echoes_the_url(
     response = client.put("/scopes", json=refused.model_dump())
     assert response.status_code == 422, response.text
     assert response.json() == {
-        "detail": {
-            "error": f"policy.url names a host that is not in the server's "
-            f"{_HOSTS_SETTING}"
-        }
+        "detail": {"error": f"policy.url names a host that is not in the server's {_HOSTS_SETTING}"}
     }
     assert "s3cr3t" not in response.text and "gitlab" not in response.text
 
@@ -537,9 +518,7 @@ async def test_a_stored_local_source_is_not_cloned(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
     scope = _scope("s1", git_origin.url)
     base_dir = tmp_path / "opal"
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
 
     with capture_records() as logs:
         await svc.sync_scope(scope_id="s1")
@@ -562,9 +541,7 @@ async def test_a_stored_local_source_cloned_before_is_not_fetched(
     """A clone made while local sources were allowed stays as it was."""
     scope = _scope("s1", git_origin.url)
     base_dir = tmp_path / "opal"
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
     await svc.sync_scope(scope_id="s1")
     cloned = _origin_head(_clone_path(base_dir, scope))
     git_origin.commit("master")
@@ -616,9 +593,7 @@ async def test_a_stored_source_off_the_allowlist_is_not_cloned(
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
     base_dir = tmp_path / "opal"
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
     _allow_hosts(monkeypatch, "git.example.com")
 
     with capture_records() as logs:
@@ -646,9 +621,7 @@ async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", git_origin.url)
     scope = _scope("default", git_origin.url)
     base_dir = tmp_path / "opal"
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
 
     await svc.sync_scope(scope_id="default")
 
@@ -666,9 +639,7 @@ async def test_git_may_read_the_policy_repo_url_from_disk(
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", git_origin.url)
     source = _source(git_origin.url)
 
-    await cli_clone(
-        git_origin.url, tmp_path / "clone", source, remote="origin", timeout=60
-    )
+    await cli_clone(git_origin.url, tmp_path / "clone", source, remote="origin", timeout=60)
 
     assert (tmp_path / "clone" / ".git").is_dir()
 
@@ -682,9 +653,7 @@ async def test_git_refuses_a_local_clone_with_local_sources_refused(
     transport."""
     url = git_origin.url if form == "file-url" else str(git_origin.path)
     with pytest.raises(GitCliError, match="transport 'file' not allowed"):
-        await cli_clone(
-            url, tmp_path / "clone", _source(url), remote="origin", timeout=60
-        )
+        await cli_clone(url, tmp_path / "clone", _source(url), remote="origin", timeout=60)
 
     assert not (tmp_path / "clone").exists()
 
@@ -699,9 +668,7 @@ def _redirecting(git_http, make_git_http, make_origin, tmp_path, target_host):
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
 
 
 @pytest.mark.parametrize("target_host", ["localhost", "127.0.0.1"])
@@ -715,9 +682,7 @@ async def test_with_an_allowlist_git_follows_no_redirect(
     url = git_http.url("repo.git")
 
     with pytest.raises(GitCliError):
-        await cli_clone(
-            url, tmp_path / "cli", _source(url), remote="origin", timeout=60
-        )
+        await cli_clone(url, tmp_path / "cli", _source(url), remote="origin", timeout=60)
 
     assert git_http.requests and not other.requests
 
@@ -746,9 +711,7 @@ async def test_with_an_allowlist_a_git_fetch_follows_no_redirect(
     _allow_hosts(monkeypatch, "127.0.0.1", "localhost")
 
     with pytest.raises(GitCliError):
-        await cli_fetch(
-            tmp_path / "cli", "origin", _source(url), prune=False, timeout=60
-        )
+        await cli_fetch(tmp_path / "cli", "origin", _source(url), prune=False, timeout=60)
 
     assert not other.requests
 
@@ -772,9 +735,7 @@ _OPTION_LIKE = [
 
 
 @pytest.mark.parametrize("url", _OPTION_LIKE)
-def test_a_host_or_user_starting_with_a_dash_is_refused_whatever_the_settings(
-    url, monkeypatch
-):
+def test_a_host_or_user_starting_with_a_dash_is_refused_whatever_the_settings(url, monkeypatch):
     """Git refuses such a host or user for ssh (connect.c's "strange hostname"
     and "strange username"); a scope's source may not have one, with any
     scheme, as any parser reads it."""
@@ -1014,14 +975,10 @@ def test_put_refuses_a_host_git_reads_differently(
     )
     store, pubsub = _Scopes(), _PubSub()
 
-    response = _client(store, pubsub, tmp_path).put(
-        "/scopes", json=_scope("s1", url).model_dump()
-    )
+    response = _client(store, pubsub, tmp_path).put("/scopes", json=_scope("s1", url).model_dump())
 
     assert response.status_code == 422, response.text
-    assert response.json()["detail"]["error"].startswith(
-        f"policy.url {_READ_DIFFERENTLY}"
-    )
+    assert response.json()["detail"]["error"].startswith(f"policy.url {_READ_DIFFERENTLY}")
     assert store.scopes == {}
     assert pubsub.published == []
 
@@ -1098,15 +1055,11 @@ def test_an_ascii_host_is_taken_whatever_its_user_and_path_hold(url):
         "https://É.example/r.git",
     ],
 )
-def test_put_refuses_a_host_that_is_not_ascii(
-    url, tmp_path, refuse_local, no_lookup, monkeypatch
-):
+def test_put_refuses_a_host_that_is_not_ascii(url, tmp_path, refuse_local, no_lookup, monkeypatch):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
 
-    response = _client(store, pubsub, tmp_path).put(
-        "/scopes", json=_scope("s1", url).model_dump()
-    )
+    response = _client(store, pubsub, tmp_path).put("/scopes", json=_scope("s1", url).model_dump())
 
     assert response.status_code == 422, response.text
     assert response.json()["detail"]["error"].startswith(f"policy.url {_NOT_ASCII}")
@@ -1141,9 +1094,7 @@ _NO_ADDRESS = [
     *(
         [
             pytest.param(
-                socket.gaierror(
-                    socket.EAI_NODATA, "No address associated with hostname"
-                ),
+                socket.gaierror(socket.EAI_NODATA, "No address associated with hostname"),
                 id="EAI_NODATA",
             )
         ]
@@ -1223,9 +1174,7 @@ def test_a_lookup_at_connect_time_the_resolver_could_not_do_refuses_nothing(
     ],
     ids=["http(s)", "ssh"],
 )
-def test_a_name_with_no_address_is_still_refused(
-    url, addresses_of, error, lookup_raises
-):
+def test_a_name_with_no_address_is_still_refused(url, addresses_of, error, lookup_raises):
     """A name the resolver says has no address, or one that cannot be looked up
     as written: git would look it up again unchecked, so the source is
     refused, with or without the op's check."""
@@ -1296,8 +1245,7 @@ _USER_INFO_READ_AS_A_HOST = {
     "ssh-password": (f"ssh://alice:x%40secret%2Fz@{_NAME}/org/r.git", "secret"),
 }
 _USER_INFO_CASES = [
-    pytest.param(url, piece, id=case)
-    for case, (url, piece) in _USER_INFO_READ_AS_A_HOST.items()
+    pytest.param(url, piece, id=case) for case, (url, piece) in _USER_INFO_READ_AS_A_HOST.items()
 ]
 
 
@@ -1368,9 +1316,7 @@ def test_scopes_share_a_host_whatever_their_user_info(url, piece):
         f"ssh://alice%40localhost%3A22@{_NAME}/org/r.git",
     ],
 )
-def test_a_local_host_read_in_the_user_info_is_still_refused_without_a_lookup(
-    url, resolver
-):
+def test_a_local_host_read_in_the_user_info_is_still_refused_without_a_lookup(url, resolver):
     """Read whole and decoded, the URL names a local host where its user info
     is: no op connects there, but the check that looks nothing up still
     takes every reading, and refuses it."""

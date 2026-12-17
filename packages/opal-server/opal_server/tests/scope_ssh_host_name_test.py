@@ -133,9 +133,7 @@ def test_put_refuses_such_a_host_and_stores_nothing(url, tmp_path, monkeypatch):
     )
     scope = Scope(
         scope_id="s1",
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="main", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="main", auth=NoAuthData()),
     )
 
     response = TestClient(app).put("/scopes", json=scope.model_dump())

@@ -64,14 +64,10 @@ def setup_watcher_task(
         ),
     )
 
-    clone_path = (
-        clone_path_finder.get_clone_path() or clone_path_finder.create_new_clone_path()
-    )
+    clone_path = clone_path_finder.get_clone_path() or clone_path_finder.create_new_clone_path()
     logger.info(f"Policy repo will be cloned to: {clone_path}")
 
-    branch_name = load_conf_if_none(
-        branch_name, opal_server_config.POLICY_REPO_MAIN_BRANCH
-    )
+    branch_name = load_conf_if_none(branch_name, opal_server_config.POLICY_REPO_MAIN_BRANCH)
     ssh_key = load_conf_if_none(ssh_key, opal_server_config.POLICY_REPO_SSH_KEY)
     polling_interval = load_conf_if_none(
         polling_interval, opal_server_config.POLICY_REPO_POLLING_INTERVAL
@@ -82,14 +78,10 @@ def setup_watcher_task(
     policy_bundle_token = load_conf_if_none(
         policy_bundle_token, opal_server_config.POLICY_BUNDLE_SERVER_TOKEN
     )
-    extensions = load_conf_if_none(
-        extensions, opal_server_config.FILTER_FILE_EXTENSIONS
-    )
+    extensions = load_conf_if_none(extensions, opal_server_config.FILTER_FILE_EXTENSIONS)
     bundle_ignore = load_conf_if_none(bundle_ignore, opal_server_config.BUNDLE_IGNORE)
     if source_type == PolicySourceTypes.Git:
-        remote_source_url = load_conf_if_none(
-            remote_source_url, opal_server_config.POLICY_REPO_URL
-        )
+        remote_source_url = load_conf_if_none(remote_source_url, opal_server_config.POLICY_REPO_URL)
         if remote_source_url is None:
             logger.warning(
                 "POLICY_REPO_URL is unset but repo watcher is enabled! disabling watcher."

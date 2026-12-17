@@ -332,9 +332,7 @@ async def _pass_with_stubbed_syncs(svc, monkeypatch, **sync_scopes_kwargs):
 
 
 @pytest.mark.asyncio
-async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(
-    tmp_path, monkeypatch
-):
+async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(tmp_path, monkeypatch):
     """A deleted scope whose sibling still uses the clone keeps its entry:
     forget_fetches drops a whole source at a time, and only when no scope
     uses it. The pass drops that one scope's entry.
@@ -344,9 +342,7 @@ async def test_sync_pass_forgets_the_branch_of_a_scope_no_longer_stored(
     a = _scope("a", "https://git/shared.git")
     sid = GitPolicyFetcher.source_id(a.policy)
     GitPolicyFetcher.scope_branches[sid] = {"a": "main", "b": "main"}
-    svc = ScopesService(
-        base_dir=tmp_path, scopes=FakeScopeRepository([a]), pubsub_endpoint=None
-    )
+    svc = ScopesService(base_dir=tmp_path, scopes=FakeScopeRepository([a]), pubsub_endpoint=None)
 
     await _pass_with_stubbed_syncs(svc, monkeypatch)
 
@@ -362,9 +358,7 @@ async def test_sync_pass_forgets_a_source_no_stored_scope_uses(tmp_path, monkeyp
     gone_sid = GitPolicyFetcher.source_id(gone.policy)
     GitPolicyFetcher.scope_branches[live_sid] = {"live": "main"}
     GitPolicyFetcher.scope_branches[gone_sid] = {"gone": "main"}
-    svc = ScopesService(
-        base_dir=tmp_path, scopes=FakeScopeRepository([live]), pubsub_endpoint=None
-    )
+    svc = ScopesService(base_dir=tmp_path, scopes=FakeScopeRepository([live]), pubsub_endpoint=None)
 
     await _pass_with_stubbed_syncs(svc, monkeypatch)
 
@@ -495,9 +489,7 @@ async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path):
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
     clone.mkdir(parents=True)
     repo = FakeScopeRepository([scope])
-    svc = ScopesService(
-        base_dir=tmp_path, scopes=repo, pubsub_endpoint=FakePubSubEndpoint()
-    )
+    svc = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=FakePubSubEndpoint())
 
     await svc.delete_scope("only")
     # the operator re-creates it on the same source before the floor runs
@@ -541,8 +533,7 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
 
     assert clone.exists(), "a store fault deleted a clone a sibling may still share"
     assert any(
-        "Local sibling check" in line
-        and "ConnectionError: Connection closed by server." in line
+        "Local sibling check" in line and "ConnectionError: Connection closed by server." in line
         for line in logs.text
     ), logs.text
 

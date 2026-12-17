@@ -72,9 +72,7 @@ def _post(client: TestClient, content: bytes):
         (b"\xff\xfe", "not JSON"),
         # Deeper than any default stack parses: the test client runs the app
         # in a worker thread, whose stack holds twice the main thread's depth.
-        pytest.param(
-            b"[" * 1_000_000 + b"]" * 1_000_000, "not JSON", id="nested-too-deep"
-        ),
+        pytest.param(b"[" * 1_000_000 + b"]" * 1_000_000, "not JSON", id="nested-too-deep"),
         (b"[1, 2]", "a JSON object"),
         (b'"text"', "a JSON object"),
         (b"null", "a JSON object"),

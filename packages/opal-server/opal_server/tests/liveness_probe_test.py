@@ -91,9 +91,7 @@ async def _sync_with_clone_recorder(svc, scope, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_repointed_scope_is_not_cloned_against_stale_source(
-    tmp_path, monkeypatch
-):
+async def test_repointed_scope_is_not_cloned_against_stale_source(tmp_path, monkeypatch):
     """A sync that captured source A before a PUT repoints the scope to source
     B must not re-clone A — the repoint already purged A's cache entries, so
     cloning it again would strand a dir that only the orphan sweep reclaims (no
@@ -226,9 +224,7 @@ async def test_sync_after_the_fleet_purge_leaves_no_repo_lock(tmp_path, monkeypa
     """The same on a worker that did not serve the DELETE: the leader's
     confirmed purge reaches it, its handler drops the lock, and a sync of the
     deleted scope that runs there afterwards must not add one back."""
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
     svc = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=None)
@@ -257,9 +253,7 @@ async def test_sync_after_the_fleet_purge_leaves_no_repo_lock(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_sync_queued_behind_the_delete_purge_leaves_no_repo_lock(
-    tmp_path, monkeypatch
-):
+async def test_sync_queued_behind_the_delete_purge_leaves_no_repo_lock(tmp_path, monkeypatch):
     """The same, for a sync already waiting for the source's lock while the
     delete's purge holds it: the purge drops that lock as it ends, the sync
     takes a new one on its retry, finds the scope gone, and must drop the
@@ -273,10 +267,7 @@ async def test_sync_queued_behind_the_delete_purge_leaves_no_repo_lock(
 
     await svc.delete_scope("scope-1")
     await _yield_until(
-        lambda: (
-            sid in GitPolicyFetcher.repo_locks
-            and GitPolicyFetcher.repo_locks[sid].locked()
-        )
+        lambda: sid in GitPolicyFetcher.repo_locks and GitPolicyFetcher.repo_locks[sid].locked()
     )
     purge_lock = GitPolicyFetcher.repo_locks[sid]
     gets = store.gets

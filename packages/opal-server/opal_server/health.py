@@ -105,9 +105,7 @@ def read_heartbeat_at(base_dir: Path) -> Optional[float]:
         return None
     at = beat.get("at") if isinstance(beat, dict) else None
     if not isinstance(at, (int, float)):
-        logger.warning(
-            "The scopes leader heartbeat {path} holds no time", path=str(path)
-        )
+        logger.warning("The scopes leader heartbeat {path} holds no time", path=str(path))
         return None
     return float(at)
 
@@ -181,8 +179,7 @@ class LeaderHeartbeat:
             if self._held:
                 self._held = False
                 logger.info(
-                    "Writing the scopes leader heartbeat again: no git op is "
-                    "past its bound"
+                    "Writing the scopes leader heartbeat again: no git op is past its bound"
                 )
             self._write(base_dir)
         if number % _FETCH_METRICS_EVERY_BEATS == 0:
@@ -208,9 +205,7 @@ class LeaderHeartbeat:
             try:
                 temporary.unlink(missing_ok=True)
             except OSError as cleanup:
-                logger.debug(
-                    "Could not remove {path}: {err!r}", path=str(temporary), err=cleanup
-                )
+                logger.debug("Could not remove {path}: {err!r}", path=str(temporary), err=cleanup)
             log = logger.debug if self._write_failed else logger.warning
             self._write_failed = True
             log(
@@ -223,9 +218,7 @@ class LeaderHeartbeat:
             return
         if self._write_failed:
             self._write_failed = False
-            logger.info(
-                "Wrote the scopes leader heartbeat {path} again", path=str(path)
-            )
+            logger.info("Wrote the scopes leader heartbeat {path} again", path=str(path))
 
 
 # This process's heartbeat; only the scopes leader runs it.
@@ -275,9 +268,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
     try:
         with os.scandir(clones) as entries:
             for entry in entries:
-                if SOURCE_ID_RE.match(entry.name) and entry.is_dir(
-                    follow_symlinks=False
-                ):
+                if SOURCE_ID_RE.match(entry.name) and entry.is_dir(follow_symlinks=False):
                     on_disk.add(entry.name)
     except FileNotFoundError:
         logger.debug("No scope clones yet in {path}", path=str(clones))
@@ -289,9 +280,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
             age = _fetch_head_age(clones / source_id / ".git" / "FETCH_HEAD", now)
             if age is not None:
                 metrics.gauge("opal_server.scopes.repo_fetch_age_seconds", age, tags)
-        metrics.gauge(
-            "opal_server.scopes.repo_fetch_failures", failures.get(source_id, 0), tags
-        )
+        metrics.gauge("opal_server.scopes.repo_fetch_failures", failures.get(source_id, 0), tags)
 
 
 def _fetch_head_age(fetch_head: Path, now: float) -> Optional[float]:
@@ -322,9 +311,7 @@ def _reader_healthy(server: "OpalServer") -> bool:
 
 def _pubsub_route_mounted(app: FastAPI) -> bool:
     """Whether a WebSocket connection to /ws reaches a route of ``app``."""
-    return any(
-        route.matches(_PUBSUB_SCOPE)[0] == Match.FULL for route in app.router.routes
-    )
+    return any(route.matches(_PUBSUB_SCOPE)[0] == Match.FULL for route in app.router.routes)
 
 
 def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
@@ -346,9 +333,7 @@ def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
             if at is None or time.time() - at > _LEADER_HEARTBEAT_MAX_AGE:
                 failed.append("leader")
         if failed:
-            return JSONResponse(
-                status_code=503, content={"status": "error", "failed": failed}
-            )
+            return JSONResponse(status_code=503, content={"status": "error", "failed": failed})
         return {"status": "ok"}
 
     @app.get("/healthz/started", include_in_schema=False)

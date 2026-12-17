@@ -36,9 +36,7 @@ def test_a_value_that_is_not_a_number_stops_the_settings_loading(monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "inf", "-inf", "nan"])
-def test_a_value_that_is_not_above_0_and_finite_stops_the_settings_loading(
-    monkeypatch, value
-):
+def test_a_value_that_is_not_above_0_and_finite_stops_the_settings_loading(monkeypatch, value):
     monkeypatch.setenv(_KEY, value)
 
     with pytest.raises(SystemExit) as stopped:

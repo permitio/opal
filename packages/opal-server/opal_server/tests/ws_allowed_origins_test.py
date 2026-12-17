@@ -19,9 +19,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 SITE = "https://admin.example.com"
 

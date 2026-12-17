@@ -190,21 +190,15 @@ def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
 def test_the_allowlist_is_checked_as_before(monkeypatch):
     """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
     the local-address rule, and an unlisted one is refused for the list."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"]
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"])
 
     assert _SETTING in source_url_refusal("http://localhost/r.git")
     assert source_url_refusal("https://github.com/org/r.git") is None
-    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal(
-        "https://gitlab.com/org/r.git"
-    )
+    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal("https://gitlab.com/org/r.git")
 
 
 def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git"
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git")
 
     check_stored_source("http://localhost/policy.git")
     assert source_url_refusal("http://localhost/policy.git") is not None
@@ -216,9 +210,7 @@ def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
 def _scope(scope_id: str, url: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="master", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
     )
 
 
@@ -261,9 +253,7 @@ async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
     base_dir = tmp_path / "opal"
-    service = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
+    service = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
     clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
 
     with capture_records() as logs:

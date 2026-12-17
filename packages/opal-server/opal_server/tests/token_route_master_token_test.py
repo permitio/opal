@@ -62,9 +62,7 @@ def _bearer(token: str) -> dict:
     ids=["no-header", "some-bearer", "empty-bearer", "not-bearer"],
 )
 def test_without_a_master_token_no_token_is_issued(master_token, headers):
-    response = _client(master_token).post(
-        "/token", json=DATASOURCE_REQUEST, headers=headers
-    )
+    response = _client(master_token).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 503
     assert "token" not in response.json()
@@ -73,9 +71,7 @@ def test_without_a_master_token_no_token_is_issued(master_token, headers):
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
 def test_without_a_master_token_or_keys_no_token_is_issued(master_token):
-    response = _client(master_token, with_keys=False).post(
-        "/token", json=DATASOURCE_REQUEST
-    )
+    response = _client(master_token, with_keys=False).post("/token", json=DATASOURCE_REQUEST)
 
     assert response.status_code == 503
     assert "token" not in response.json()
@@ -87,9 +83,7 @@ def test_without_a_master_token_or_keys_no_token_is_issued(master_token):
     ids=["no-header", "wrong", "longer", "empty"],
 )
 def test_with_a_master_token_other_callers_are_refused(headers):
-    response = _client(MASTER_TOKEN).post(
-        "/token", json=DATASOURCE_REQUEST, headers=headers
-    )
+    response = _client(MASTER_TOKEN).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 401
 
@@ -97,16 +91,12 @@ def test_with_a_master_token_other_callers_are_refused(headers):
 def test_with_a_master_token_its_holder_gets_a_working_token():
     client = _client(MASTER_TOKEN)
 
-    response = client.post(
-        "/token", json=DATASOURCE_REQUEST, headers=_bearer(MASTER_TOKEN)
-    )
+    response = client.post("/token", json=DATASOURCE_REQUEST, headers=_bearer(MASTER_TOKEN))
 
     assert response.status_code == 200
     token = response.json()["token"]
     assert response.json()["details"]["claims"]["peer_type"] == "datasource"
-    assert client.get("/pubsub_client_info", headers=_bearer(token)).status_code == (
-        200
-    )
+    assert client.get("/pubsub_client_info", headers=_bearer(token)).status_code == (200)
 
 
 @pytest.fixture
@@ -118,9 +108,7 @@ def startup_logs(monkeypatch):
 
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
-def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(
-    master_token, startup_logs
-):
+def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(master_token, startup_logs):
     _server(master_token)
 
     warnings = [line for line in startup_logs.text if "OPAL_AUTH_MASTER_TOKEN" in line]

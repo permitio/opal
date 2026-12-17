@@ -141,9 +141,7 @@ def test_git_source_webhook_without_a_secret_is_unchanged(monkeypatch, headers):
         "repository": {"clone_url": "https://git.example.com/org/policy.git"},
     }
 
-    response = client.post(
-        "/webhook", json=body, headers={**headers, event_header: "push"}
-    )
+    response = client.post("/webhook", json=body, headers={**headers, event_header: "push"})
 
     assert response.status_code == 200
     assert response.json()["status"] == "ok"

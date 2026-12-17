@@ -29,9 +29,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # Longer than any wait a test expects to end.
 TIMEOUT = 30.0
@@ -120,9 +118,7 @@ class _Subscriber:
         raise StopAsyncIteration
 
 
-def _server(
-    monkeypatch, backbone: _Backbone, **settings
-) -> Tuple[PubSub, ReconnectingBroadcaster]:
+def _server(monkeypatch, backbone: _Backbone, **settings) -> Tuple[PubSub, ReconnectingBroadcaster]:
     """A server and its broadcaster, which uses ``backbone``, with no backoff
     between the listener's attempts and no settle wait, unless ``settings``
     (server settings by name) say otherwise."""

@@ -41,9 +41,7 @@ def git_clone(url: str, dest: Path) -> None:
         subprocess.CalledProcessError: git failed; its stderr is on the error.
     """
     args = [_GIT, "clone", "--quiet", "--no-checkout", "--", url, str(dest)]
-    with _POPEN(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
-    ) as git:
+    with _POPEN(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as git:
         _, stderr = git.communicate()
     if git.returncode != 0:
         raise subprocess.CalledProcessError(git.returncode, args, stderr=stderr)
@@ -155,9 +153,7 @@ class RecordedUpdates(PolicyFetcherCallbacks):
 def git_op_failures(calls):
     """The tags of each git op failure counted in ``calls``, what conftest.py's
     ``emitted`` captured."""
-    return [
-        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
-    ]
+    return [tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"]
 
 
 def fresh_fetcher_state(monkeypatch) -> None:

@@ -135,8 +135,7 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
     found = [pair async for pair in store.db.scan(f"{store.prefix}*")]
 
     assert sorted(found) == [
-        (store.key(name).encode(), f'{{"value":"{name}"}}'.encode())
-        for name in ("a", "b", "c")
+        (store.key(name).encode(), f'{{"value":"{name}"}}'.encode()) for name in ("a", "b", "c")
     ]
 
 
@@ -178,11 +177,7 @@ def _named_url(query: str = "") -> Tuple[str, str]:
 async def _connections(client_name: str) -> List[dict]:
     admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
     try:
-        return [
-            client
-            for client in await admin.client_list()
-            if client["name"] == client_name
-        ]
+        return [client for client in await admin.client_list() if client["name"] == client_name]
     finally:
         await admin.aclose()
 

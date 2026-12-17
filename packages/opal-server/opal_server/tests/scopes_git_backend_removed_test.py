@@ -84,9 +84,7 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
     _start_with_the_environment(monkeypatch)
     source = _source(git_origin.url)
-    fetcher = GitPolicyFetcher(
-        tmp_path, "scope-1", source, callbacks=PolicyFetcherCallbacks()
-    )
+    fetcher = GitPolicyFetcher(tmp_path, "scope-1", source, callbacks=PolicyFetcherCallbacks())
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, source)
@@ -100,9 +98,7 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
 
 @pytest.mark.parametrize("shards", ["2", "3", " 16 "])
-def test_shards_above_1_are_named_in_the_same_one_warning(
-    shards, monkeypatch, warnings
-):
+def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, warnings):
     monkeypatch.setenv(_FETCH_WITH_CLI, "false")
     monkeypatch.setenv(_SHARDS, shards)
 

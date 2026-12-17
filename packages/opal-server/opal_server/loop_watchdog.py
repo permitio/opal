@@ -64,9 +64,7 @@ class LoopWatchdog:
             dump_after = MIN_DUMP_AFTER_SECONDS
         self._dump_after = dump_after
         self._beat_seconds = (
-            min(self._dump_after / 4, MAX_BEAT_SECONDS)
-            if self._dump_after
-            else MAX_BEAT_SECONDS
+            min(self._dump_after / 4, MAX_BEAT_SECONDS) if self._dump_after else MAX_BEAT_SECONDS
         )
         self._task: Optional[asyncio.Task] = None
         # When the arms began to fail, or None while the last one worked.
@@ -97,9 +95,7 @@ class LoopWatchdog:
                 "Event loop watchdog: OPAL_EVENT_LOOP_STALL_DUMP_SECONDS is off, so a "
                 "stall writes no stacks; the loop's lag is still reported"
             )
-        self._task = asyncio.get_running_loop().create_task(
-            self._run(), name="event loop watchdog"
-        )
+        self._task = asyncio.get_running_loop().create_task(self._run(), name="event loop watchdog")
 
     async def stop(self) -> None:
         """Stop the heartbeat and cancel faulthandler's timer."""

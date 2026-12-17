@@ -27,14 +27,10 @@ _NO_ORIGINS = "Authentication is off and OPAL_WS_ALLOWED_ORIGINS is empty"
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
-def _startup_lines(
-    monkeypatch, with_keys: bool, starting: str = _AUTH_OFF
-) -> List[dict]:
+def _startup_lines(monkeypatch, with_keys: bool, starting: str = _AUTH_OFF) -> List[dict]:
     """The startup records of a server built from its settings: the keys, or
     no key and ``OPAL_AUTH_DISABLED``."""
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None
-    )
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -85,8 +81,6 @@ def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
     [(False, ["https://admin.example.com"]), (True, [])],
     ids=["origins set", "authentication on"],
 )
-def test_with_keys_or_allowed_origins_there_is_no_origins_warning(
-    monkeypatch, with_keys, origins
-):
+def test_with_keys_or_allowed_origins_there_is_no_origins_warning(monkeypatch, with_keys, origins):
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", origins)
     assert _startup_lines(monkeypatch, with_keys=with_keys, starting=_NO_ORIGINS) == []

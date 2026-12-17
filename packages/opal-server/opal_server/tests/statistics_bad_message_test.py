@@ -37,9 +37,7 @@ from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 LIST = ["list-content"]
 STRING = "string-content"
@@ -254,9 +252,7 @@ async def test_a_remove_client_message_after_ones_that_are_not_strings_removes()
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
-    monkeypatch, caplog
-):
+async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(monkeypatch, caplog):
     """Through the server's real ``/ws``: each record that is not an object
     gets the WARNING, the pub/sub library logs no handler failure, and the
     peer's connection and its next record are taken as before."""
@@ -299,9 +295,7 @@ async def test_a_refusal_lists_its_problems_up_to_five():
 
     five, six = (w["message"] for w in starting_with(logs.emitted, ADD_CLIENT))
     assert "5 validation errors for ChannelStats: " in five
-    assert [
-        five.count(f"topics.{i}: Input should be a valid string") for i in range(5)
-    ] == [1] * 5
+    assert [five.count(f"topics.{i}: Input should be a valid string") for i in range(5)] == [1] * 5
     assert "6 validation errors for ChannelStats" in six
     assert "topics." not in six
     assert stats.state.clients == {}
@@ -326,9 +320,7 @@ async def test_a_refusal_lists_its_problems_up_to_five():
         ),
     ],
 )
-async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
-    clients, expected
-):
+async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clients, expected):
     """A problem's place holds the message's own dict keys, so it is cut; one
     problem is still named, where and how."""
     stats = OpalStatistics(endpoint=None)
@@ -360,9 +352,7 @@ async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_wa
                     (await peer.client.publish([channel], message)).result
                     for message in (_topics_not_strings(400_000), _record())
                 ]
-                await _wait_for(
-                    lambda: _rpc_ids(stats) and starting_with(logs.emitted, ADD_CLIENT)
-                )
+                await _wait_for(lambda: _rpc_ids(stats) and starting_with(logs.emitted, ADD_CLIENT))
                 kept = list(stats.state.clients)
 
     assert answers == [True, True]

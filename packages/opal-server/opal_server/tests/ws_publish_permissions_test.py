@@ -56,9 +56,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 
@@ -156,9 +154,7 @@ def test_a_topic_two_scopes_could_own_needs_both():
     _check([topic], {"allowed_scopes": ["tenant-a", "tenant-a:data:x"]})
 
 
-@pytest.mark.parametrize(
-    "topics", [["policy_data"], [A_DATA, B_DATA], ["any-topic"], [STATS]]
-)
+@pytest.mark.parametrize("topics", [["policy_data"], [A_DATA, B_DATA], ["any-topic"], [STATS]])
 def test_a_datasource_token_may_publish_on_any_topic(topics):
     _check(topics, {"peer_type": "datasource"})
 
@@ -170,9 +166,7 @@ def test_topics_that_are_not_strings_are_refused(topics):
 
 
 def test_the_statistics_channel_is_the_configured_one(monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "STATISTICS_ADD_CLIENT_CHANNEL", "custom_stats"
-    )
+    monkeypatch.setattr(opal_common_config, "STATISTICS_ADD_CLIENT_CHANNEL", "custom_stats")
     _check(["custom_stats"], {"peer_type": "client"})
     with pytest.raises(Unauthorized):
         _check([STATS], {"peer_type": "client"})
@@ -246,9 +240,10 @@ async def test_a_token_without_scopes_may_not_publish_policy_data(claims):
     (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     with capture_logs() as logs:
-        async with _connected_peers(
-            pubsub, _token(**claims), ["policy_data", "sentinel"]
-        ) as (listener, publisher):
+        async with _connected_peers(pubsub, _token(**claims), ["policy_data", "sentinel"]) as (
+            listener,
+            publisher,
+        ):
             await _refused(publisher, ["policy_data"])
             await _publish(pubsub, "sentinel")
             assert await listener.topics_up_to("sentinel") == ["sentinel"]
@@ -389,9 +384,7 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
         monkeypatch.setattr(opal_client_config, "SERVER_URL", f"http://{host}")
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", token)
         # the data entry is on this test's server, on the loopback address
-        monkeypatch.setattr(
-            opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True
-        )
+        monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
         store = MockPolicyStoreClient()
         data_updater = DataUpdater(
             token=token,
@@ -467,9 +460,7 @@ async def test_opal_clients_with_statistics_on_keep_their_connection(monkeypatch
                     # One statistics message from each updater.
                     assert await stats.topics_up_to(STATS) == [STATS]
                     assert await stats.topics_up_to(STATS) == [STATS]
-                    await _wait_for(
-                        lambda: {"policy:.", "policy_data"} <= _subscribed(pubsub)
-                    )
+                    await _wait_for(lambda: {"policy:.", "policy_data"} <= _subscribed(pubsub))
                 finally:
                     await data_updater.stop()
                     await policy_updater.stop()

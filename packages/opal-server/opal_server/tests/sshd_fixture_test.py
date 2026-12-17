@@ -7,9 +7,7 @@ import stat
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("ssh-keygen") is None, reason="needs ssh-keygen"
-)
+pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 
 
 @pytest.fixture
@@ -19,13 +17,9 @@ def no_sshd(monkeypatch):
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name, *args, **kwargs: (
-            None if name == "sshd" else which(name, *args, **kwargs)
-        ),
+        lambda name, *args, **kwargs: None if name == "sshd" else which(name, *args, **kwargs),
     )
-    monkeypatch.setattr(
-        os.path, "exists", lambda path: path != "/usr/sbin/sshd" and exists(path)
-    )
+    monkeypatch.setattr(os.path, "exists", lambda path: path != "/usr/sbin/sshd" and exists(path))
 
 
 @pytest.fixture

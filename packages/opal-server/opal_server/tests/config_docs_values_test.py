@@ -171,12 +171,8 @@ def _literal(value: str):
         return value
 
 
-@pytest.mark.parametrize(
-    "key, value", _DEFAULTS, ids=[f"OPAL_{key}" for key, _ in _DEFAULTS]
-)
-def test_a_documented_default_is_the_value_of_the_unset_setting(
-    key, value, monkeypatch
-):
+@pytest.mark.parametrize("key, value", _DEFAULTS, ids=[f"OPAL_{key}" for key, _ in _DEFAULTS])
+def test_a_documented_default_is_the_value_of_the_unset_setting(key, value, monkeypatch):
     """The test above checks that a default loads, not that it is the default:
     a default written as another value, or one the code has since changed,
     passes it.
@@ -239,8 +235,7 @@ def test_every_declared_setting_has_one_section(mdx):
         "config declares. Add one: its default and what it does."
     )
     assert not doubled, (
-        f"{CONFIGURATION_MDX.name} has more than one `#### ` section for "
-        f"{doubled}. Keep one."
+        f"{CONFIGURATION_MDX.name} has more than one `#### ` section for {doubled}. Keep one."
     )
 
 
@@ -248,14 +243,10 @@ def test_every_example_names_a_setting_some_config_declares(mdx):
     """An example that names no declared setting does nothing when copied, as a
     removed setting's name left in an ``export`` line would; the values test
     above leaves such names out, since no config can load them."""
-    examples = [
-        key for key, _, where in _documented_values(mdx) if where.endswith("example")
-    ]
+    examples = [key for key, _, where in _documented_values(mdx) if where.endswith("example")]
     undeclared = sorted({key for key in examples if key not in _READERS})
 
-    assert examples, (
-        f"found no examples in {CONFIGURATION_MDX.name}: the parser no longer matches"
-    )
+    assert examples, f"found no examples in {CONFIGURATION_MDX.name}: the parser no longer matches"
     assert not undeclared, (
         f"{CONFIGURATION_MDX.name} has examples for "
         f"{[f'OPAL_{key}' for key in undeclared]}, which no config declares, so "
@@ -274,8 +265,7 @@ def test_every_documented_setting_is_read_by_the_code(mdx):
         key
         for key, _ in _sections(mdx)
         if not any(
-            uses[attribute] > declarations[attribute]
-            for _, attribute in _READERS.get(key, [])
+            uses[attribute] > declarations[attribute] for _, attribute in _READERS.get(key, [])
         )
     }
 

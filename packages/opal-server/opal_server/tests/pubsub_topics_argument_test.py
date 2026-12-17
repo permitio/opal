@@ -29,9 +29,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 KEEPALIVE = opal_server_config.BROADCAST_KEEPALIVE_TOPIC
@@ -87,9 +85,7 @@ async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs):
     [{"peer_type": "client", "allowed_scopes": ["tenant-a"]}, {"peer_type": "client"}],
     ids=["scoped client", "client"],
 )
-async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(
-    topics, claims
-):
+async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(topics, claims):
     pubsub = _pubsub()
     # A token with allowed_scopes may subscribe only to its scopes' topics.
     sentinel = "tenant-a:data:sentinel" if "allowed_scopes" in claims else "sentinel"
@@ -125,9 +121,7 @@ async def test_a_datasource_tokens_topics_must_be_a_list_of_strings_too(topics):
 async def test_a_publish_whose_topics_are_not_a_list_of_strings_is_refused(topics):
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        async with _peer(
-            host, _token(peer_type="datasource"), [WEBHOOK, B_DATA]
-        ) as listener:
+        async with _peer(host, _token(peer_type="datasource"), [WEBHOOK, B_DATA]) as listener:
             async with _peer(host, _token(peer_type="datasource")) as publisher:
                 await _closed_on(publisher, "publish", topics, data={})
             await _publish(pubsub, "sentinel")

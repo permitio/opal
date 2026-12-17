@@ -56,9 +56,7 @@ _OP_TIMEOUT = 3600.0
 def http_server(request):
     """A server for the repositories in ``tmp_path / "served"``, over git's
     smart HTTP transport (git_http) or its dumb one (dumb_http)."""
-    return request.getfixturevalue(
-        "git_http" if request.param == "smart" else "dumb_http"
-    )
+    return request.getfixturevalue("git_http" if request.param == "smart" else "dumb_http")
 
 
 @pytest.fixture(autouse=True)
@@ -76,9 +74,7 @@ def _limit(monkeypatch, value: int) -> None:
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
 
 
 def _fetcher(url: str) -> GitPolicyFetcher:
@@ -154,9 +150,7 @@ async def test_a_limit_of_zero_or_less_limits_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_past_the_limit_is_not_kept(
-    git_http, make_origin, monkeypatch, failures
-):
+async def test_a_clone_past_the_limit_is_not_kept(git_http, make_origin, monkeypatch, failures):
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     _limit(monkeypatch, _MIB)
@@ -173,9 +167,7 @@ async def test_a_clone_past_the_limit_is_not_kept(
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_past_the_limit_is_not_served(
-    git_http, make_origin, monkeypatch, failures
-):
+async def test_a_fetch_past_the_limit_is_not_served(git_http, make_origin, monkeypatch, failures):
     origin = make_origin(git_http.root / "repo.git")
     _limit(monkeypatch, _MIB)
     fetcher = _fetcher(git_http.url("repo.git"))
@@ -194,9 +186,7 @@ async def test_a_fetch_past_the_limit_is_not_served(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_within_the_limit_is_served(
-    git_http, make_origin, monkeypatch, failures
-):
+async def test_a_clone_within_the_limit_is_served(git_http, make_origin, monkeypatch, failures):
     origin = make_origin(git_http.root / "repo.git")
     _limit(monkeypatch, 64 * _MIB)
     fetcher = _fetcher(git_http.url("repo.git"))
@@ -297,9 +287,7 @@ async def test_a_dumb_http_clone_past_the_total_budget_is_stopped_during_its_dow
 
     with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"):
         await _stopped(
-            cli_clone(
-                url, clones / "src", _source(url), remote="origin", timeout=_OP_TIMEOUT
-            )
+            cli_clone(url, clones / "src", _source(url), remote="origin", timeout=_OP_TIMEOUT)
         )
 
     assert dumb_http.stalled.is_set(), "git was not stopped while it downloaded"
@@ -420,9 +408,7 @@ async def test_a_git_fetch_whose_download_stays_under_the_limit_runs_on(
     found = _download_once_git_runs(monkeypatch, pack, 2 * _MIB)
 
     fetch = asyncio.ensure_future(
-        cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=_OP_TIMEOUT
-        )
+        cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=_OP_TIMEOUT)
     )
     async with asyncio.timeout(30):
         while len(found) < 3 and not fetch.done():

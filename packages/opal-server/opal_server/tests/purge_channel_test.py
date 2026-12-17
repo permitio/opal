@@ -84,17 +84,13 @@ def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight():
 
 @pytest.mark.asyncio
 async def test_handle_purge_message_parses_and_purges(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[path] = object()
     GitPolicyFetcher.repos_last_fetched[sid] = "ts"
 
-    await handle_purge_message(
-        None, _cmd(sid=sid, path=path, confirmed=True).model_dump()
-    )
+    await handle_purge_message(None, _cmd(sid=sid, path=path, confirmed=True).model_dump())
 
     assert path not in GitPolicyFetcher.repos
     assert sid not in GitPolicyFetcher.repos_last_fetched
@@ -115,9 +111,7 @@ async def test_handle_purge_message_ignores_unconfirmed_requests(tmp_path, monke
     (after the gate), so the test passed even with the gate deleted and never
     actually observed it.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[path] = object()
@@ -139,9 +133,7 @@ async def test_handle_purge_message_tolerates_garbage_payload():
 
 
 def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom"
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom")
     ps = PubSub(signer=object(), broadcaster_uri=None)  # signer only stored, not called
     assert "scope_purge_custom" in ps.endpoint._freeze_exempt_topics
     assert ps.endpoint._is_exempt(["scope_purge_custom"]) is True
@@ -330,9 +322,7 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     clone = _make_clone(tmp_path, dead.policy)
 
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=BrokenRepo([]), pubsub_endpoint=pubsub
-    )
+    purger = LeaderScopePurger(base_dir=tmp_path, scopes=BrokenRepo([]), pubsub_endpoint=pubsub)
     warnings = []
     sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
     try:
@@ -349,16 +339,13 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     assert _confirmations(pubsub), "a raising scan withheld the purge on a delete"
     assert clone.exists(), "the leader must not mutate the clone tree"
     assert any(
-        "confirming defensively" in w
-        and "ConnectionError: Connection closed by server." in w
+        "confirming defensively" in w and "ConnectionError: Connection closed by server." in w
         for w in warnings
     ), f"not emitted: {warnings}"
 
 
 @pytest.mark.asyncio
-async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
-    tmp_path, monkeypatch
-):
+async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path, monkeypatch):
     """Repoint's old-source purge must NOT fail open when the sibling check
     raises: the record for the reused source_id still exists (it was just
     repointed elsewhere), so a defensive purge would delete a clone a live
@@ -382,9 +369,7 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
     sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
     try:
         await purger.purge_source_if_unshared(
-            ScopePurgeCommand(
-                source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint"
-            )
+            ScopePurgeCommand(source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint")
         )
     finally:
         logger.remove(sink_id)
@@ -569,9 +554,7 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_recreate_after_delete_serializes_and_sees_clean_caches(
-    tmp_path, monkeypatch
-):
+async def test_recreate_after_delete_serializes_and_sees_clean_caches(tmp_path, monkeypatch):
     """The third dropped PR2 regression, ported to the fleet-purge design.
 
     A re-created scope's first sync queued while the leader is purging
@@ -582,9 +565,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     is the use-after-free the confirmation-under- lock discipline exists
     to prevent.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     clone_path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[clone_path] = object()  # stale handle from before the delete
@@ -642,9 +623,7 @@ async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypa
     every process except the publisher. Mutation: replacing the
     `async with lock_source(...)` with `if True:` must fail here.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[path] = object()
@@ -652,16 +631,12 @@ async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypa
     holder = GitPolicyFetcher.repo_locks.setdefault(sid, asyncio.Lock())
     await holder.acquire()  # stands in for the sync holding the handle
     task = asyncio.create_task(
-        handle_purge_message(
-            None, _cmd(sid=sid, path=path, confirmed=True).model_dump()
-        )
+        handle_purge_message(None, _cmd(sid=sid, path=path, confirmed=True).model_dump())
     )
     try:
         for _ in range(10):
             await asyncio.sleep(0)
-        assert path in GitPolicyFetcher.repos, (
-            "handle freed while another holder owned lock_source"
-        )
+        assert path in GitPolicyFetcher.repos, "handle freed while another holder owned lock_source"
         assert not task.done()
     finally:
         holder.release()
@@ -682,9 +657,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
     mutation: moving the pop below the publish must fail here (it hangs,
     hence the wait_for).
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     dead = _scope("dead", "https://git/inline-delivery.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     clone = _make_clone(tmp_path, dead.policy)
@@ -788,9 +761,7 @@ def test_confined_clone_path_confines_a_valid_source_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(
-    tmp_path, monkeypatch
-):
+async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(tmp_path, monkeypatch):
     """A forged source_id must not let a pub/sub message evict an arbitrary
     GitPolicyFetcher.repos entry.
 
@@ -800,9 +771,7 @@ async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(
 
     Mutation: relaxing git_fetcher.SOURCE_ID_RE fails here.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     forged_sid = "../victim"
     victim_key = f"{GitPolicyFetcher.base_dir(Path(tmp_path))}/{forged_sid}"
     sentinel = object()
@@ -840,9 +809,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
 
     Mutation: dropping the `is minted` check from the `finally` fails here.
     """
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     _make_clone(tmp_path, dead.policy)
@@ -872,9 +839,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=pubsub
     )
     await purger.purge_source_if_unshared(
-        ScopePurgeCommand(
-            source_id=sid, clone_path="/ignored", scope_id="dead", reason="delete"
-        )
+        ScopePurgeCommand(source_id=sid, clone_path="/ignored", scope_id="dead", reason="delete")
     )
     successor_lock = GitPolicyFetcher.repo_locks.get(sid)
     purge_over.set()

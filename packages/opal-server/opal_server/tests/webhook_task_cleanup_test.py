@@ -168,9 +168,7 @@ async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_that_fails_otherwise_is_still_an_error(
-    monkeypatch, heartbeat, tmp_path
-):
+async def test_a_refresh_that_fails_otherwise_is_still_an_error(monkeypatch, heartbeat, tmp_path):
     watcher = _scopes_watcher(monkeypatch, _BrokenScopes())
 
     with capture_records() as logs:

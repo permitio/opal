@@ -85,9 +85,7 @@ class _Server:
                 self.first_publish_started.set()
                 await self.hold_first_publish.wait()
 
-        validate = validate_git_secret_or_throw_factory(
-            secret, params, clock=self.clock
-        )
+        validate = validate_git_secret_or_throw_factory(secret, params, clock=self.clock)
         self.app = FastAPI()
         self.app.include_router(
             get_webhook_router(
@@ -113,9 +111,7 @@ class _Server:
         }
 
     def post(self, body: bytes, secret: str = SECRET, event: str = "push"):
-        return self.client.post(
-            "/webhook", content=body, headers=self.headers(body, secret, event)
-        )
+        return self.client.post("/webhook", content=body, headers=self.headers(body, secret, event))
 
 
 def test_the_same_signed_body_twice_starts_one_check(monkeypatch):
@@ -232,9 +228,7 @@ async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch):
     async with httpx.AsyncClient(transport=transport, base_url="http://opal") as client:
 
         async def post() -> httpx.Response:
-            return await client.post(
-                "/webhook", content=body, headers=server.headers(body)
-            )
+            return await client.post("/webhook", content=body, headers=server.headers(body))
 
         first = asyncio.ensure_future(post())
         await asyncio.wait_for(server.first_publish_started.wait(), timeout=10)

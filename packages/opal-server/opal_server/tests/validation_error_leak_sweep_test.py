@@ -78,9 +78,7 @@ def _client_app():
 
 
 APPS = {"server": _server_app(), "client": _client_app()}
-CLIENTS = {
-    name: TestClient(app, raise_server_exceptions=False) for name, app in APPS.items()
-}
+CLIENTS = {name: TestClient(app, raise_server_exceptions=False) for name, app in APPS.items()}
 
 
 def _body_routes():
@@ -158,9 +156,7 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path):
         pytest.skip(f"[{app_name}] {method} {path} did not reach body validation")
 
     detail = response.json().get("detail")
-    assert isinstance(detail, list) and detail, (
-        f"no error detail: {response.text[:200]}"
-    )
+    assert isinstance(detail, list) and detail, f"no error detail: {response.text[:200]}"
     for error in detail:
         assert {"loc", "msg", "type"} <= set(error), f"lost diagnostics: {error}"
         for unsafe in ("input", "ctx", "url"):

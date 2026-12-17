@@ -72,12 +72,8 @@ class Clone:
 
 @pytest.fixture(autouse=True)
 def _clone_path(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone")
-    )
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone"
-    )
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone"))
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone")
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_MAIN_BRANCH", "master")
     monkeypatch.setattr(bundles_api, "_first_held_at", OrderedDict())
@@ -119,9 +115,7 @@ async def _clone(make_origin, tmp_path) -> Clone:
     other_first = origin.commit("other", {"other.rego": "package other\n"})
     other_head = origin.commit("other", {OTHER_FILE: "package plan\n"})
 
-    path = await _clone_as_the_watcher_does(
-        origin, Path(opal_server_config.POLICY_REPO_CLONE_PATH)
-    )
+    path = await _clone_as_the_watcher_does(origin, Path(opal_server_config.POLICY_REPO_CLONE_PATH))
 
     repo = pygit2.Repository(path)
     signature = pygit2.Signature("opal-test", "opal-test@example.com")
@@ -324,9 +318,7 @@ def _fetched_an_hour_ago(replica: Path) -> None:
         os.utime(path, (dated, dated), follow_symlinks=False)
 
 
-def _ask(
-    replica: Path, monkeypatch, watchers: Optional[_Watchers] = None, **params
-) -> Response:
+def _ask(replica: Path, monkeypatch, watchers: Optional[_Watchers] = None, **params) -> Response:
     """GET /policy of the replica whose clone is under ``replica``, which asks
     ``watchers`` for a pull (none: the app has no way to ask)."""
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(replica))
@@ -342,9 +334,7 @@ def _pull(clone: str) -> None:
     """The pull the leader's repo watcher makes when it is asked."""
     repo = Repo(clone)
     try:
-        BranchTracker(
-            repo, branch_name=opal_server_config.POLICY_REPO_MAIN_BRANCH
-        ).pull()
+        BranchTracker(repo, branch_name=opal_server_config.POLICY_REPO_MAIN_BRANCH).pull()
     finally:
         repo.close()
 
@@ -464,9 +454,7 @@ async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
         assert r.status_code == 503, r.text
     _pull(replica.clone)
 
-    _full_bundle_of(
-        _ask(replica.path, monkeypatch, watchers, base_hash=newer), replica.h2
-    )
+    _full_bundle_of(_ask(replica.path, monkeypatch, watchers, base_hash=newer), replica.h2)
     r = _ask(replica.path, monkeypatch, watchers, base_hash=older)
     assert r.status_code == 503, r.text
 
@@ -532,9 +520,7 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
 
 
 @pytest.mark.asyncio
-async def test_an_api_bundle_source_is_answered_as_before(
-    make_origin, tmp_path, monkeypatch
-):
+async def test_an_api_bundle_source_is_answered_as_before(make_origin, tmp_path, monkeypatch):
     """Each replica makes the commits of an API bundle source itself, so they
     differ on every replica by design: a base_hash from another replica gets
     the full bundle of this one's head, whatever the clone's fetch record
@@ -595,9 +581,7 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 
 
 @pytest.mark.asyncio
-async def test_a_worker_asks_for_one_pull_per_retry_after(
-    make_origin, tmp_path, monkeypatch
-):
+async def test_a_worker_asks_for_one_pull_per_retry_after(make_origin, tmp_path, monkeypatch):
     """The requests that come while the pull asked for is on its way ask for
     no other, and get the 503 all the same; once a client told to retry has
     had the time to, the next request asks again."""
@@ -610,10 +594,7 @@ async def test_a_worker_asks_for_one_pull_per_retry_after(
     assert watchers.asked == 1
 
     monkeypatch.setattr(bundles_api, "_RETRY_AFTER_SECONDS", 0)
-    assert (
-        _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code
-        == 503
-    )
+    assert _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code == 503
     assert watchers.asked == 2
 
 
@@ -632,10 +613,7 @@ async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
     (line,) = [line for line in logs.text if "Could not ask" in line]
     assert "WARNING" in line and "the broadcaster is down" in line
     watchers.down = False
-    assert (
-        _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code
-        == 503
-    )
+    assert _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code == 503
     assert watchers.asked == 2
 
 

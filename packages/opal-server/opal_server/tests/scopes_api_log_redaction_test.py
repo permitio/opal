@@ -197,9 +197,7 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
     repo = FakeScopeRepository([], get_error=RuntimeError(GIT_ERROR_TEXT))
 
     with _captured_logs() as (text, serialized):
-        response = _client(repo, tmp_path).put(
-            "/scopes", json=_scope("live").model_dump()
-        )
+        response = _client(repo, tmp_path).put("/scopes", json=_scope("live").model_dump())
 
     assert response.status_code == 201
     _assert_logged_and_redacted(text, serialized, "skipping repoint purge")
@@ -214,9 +212,7 @@ def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
     repo = FakeScopeRepository([], get_error=error)
 
     with _captured_logs() as (text, _):
-        response = _client(repo, tmp_path).put(
-            "/scopes", json=_scope("live").model_dump()
-        )
+        response = _client(repo, tmp_path).put("/scopes", json=_scope("live").model_dump())
 
     assert response.status_code == 201
     (line,) = [line for line in text if "skipping repoint purge" in line]

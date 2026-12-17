@@ -93,15 +93,11 @@ def test_the_clone_timeout_is_unset_by_default():
     assert _unset_config().SCOPES_GIT_CLONE_TIMEOUT is None
 
 
-def test_without_scopes_nothing_is_checked_and_no_git_is_needed(
-    monkeypatch, tmp_path, log_lines
-):
+def test_without_scopes_nothing_is_checked_and_no_git_is_needed(monkeypatch, tmp_path, log_lines):
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setenv("OPAL_SCOPES_GIT_FETCH_WITH_CLI", "false")
     monkeypatch.setenv("OPAL_SCOPES_REPO_CLONES_SHARDS", "3")
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     monkeypatch.setenv("PATH", str(tmp_path))
 
     validate_git_cli_settings()
@@ -133,9 +129,7 @@ def test_scopes_without_a_usable_git_stop_the_server(git, error, monkeypatch, tm
 # this test is about.
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("scopes", [False, True], ids=["no-scopes", "scopes"])
-def test_a_server_checks_and_cleans_up_for_git_only_in_scopes_mode(
-    scopes, monkeypatch, tmp_path
-):
+def test_a_server_checks_and_cleans_up_for_git_only_in_scopes_mode(scopes, monkeypatch, tmp_path):
     import opal_server.server as server_module
 
     monkeypatch.setattr(server_module, "configure_logs", lambda: None)
@@ -263,9 +257,7 @@ async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
     fetcher = await _sync(base, _source(git_origin.url, on_1), on_1)
 
     assert cloned == []
-    assert (
-        GitPolicyFetcher.repo_clone_path(base, _source(git_origin.url, on_1)) == clone_0
-    )
+    assert GitPolicyFetcher.repo_clone_path(base, _source(git_origin.url, on_1)) == clone_0
     assert fetcher.callbacks.updates == [(None, new_on_1)]
     assert _remote_ref(clone_0, on_1) == new_on_1
     assert _remote_ref(clone_1, on_1) == old_on_1

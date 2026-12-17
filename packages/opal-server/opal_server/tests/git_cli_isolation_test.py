@@ -72,8 +72,7 @@ def system_config(tmp_path, monkeypatch):
     shims.mkdir()
     shim = shims / "git"
     shim.write_text(
-        "#!/bin/sh\n"
-        f'GIT_CONFIG_SYSTEM="${{GIT_CONFIG_SYSTEM:-{path}}}" exec \'{_REAL_GIT}\' "$@"\n'
+        f'#!/bin/sh\nGIT_CONFIG_SYSTEM="${{GIT_CONFIG_SYSTEM:-{path}}}" exec \'{_REAL_GIT}\' "$@"\n'
     )
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
@@ -162,9 +161,7 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
 
 
 @pytest.mark.asyncio
-async def test_no_credentials_from_the_user_s_netrc_are_sent(
-    git_http, make_origin, tmp_path, home
-):
+async def test_no_credentials_from_the_user_s_netrc_are_sent(git_http, make_origin, tmp_path, home):
     """Libcurl, which git's HTTP transport runs on, sends the credentials
     ``~/.netrc`` has for the host.
 
@@ -186,9 +183,7 @@ async def test_no_credentials_from_the_user_s_netrc_are_sent(
     with pytest.raises(GitCliError):
         await _clone(url, tmp_path / "none", _source(url))
     git_http.authorization = _basic("git", "the-token")
-    await _clone(
-        url, tmp_path / "token", _source(url, GitHubTokenAuthData(token="the-token"))
-    )
+    await _clone(url, tmp_path / "token", _source(url, GitHubTokenAuthData(token="the-token")))
 
     assert "refs/remotes/origin/master" in _refs(tmp_path / "token")
     sent = [h.get("Authorization") for _, _, h in git_http.requests[asked:]]
@@ -326,9 +321,7 @@ def _hook(path: Path, marker: Path) -> None:
     "where", ["user hooksPath", "user templateDir", "clone hooksPath", "clone hooks"]
 )
 @pytest.mark.asyncio
-async def test_no_hook_runs_wherever_it_is_configured(
-    where, git_origin, tmp_path, home
-):
+async def test_no_hook_runs_wherever_it_is_configured(where, git_origin, tmp_path, home):
     """A hook from a core.hooksPath in the user's config, copied into a new
     clone from an init.templateDir, or set up in the clone itself (its own
     core.hooksPath, or its hooks directory) runs on a plain git's clone or
@@ -341,9 +334,7 @@ async def test_no_hook_runs_wherever_it_is_configured(
         (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
     elif where == "user templateDir":
         _hook(tmp_path / "template" / "hooks", marker)
-        (home / ".gitconfig").write_text(
-            f"[init]\n\ttemplateDir = {tmp_path / 'template'}\n"
-        )
+        (home / ".gitconfig").write_text(f"[init]\n\ttemplateDir = {tmp_path / 'template'}\n")
     assert _plain_git(home, "clone", "-q", git_origin.url, str(plain)).returncode == 0
     await _clone(git_origin.url, cli)
     for clone in (plain, cli):
@@ -371,9 +362,7 @@ async def test_no_hook_runs_wherever_it_is_configured(
 
 
 @pytest.mark.asyncio
-async def test_no_proxy_is_used(
-    git_http, make_origin, tmp_path, home, blackhole, monkeypatch
-):
+async def test_no_proxy_is_used(git_http, make_origin, tmp_path, home, blackhole, monkeypatch):
     """Neither the user's http.proxy nor the server's proxy variables reach
     git, which would otherwise send the fetch to a proxy that never
     answers."""
@@ -404,9 +393,7 @@ async def test_no_proxy_is_used(
 
 
 @pytest.mark.asyncio
-async def test_only_the_transports_scope_sources_use_are_allowed(
-    tmp_path, home, monkeypatch
-):
+async def test_only_the_transports_scope_sources_use_are_allowed(tmp_path, home, monkeypatch):
     """``ext::`` runs a command of the URL's choosing, and any
     ``git-remote-<name>`` on PATH serves ``<name>://``: neither is a
     transport a scope source uses, so neither runs here."""
@@ -524,15 +511,11 @@ def _ca_signed_localhost(tmp_path: Path) -> Tuple[Path, ssl.SSLContext]:
         False,
     )
     pem = serialization.Encoding.PEM
-    ca_path, leaf_path, key_path = (
-        tmp_path / n for n in ("ca.pem", "leaf.pem", "leaf.key")
-    )
+    ca_path, leaf_path, key_path = (tmp_path / n for n in ("ca.pem", "leaf.pem", "leaf.key"))
     ca_path.write_bytes(ca.public_bytes(pem))
     leaf_path.write_bytes(leaf.public_bytes(pem))
     key_path.write_bytes(
-        key.private_bytes(
-            pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-        )
+        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(leaf_path, key_path)
@@ -618,9 +601,7 @@ async def test_git_gets_none_of_the_server_s_own_environment(
 
 
 @pytest.mark.asyncio
-async def test_git_does_not_inherit_git_dir_from_the_server(
-    git_origin, tmp_path, monkeypatch
-):
+async def test_git_does_not_inherit_git_dir_from_the_server(git_origin, tmp_path, monkeypatch):
     clone = tmp_path / "cli"
     await _clone(git_origin.url, clone)
     elsewhere = tmp_path / "elsewhere.git"

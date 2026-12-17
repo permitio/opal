@@ -46,8 +46,7 @@ def _opal_records(records, level):
     return [
         r
         for r in records
-        if r["level"].name == level
-        and r["name"].startswith(("opal_server", "opal_common"))
+        if r["level"].name == level and r["name"].startswith(("opal_server", "opal_common"))
     ]
 
 
@@ -81,9 +80,7 @@ def scope_clone(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_push_with_no_tracked_files_warns_and_does_not_publish(
-    tmp_path, scope_clone
-):
+async def test_push_with_no_tracked_files_warns_and_does_not_publish(tmp_path, scope_clone):
     source, repo = scope_clone
     old = _commit(repo, "README.txt", "one\n")
     new = _commit(repo, "README.txt", "two\n")
@@ -163,9 +160,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "only_poll_updates", [False, True], ids=["refresh-all", "periodic-poll"]
-)
+@pytest.mark.parametrize("only_poll_updates", [False, True], ids=["refresh-all", "periodic-poll"])
 async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
     tmp_path, clear_fetcher_caches, only_poll_updates
 ):
@@ -259,9 +254,7 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
     repo = pygit2.init_repository(str(tmp_path / "clone"))
 
     with capture_records() as logs:
-        should_fetch = await fetcher._should_fetch(
-            repo, force_fetch=True, req_time=req_time
-        )
+        should_fetch = await fetcher._should_fetch(repo, force_fetch=True, req_time=req_time)
 
     # A fetch that started after the request already looked for the branch:
     # no second fetch, and both lines stay at DEBUG.
@@ -309,9 +302,7 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     missing.branch = "no-such-branch"
     fetcher = GitPolicyFetcher(tmp_path / "opal", SCOPE_ID, missing)
     asked = datetime.datetime.now()
-    GitPolicyFetcher.repos_last_fetched[fetcher._source_id] = (
-        asked + datetime.timedelta(seconds=1)
-    )
+    GitPolicyFetcher.repos_last_fetched[fetcher._source_id] = asked + datetime.timedelta(seconds=1)
 
     with capture_records() as logs:
         await fetcher.fetch_and_notify_on_changes(

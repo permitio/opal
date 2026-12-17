@@ -30,9 +30,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import _serving, _token
 from opal_server.tests.token_route_master_token_test import _signer
 
 pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:The `copy` method is deprecated:DeprecationWarning"
-    ),
+    pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
     # server.py registers its startup and shutdown callbacks with on_event,
     # which FastAPI deprecates; building a server here is not what is tested.
     pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
@@ -108,9 +106,7 @@ async def _ws_handshake_status(host: str) -> int:
     """The status a client's ``/ws`` handshake gets: 101 when it connects."""
     headers = [get_authorization_header(_token(peer_type="client"))]
     try:
-        async with websockets.connect(
-            f"ws://{host}/ws", additional_headers=headers
-        ) as peer:
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=headers) as peer:
             return peer.response.status_code
     except websockets.InvalidStatus as refused:
         return refused.response.status_code
@@ -133,8 +129,7 @@ def test_without_a_token_the_route_answers_401_before_the_limit_counts_it(per_to
 def test_with_a_token_the_route_is_rate_limited_across_callers():
     client = _client(LIMIT, True)
     statuses = [
-        client.get("/loadlimit", headers=_with_a_client_token()).status_code
-        for _ in range(3)
+        client.get("/loadlimit", headers=_with_a_client_token()).status_code for _ in range(3)
     ]
     assert statuses == [200, 200, 429]
 
@@ -153,8 +148,7 @@ def test_without_a_limit_and_with_authentication_on_the_route_needs_a_token():
     client = _client(None, True)
     assert client.get("/loadlimit").status_code == 401
     assert {
-        client.get("/loadlimit", headers=_with_a_client_token()).status_code
-        for _ in range(10)
+        client.get("/loadlimit", headers=_with_a_client_token()).status_code for _ in range(10)
     } == {200}
 
 
@@ -191,9 +185,7 @@ def test_one_token_spelled_with_and_without_base64_padding_is_one_caller():
     assert _statuses(client, _bearer(token), 1) == [429]
 
 
-def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(
-    logs, caplog
-):
+def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(logs, caplog):
     client = _client(None, True, "1 per minute")
     token = _token(peer_type="client")
 
@@ -233,9 +225,7 @@ def test_a_notation_the_limiter_cannot_read_stops_the_start(
 
 
 @pytest.mark.parametrize("per_token", [None, ""])
-def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once(
-    logs, per_token
-):
+def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once(logs, per_token):
     # A worker builds its app once, then starts it and serves from it: one
     # WARNING, however many requests the worker answers or refuses.
     with _client(LIMIT, True, per_token) as client:

@@ -28,9 +28,7 @@ FAKE_USERINFO = "fakeuser:FAKE-KEY-123"
 FAKE_QUERY_TOKEN = "FAKE-QUERY-TOKEN-456"
 FAKE_VALUES = ("FAKE-KEY-123", FAKE_QUERY_TOKEN, "fakeuser")
 
-REPO_URL = (
-    f"https://{FAKE_USERINFO}@git.example.com/org/policy.git?token={FAKE_QUERY_TOKEN}"
-)
+REPO_URL = f"https://{FAKE_USERINFO}@git.example.com/org/policy.git?token={FAKE_QUERY_TOKEN}"
 BUNDLE_URL = f"https://{FAKE_USERINFO}@bundles.example.com/bundle.tar.gz?token={FAKE_QUERY_TOKEN}"
 
 GITHUB_PARAMS = GitWebhookRequestParams(
@@ -55,9 +53,7 @@ async def _no_publish(*args, **kwargs):
 def _client(source_type, git_changes=Depends(extracted_git_changes)):
     app = FastAPI()
     app.include_router(
-        get_webhook_router(
-            [], git_changes, source_type, _no_publish, webhook_config=GITHUB_PARAMS
-        )
+        get_webhook_router([], git_changes, source_type, _no_publish, webhook_config=GITHUB_PARAMS)
     )
     return TestClient(app)
 
@@ -86,9 +82,7 @@ def test_ping_on_tracked_repo_returns_and_logs_redacted_url():
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["repo_url"] == (
-        "https://***@git.example.com/org/policy.git?token=***"
-    )
+    assert payload["repo_url"] == ("https://***@git.example.com/org/policy.git?token=***")
     triggered = [line for line in serialized if "triggered webhook on repo" in line]
     assert triggered, serialized
     _assert_absent(response.text, "\n".join(text), "\n".join(serialized))
@@ -114,9 +108,7 @@ def test_api_source_webhook_returns_redacted_bundle_url():
     async def _no_changes():
         return None
 
-    response = _client(PolicySourceTypes.Api, git_changes=Depends(_no_changes)).post(
-        "/webhook"
-    )
+    response = _client(PolicySourceTypes.Api, git_changes=Depends(_no_changes)).post("/webhook")
 
     assert response.status_code == 200
     assert response.json()["repo_url"] == (

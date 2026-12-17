@@ -28,9 +28,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.server_topic_subscriptions_test import _refused_subscribe
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 SCOPED_CLAIMS = [
     {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
@@ -44,9 +42,7 @@ UNSCOPED_TOPICS = ["policy_data", "policy:.", "policy:some/dir", "policy_data/us
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claims", SCOPED_CLAIMS, ids=SCOPED_IDS)
 @pytest.mark.parametrize("topic", UNSCOPED_TOPICS)
-async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(
-    claims, topic
-):
+async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(claims, topic):
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(**claims)) as peer:

@@ -181,9 +181,7 @@ def _cli_op(op, marker_dir: Path, *, timeout=0.05, mark_when_hung=True):
 
 
 @pytest.mark.asyncio
-async def test_an_unwritable_marker_is_logged_not_raised(
-    tmp_path, monkeypatch, warnings_logged
-):
+async def test_an_unwritable_marker_is_logged_not_raised(tmp_path, monkeypatch, warnings_logged):
     blocker = tmp_path / "a-file"
     blocker.write_text("")
     d = blocker / "m.hung"  # its parent is a file: cannot be created
@@ -191,9 +189,7 @@ async def test_an_unwritable_marker_is_logged_not_raised(
     monkeypatch.setattr(threading, "excepthook", lambda a: raised.append(a.exc_value))
     release = asyncio.Event()
     op = _cli_op(_held(release), d)
-    await _until(
-        lambda: any("Could not write hung-op marker" in m for m in warnings_logged)
-    )
+    await _until(lambda: any("Could not write hung-op marker" in m for m in warnings_logged))
     _join_marker_threads()
     release.set()
     with pytest.raises(git_cli.GitCliTimeoutError):  # the op's own, nothing else
@@ -202,9 +198,7 @@ async def test_an_unwritable_marker_is_logged_not_raised(
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(
-    tmp_path, monkeypatch
-):
+async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(tmp_path, monkeypatch):
     """The volume the marker sits on may be what is stalled: the op must end,
     and its live-op slot be free for the next op, while the write, off the
     event loop, still waits. The op returned before the write ended, so the
@@ -273,9 +267,7 @@ async def test_a_late_success_removes_only_its_own_marker(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_clear_never_delays_the_ops_result(
-    tmp_path, monkeypatch
-):
+async def test_a_stalled_marker_clear_never_delays_the_ops_result(tmp_path, monkeypatch):
     """The clear after a success within the timeout runs on the clones' volume,
     which may be stalled: the op's result comes back all the same, and the
     clear finishes once the volume does."""
@@ -300,9 +292,7 @@ async def test_a_stalled_marker_clear_never_delays_the_ops_result(
 
 
 @pytest.mark.asyncio
-async def test_a_marker_that_cannot_be_removed_leaves_the_op_s_outcome_alone(
-    tmp_path, monkeypatch
-):
+async def test_a_marker_that_cannot_be_removed_leaves_the_op_s_outcome_alone(tmp_path, monkeypatch):
     """The removal failing with a plain OSError on its thread, never the event
     loop: a WARNING, the marker stays, and the op returns as it would have.
 
@@ -478,9 +468,7 @@ def _fetcher(tmp_path):
         auth=NoAuthData(auth_type="none"),
     )
     base = tmp_path / "base"
-    return GitPolicyFetcher(base, "scope-1", source), GitPolicyFetcher.repo_clone_path(
-        base, source
-    )
+    return GitPolicyFetcher(base, "scope-1", source), GitPolicyFetcher.repo_clone_path(base, source)
 
 
 def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
@@ -519,9 +507,7 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
 
     def _once_trapped(args, *rest, **kwargs):
         proc = popen(args, *rest, **kwargs)
-        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT] and (
-            command in args[3:]
-        ):
+        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT] and (command in args[3:]):
             deadline = time.monotonic() + 30
             while not held.trapped.exists():
                 assert time.monotonic() < deadline, "the held git never started"
@@ -534,9 +520,7 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
-    tmp_path, monkeypatch, enabled
-):
+async def test_a_hung_fetch_marks_its_clone_only_when_enabled(tmp_path, monkeypatch, enabled):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     await fetcher.fetch_and_notify_on_changes()  # clones
@@ -557,9 +541,7 @@ async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(
-    tmp_path, monkeypatch, enabled
-):
+async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(tmp_path, monkeypatch, enabled):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     held = _hold_git(tmp_path, monkeypatch, "clone")
@@ -578,9 +560,7 @@ async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(
 
 
 @pytest.mark.asyncio
-async def test_a_later_successful_fetch_clears_a_marker_from_another_process(
-    tmp_path, on
-):
+async def test_a_later_successful_fetch_clears_a_marker_from_another_process(tmp_path, on):
     """The process whose op hung died (a worker recycled, say): the marker it
     left must not outlive the next good fetch."""
     fetcher, clone = _fetcher(tmp_path)
@@ -588,9 +568,7 @@ async def test_a_later_successful_fetch_clears_a_marker_from_another_process(
     _mark(clone, host="other-host")
     _mark(clone)
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    await _until(
-        lambda: not hung_marker_dir(clone).exists()
-    )  # cleared on its own thread
+    await _until(lambda: not hung_marker_dir(clone).exists())  # cleared on its own thread
 
 
 @pytest.mark.asyncio
@@ -598,9 +576,7 @@ async def test_a_successful_clone_clears_leftover_markers(tmp_path, on):
     fetcher, clone = _fetcher(tmp_path)
     _mark(clone)
     await fetcher.fetch_and_notify_on_changes()  # clones
-    await _until(
-        lambda: not hung_marker_dir(clone).exists()
-    )  # cleared on its own thread
+    await _until(lambda: not hung_marker_dir(clone).exists())  # cleared on its own thread
 
 
 @pytest.mark.asyncio
@@ -611,9 +587,7 @@ async def test_markers_are_cleared_even_with_the_setting_off(tmp_path):
     await fetcher.fetch_and_notify_on_changes()  # clones
     _mark(clone)
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    await _until(
-        lambda: not hung_marker_dir(clone).exists()
-    )  # cleared on its own thread
+    await _until(lambda: not hung_marker_dir(clone).exists())  # cleared on its own thread
 
 
 def _other_markers_gone_first(monkeypatch) -> None:
@@ -655,9 +629,7 @@ def test_clear_hung_markers_removes_all_when_an_entry_vanishes_mid_walk(
     assert warnings_logged == []
 
 
-def test_clear_hung_markers_warns_when_rmtree_fails(
-    tmp_path, monkeypatch, warnings_logged
-):
+def test_clear_hung_markers_warns_when_rmtree_fails(tmp_path, monkeypatch, warnings_logged):
     clone = _clone_dir(tmp_path, _sid(1), hung=True)
     calls = []
 
@@ -856,9 +828,7 @@ def test_a_partly_deleted_clone_keeps_its_markers(tmp_path, on, monkeypatch):
     assert clone.exists() and _markers(clone)
 
 
-def test_a_non_positive_fetch_timeout_is_warned_about(
-    tmp_path, on, monkeypatch, warnings_logged
-):
+def test_a_non_positive_fetch_timeout_is_warned_about(tmp_path, on, monkeypatch, warnings_logged):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     _clone_dir(tmp_path, _sid(1), hung=True)
     assert reclone_hung_scope_clones(tmp_path, None) == 1  # still acts on what it finds
@@ -950,9 +920,7 @@ def test_live_sources_without_a_clone_do_not_dilute_the_guard(tmp_path, on):
 
 
 @pytest.mark.parametrize("live", [set(), {_sid(99)}])
-def test_no_live_clone_on_disk_keeps_every_hung_clone(
-    tmp_path, on, live, warnings_logged
-):
+def test_no_live_clone_on_disk_keeps_every_hung_clone(tmp_path, on, live, warnings_logged):
     """An empty scope list (a store being repopulated, say) must not turn the
     guard off: a scope that comes back during an outage still has its clone."""
     for n in (1, 2, 3):
@@ -973,9 +941,7 @@ def _required_sid(shard: int = 0) -> str:
 
 @pytest.fixture
 def required(monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED_URL]
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED_URL])
 
 
 def test_a_landed_hung_clone_of_a_required_repo_is_kept(
@@ -999,10 +965,7 @@ def test_a_landed_hung_clone_of_a_required_repo_is_kept(
         "opal_server.scopes.hung_clone_kept",
         "opal_server.scopes.hung_clone_recloned",
     ]
-    assert any(
-        _required_sid() in m and "SCOPES_READY_REQUIRED_REPOS" in m
-        for m in warnings_logged
-    )
+    assert any(_required_sid() in m and "SCOPES_READY_REQUIRED_REPOS" in m for m in warnings_logged)
 
 
 def test_every_landed_shard_of_a_required_repo_is_kept(tmp_path, on, required):
@@ -1013,9 +976,7 @@ def test_every_landed_shard_of_a_required_repo_is_kept(tmp_path, on, required):
     assert all(s.exists() for s in shards)
 
 
-def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(
-    tmp_path, on, required
-):
+def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(tmp_path, on, required):
     """It holds no policy to keep, and readiness waits for it anyway."""
     clone = _root(tmp_path) / _required_sid()
     pygit2.init_repository(str(clone))
@@ -1025,9 +986,7 @@ def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(
     assert not clone.exists()
 
 
-def test_a_landed_hung_clone_a_required_repos_scope_uses_is_kept(
-    tmp_path, on, required
-):
+def test_a_landed_hung_clone_a_required_repos_scope_uses_is_kept(tmp_path, on, required):
     """A scope with credentials has a clone of its own, whose id the URL alone
     does not give (SCOPES_GIT_CLONE_PER_CREDENTIALS): the preload passes the
     stored scopes' clones of the required repositories.
@@ -1124,9 +1083,7 @@ def test_preload_end_to_end(tmp_path, on, preload):
         for p, h in zip(policies, (True, False))
     )
     at_sync = {}
-    preload["sync"] = lambda: at_sync.update(
-        hung=hung.exists(), healthy=healthy.exists()
-    )
+    preload["sync"] = lambda: at_sync.update(hung=hung.exists(), healthy=healthy.exists())
     preload["run"]()
     assert at_sync == {"hung": False, "healthy": True}
 
@@ -1152,9 +1109,7 @@ def test_preload_reads_no_scopes_with_the_setting_off(preload):
     assert preload["reads"] == 0  # the sync stub reads none either
 
 
-def test_preload_passes_the_stored_scopes_clones_of_required_repos(
-    on, preload, monkeypatch
-):
+def test_preload_passes_the_stored_scopes_clones_of_required_repos(on, preload, monkeypatch):
     monkeypatch.setattr(
         opal_server_config, "SCOPES_READY_REQUIRED_REPOS", ["https://example.com/r.git"]
     )

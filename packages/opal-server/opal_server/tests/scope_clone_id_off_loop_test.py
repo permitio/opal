@@ -28,9 +28,7 @@ class _Redis:
     """The two reads ScopeRepository makes of a RedisDB."""
 
     def __init__(self, scopes):
-        self.values = {
-            f"permit.io/Scope:{s.scope_id}": s.model_dump_json() for s in scopes
-        }
+        self.values = {f"permit.io/Scope:{s.scope_id}": s.model_dump_json() for s in scopes}
 
     async def scan(self, pattern):
         for key, value in list(self.values.items()):
@@ -72,9 +70,7 @@ def pbkdf2_threads(monkeypatch):
 async def test_a_pass_over_new_userpass_scopes_runs_no_pbkdf2_on_the_loop(
     pbkdf2_threads,
 ):
-    scopes = [
-        _scope(i, UserPassAuthData(username="u", password=f"p-{i}")) for i in range(40)
-    ]
+    scopes = [_scope(i, UserPassAuthData(username="u", password=f"p-{i}")) for i in range(40)]
     store = ScopeRepository(_Redis(scopes))
     loop_thread = threading.get_ident()
 
@@ -134,9 +130,7 @@ async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_with_the_setting_off_nothing_is_computed(pbkdf2_threads, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
-    store = ScopeRepository(
-        _Redis([_scope(1, UserPassAuthData(username="u", password="p"))])
-    )
+    store = ScopeRepository(_Redis([_scope(1, UserPassAuthData(username="u", password="p"))]))
 
     await store.all()
 

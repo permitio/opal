@@ -88,8 +88,7 @@ def _table(lines: list[str], heading: int, page: Path) -> list[str]:
     starts = [
         index
         for index, line in enumerate(section)
-        if line.startswith("|")
-        and (index == 0 or not section[index - 1].startswith("|"))
+        if line.startswith("|") and (index == 0 or not section[index - 1].startswith("|"))
     ]
     if len(starts) > 1:
         pytest.fail(
@@ -148,9 +147,7 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
     claims = []
     for match in _DEFAULT_CLAIM.finditer(cell):
         keys = re.findall(r"`OPAL_(\w+)`", match.group("settings"))
-        values = [
-            value.group(1) or "" for value in re.finditer(_VALUE, match.group("values"))
-        ]
+        values = [value.group(1) or "" for value in re.finditer(_VALUE, match.group("values"))]
         if len(values) == 1:
             values = values * len(keys)
         if len(values) != len(keys):
@@ -158,15 +155,11 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
                 f"cannot pair {keys} with the values {values} in `{cell[:120]}`: "
                 f"give one value for all of them, or one each."
             )
-        claims.extend(
-            (key, match.group("field"), value) for key, value in zip(keys, values)
-        )
+        claims.extend((key, match.group("field"), value) for key, value in zip(keys, values))
     return claims
 
 
-def _defaults_not_read(
-    cell: str, claims: list[tuple[str, str | None, str]]
-) -> list[str]:
+def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> list[str]:
     """The settings that the cell marks ``(new)``, or follows with a colon and
     a value, whose default ``_default_claims`` did not read."""
     read = {key for key, _, _ in claims}

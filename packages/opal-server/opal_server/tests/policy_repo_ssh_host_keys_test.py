@@ -26,9 +26,7 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "repo_key")
-    )
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "repo_key"))
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(env, "_SYSTEM_KNOWN_HOSTS", str(tmp_path / "none"))
     return home
@@ -100,8 +98,7 @@ async def test_a_host_the_user_s_known_hosts_names_must_match_it(
     if listed == "its key":
         repo = await _clone(sshd, origin, tmp_path / "clone")
         assert (
-            repo.head.commit.hexsha
-            == origin.repo.references["refs/heads/master"].target.__str__()
+            repo.head.commit.hexsha == origin.repo.references["refs/heads/master"].target.__str__()
         )
         assert not _record().exists() or _name(sshd) not in _record().read_text()
     else:

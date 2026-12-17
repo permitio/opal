@@ -80,9 +80,7 @@ def _log_scope_git_settings() -> None:
         host_keys = f"checked against {known_hosts_file()}"
     fetch_timeout = _limit(float(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT))
     most = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
-    narrow = (
-        f"up to {most} branches by name" if most > 0 else "every branch (narrow off)"
-    )
+    narrow = f"up to {most} branches by name" if most > 0 else "every branch (narrow off)"
     logger.info(
         "Scope git settings: git command-line fetches, fetch timeout "
         "{fetch_timeout}, clone timeout {clone_timeout}, kill grace "
@@ -136,15 +134,11 @@ class _SyncPassQueue:
         Raises:
             asyncio.CancelledError: stop() cancelled the pass this waits for.
         """
-        done = self.enqueue(
-            only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
-        )
+        done = self.enqueue(only_poll_updates=only_poll_updates, honor_backoff=honor_backoff)
         if done is not None:
             await asyncio.shield(done)
 
-    def enqueue(
-        self, *, only_poll_updates: bool, honor_backoff: bool
-    ) -> Optional[asyncio.Future]:
+    def enqueue(self, *, only_poll_updates: bool, honor_backoff: bool) -> Optional[asyncio.Future]:
         """Ask for a sync pass as request() does, without waiting for it.
 
         Returns:
@@ -276,9 +270,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # and attempting all of them again at boot is the storm the backoff
         # exists to prevent.
         self._tasks.append(
-            asyncio.create_task(
-                self._passes.request(only_poll_updates=False, honor_backoff=True)
-            )
+            asyncio.create_task(self._passes.request(only_poll_updates=False, honor_backoff=True))
         )
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
@@ -287,9 +279,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # no next repack to remove them, and the pre-fork preload leaves them.
         self._tasks.append(
             asyncio.create_task(
-                run_sync(
-                    remove_reflogs_left_set_aside, Path(opal_server_config.BASE_DIR)
-                )
+                run_sync(remove_reflogs_left_set_aside, Path(opal_server_config.BASE_DIR))
             )
         )
         if orphan_sweep_interval():
@@ -522,9 +512,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     if reclone_hung_enabled()
                     else None
                 )
-                live_source_ids = (
-                    None if stored is None else {source_id for _, source_id in stored}
-                )
+                live_source_ids = None if stored is None else {source_id for _, source_id in stored}
                 # The clones readiness waits for are kept when they landed.
                 required = {
                     source_id
@@ -542,17 +530,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 try:
                     sweep_scope_clone_leftovers(Path(opal_server_config.BASE_DIR))
                 except Exception as e:
-                    logger.error(
-                        "Preload: sweeping the scope clones failed: {err!r}", err=e
-                    )
+                    logger.error("Preload: sweeping the scope clones failed: {err!r}", err=e)
                 # No repack here, where it would delay the start of every
                 # worker: the preload's fetches only mark their clones due, the
                 # marks are inherited across fork, and the leader's first pass
                 # repacks.
                 sync_started = time.monotonic()
-                await service.sync_scopes(
-                    notify_on_changes=False, run_due_repacks=False
-                )
+                await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
                 sync_seconds = time.monotonic() - sync_started
                 # git command-line ops still being stopped finish on tasks of
                 # this loop; the ones that do not by the end of the loop get
@@ -586,8 +570,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                         )
                     else:
                         logger.info(
-                            "Preload: closed its Redis client, before the workers "
-                            "are forked"
+                            "Preload: closed its Redis client, before the workers are forked"
                         )
 
             try:

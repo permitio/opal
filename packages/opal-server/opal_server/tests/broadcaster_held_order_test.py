@@ -42,9 +42,7 @@ from opal_server.tests.broadcaster_first_connect_flush_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # A topic the publish freeze of a backbone gap lets through, as it does the
 # statistics and keepalive topics.
@@ -58,9 +56,7 @@ def _clock(monkeypatch) -> LoopClock:
     """The clock of the loop's sleeps and of the broadcaster's own
     readings."""
     clock = LoopClock()
-    monkeypatch.setattr(
-        pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time)
-    )
+    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
     return clock
 
 
@@ -238,9 +234,7 @@ async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
         await _until(lambda: gate.waiting == 1, "the replay waits to send 1")
 
         publish = asyncio.create_task(_publish(pubsub, 3))
-        await _until(
-            lambda: publish.done() or gate.waiting == 2, "publish 3 queued or waiting"
-        )
+        await _until(lambda: publish.done() or gate.waiting == 2, "publish 3 queued or waiting")
         gate.set()
         await asyncio.wait_for(publish, TIMEOUT)
         await _recovered(broadcaster)
@@ -353,9 +347,7 @@ async def test_a_broadcast_too_big_to_go_behind_the_held_ones_is_followed_by_the
     Mutation: sending it without starting their replay leaves them held.
     """
     backbone = _Backbone()
-    pubsub, broadcaster = _server(
-        monkeypatch, backbone, BROADCAST_REPLAY_BUFFER_MAX_BYTES=5000
-    )
+    pubsub, broadcaster = _server(monkeypatch, backbone, BROADCAST_REPLAY_BUFFER_MAX_BYTES=5000)
     await _publish(pubsub, 1)
     backbone.open()
     await _publish(pubsub, 2, 6000)
@@ -583,6 +575,4 @@ async def test_a_broadcast_queued_behind_a_full_buffer_logs_the_drop_as_a_warnin
 
     [queued] = starting_with(logs.deployed, "Queued a broadcast")
     assert queued["level"].name == "WARNING"
-    assert queued["message"].endswith(
-        "(2/2 broadcasts, 198 bytes of 67108864, dropped 1 oldest)"
-    )
+    assert queued["message"].endswith("(2/2 broadcasts, 198 bytes of 67108864, dropped 1 oldest)")

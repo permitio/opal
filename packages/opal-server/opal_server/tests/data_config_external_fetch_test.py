@@ -45,9 +45,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 
-CONFIG = {
-    "entries": [{"url": "https://data.example.com/tenant-a", "topics": ["policy_data"]}]
-}
+CONFIG = {"entries": [{"url": "https://data.example.com/tenant-a", "topics": ["policy_data"]}]}
 
 
 def _token() -> str:
@@ -93,9 +91,7 @@ def _opal(url: str, with_keys: bool = True) -> httpx.AsyncClient:
     )
     app = FastAPI()
     app.include_router(router)
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://opal-server"
-    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal-server")
 
 
 def _fetch_setting(monkeypatch, written: Optional[str]) -> None:
@@ -217,9 +213,7 @@ async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
     async with _opal("http://config.example.com/config") as opal:
         response = await _get(opal, token)
     assert response.status_code == 307
-    assert response.headers["location"] == (
-        f"http://config.example.com/config?token={token}"
-    )
+    assert response.headers["location"] == (f"http://config.example.com/config?token={token}")
 
 
 class _Proxy:
@@ -325,9 +319,7 @@ async def test_the_fetch_trusts_the_custom_ca(tls_source, tls_cert, monkeypatch)
     (without them, data_config_external_fetch_errors_test sees it fail).
 
     Mutation: the request sent without the custom context is a 502."""
-    monkeypatch.setattr(
-        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True
-    )
+    monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True)
     monkeypatch.setattr(
         opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls_cert.path)
     )

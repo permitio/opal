@@ -98,11 +98,7 @@ class Builds:
 
     def published_scopes(self) -> List[str]:
         return sorted(
-            {
-                topic.split(":", 1)[0]
-                for topics, _ in self.pubsub.published
-                for topic in topics
-            }
+            {topic.split(":", 1)[0] for topics, _ in self.pubsub.published for topic in topics}
         )
 
     def walk(self, files, viewer: CommitViewer, *args, **kwargs):
@@ -163,9 +159,7 @@ def _started_of(builds: Builds, prefix: str) -> List[str]:
 
 
 @pytest.mark.asyncio
-async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_share(
-    builds, cpus
-):
+async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_share(builds, cpus):
     """With a pool of 4, two blocked builds of host A hold A's share (half the
     threads): a build of host B starts at once, and a third build of A waits,
     holding no thread, until one of A's ends.
@@ -240,9 +234,7 @@ async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpu
     [(1, 2), (32, 8), (None, 2)],
     ids=["1 CPU: 2 threads", "32 CPUs: 8 threads", "CPU count unknown: 2 threads"],
 )
-async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
-    builds, cpus, cpu_count, threads
-):
+async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count, threads):
     """Builds of ten hosts, each blocked: as many run at once as the pool
     has threads, and the others wait for one.
 
@@ -256,9 +248,9 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(
-        lambda: len(builds.started) + builds.held_back() == len(names)
-    ), f"{builds.started} run and {builds.held_back()} wait"
+    assert await _until(lambda: len(builds.started) + builds.held_back() == len(names)), (
+        f"{builds.started} run and {builds.held_back()} wait"
+    )
     assert len(builds.started) == threads, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -295,9 +287,9 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(
-        lambda: len(_started_of(builds, "a")) + builds.held_back() == len(names)
-    ), f"{builds.started} run and {builds.held_back()} wait"
+    assert await _until(lambda: len(_started_of(builds, "a")) + builds.held_back() == len(names)), (
+        f"{builds.started} run and {builds.held_back()} wait"
+    )
     assert len(_started_of(builds, "a")) == held, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -305,9 +297,7 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
 
 @pytest.mark.asyncio
-async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(
-    builds, cpus
-):
+async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(builds, cpus):
     """As for the git slots (SCOPES_GIT_MAX_WORKERS), the share holds once
     builds of more than one host were asked: until then nothing is kept for
     hosts that never build. Once one is asked, A's further builds wait for
@@ -332,9 +322,7 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(
 
 
 @pytest.mark.asyncio
-async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
-    builds, cpus, monkeypatch
-):
+async def test_builds_of_policy_repo_url_s_source_count_for_no_host(builds, cpus, monkeypatch):
     """POLICY_REPO_URL's clones and fetches count for no host (share_host),
     and so do its builds: one starts while the builds of its URL's host
     hold their share."""
@@ -358,9 +346,7 @@ async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one(
-    builds, cpus
-):
+async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one(builds, cpus):
     """With a pool of 2 (one thread a host): a sync cancelled while its build
     waits for its host never builds, and leaves no thread taken; a sync
     cancelled while its build runs keeps its host's thread until the build

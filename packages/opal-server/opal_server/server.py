@@ -153,16 +153,12 @@ class OpalServer:
         init_publisher: bool = load_conf_if_none(
             init_publisher, opal_server_config.PUBLISHER_ENABLED
         )
-        broadcaster_uri: str = load_conf_if_none(
-            broadcaster_uri, opal_server_config.BROADCAST_URI
-        )
+        broadcaster_uri: str = load_conf_if_none(broadcaster_uri, opal_server_config.BROADCAST_URI)
         jwks_url: str = load_conf_if_none(jwks_url, opal_server_config.AUTH_JWKS_URL)
         jwks_static_dir: str = load_conf_if_none(
             jwks_static_dir, opal_server_config.AUTH_JWKS_STATIC_DIR
         )
-        master_token: str = load_conf_if_none(
-            master_token, opal_server_config.AUTH_MASTER_TOKEN
-        )
+        master_token: str = load_conf_if_none(master_token, opal_server_config.AUTH_MASTER_TOKEN)
         self._init_policy_watcher: bool = load_conf_if_none(
             init_policy_watcher, opal_server_config.REPO_WATCHER_ENABLED
         )
@@ -201,9 +197,7 @@ class OpalServer:
         if signer is not None:
             self.signer = signer
         else:
-            revoked_token_ids = read_revoked_token_ids(
-                opal_server_config.AUTH_REVOKED_TOKEN_IDS
-            )
+            revoked_token_ids = read_revoked_token_ids(opal_server_config.AUTH_REVOKED_TOKEN_IDS)
             self.signer = JWTSigner(
                 private_key=opal_server_config.AUTH_PRIVATE_KEY,
                 public_key=opal_common_config.AUTH_PUBLIC_KEY,
@@ -302,9 +296,7 @@ class OpalServer:
         #     stale repo_locks entries for the life of the process.
         # So the "global" listening context is held whenever either is on and a
         # broadcaster exists (single-process deployments have nothing to read).
-        self.broadcast_listening_context: Optional[EventBroadcasterContextManager] = (
-            None
-        )
+        self.broadcast_listening_context: Optional[EventBroadcasterContextManager] = None
         wants_reader_for_scopes = False
         if self.broadcaster_uri is not None:
             # Legacy EventBroadcaster (BROADCAST_RECONNECT_ENABLED=false): its
@@ -383,17 +375,14 @@ class OpalServer:
         self._scopes_service: Optional[ScopesService] = None
 
         # Started with the background tasks of each worker, stopped at shutdown.
-        self._loop_watchdog = LoopWatchdog(
-            opal_server_config.EVENT_LOOP_STALL_DUMP_SECONDS
-        )
+        self._loop_watchdog = LoopWatchdog(opal_server_config.EVENT_LOOP_STALL_DUMP_SECONDS)
 
         # What the health routes read; the background task fills in the rest.
         self.health = WorkerHealth(
             expects_scopes_leader=bool(opal_server_config.SCOPES)
             and bool(self._init_policy_watcher)
             and self.publisher is not None,
-            expects_backbone_subscription=wants_reader_for_scopes
-            and self.publisher is not None,
+            expects_backbone_subscription=wants_reader_for_scopes and self.publisher is not None,
         )
 
         # init fastapi app
@@ -617,9 +606,7 @@ class OpalServer:
                         # forever, with /healthcheck 200. __aexit__ decrements to
                         # 0, skips the cancel (no task) and swallows its own errors.
                         try:
-                            await self.broadcast_listening_context.__aexit__(
-                                None, None, None
-                            )
+                            await self.broadcast_listening_context.__aexit__(None, None, None)
                         except Exception:  # noqa: BLE001 — best effort, already failing
                             logger.exception(
                                 "Could not unwind the broadcast listening context "
@@ -675,9 +662,7 @@ class OpalServer:
                 # We want only one worker to run repo watchers
                 # (otherwise for each new commit, we will publish multiple updates via pub/sub).
                 # leadership is determined by the first worker to obtain a lock
-                self.leadership_lock = NamedLock(
-                    opal_server_config.LEADER_LOCK_FILE_PATH
-                )
+                self.leadership_lock = NamedLock(opal_server_config.LEADER_LOCK_FILE_PATH)
                 # The heartbeat starts with the lock, before load_scopes reads
                 # Redis: liveness never waits on Redis or git.
                 async with (
@@ -701,9 +686,7 @@ class OpalServer:
                             await self.broadcast_keepalive.wait_until_done()
 
                     if self._init_policy_watcher:
-                        self.watcher = setup_watcher_task(
-                            self.publisher, self.pubsub.endpoint
-                        )
+                        self.watcher = setup_watcher_task(self.publisher, self.pubsub.endpoint)
                         # running the watcher, and waiting until it stops (until self.watcher.signal_stop() is called)
                         async with self.watcher:
                             await self.watcher.wait_until_should_stop()
@@ -717,9 +700,7 @@ class OpalServer:
                     # TypeError here (in an un-awaited background task) leaves
                     # _listen_count at 1 and the reader never cancelled.
                     await self.broadcast_listening_context.__aexit__(None, None, None)
-                    logger.info(
-                        "stopped listening on the broadcast channel on this worker"
-                    )
+                    logger.info("stopped listening on the broadcast channel on this worker")
         else:
             # Nothing else starts on a worker with no publisher.
             self.health.started_at = time.time()
@@ -734,9 +715,7 @@ class OpalServer:
             # sync can hold across a whole clone/fetch. Unbounded here would
             # hang shutdown; abandoning is the same outcome as not draining at
             # all, so the timeout is the safe direction.
-            tasks.append(
-                asyncio.create_task(self._drain_scopes_service(_SCOPES_DRAIN_TIMEOUT))
-            )
+            tasks.append(asyncio.create_task(self._drain_scopes_service(_SCOPES_DRAIN_TIMEOUT)))
 
         if self.watcher is not None:
             tasks.append(asyncio.create_task(self.watcher.stop()))
@@ -795,10 +774,7 @@ class OpalServer:
             return
 
         async def _on_broadcaster_give_up():
-            logger.error(
-                "Broadcaster gave up reconnecting to the backbone; "
-                "restarting this worker"
-            )
+            logger.error("Broadcaster gave up reconnecting to the backbone; restarting this worker")
             self._graceful_shutdown()
 
         broadcaster.set_give_up_callback(_on_broadcaster_give_up)

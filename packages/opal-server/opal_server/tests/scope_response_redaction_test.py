@@ -53,8 +53,7 @@ FAKE_VALUES = (
 )
 
 POLICY_URL = (
-    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git"
-    f"?token={FAKE_URL_TOKEN}"
+    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git?token={FAKE_URL_TOKEN}"
 )
 DATA_URL = (
     f"https://reader:{FAKE_URL_PASSWORD}@data.example.com/v1/users"
@@ -179,9 +178,7 @@ def _assert_masked(scope_json: dict):
         "poll_updates": True,
     }
     first, second, third = scope_json["data"]["entries"]
-    assert first["url"] == (
-        "https://***@data.example.com/v1/users?token=***&api_key=***&region=eu"
-    )
+    assert first["url"] == ("https://***@data.example.com/v1/users?token=***&api_key=***&region=eu")
     assert first["config"] == MASKED_HTTP_CONFIG
     assert first["topics"] == ["users"]
     assert first["dst_path"] == "/users"
@@ -274,8 +271,7 @@ def test_entry_configs_of_any_shape_are_masked(scopes, config, masked):
 FAKE_GIT_TOKEN = "FAKE-KEY-123"
 FAKE_GIT_PASSWORD = "fakepass-FAKE-456"
 FAKE_GIT_PRIVATE_KEY = (
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n"
-    "-----END OPENSSH PRIVATE KEY-----"
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n-----END OPENSSH PRIVATE KEY-----"
 )
 FAKE_GIT_AUTH_VALUES = (
     FAKE_GIT_TOKEN,

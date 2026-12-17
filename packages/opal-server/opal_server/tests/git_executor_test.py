@@ -360,9 +360,7 @@ def stdlib_fallback(monkeypatch):
     WARNING lines logged while the test runs."""
     monkeypatch.setattr(git_fetcher_module, "_non_daemon_workers_logged", False)
     calls = []
-    monkeypatch.setattr(
-        ThreadPoolExecutor, "_adjust_thread_count", lambda self: calls.append(self)
-    )
+    monkeypatch.setattr(ThreadPoolExecutor, "_adjust_thread_count", lambda self: calls.append(self))
     warnings = []
     sink = opal_common_logger.logger.add(
         lambda m: warnings.append(m.record["message"]), level="WARNING"
@@ -371,15 +369,11 @@ def stdlib_fallback(monkeypatch):
     opal_common_logger.logger.remove(sink)
 
 
-def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(
-    monkeypatch, stdlib_fallback
-):
+def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(monkeypatch, stdlib_fallback):
     calls, warnings = stdlib_fallback
     ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="shape-test")
     try:
-        monkeypatch.setattr(
-            cf_thread, "_worker", lambda a, b, c, d: None
-        )  # wrong arity (4)
+        monkeypatch.setattr(cf_thread, "_worker", lambda a, b, c, d: None)  # wrong arity (4)
         ex._adjust_thread_count()  # must not raise
         ex._adjust_thread_count()
         assert calls == [ex, ex]
@@ -399,9 +393,7 @@ def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(
         "_work_queue",
     ],
 )
-def test_adjust_thread_count_falls_back_without_an_internal_it_uses(
-    stdlib_fallback, name
-):
+def test_adjust_thread_count_falls_back_without_an_internal_it_uses(stdlib_fallback, name):
     calls, warnings = stdlib_fallback
     ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="gone-test")
     kept = getattr(ex, name)
@@ -415,9 +407,7 @@ def test_adjust_thread_count_falls_back_without_an_internal_it_uses(
         ex.shutdown(wait=False)
 
 
-def test_adjust_thread_count_falls_back_without_the_global_join_queue(
-    monkeypatch, stdlib_fallback
-):
+def test_adjust_thread_count_falls_back_without_the_global_join_queue(monkeypatch, stdlib_fallback):
     calls, _ = stdlib_fallback
     ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-test")
     try:
@@ -534,12 +524,8 @@ def test_after_fork_child_reset_reinits_held_lock_without_deadlock(
             gf._git_busy_lock.acquire()
             try:
                 worker.start()
-                assert done.wait(30), (
-                    "child reset deadlocked on the inherited-held lock"
-                )
-                assert gf._git_busy_lock.acquire(timeout=30), (
-                    "lock still held after child reset"
-                )
+                assert done.wait(30), "child reset deadlocked on the inherited-held lock"
+                assert gf._git_busy_lock.acquire(timeout=30), "lock still held after child reset"
                 gf._git_busy_lock.release()
                 assert git_op_in_flight("stale-child-sid") is False
                 stand_ins.assert_reset()
@@ -687,9 +673,7 @@ async def test_a_good_op_clears_stale_hung_markers_on_one_thread(tmp_path, monke
         on_started()
         on_gone(True)
 
-    await run_git_cli_op(
-        _answers, timeout=60, busy_key="good-op-markers", marker_dir=markers
-    )
+    await run_git_cli_op(_answers, timeout=60, busy_key="good-op-markers", marker_dir=markers)
     housekeeping[0].join(30)
 
     assert not markers.exists()

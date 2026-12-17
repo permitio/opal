@@ -65,9 +65,7 @@ def _commit_on(scope: _ScopeRepo, content: str, parents: list) -> pygit2.Oid:
     """A commit in the scope's remote that no branch names yet."""
     remote = scope.remote
     builder = remote.TreeBuilder()
-    builder.insert(
-        "policy.rego", remote.create_blob(content.encode()), pygit2.enums.FileMode.BLOB
-    )
+    builder.insert("policy.rego", remote.create_blob(content.encode()), pygit2.enums.FileMode.BLOB)
     return remote.create_commit(None, _SIG, _SIG, content, builder.write(), parents)
 
 
@@ -183,9 +181,7 @@ async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted):
 
 
 @pytest.mark.asyncio
-async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(
-    tmp_path, counted
-):
+async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(tmp_path, counted):
     """A local branch naming a commit the clone does not have (a damaged
     clone): whether the branch was rewritten cannot be told. The sync logs
     that at WARNING, counts nothing, and still moves the scope on.

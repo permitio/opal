@@ -189,9 +189,7 @@ def test_other_backbones_are_not_affected(backbone, uri):
 @pytest.mark.usefixtures("backbone")
 def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path):
     server = _Server(tmp_path, {"peer_type": "datasource"})
-    response = server.client.post(
-        "/scopes/acme/data/update", json=_update(9000), headers=_HEADERS
-    )
+    response = server.client.post("/scopes/acme/data/update", json=_update(9000), headers=_HEADERS)
     assert response.status_code == 413
     assert server.pubsub.published == []
 
@@ -241,9 +239,7 @@ def test_a_data_update_whose_parts_fit_notify_is_published():
 def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
     """413 naming the size of the part's broadcast; the ERROR names its
     topics, not the others'."""
-    too_big = largest_broadcast_bytes(
-        DataUpdate.model_validate(_on_topics({"y": 9000}))
-    )
+    too_big = largest_broadcast_bytes(DataUpdate.model_validate(_on_topics({"y": 9000})))
 
     with capture_records() as logs:
         response, recorder = _post(_on_topics(pads))
@@ -252,9 +248,7 @@ def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
     assert recorder.published == []
     assert f"is {too_big} bytes" in response.json()["detail"]
     [line] = starting_with(logs.emitted, "A data update on topics")
-    assert line["message"].startswith(
-        f"A data update on topics ['y'] is {too_big} bytes"
-    )
+    assert line["message"].startswith(f"A data update on topics ['y'] is {too_big} bytes")
 
 
 @pytest.mark.usefixtures("backbone")
@@ -381,9 +375,7 @@ async def test_a_ws_publish_too_big_for_notify_is_refused_before_local_delivery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
-async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(
-    backbone, uri
-):
+async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(backbone, uri):
     backbone(uri)
     pubsub = _pubsub()
     listener = await _listener_on(pubsub, "t")
@@ -414,9 +406,7 @@ async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims):
     }
     assert json_size(record) > PG_NOTIFY_MAX_PAYLOAD
 
-    published = await client.publish(
-        [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL], record
-    )
+    published = await client.publish([opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL], record)
 
     assert published is True
 
@@ -467,10 +457,7 @@ def _backend_update() -> DataUpdate:
     three entries with an API key header, on a sharded scope's data topic, and
     a relay's callback."""
     scope = "0123456789abcdef0123456789abcdef"
-    url = (
-        "https://api.backend.example/v2/internal/opal_data/"
-        f"{scope}/{scope}/{scope}/relationships"
-    )
+    url = f"https://api.backend.example/v2/internal/opal_data/{scope}/{scope}/{scope}/relationships"
     entries = [
         {
             "url": url,

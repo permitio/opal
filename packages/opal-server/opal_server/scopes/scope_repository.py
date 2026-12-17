@@ -47,9 +47,7 @@ def _parse_scope(keys: RecordKeys, scope_id: str, value: Union[bytes, str]) -> S
         ScopeRecordError: a sealed record that ``keys`` cannot open.
         ValidationError: the record is not a scope.
     """
-    return Scope.model_validate_json(
-        keys.open(scope_id, value), context=STORED_SCOPE_CONTEXT
-    )
+    return Scope.model_validate_json(keys.open(scope_id, value), context=STORED_SCOPE_CONTEXT)
 
 
 def _parse_scopes(
@@ -67,14 +65,10 @@ def _parse_scopes(
     return scopes, unopened
 
 
-def _parse_found(
-    keys: RecordKeys, records: Sequence[Tuple[str, bytes]]
-) -> Dict[str, Scope]:
+def _parse_found(keys: RecordKeys, records: Sequence[Tuple[str, bytes]]) -> Dict[str, Scope]:
     """The scopes ``records`` hold, by scope id; a record that does not open
     or parse raises, as _parse_scope does."""
-    return {
-        scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records
-    }
+    return {scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records}
 
 
 @dataclass
@@ -120,13 +114,9 @@ def _lost_keys(errors: Sequence[UnknownRecordKeyError]) -> str:
         by_key[str(error.key_id)].append(error.scope_id)
     listed = []
     for key_id, scope_ids in sorted(by_key.items()):
-        shown = ", ".join(
-            repr(scope_id) for scope_id in sorted(scope_ids)[:_LISTED_SCOPE_IDS]
-        )
+        shown = ", ".join(repr(scope_id) for scope_id in sorted(scope_ids)[:_LISTED_SCOPE_IDS])
         more = len(scope_ids) - _LISTED_SCOPE_IDS
-        listed.append(
-            f"key {key_id!r}: {shown}" + (f" and {more} more" if more > 0 else "")
-        )
+        listed.append(f"key {key_id!r}: {shown}" + (f" and {more} more" if more > 0 else ""))
     return (
         f"{len(errors)} stored scope record(s) are sealed with keys that neither "
         f"{KEY_SETTING} nor {OLD_KEYS_SETTING} gives ({'; '.join(listed)}). Give "
@@ -276,9 +266,7 @@ class ScopeRepository:
         keys = [self._redis_key(scope_id) for scope_id in scope_ids]
         values = await self._redis_db.get_many(keys)
         records = [
-            (scope_id, value)
-            for scope_id, value in zip(scope_ids, values, strict=True)
-            if value
+            (scope_id, value) for scope_id, value in zip(scope_ids, values, strict=True) if value
         ]
         # On a thread, as all() does: hundreds of records opened and parsed
         # on the loop would hold it.
@@ -335,9 +323,7 @@ async def reseal_at_start(repository: ScopeRepository, refuse: bool) -> None:
         lost = _lost_keys(plan.unknown_keys)
         if refuse:
             refuse_to_start(f"Cannot start: {lost}.")
-        logger.error(
-            "{lost}; until then those scopes are left out of every sync", lost=lost
-        )
+        logger.error("{lost}; until then those scopes are left out of every sync", lost=lost)
     for error in plan.unopened:
         logger.error("{error}; it is left as stored", error=str(error))
     rewritten, left = await repository.apply_reseal(plan)

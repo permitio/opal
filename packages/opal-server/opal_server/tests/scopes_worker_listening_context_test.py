@@ -217,9 +217,7 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
     async def _fake_subscribe(endpoint):
         subscribed.append(endpoint)
 
-    monkeypatch.setattr(
-        server_module, "subscribe_worker_purge_handler", _fake_subscribe
-    )
+    monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
     server.publisher = _FakePublisher()
     server.broadcast_keepalive = None
     task = asyncio.create_task(server.start_server_background_tasks())
@@ -252,9 +250,7 @@ async def _run_to_completion(server, monkeypatch, timeout=5.0):
     async def _fake_subscribe(endpoint):
         subscribed.append(endpoint)
 
-    monkeypatch.setattr(
-        server_module, "subscribe_worker_purge_handler", _fake_subscribe
-    )
+    monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
     server.publisher = _FakePublisher()
     server.broadcast_keepalive = None
     server._init_policy_watcher = False
@@ -299,9 +295,7 @@ def test_no_broadcaster_means_no_listening_context(scopes_config, statistics):
     )
 
 
-def test_legacy_broadcaster_does_not_get_a_scopes_reader(
-    scopes_config, statistics, monkeypatch
-):
+def test_legacy_broadcaster_does_not_get_a_scopes_reader(scopes_config, statistics, monkeypatch):
     """BROADCAST_RECONNECT_ENABLED=false builds the legacy EventBroadcaster,
     whose reader connects EAGERLY in __aenter__ and re-raises: with the
     backbone down at boot that would abort the background task before the
@@ -310,13 +304,9 @@ def test_legacy_broadcaster_does_not_get_a_scopes_reader(
     statistics(False)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     infos = []
-    monkeypatch.setattr(
-        server_module.logger, "info", lambda msg, *a, **k: infos.append(str(msg))
-    )
+    monkeypatch.setattr(server_module.logger, "info", lambda msg, *a, **k: infos.append(str(msg)))
     server = _build("postgres://localhost/test")
-    assert not isinstance(
-        server.pubsub.broadcaster, server_module.ReconnectingBroadcaster
-    )
+    assert not isinstance(server.pubsub.broadcaster, server_module.ReconnectingBroadcaster)
     assert server.broadcast_listening_context is None
     assert any("BROADCAST_RECONNECT_ENABLED is off" in m for m in infos), infos
 
@@ -341,13 +331,11 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
 
     assert ctx.entered == 1
     assert subscribed, "purge subscription must still happen after a failed enter"
-    assert _GrantingLock.acquired == 1, (
-        "leadership must still be attempted after a failed enter"
-    )
+    assert _GrantingLock.acquired == 1, "leadership must still be attempted after a failed enter"
     assert server.broadcast_listening_context is None
-    assert any(
-        "Could not start listening on the broadcast channel" in m for m in warnings
-    ), warnings
+    assert any("Could not start listening on the broadcast channel" in m for m in warnings), (
+        warnings
+    )
     # The real __aenter__ increments the shared listen count BEFORE it starts the
     # reader, so a raise leaves it at 1 unless we unwind: every later client
     # context would take it to 2, 3, ... and the reader would never start again.
@@ -364,9 +352,7 @@ def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
     statistics(True)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     infos = []
-    monkeypatch.setattr(
-        server_module.logger, "info", lambda msg, *a, **k: infos.append(str(msg))
-    )
+    monkeypatch.setattr(server_module.logger, "info", lambda msg, *a, **k: infos.append(str(msg)))
     server = _build("postgres://localhost/test")
     assert server.broadcast_listening_context is not None
     assert not any("BROADCAST_RECONNECT_ENABLED is off" in m for m in infos), infos
@@ -390,9 +376,7 @@ class _FakeWatcher:
 
 
 @pytest.mark.asyncio
-async def test_exit_path_through_the_mainline_watcher_shape(
-    scopes_config, statistics, monkeypatch
-):
+async def test_exit_path_through_the_mainline_watcher_shape(scopes_config, statistics, monkeypatch):
     """The exit path through the shape prod actually takes: leader runs the
     watcher, the watcher stops, the worker asks for a graceful shutdown and
     the listening context is exited once.
@@ -408,9 +392,7 @@ async def test_exit_path_through_the_mainline_watcher_shape(
     server.broadcast_listening_context = ctx
     shutdowns = []
     monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
-    monkeypatch.setattr(
-        server_module, "setup_watcher_task", lambda *a, **k: _FakeWatcher()
-    )
+    monkeypatch.setattr(server_module, "setup_watcher_task", lambda *a, **k: _FakeWatcher())
     _GrantingLock.acquired = 0
     monkeypatch.setattr(server_module, "NamedLock", _GrantingLock)
 
@@ -421,9 +403,7 @@ async def test_exit_path_through_the_mainline_watcher_shape(
         pass
 
     monkeypatch.setattr(server_module, "load_scopes", _fake_load)
-    monkeypatch.setattr(
-        server_module, "subscribe_worker_purge_handler", _fake_subscribe
-    )
+    monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
     server.publisher = _FakePublisher()
     server.broadcast_keepalive = None
     server._init_policy_watcher = True
@@ -480,9 +460,7 @@ async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     assert ctx._event_broadcaster.reader_task.cancelled(), (
         "the last __aexit__ cancels the reader (library behaviour the double mirrors)"
     )
-    assert shutdowns == [], (
-        "clean cancellation on the exit path must not trigger a worker restart"
-    )
+    assert shutdowns == [], "clean cancellation on the exit path must not trigger a worker restart"
 
 
 @pytest.mark.asyncio
@@ -513,20 +491,15 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     )
     ctx._event_broadcaster.reader_task.complete(cancelled=False)
 
-    assert shutdowns == [1], (
-        "a reader that died (not cancelled) must still restart the worker"
-    )
+    assert shutdowns == [1], "a reader that died (not cancelled) must still restart the worker"
 
 
-def test_scopes_without_the_watcher_warns_that_nothing_will_sync(
-    scopes_config, log_calls
-):
+def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, log_calls):
     _build(None, init_policy_watcher=False)
     hits = [
         m
         for lvl, m in log_calls
-        if lvl == "warning"
-        and "OPAL_REPO_WATCHER_ENABLED is off while OPAL_SCOPES is on" in m
+        if lvl == "warning" and "OPAL_REPO_WATCHER_ENABLED is off while OPAL_SCOPES is on" in m
     ]
     assert hits, log_calls
     assert "never SYNC or PURGE" in hits[0]
@@ -542,6 +515,4 @@ def test_the_flag_description_mentions_scopes_mode():
     """The config reference (and the generated docs) must tell an operator what
     the flag really controls in scopes mode."""
     description = opal_server_config.entries["REPO_WATCHER_ENABLED"].description
-    assert "scopes" in description.lower() and "purge" in description.lower(), (
-        description
-    )
+    assert "scopes" in description.lower() and "purge" in description.lower(), description

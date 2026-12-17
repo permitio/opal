@@ -65,11 +65,7 @@ def _block(heading: str) -> Dict[str, str]:
 
 def _environment(settings: Dict[str, str]) -> Dict[str, str]:
     """This process's environment with no OPAL_ setting but ``settings``."""
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("OPAL_")
-    }
+    env = {name: value for name, value in os.environ.items() if not name.startswith("OPAL_")}
     env.update(settings)
     return env
 

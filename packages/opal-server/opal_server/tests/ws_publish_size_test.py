@@ -45,9 +45,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 LIMIT = 100
@@ -67,9 +65,7 @@ def limit(monkeypatch):
     """Set the limit for the servers a test builds; LIMIT bytes at first."""
 
     def set_limit(max_bytes: int):
-        monkeypatch.setattr(
-            opal_server_config, "PUBSUB_CLIENT_MAX_PUBLISH_BYTES", max_bytes
-        )
+        monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_PUBLISH_BYTES", max_bytes)
 
     set_limit(LIMIT)
     return set_limit
@@ -116,9 +112,7 @@ async def _refused(publisher: _Peer, topic: str, data: Any):
     ],
     ids=["client", "no peer_type", "scoped client"],
 )
-async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(
-    claims, topic
-):
+async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(claims, topic):
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py)."""
     pubsub = _pubsub()
@@ -171,9 +165,7 @@ async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
     [(["tenant-a"], A_DATA), (["tenant-a"], STATS), ([], STATS)],
     ids=["own scope's topic", "statistics", "no scopes"],
 )
-async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(
-    allowed_scopes, topic
-):
+async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(allowed_scopes, topic):
     """Its publishes are limited as any token's but an unscoped datasource
     token's are: one within the limit goes out, a bigger one is refused."""
     pubsub = _pubsub()

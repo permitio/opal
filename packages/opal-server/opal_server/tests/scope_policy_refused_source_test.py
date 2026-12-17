@@ -65,9 +65,7 @@ def _settings(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "")
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about the source check (scope_policy_fresh_fetch_test).
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
     GitPolicyFetcher.reset_caches()
     yield
     GitPolicyFetcher.reset_caches()
@@ -78,9 +76,7 @@ def _stored_with_clone(scope_id: str, url: str, origin: Path) -> Scope:
     says) that this release made while a setting allowed the source: its
     CLONE_ID_MARKER is there, so only the source check keeps it from being
     served."""
-    source = GitPolicyScopeSource(
-        source_type="git", url=url, branch=BRANCH, auth=NoAuthData()
-    )
+    source = GitPolicyScopeSource(source_type="git", url=url, branch=BRANCH, auth=NoAuthData())
     clone = GitPolicyFetcher.repo_clone_path(Path(opal_server_config.BASE_DIR), source)
     clone.parent.mkdir(parents=True, exist_ok=True)
     _git("clone", "-q", "--no-checkout", str(origin), str(clone))
@@ -153,9 +149,7 @@ def test_the_setting_that_allows_the_source_serves_it(kind, origin, monkeypatch)
 
 def test_a_host_the_allow_list_leaves_out_is_not_served(origin, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["github.com"])
-    http = _client(
-        _stored_with_clone("s", "https://git.example.test/org/policy.git", origin)
-    )
+    http = _client(_stored_with_clone("s", "https://git.example.test/org/policy.git", origin))
 
     with capture_records() as logs:
         answer = http.get("/scopes/s/policy")
@@ -201,9 +195,7 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
         raise AssertionError(f"resolved {host} on the request path")
 
     monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
-    http = _client(
-        _stored_with_clone("s", "https://git.example.test/org/policy.git", origin)
-    )
+    http = _client(_stored_with_clone("s", "https://git.example.test/org/policy.git", origin))
 
     answer = http.get("/scopes/s/policy")
 
@@ -222,22 +214,15 @@ def clock(monkeypatch):
 
 def _events(monkeypatch):
     sent = []
-    monkeypatch.setattr(
-        scopes_api.metrics, "event", lambda *a, **k: sent.append(k.get("tags"))
-    )
+    monkeypatch.setattr(scopes_api.metrics, "event", lambda *a, **k: sent.append(k.get("tags")))
     return sent
 
 
 def _refused_counts(lines):
-    return [
-        int(line.rsplit("since the last such line: ", 1)[1].split(";")[0])
-        for line in lines
-    ]
+    return [int(line.rsplit("since the last such line: ", 1)[1].split(";")[0]) for line in lines]
 
 
-def test_a_refused_source_is_logged_once_per_interval_with_the_count(
-    origin, clock, monkeypatch
-):
+def test_a_refused_source_is_logged_once_per_interval_with_the_count(origin, clock, monkeypatch):
     """Mutation: logging the ERROR on every request, or a line without the
     count of the requests it stands for, fails here."""
     events = _events(monkeypatch)
@@ -271,9 +256,7 @@ def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
     assert ["scope a " in lines[0], "scope b " in lines[1]] == [True, True], lines
 
 
-def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
-    clock, monkeypatch
-):
+def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(clock, monkeypatch):
     """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
     clone; its ERROR is throttled like a refused source's."""
     events = _events(monkeypatch)
@@ -312,9 +295,7 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
     logs a WARNING; a message that does not name the branch fails too.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    stored = _stored_with_clone(
-        "default", "https://git.example.test/org/policy.git", origin
-    )
+    stored = _stored_with_clone("default", "https://git.example.test/org/policy.git", origin)
     missing = Scope(
         scope_id="default",
         policy=stored.policy.model_copy(update={"branch": "no-such-branch"}),

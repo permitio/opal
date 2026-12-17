@@ -32,9 +32,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # Data of exactly 1000 bytes as compact JSON: a string of 998 characters.
 KB = "x" * 998
@@ -103,7 +101,4 @@ async def test_zero_sets_no_limit():
 
 def test_the_bound_is_64_mib_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES", raising=False)
-    assert (
-        OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_PENDING_BYTES
-        == 64 * 1024 * 1024
-    )
+    assert OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_PENDING_BYTES == 64 * 1024 * 1024

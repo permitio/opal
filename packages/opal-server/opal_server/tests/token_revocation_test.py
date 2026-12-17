@@ -129,10 +129,7 @@ async def test_ws_refuses_a_revoked_token(monkeypatch):
 
 def test_no_token_is_revoked_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_AUTH_REVOKED_TOKEN_IDS", raising=False)
-    assert (
-        parse_revoked_token_ids(OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS)
-        == []
-    )
+    assert parse_revoked_token_ids(OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS) == []
 
 
 # --- how the setting is written (see opal_common's revoked_token_ids_setting_test)

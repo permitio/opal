@@ -92,9 +92,7 @@ def _clean_fetcher_state():
 def _scope(url: str) -> Scope:
     return Scope(
         scope_id=SCOPE_ID,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="master", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
     )
 
 
@@ -103,9 +101,7 @@ class Leader:
     gets, its sync passes, and the pass after a backbone gap."""
 
     def __init__(self, base_dir: Path, store: Store, pubsub: PubSub) -> None:
-        self.service = ScopesService(
-            base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub
-        )
+        self.service = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
         self._task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
         self._task._service = self.service
         self._task._passes = _SyncPassQueue(self._task._run_pass)
@@ -360,18 +356,14 @@ async def test_a_refused_move_back_is_told_once(tmp_path, origins):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(
-    tmp_path, origins
-):
+async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(tmp_path, origins):
     """A new leader whose first pass synced the scope after its move back,
     before the repoint's refresh came and was refused: that pass found the
     head unmoved and told nobody, but the clients may still serve y's
     policy. The repoint's notification stays owed."""
     x, y = origins
     store, pubsub = Store(), PubSub()
-    await _moved_to_y_and_told(
-        Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub
-    )
+    await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
     store.put(_scope(x.url))
     leader = Leader(tmp_path / "base", store, pubsub)
     before = len(pubsub.published)
@@ -394,9 +386,7 @@ async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_fou
     during a gap, is still told."""
     x, y = origins
     store, pubsub = Store(), PubSub()
-    await _moved_to_y_and_told(
-        Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub
-    )
+    await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
     leader = Leader(tmp_path / "base", store, pubsub)
     before = len(pubsub.published)
     await leader.sync_pass()
@@ -433,9 +423,7 @@ async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_ne
 
 
 @pytest.mark.asyncio
-async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(
-    tmp_path, origins
-):
+async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(tmp_path, origins):
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)

@@ -94,15 +94,11 @@ def _get(route: str, headers: Dict[str, str], auth_on: bool = True) -> Response:
     if route == CLIENT_INFO:
         pubsub = _pubsub() if auth_on else _pubsub_without_auth()
         app.include_router(pubsub.api_router)
-        with pubsub.client_tracker.new_client(
-            "10.0.0.1", 4242, QueryParams(QUERY)
-        ) as client_info:
+        with pubsub.client_tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)) as client_info:
             client_info.subscribed_topics.add(A_DATA)
             return TestClient(app).get(route, headers=headers)
     if route == CACHE_STATS:
-        register_internal_stats_route(
-            app, enabled=True, authenticator=_authenticator(auth_on)
-        )
+        register_internal_stats_route(app, enabled=True, authenticator=_authenticator(auth_on))
     else:
         app.include_router(
             init_statistics_router(_stats_with_one_client(), _authenticator(auth_on))
@@ -206,16 +202,12 @@ def test_with_statistics_off_a_client_token_is_refused_before_the_501(route):
 def test_with_the_flag_off_the_cache_stats_route_is_not_mounted():
     app = FastAPI()
     register_internal_stats_route(app, enabled=False, authenticator=_authenticator())
-    response = TestClient(app).get(
-        CACHE_STATS, headers=_headers(_token(peer_type="datasource"))
-    )
+    response = TestClient(app).get(CACHE_STATS, headers=_headers(_token(peer_type="datasource")))
     assert response.status_code == 404
 
 
 def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
-    monkeypatch.setattr(
-        opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats
-    )
+    monkeypatch.setattr(opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats)
     return OpalServer(
         init_policy_watcher=False,
         broadcaster_uri=None,

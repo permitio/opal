@@ -124,9 +124,7 @@ class _PubSub:
         self.published.append((topics, data))
 
     def notified_scopes(self):
-        return {
-            topic.split(":", 1)[0] for topics, _ in self.published for topic in topics
-        }
+        return {topic.split(":", 1)[0] for topics, _ in self.published for topic in topics}
 
 
 @pytest.fixture(autouse=True)
@@ -138,9 +136,7 @@ def _clean_fetcher_state(monkeypatch):
     monkeypatch.setattr(git_fetcher, "_sync_passes_in_flight", 0)
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about the branch name (scope_policy_fresh_fetch_test).
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
     GitPolicyFetcher.reset_caches()
     GitPolicyFetcher.source_backoff.clear()
     yield
@@ -165,16 +161,12 @@ def _origin(path: Path) -> git.Repo:
 def _scope(scope_id: str, url: str, branch: str = "main") -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
 def _remote_tracking_head(base_dir: Path, scope: Scope) -> str:
-    clone = pygit2.Repository(
-        str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy))
-    )
+    clone = pygit2.Repository(str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)))
     try:
         return str(clone.lookup_reference("refs/remotes/origin/main").target)
     finally:
@@ -183,9 +175,7 @@ def _remote_tracking_head(base_dir: Path, scope: Scope) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
-async def test_a_branch_that_cannot_be_a_ref_does_not_stop_the_fetch_of_its_clone(
-    tmp_path, branch
-):
+async def test_a_branch_that_cannot_be_a_ref_does_not_stop_the_fetch_of_its_clone(tmp_path, branch):
     """The scope on such a branch is listed first, so phase 1 syncs the clone
     through it; its sibling on main must see the commit pushed since the last
     sync.
@@ -198,9 +188,7 @@ async def test_a_branch_that_cannot_be_a_ref_does_not_stop_the_fetch_of_its_clon
     bad, sibling = _scope("s-bad", url, branch), _scope("s-sibling", url)
     base_dir = tmp_path / "opal"
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([bad, sibling]), pubsub_endpoint=pubsub
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([bad, sibling]), pubsub_endpoint=pubsub)
     await svc.sync_scope(scope_id="s-sibling")
     _commit(origin, "policy/b.rego", "package b\n")
     pubsub.published.clear()
@@ -229,12 +217,8 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
     origin = _origin(tmp_path / "origin")
     url = origin.working_tree_dir
     sibling = _scope("s-sibling", url)
-    scopes = _Scopes(
-        [_scope("s-bad", url, branch), sibling, _scope("s-bad-2", url, branch)]
-    )
-    svc = ScopesService(
-        base_dir=tmp_path / "opal", scopes=scopes, pubsub_endpoint=_PubSub()
-    )
+    scopes = _Scopes([_scope("s-bad", url, branch), sibling, _scope("s-bad-2", url, branch)])
+    svc = ScopesService(base_dir=tmp_path / "opal", scopes=scopes, pubsub_endpoint=_PubSub())
     await svc.sync_scope(scope_id="s-sibling")
     # A pack of a fetch before the pass's, so that the pass's fetch takes the
     # clone to the pack limit.
@@ -274,9 +258,7 @@ def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, 
     client = _client(store, pubsub, tmp_path)
 
     for scope_id in ("s-new", "s-stored"):
-        response = client.put(
-            "/scopes", json=_scope(scope_id, url, branch).model_dump()
-        )
+        response = client.put("/scopes", json=_scope(scope_id, url, branch).model_dump())
 
         assert response.status_code == 422, response.text
         assert response.json() == {
@@ -294,9 +276,7 @@ def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
     store = _Scopes([])
     scope = _scope("s1", "https://git.example.com/org/policy.git", branch)
 
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
+    response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
 
     assert response.status_code == 201, response.text
     assert store.scopes == {"s1": scope}
@@ -343,13 +323,9 @@ def test_put_scope_refuses_a_branch_without_hashing_the_password(
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
-    scope = _userpass_scope(
-        "https://git.example.com/org/policy.git", _BRANCH_TOO_LONG_FOR_LIBGIT2
-    )
+    scope = _userpass_scope("https://git.example.com/org/policy.git", _BRANCH_TOO_LONG_FOR_LIBGIT2)
 
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
+    response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
 
     assert response.status_code == 422, response.text
     assert stretched_passwords == []
@@ -362,15 +338,11 @@ def test_put_scope_refuses_a_url_without_hashing_the_password(
     """A PUT whose URL this server refuses, on a branch git takes: 422 for the
     URL, and no clone id of its source is computed."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["git.example.com"]
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["git.example.com"])
     store = _Scopes([])
     scope = _userpass_scope("https://elsewhere.example.org/org/policy.git", "main")
 
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
+    response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
 
     assert response.status_code == 422, response.text
     assert response.json()["detail"]["error"].startswith("policy.url ")
@@ -385,15 +357,11 @@ def test_put_scope_takes_a_userpass_source(tmp_path, monkeypatch, stretched_pass
     store = _Scopes([])
     scope = _userpass_scope("https://git.example.com/org/policy.git", "main")
 
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
+    response = _client(store, _PubSub(), tmp_path).put("/scopes", json=scope.model_dump())
 
     assert response.status_code == 201, response.text
     assert store.scopes == {"s1": scope}
-    assert stretched_passwords == [
-        "opal-scope-clone:https://git.example.com/org/policy.git"
-    ]
+    assert stretched_passwords == ["opal-scope-clone:https://git.example.com/org/policy.git"]
 
 
 def test_the_branch_check_passes_a_policy_that_is_not_on_git():
@@ -408,9 +376,7 @@ def test_the_branch_check_passes_a_policy_that_is_not_on_git():
     policy = BasePolicyScopeSource(
         source_type="bundle", url="https://bundles.example.com/p", auth=NoAuthData()
     )
-    scope = Scope.model_construct(
-        scope_id="s-other", policy=policy, data={"entries": []}
-    )
+    scope = Scope.model_construct(scope_id="s-other", policy=policy, data={"entries": []})
 
     assert verify_branch_or_throw(scope) is None
 
@@ -440,9 +406,7 @@ def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hinted_hash", ["a..b", "^{tree}"])
-async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(
-    tmp_path, hinted_hash
-):
+async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(tmp_path, hinted_hash):
     """A refresh's hinted_hash comes from whoever calls the refresh. One that
     is no revision git can parse is taken for a hash the clone does not
     have: the clone is fetched, as for an unknown one, not failed.
@@ -455,9 +419,7 @@ async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(
     scope = _scope("s1", url)
     base_dir = tmp_path / "opal"
     pubsub = _PubSub()
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=pubsub
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=pubsub)
     await svc.sync_scope(scope_id="s1")
     _commit(origin, "policy/b.rego", "package b\n")
 
@@ -533,14 +495,12 @@ async def test_a_bundle_request_for_a_branch_that_cannot_be_a_ref_gets_the_409_a
     url = origin.working_tree_dir
     base_dir = tmp_path / "opal"
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(base_dir))
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.3)
     store = _Scopes([_scope("s-bad", url, branch), _scope("s-x", url, "x")])
-    await ScopesService(
-        base_dir=base_dir, scopes=store, pubsub_endpoint=_PubSub()
-    ).sync_scope(scope_id="s-x")
+    await ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=_PubSub()).sync_scope(
+        scope_id="s-x"
+    )
     commits = {origin.commit(rev).hexsha for rev in ("x", "x~1", "main")}
     pubsub = _PubSub()
 
@@ -588,9 +548,7 @@ async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_on
 def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:
     """A tag in the scope's clone, as a fetch that follows tags brings one from
     the remote."""
-    clone = pygit2.Repository(
-        str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy))
-    )
+    clone = pygit2.Repository(str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)))
     try:
         clone.create_reference(f"refs/tags/{name}", pygit2.Oid(hex=target))
     finally:
@@ -598,9 +556,7 @@ def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(
-    tmp_path, monkeypatch
-):
+async def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(tmp_path, monkeypatch):
     """A tag ``origin/main`` at an old commit, beside refs/remotes/origin/main:
     the sync notifies the branch's new head, moves the scope's local branch
     there, and the bundle is built at the branch head, not at the tag.
@@ -628,9 +584,7 @@ async def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(
 
     assert _remote_tracking_head(base_dir, scope) == new
     assert "s1" in pubsub.notified_scopes()
-    clone = pygit2.Repository(
-        str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy))
-    )
+    clone = pygit2.Repository(str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)))
     try:
         local = clone.lookup_reference("refs/heads/scopes/s1")
         assert str(local.target) == new

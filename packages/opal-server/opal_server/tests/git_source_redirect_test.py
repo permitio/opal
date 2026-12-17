@@ -147,9 +147,7 @@ def _basic(user: str, password: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_renamed_repository_is_fetched_from_its_new_name(
-    git_http, make_origin, tmp_path
-):
+async def test_a_renamed_repository_is_fetched_from_its_new_name(git_http, make_origin, tmp_path):
     make_origin(git_http.root / "new.git")
     git_http.renames["/old.git/"] = "/new.git/"
     url = f"http://src.example.test:{git_http.server_address[1]}/old.git"
@@ -169,9 +167,7 @@ async def test_a_redirect_to_another_host_is_followed_without_the_credentials(
     make_origin(git_http.root / "repo.git")
     there = f"http://other.example.test:{git_http.server_address[1]}/repo.git"
     redirector.routes["/repo.git" + _SUFFIX] = there + _SUFFIX
-    fetcher = _fetcher(
-        tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True
-    )
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True)
 
     await fetcher._clone_measured()
 
@@ -198,9 +194,7 @@ async def test_a_redirect_to_a_local_address_is_refused(
 ):
     names["meta.example.test"] = "169.254.169.254"
     make_origin(git_http.root / "repo.git")
-    redirector.routes["/repo.git" + _SUFFIX] = location.format(
-        port=git_http.server_address[1]
-    )
+    redirector.routes["/repo.git" + _SUFFIX] = location.format(port=git_http.server_address[1])
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliRefusedSourceError) as refused:
@@ -234,9 +228,7 @@ async def test_a_redirect_to_a_local_address_is_refused(
     ],
 )
 @pytest.mark.asyncio
-async def test_a_redirect_opal_cannot_follow_is_refused(
-    location, match, redirector, tmp_path
-):
+async def test_a_redirect_opal_cannot_follow_is_refused(location, match, redirector, tmp_path):
     redirector.routes["/repo.git" + _SUFFIX] = location.format(port=redirector.port)
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
@@ -251,9 +243,7 @@ async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
     """The resolver did not answer for the redirect's host: that says nothing
     of it, so the op fails on the server's side (GitCliLocalError, reason
     local, no backoff), naming the host and the resolver's error."""
-    redirector.routes["/repo.git" + _SUFFIX] = (
-        f"http://{_UNANSWERED}/repo.git" + _SUFFIX
-    )
+    redirector.routes["/repo.git" + _SUFFIX] = f"http://{_UNANSWERED}/repo.git" + _SUFFIX
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliLocalError) as failed:
@@ -303,18 +293,13 @@ async def test_a_redirect_s_user_and_password_are_not_given_to_git(
 
 
 @pytest.mark.asyncio
-async def test_git_itself_follows_no_redirect(
-    tmp_path, monkeypatch, git_http, make_origin
-):
+async def test_git_itself_follows_no_redirect(tmp_path, monkeypatch, git_http, make_origin):
     seen = []
 
     async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         seen.append(
-            {
-                env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
-                for i in range(count)
-            }
+            {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
         )
         await op.not_started()
         raise git_cli.GitCliError(128, "fatal: stopped by the test")
@@ -336,9 +321,7 @@ async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
 ):
     """As before: with the list set, no redirect is followed, so OPAL asks
     nothing first."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"]
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"])
     redirector.routes["/repo.git" + _SUFFIX] = (
         f"http://other.example.test:{redirector.port}/x.git{_SUFFIX}"
     )
@@ -539,9 +522,7 @@ async def test_another_host_s_401_gets_no_credential(
     make_origin(https.root / "repo.git")
     there = f"http://other.example.test:{https.server_address[1]}/repo.git"
     redirector.routes["/repo.git" + _SUFFIX] = there + _SUFFIX
-    fetcher = _fetcher(
-        tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True
-    )
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True)
 
     with pytest.raises(git_cli.GitCliError):
         await fetcher._clone_measured()

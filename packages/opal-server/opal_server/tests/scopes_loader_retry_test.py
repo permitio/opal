@@ -67,9 +67,7 @@ def _errors(logs):
 
 
 @pytest.mark.asyncio
-async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(
-    default_scope, quick, logs
-):
+async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(default_scope, quick, logs):
     store = _Store(["refuse", "refuse"])
     await load_scopes(store)
     assert store.attempts == 3
@@ -89,9 +87,7 @@ async def test_a_store_after_a_retry_says_how_many_tries_it_took(
 ):
     await load_scopes(_Store(outcomes))
 
-    assert [
-        k["attempt"] for level, m, k in logs if level == "info" and "tries" in m
-    ] == said
+    assert [k["attempt"] for level, m, k in logs if level == "info" and "tries" in m] == said
 
 
 @pytest.mark.asyncio
@@ -117,9 +113,7 @@ async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, lo
 
 
 @pytest.mark.asyncio
-async def test_an_error_that_is_not_redis_s_is_raised_at_once(
-    default_scope, quick, logs
-):
+async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, quick, logs):
     store = _Store(["broken"])
     with pytest.raises(ValueError):
         await load_scopes(store)

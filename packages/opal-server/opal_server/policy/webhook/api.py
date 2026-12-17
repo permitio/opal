@@ -20,9 +20,7 @@ from opal_server.policy.webhook.deps import (
 )
 
 
-def init_git_webhook_router(
-    pubsub_endpoint: PubSubEndpoint, authenticator: JWTAuthenticator
-):
+def init_git_webhook_router(pubsub_endpoint: PubSubEndpoint, authenticator: JWTAuthenticator):
     async def dummy_affected_repo_urls(request: Request) -> List[str]:
         return []
 

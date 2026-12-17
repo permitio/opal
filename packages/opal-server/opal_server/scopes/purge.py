@@ -209,9 +209,7 @@ async def handle_purge_message(subscription, data: Any) -> None:
 
 
 async def subscribe_worker_purge_handler(endpoint) -> None:
-    await endpoint.subscribe(
-        [opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message
-    )
+    await endpoint.subscribe([opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message)
 
 
 def _scope_sharing_source(
@@ -285,9 +283,7 @@ class LeaderScopePurger:
             # Detached background task: without this, an unexpected failure
             # (e.g. the confirmation publish hitting a broadcaster error)
             # surfaces only as asyncio's unretrieved-exception noise.
-            logger.exception(
-                f"Background purge of source {cmd.source_id} ({cmd.reason}) failed"
-            )
+            logger.exception(f"Background purge of source {cmd.source_id} ({cmd.reason}) failed")
 
     async def handle(self, subscription, data: Any):
         try:
@@ -310,8 +306,7 @@ class LeaderScopePurger:
             # delete, the serving worker's local floor has still reclaimed its
             # own pod's clone dir.
             logger.info(
-                f"Ignoring purge request for {cmd.source_id} ({cmd.reason}): "
-                "purger is stopping"
+                f"Ignoring purge request for {cmd.source_id} ({cmd.reason}): purger is stopping"
             )
             return None
         # publish() awaits subscriber callbacks inline — never do lock-waiting
@@ -372,9 +367,7 @@ class LeaderScopePurger:
         handle just re-opens on next use), which is why the two split here.
         """
         if confined_clone_path(self._base_dir, cmd.source_id) is None:
-            logger.warning(
-                f"Ignoring leader purge with malformed source_id: {cmd.source_id}"
-            )
+            logger.warning(f"Ignoring leader purge with malformed source_id: {cmd.source_id}")
             return
         confirm = False
         async with GitPolicyFetcher.lock_source(cmd.source_id):
@@ -391,9 +384,7 @@ class LeaderScopePurger:
                     timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
                     check = find_scope_sharing_source(self._scopes, cmd.source_id)
                     sharer = await (
-                        asyncio.wait_for(check, timeout=timeout)
-                        if timeout > 0
-                        else check
+                        asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                     )
                 except asyncio.TimeoutError:
                     # Bounded because this read is held under lock_source and the
@@ -479,8 +470,5 @@ class LeaderScopePurger:
                 # well; it was removed because it is unreachable-as-true and so
                 # could not be tested — mutating it changed nothing, while
                 # mutating this check fails two tests.
-                if (
-                    minted is not None
-                    and GitPolicyFetcher.repo_locks.get(cmd.source_id) is minted
-                ):
+                if minted is not None and GitPolicyFetcher.repo_locks.get(cmd.source_id) is minted:
                     GitPolicyFetcher.repo_locks.pop(cmd.source_id, None)

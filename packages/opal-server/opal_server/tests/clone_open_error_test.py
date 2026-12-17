@@ -52,9 +52,7 @@ def _deletions(calls):
 def _commit(origin, text):
     sig = pygit2.Signature("opal-test", "opal-test@example.com")
     builder = origin.TreeBuilder()
-    builder.insert(
-        "policy.rego", origin.create_blob(text.encode()), pygit2.GIT_FILEMODE_BLOB
-    )
+    builder.insert("policy.rego", origin.create_blob(text.encode()), pygit2.GIT_FILEMODE_BLOB)
     ref = "refs/heads/main"
     parents = [origin.references[ref].target] if ref in origin.references else []
     return str(origin.create_commit(ref, sig, sig, text, builder.write(), parents))
@@ -91,9 +89,7 @@ def _object_dirs(git_dir: Path, which: str) -> list:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a directory it cannot")
-@pytest.mark.parametrize(
-    "unreadable", ["pack", "", "fan-out"], ids=["pack", "objects", "fan-out"]
-)
+@pytest.mark.parametrize("unreadable", ["pack", "", "fan-out"], ids=["pack", "objects", "fan-out"])
 @pytest.mark.asyncio
 async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
     tmp_path, emitted, unreadable
@@ -125,11 +121,9 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
 
     assert _inode(git_dir) == before, "the clone was deleted"
     assert _deletions(emitted) == []
-    assert [
-        tags
-        for metric, tags in emitted
-        if metric == "opal_server.scopes.git_op_skipped"
-    ] == [{"reason": "clone_unreadable"}]
+    assert [tags for metric, tags in emitted if metric == "opal_server.scopes.git_op_skipped"] == [
+        {"reason": "clone_unreadable"}
+    ]
     warnings = [
         json.loads(line)["record"]
         for line in logs.serialized
@@ -147,9 +141,7 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
 @pytest.mark.asyncio
-async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
-    tmp_path, emitted
-):
+async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(tmp_path, emitted):
     """A corrupt clone whose delete cannot finish (a directory in it this
     server cannot read): the next clone would fail into a directory that is
     still there, and back the source off for a fault of this server's. It is
@@ -175,11 +167,7 @@ async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
         stuck.chmod(0o755)
 
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
-    failures = [
-        tags
-        for metric, tags in emitted
-        if metric == "opal_server.scopes.git_op_failures"
-    ]
+    failures = [tags for metric, tags in emitted if metric == "opal_server.scopes.git_op_failures"]
     assert failures == [{"op": "clone", "reason": "local"}], failures
     errors = [
         json.loads(line)["record"]["message"]
@@ -427,9 +415,7 @@ def _counted(result, metric):
 
 
 def _warnings_naming(stderr: str, path: Path) -> list:
-    return [
-        line for line in stderr.splitlines() if "WARNING" in line and str(path) in line
-    ]
+    return [line for line in stderr.splitlines() if "WARNING" in line and str(path) in line]
 
 
 @pytest.mark.asyncio
@@ -452,9 +438,7 @@ async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_pat
 
     assert result["kept"], stderr[-2000:]
     assert _counted(result, _DELETIONS) == []
-    assert _counted(result, "opal_server.scopes.git_op_skipped") == [
-        {"reason": "clone_unreadable"}
-    ]
+    assert _counted(result, "opal_server.scopes.git_op_skipped") == [{"reason": "clone_unreadable"}]
     warnings = _warnings_naming(stderr, fetcher._repo_path)
     assert any("Too many open files" in w for w in warnings), warnings
 
@@ -482,9 +466,7 @@ async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
-    tmp_path, emitted
-):
+async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(tmp_path, emitted):
     """A config git cannot parse: pygit2 says the repository is unusable
     (GitError). The clone is deleted, counted with its reason, and cloned
     again."""
@@ -505,9 +487,7 @@ async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_missing_its_head_object_is_deleted_and_counted(
-    tmp_path, emitted
-):
+async def test_a_clone_missing_its_head_object_is_deleted_and_counted(tmp_path, emitted):
     """Refs intact, the object the branch names gone: corrupt beyond use."""
     origin, fetcher = await _cloned(tmp_path)
     git_dir = fetcher._repo_path / ".git"
@@ -570,9 +550,7 @@ def _mark_written_as_its_directory_goes(monkeypatch, clone: Path, *, every_try: 
         if os.path.basename(os.fsdecode(path)) != marks.name:
             return
         if every_try or not written:
-            git_fetcher._write_fetch_marks(
-                marks, [git_fetcher._FETCH_MARK_FAILED], time.time()
-            )
+            git_fetcher._write_fetch_marks(marks, [git_fetcher._FETCH_MARK_FAILED], time.time())
             written.append(path)
 
     monkeypatch.setattr(os, "rmdir", rmdir)
@@ -647,9 +625,7 @@ async def test_a_clone_written_into_on_every_try_raises_after_the_second(
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
 @pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
 @pytest.mark.asyncio
-async def test_a_delete_refused_permission_is_not_tried_again(
-    tmp_path, monkeypatch, deleter
-):
+async def test_a_delete_refused_permission_is_not_tried_again(tmp_path, monkeypatch, deleter):
     """A directory in the clone this server cannot read fails the delete with
     EACCES, which a second try would only meet again: it raises at once.
 
@@ -699,11 +675,7 @@ async def test_a_clone_is_made_after_a_delete_a_fetch_mark_landed_in(
         if json.loads(line)["record"]["level"]["name"] == "ERROR"
     ]
     assert errors == []
-    failures = [
-        tags
-        for metric, tags in emitted
-        if metric == "opal_server.scopes.git_op_failures"
-    ]
+    failures = [tags for metric, tags in emitted if metric == "opal_server.scopes.git_op_failures"]
     assert failures == []
     repo = pygit2.Repository(str(clone))
     try:

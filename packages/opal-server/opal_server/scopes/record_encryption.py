@@ -39,8 +39,7 @@ _NONCE_BYTES = 12
 _TAG_BYTES = 16
 _KEY_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _KEY_ID_RULE = (
-    "1 to 64 letters, digits, dots, underscores and dashes, starting with a "
-    "letter or digit"
+    "1 to 64 letters, digits, dots, underscores and dashes, starting with a letter or digit"
 )
 # Ties a sealed value to this use: a value sealed with the same key for
 # anything else does not open as a scope record.
@@ -84,9 +83,7 @@ def _parse_key(spec: str, setting: str, where: str) -> Tuple[str, bytes]:
     if not colon:
         raise ValueError(f"{setting} ({where}) has no colon: write a key as {form}")
     if not _KEY_ID_RE.fullmatch(key_id):
-        raise ValueError(
-            f"{setting} ({where}): a key id is {_KEY_ID_RULE}; write a key as {form}"
-        )
+        raise ValueError(f"{setting} ({where}): a key id is {_KEY_ID_RULE}; write a key as {form}")
     try:
         key = base64.b64decode(material.strip(), validate=True)
     except ValueError:
@@ -117,9 +114,7 @@ def _envelope_bytes(scope_id: str, envelope: dict, field: str) -> bytes:
             return base64.b64decode(value, validate=True)
         except ValueError:
             pass
-    raise ScopeRecordError(
-        scope_id, envelope["kid"], f"has a {field} that is not base64"
-    )
+    raise ScopeRecordError(scope_id, envelope["kid"], f"has a {field} that is not base64")
 
 
 def _envelope(scope_id: str, stored: StoredValue) -> Optional[dict]:
@@ -145,9 +140,7 @@ def _envelope(scope_id: str, stored: StoredValue) -> Optional[dict]:
         )
     key_id = envelope["kid"]
     if not isinstance(key_id, str) or not _KEY_ID_RE.fullmatch(key_id):
-        raise ScopeRecordError(
-            scope_id, None, f"has a key id that is not {_KEY_ID_RULE}"
-        )
+        raise ScopeRecordError(scope_id, None, f"has a key id that is not {_KEY_ID_RULE}")
     version = envelope["v"]
     if type(version) is not int or version != ENVELOPE_VERSION:
         raise ScopeRecordError(
@@ -224,8 +217,7 @@ class RecordKeys:
         key_id = self._sealing_key_id
         if key_id is None:
             raise RuntimeError(
-                f"a scope record is sealed only with {KEY_SETTING} set; check "
-                "sealing_key_id first"
+                f"a scope record is sealed only with {KEY_SETTING} set; check sealing_key_id first"
             )
         nonce = os.urandom(_NONCE_BYTES)
         sealed = self._ciphers[key_id].encrypt(nonce, record, _aad(scope_id))
@@ -267,8 +259,7 @@ class RecordKeys:
             raise ScopeRecordError(
                 scope_id,
                 key_id,
-                f"has a nonce that is not {_NONCE_BYTES} bytes, or a ct shorter "
-                f"than {_TAG_BYTES}",
+                f"has a nonce that is not {_NONCE_BYTES} bytes, or a ct shorter than {_TAG_BYTES}",
             )
         try:
             return cipher.decrypt(nonce, sealed, _aad(scope_id))

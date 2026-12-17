@@ -117,9 +117,7 @@ def create_policy_update(
 def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
     """How many bytes the broadcast of ``update`` on ``topic`` takes, as the
     broadcaster sends it to the backbone (with a notifier id of its own)."""
-    note = BroadcastNotification(
-        notifier_id="0" * 32, topics=[topic], data=update.model_dump()
-    )
+    note = BroadcastNotification(notifier_id="0" * 32, topics=[topic], data=update.model_dump())
     return len(note.model_dump_json().encode())
 
 
@@ -140,9 +138,7 @@ def publications_of(
     ``topic_prefix`` is what the publisher puts before each topic
     (``<scope_id>:`` for a scope's), as the broadcasts carry it.
     """
-    if not notification.topics or not backbone_is_postgres(
-        opal_server_config.BROADCAST_URI
-    ):
+    if not notification.topics or not backbone_is_postgres(opal_server_config.BROADCAST_URI):
         return [notification]
     update = notification.update
     longest_topic = max(notification.topics, key=len)

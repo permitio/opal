@@ -53,9 +53,7 @@ def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path):
     repo = pygit2.init_repository(str(tmp_path / "repo"))
     try:
         # Only what init wrote into the repository's own config.
-        assert {entry.level for entry in repo.config} == {
-            pygit2.enums.ConfigLevel.LOCAL
-        }
+        assert {entry.level for entry in repo.config} == {pygit2.enums.ConfigLevel.LOCAL}
         assert repo.head_is_unborn
         assert repo.references["HEAD"].target == "refs/heads/master"
     finally:
@@ -130,9 +128,7 @@ def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(
-    make_sshd, make_origin, tmp_path
-):
+def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(make_sshd, make_origin, tmp_path):
     """The fixture's sshd gives git-shell an env of its own (from the user
     database, and from SetEnv here), so git-shell and upload-pack read the
     user's global config, and the system config, unless the ForceCommand script
@@ -149,8 +145,6 @@ def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(
         "-o BatchMode=yes"
     )
 
-    listed = _ls_remote(
-        server.url(origin.path), {**os.environ, "GIT_SSH_COMMAND": ssh}, tmp_path
-    )
+    listed = _ls_remote(server.url(origin.path), {**os.environ, "GIT_SSH_COMMAND": ssh}, tmp_path)
 
     assert _hidden(listed) == set()

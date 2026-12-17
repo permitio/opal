@@ -37,9 +37,7 @@ _TOKEN = "s3cr3t-token-value"
 def _scope(scope_id: str, url: str, branch: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch=branch, auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
@@ -70,9 +68,7 @@ async def _pass_over(base_dir: Path, url: str, branches: list, waiting=None):
     then a sync pass over a scope on each of ``branches``, with ``waiting``
     (branch -> syncs) in the clone's batch when it starts; what they logged."""
     scopes = [_scope(f"s-{i}", url, b) for i, b in enumerate(branches)]
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=_PubSub()
-    )
+    svc = ScopesService(base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=_PubSub())
     with capture_records() as logs:
         await svc.sync_scope(scope_id="s-0")
         await svc.sync_scope(scope_id="s-0", force_fetch=True)
@@ -126,9 +122,7 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
 async def test_a_pass_fetch_of_every_branch_says_why(
     git_origin, tmp_path, monkeypatch, most, asked
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", most
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", most)
     source_id = GitPolicyFetcher.source_id(_scope("s", git_origin.url, "master").policy)
 
     logs = await _pass_over(tmp_path / "base", git_origin.url, ["master", "dev"])
@@ -141,9 +135,7 @@ async def test_a_pass_fetch_of_every_branch_says_why(
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(
-    git_origin, tmp_path
-):
+async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, tmp_path):
     """Three refreshes waiting for the clone, two of them on one branch: the
     pass's fetch names three syncs.
 
@@ -163,9 +155,7 @@ async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(
-    git_origin, tmp_path
-):
+async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin, tmp_path):
     """Every scope of the clone on a branch that cannot be a ref: the pass
     fetches every branch, and the line does not blame the cap.
 
@@ -206,9 +196,7 @@ async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tm
         await svc.sync_scope(scope_id="s-0")
         asked = datetime.datetime.now()
         await svc.sync_scope(scope_id="s-0", force_fetch=True)
-        await svc.sync_scope(
-            scope_id="s-0", force_fetch=True, req_time=asked, fresh_within=55.0
-        )
+        await svc.sync_scope(scope_id="s-0", force_fetch=True, req_time=asked, fresh_within=55.0)
         await svc.sync_scope(scope_id="s-0", force_fetch=True, fresh_within=0.01)
 
     redacted = url.replace(f"oauth2:{_TOKEN}@", "***@")
@@ -261,9 +249,7 @@ def test_the_preload_logs_the_scope_git_settings_once(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 900.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 7.0)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 250
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 250)
 
     with capture_records() as logs:
         preload()
@@ -271,15 +257,11 @@ def test_the_preload_logs_the_scope_git_settings_once(
     assert _info(logs, "Scope git settings") == [line.format(known=known)]
 
 
-def test_with_narrow_fetches_off_the_settings_line_says_every_branch(
-    preload, monkeypatch
-):
+def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, monkeypatch):
     if shutil.which("git") is None:
         pytest.skip("needs git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0)
 
     with capture_records() as logs:
         preload()
@@ -313,8 +295,7 @@ def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload):
     lines = [
         r["message"]
         for r in logs.emitted
-        if r["level"].name == "INFO"
-        and r["message"].startswith(("Preload:", "Preload took"))
+        if r["level"].name == "INFO" and r["message"].startswith(("Preload:", "Preload took"))
     ]
     assert len(lines) == 2, lines
     assert lines[0] == "Preload: closed its Redis client, before the workers are forked"
@@ -415,9 +396,7 @@ def _group(tmp_path: Path, ignore_term: bool) -> subprocess.Popen:
     [(False, STUCK_AFTER, ": SIGTERM was enough"), (True, 0.3, " with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
-def test_a_stopped_repack_git_logs_how_it_was_stopped(
-    tmp_path, ignore_term, grace, how
-):
+def test_a_stopped_repack_git_logs_how_it_was_stopped(tmp_path, ignore_term, grace, how):
     proc = _group(tmp_path, ignore_term)
     try:
         with capture_records() as logs:
@@ -427,6 +406,4 @@ def test_a_stopped_repack_git_logs_how_it_was_stopped(
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
 
-    assert _info(logs, "Stopped") == [
-        f"Stopped git repack in /clones/x (pid {proc.pid}){how}"
-    ]
+    assert _info(logs, "Stopped") == [f"Stopped git repack in /clones/x (pid {proc.pid}){how}"]

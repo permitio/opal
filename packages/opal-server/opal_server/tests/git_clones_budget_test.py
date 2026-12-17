@@ -87,16 +87,12 @@ async def test_at_the_limit_a_new_clone_is_refused(make_origin, tmp_path, monkey
         await fetcher._clone_measured()
 
     message = str(refused.value)
-    assert (
-        str(_taken(base)) in message and "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES" in message
-    )
+    assert str(_taken(base)) in message and "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES" in message
     assert not fetcher._repo_path.exists()
 
 
 @pytest.mark.asyncio
-async def test_a_refused_fetch_leaves_the_clone_served(
-    git_origin, tmp_path, monkeypatch
-):
+async def test_a_refused_fetch_leaves_the_clone_served(git_origin, tmp_path, monkeypatch):
     counted = []
     monkeypatch.setattr(
         metrics,
@@ -109,9 +105,7 @@ async def test_a_refused_fetch_leaves_the_clone_served(
     _limit(monkeypatch, _taken(base))
 
     with capture_records() as logs:
-        await _fetcher(base, git_origin.url).fetch_and_notify_on_changes(
-            force_fetch=True
-        )
+        await _fetcher(base, git_origin.url).fetch_and_notify_on_changes(force_fetch=True)
 
     errors = [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
     assert any("SCOPES_GIT_MAX_TOTAL_CLONE_BYTES" in e for e in errors), errors
@@ -153,9 +147,7 @@ async def test_an_op_measures_its_own_clone_not_all_of_them(
     await first.fetch_and_notify_on_changes()
     scanned = list(measured)
     measured.clear()
-    await _fetcher(base, origins[2].url, "s2").fetch_and_notify_on_changes(
-        force_fetch=True
-    )
+    await _fetcher(base, origins[2].url, "s2").fetch_and_notify_on_changes(force_fetch=True)
 
     assert {p.name for p in scanned} >= {
         GitPolicyFetcher.source_id(_source(o.url)) for o in origins[:2]
@@ -166,9 +158,7 @@ async def test_an_op_measures_its_own_clone_not_all_of_them(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_removed_counts_no_more_once_read_again(
-    make_origin, tmp_path, monkeypatch
-):
+async def test_a_clone_removed_counts_no_more_once_read_again(make_origin, tmp_path, monkeypatch):
     monkeypatch.setattr(git_cli, "_RESCAN_SECONDS", 0.0)
     first = make_origin(tmp_path / "first.git")
     second = make_origin(tmp_path / "second.git")

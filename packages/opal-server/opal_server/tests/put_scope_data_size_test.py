@@ -149,9 +149,7 @@ def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path):
 def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(tmp_path, pads):
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
-    response = server.client.put(
-        "/scopes", json=_body_on_topics(pads), headers=_HEADERS
-    )
+    response = server.client.put("/scopes", json=_body_on_topics(pads), headers=_HEADERS)
 
     assert response.status_code == 413
     assert server.untouched()

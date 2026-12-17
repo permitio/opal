@@ -73,9 +73,7 @@ def build_threads(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "change", ["first sync", "moved branch", "repoint"], ids=lambda c: c
-)
+@pytest.mark.parametrize("change", ["first sync", "moved branch", "repoint"], ids=lambda c: c)
 async def test_building_the_notification_never_stalls_the_event_loop(
     tmp_path, scope_clone, build_threads, change
 ):
@@ -225,9 +223,7 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
 
     monkeypatch.setattr(CommitViewer, "files", _files)
     pubsub = RecordingPubSub()
-    service = ScopesService(
-        base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=pubsub
-    )
+    service = ScopesService(base_dir=base_dir, scopes=_Scopes(scopes), pubsub_endpoint=pubsub)
 
     await asyncio.gather(*(service.sync_scope(scope_id=s.scope_id) for s in scopes))
 

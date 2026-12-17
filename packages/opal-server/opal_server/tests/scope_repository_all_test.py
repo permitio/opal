@@ -228,9 +228,7 @@ async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order():
 
     values = await _db(redis).get_many(keys)
 
-    assert values == [
-        f"v-{key}".encode() if i % 7 else None for i, key in enumerate(keys)
-    ]
+    assert values == [f"v-{key}".encode() if i % 7 else None for i, key in enumerate(keys)]
     assert redis.calls == [
         "PIPELINE 1000 GET",
         "PIPELINE 1000 GET",

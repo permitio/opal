@@ -38,9 +38,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
 
-def _fetcher(
-    origin, branch: str = "dev", scope_id: str = "scope-1"
-) -> GitPolicyFetcher:
+def _fetcher(origin, branch: str = "dev", scope_id: str = "scope-1") -> GitPolicyFetcher:
     source = GitPolicyScopeSource(
         source_type="git", url=origin.url, branch=branch, auth=NoAuthData()
     )

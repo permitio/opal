@@ -173,15 +173,13 @@ class OpalServerConfig(Confi):
     )
 
     AUTH_PRIVATE_KEY = confi.delay(
-        lambda AUTH_PRIVATE_KEY_FORMAT=None, AUTH_PRIVATE_KEY_PASSPHRASE="": (
-            confi.private_key(
-                "AUTH_PRIVATE_KEY",
-                default=None,
-                key_format=AUTH_PRIVATE_KEY_FORMAT,
-                passphrase=AUTH_PRIVATE_KEY_PASSPHRASE,
-                description="The private key for authentication",
-                sensitive=True,
-            )
+        lambda AUTH_PRIVATE_KEY_FORMAT=None, AUTH_PRIVATE_KEY_PASSPHRASE="": confi.private_key(
+            "AUTH_PRIVATE_KEY",
+            default=None,
+            key_format=AUTH_PRIVATE_KEY_FORMAT,
+            passphrase=AUTH_PRIVATE_KEY_PASSPHRASE,
+            description="The private key for authentication",
+            sensitive=True,
         )
     )
 
@@ -1315,9 +1313,7 @@ class OpalServerConfig(Confi):
     )
 
     # publisher
-    PUBLISHER_ENABLED = confi.bool(
-        "PUBLISHER_ENABLED", True, description="Enable the publisher"
-    )
+    PUBLISHER_ENABLED = confi.bool("PUBLISHER_ENABLED", True, description="Enable the publisher")
 
     # broadcaster keepalive
     BROADCAST_KEEPALIVE_INTERVAL = confi.int(
@@ -1529,9 +1525,7 @@ class OpalServerConfig(Confi):
         ServerDataSourceConfig,
         confi.delay(
             lambda ALL_DATA_URL="", ALL_DATA_TOPIC="": {
-                "config": {
-                    "entries": [{"url": ALL_DATA_URL, "topics": [ALL_DATA_TOPIC]}]
-                }
+                "config": {"entries": [{"url": ALL_DATA_URL, "topics": [ALL_DATA_TOPIC]}]}
             }
         ),
         description="Configuration of data sources by topics",

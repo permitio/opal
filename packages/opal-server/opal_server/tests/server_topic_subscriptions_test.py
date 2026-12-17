@@ -36,9 +36,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 SERVER_TOPIC_KEYS = [
     (opal_server_config, "POLICY_REPO_WEBHOOK_TOPIC"),
@@ -87,9 +85,7 @@ NOT_DATASOURCE_IDS = [
 
 @pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS, ids=NOT_DATASOURCE_IDS)
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
-    topic, claims
-):
+def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(topic, claims):
     for topics in ([topic], topic, ["policy_data", topic]):
         with pytest.raises(Unauthorized):
             _refuse_server_topic_subscribes(topics, claims)
@@ -102,9 +98,7 @@ def test_a_datasource_token_may_subscribe_to_a_server_topic(topic):
 
 @pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(
-    topic, claims
-):
+def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(topic, claims):
     for topics in ([topic], topic, ["policy_data", topic]):
         with pytest.raises(Unauthorized):
             _refuse_server_topic_subscribes(topics, claims)
@@ -159,9 +153,7 @@ def test_a_refusal_is_logged_with_the_server_topics_refused():
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     with capture_logs() as logs:
         with pytest.raises(Unauthorized):
-            _refuse_server_topic_subscribes(
-                ["policy_data", webhook], {"peer_type": "client"}
-            )
+            _refuse_server_topic_subscribes(["policy_data", webhook], {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert f"[{webhook!r}]" in line
@@ -202,9 +194,7 @@ async def _refused_subscribe(peer: _Peer, topics: List[str]):
     ],
     ids=["client", "scoped client", "no peer_type"],
 )
-async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(
-    topic, claims
-):
+async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic, claims):
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py)."""
     pubsub = _pubsub()

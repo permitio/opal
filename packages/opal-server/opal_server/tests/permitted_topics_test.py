@@ -28,9 +28,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import TIMEOUT, _pubsub
 
 PERMITTED = _datasource(permitted_topics=["policy_data/users"])
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 
 @pytest.fixture(autouse=True)
@@ -44,9 +42,7 @@ def publish_within_the_request(monkeypatch):
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
 
 
-async def _post_to_a_subscriber(
-    topics: List[str], subscribed: str
-) -> Tuple[int, List[Any]]:
+async def _post_to_a_subscriber(topics: List[str], subscribed: str) -> Tuple[int, List[Any]]:
     """POST /data/config an update with one entry on ``topics``, with a token
     permitted only ``policy_data/users``, to a server where one subscriber
     listens on ``subscribed``.
@@ -99,9 +95,7 @@ async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscriber
     ids=["the parent", "another topic", "the subtopic and the parent"],
 )
 async def test_a_topic_the_claim_does_not_list_is_refused(topics):
-    status, received = await asyncio.wait_for(
-        _post_to_a_subscriber(topics, "policy_data"), TIMEOUT
-    )
+    status, received = await asyncio.wait_for(_post_to_a_subscriber(topics, "policy_data"), TIMEOUT)
 
     assert status == 401
     assert received == []

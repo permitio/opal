@@ -29,9 +29,7 @@ from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
-CONFIGURATION_MDX = (
-    _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"
-)
+CONFIGURATION_MDX = _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"
 
 
 def require_in_checkout(*paths: Path) -> None:
@@ -110,9 +108,7 @@ def emitted(monkeypatch):
     """Each metrics.increment, as (metric, tags); gauges are dropped. A module
     that checks gauges or events too has an ``emitted`` of its own."""
     calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
+    monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
     monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
     return calls
 
@@ -225,9 +221,7 @@ class GitOrigin:
         files = files or {"policy.rego": f"package p\n# {time.time_ns()}\n"}
         for name, content in files.items():
             data = content.encode() if isinstance(content, str) else content
-            builder.insert(
-                name, self.repo.create_blob(data), pygit2.enums.FileMode.BLOB
-            )
+            builder.insert(name, self.repo.create_blob(data), pygit2.enums.FileMode.BLOB)
         oid = self.repo.create_commit(
             ref, _SIG, _SIG, f"commit on {branch}", builder.write(), parents
         )
@@ -498,9 +492,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
                 + _pkt_line(f"ERR {server.error}".encode())
             )
             self.send_response(200)
-            self.send_header(
-                "Content-Type", "application/x-git-upload-pack-advertisement"
-            )
+            self.send_header("Content-Type", "application/x-git-upload-pack-advertisement")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -689,9 +681,7 @@ def tls_cert(tmp_path) -> TlsCert:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-            ),
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
             critical=False,
         )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -802,9 +792,7 @@ class Sshd:
     file names. ``config`` is added to its sshd_config.
     """
 
-    def __init__(
-        self, base: Path, host_key_type: str = "ed25519", config: str = ""
-    ) -> None:
+    def __init__(self, base: Path, host_key_type: str = "ed25519", config: str = "") -> None:
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         if not os.path.exists(sshd):
             _without_sshd("no sshd on this machine")

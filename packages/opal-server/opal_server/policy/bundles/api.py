@@ -306,8 +306,7 @@ async def _refuse_a_bundle_behind_the_client(
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=(
-            "This server's clone of the policy repo has not reached base_hash "
-            "yet, retry shortly"
+            "This server's clone of the policy repo has not reached base_hash yet, retry shortly"
         ),
         headers={"Retry-After": str(_RETRY_AFTER_SECONDS)},
     )

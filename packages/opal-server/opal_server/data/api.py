@@ -237,9 +237,7 @@ def init_data_updates_router(
         (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got the update.
         """
         try:
-            require_peer_type(
-                authenticator, claims, PeerType.datasource
-            )  # may throw Unauthorized
+            require_peer_type(authenticator, claims, PeerType.datasource)  # may throw Unauthorized
             restrict_optional_topics_to_publish(
                 authenticator, claims, update
             )  # may throw Unauthorized

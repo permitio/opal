@@ -47,9 +47,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
@@ -137,9 +135,7 @@ def _warnings(logs: CapturedLogs) -> List[str]:
             id="colon-in-scope-id",
         ),
         pytest.param(SCOPED, [[]], [], id="entry-without-topics"),
-        pytest.param(
-            SCOPED, [[A_DATA], []], [[A_DATA]], id="entry-without-topics-beside-one"
-        ),
+        pytest.param(SCOPED, [[A_DATA], []], [[A_DATA]], id="entry-without-topics-beside-one"),
     ],
 )
 def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
@@ -189,9 +185,7 @@ def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
             ["org:a:data:x"],
             id="colon-prefix-listed",
         ),
-        pytest.param(
-            _datasource(allowed_scopes=[]), [[A_DATA]], [A_DATA], id="empty-list"
-        ),
+        pytest.param(_datasource(allowed_scopes=[]), [[A_DATA]], [A_DATA], id="empty-list"),
     ],
 )
 def test_a_scoped_datasource_token_may_not_publish_outside_its_scopes(
@@ -325,9 +319,7 @@ async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws():
             assert syncs == []
 
             async with _peer(host, _token(**_datasource())) as unscoped:
-                accepted = await unscoped.client.publish(
-                    [WEBHOOK], {"scope_id": "tenant-b"}
-                )
+                accepted = await unscoped.client.publish([WEBHOOK], {"scope_id": "tenant-b"})
                 assert accepted.result is True
                 await _wait_for(lambda: syncs == [{"scope_id": "tenant-b"}])
             await _publish(pubsub, A_DATA)

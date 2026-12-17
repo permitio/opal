@@ -102,9 +102,7 @@ def test_starting_git_runs_no_at_fork_hook(loop, git_origin, tmp_path, at_fork_h
 
 # --- how sh is reaped ---------------------------------------------------------
 
-needs_pidfd = pytest.mark.skipif(
-    not hasattr(os, "pidfd_open"), reason="pidfd_open is Linux's"
-)
+needs_pidfd = pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="pidfd_open is Linux's")
 
 
 # subprocess.Popen itself: the sh_starts fixture puts a function in its place.
@@ -189,9 +187,7 @@ def test_on_linux_the_loop_watches_sh_through_a_pidfd_and_starts_no_thread(
 
     _run(
         loop,
-        lambda: cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=60
-        ),
+        lambda: cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60),
     )
 
     assert len(made) == 1 and made[0].returncode is not None
@@ -220,15 +216,11 @@ def test_without_a_pidfd_a_thread_reaps_sh(
 
     _run(
         loop,
-        lambda: cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=60
-        ),
+        lambda: cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60),
     )
 
     assert len(made) == 1 and _reaped(made[0])
-    assert [name for name in threads if name.startswith("git-sh-")] == [
-        f"git-sh-{made[0].pid}"
-    ]
+    assert [name for name in threads if name.startswith("git-sh-")] == [f"git-sh-{made[0].pid}"]
 
 
 @pytest.mark.parametrize("reaping", ["pidfd", "thread"])
@@ -411,18 +403,13 @@ def held_git(tmp_path, monkeypatch):
             else f'while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done; exit 1'
         )
         held.git.write_text(
-            "#!/bin/sh\n"
-            f"trap ': > \"{held.termed}\"' TERM\n"
-            f': > "{held.started}"\n'
-            f"{ends}\n"
+            f'#!/bin/sh\ntrap \': > "{held.termed}"\' TERM\n: > "{held.started}"\n{ends}\n'
         )
         held.git.chmod(0o755)
         monkeypatch.setattr(
             git_cli.shutil,
             "which",
-            lambda name, path=None: (
-                str(held.git) if name == "git" else which(name, path=path)
-            ),
+            lambda name, path=None: str(held.git) if name == "git" else which(name, path=path),
         )
         made.append(held)
         return held
@@ -687,9 +674,7 @@ fi
 def _probe(tmp_path: Path) -> Path:
     git = tmp_path / "probe" / "git"
     git.parent.mkdir()
-    git.write_text(
-        _PROBE.format(python=shutil.which("python3") or "python3", sid=os.getsid(0))
-    )
+    git.write_text(_PROBE.format(python=shutil.which("python3") or "python3", sid=os.getsid(0)))
     git.chmod(0o755)
     return git
 
@@ -758,9 +743,7 @@ def test_sh_and_git_get_what_the_event_loop_s_process_start_gave_them(
 
     async def main():
         try:
-            await cli_fetch(
-                clone, "origin", _source(git_origin.url), prune=False, timeout=60
-            )
+            await cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60)
         except GitCliError, GitCliLocalError, OSError:
             pass  # the probe fetches nothing: what follows may fail
         assert len(calls) == 1, calls

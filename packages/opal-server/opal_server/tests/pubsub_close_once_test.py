@@ -50,9 +50,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 TOPIC = "tenant-a:data:policy_data"
 # A message the peer does not acknowledge, 13 bytes as compact JSON.
@@ -65,8 +63,7 @@ LIMITS = {
     "bytes": {"max_pending": None, "max_pending_bytes": 3 * 13},
 }
 FIRST_WORDS = {
-    "count": "A pub/sub peer has 3 messages it has not acknowledged; "
-    "closing its connection",
+    "count": "A pub/sub peer has 3 messages it has not acknowledged; closing its connection",
     "bytes": "A pub/sub peer has 39 bytes it has not acknowledged, and a message "
     "of 13 bytes would take it past 39 bytes "
     "(OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES); closing its connection",
@@ -172,9 +169,7 @@ async def _on_topic(notifier: _PeerNotifier, peer: _Peer) -> _Peer:
     return peer
 
 
-async def _past_its_limit(
-    notifier: _PeerNotifier, channel_id: str, subscriber_id: str
-) -> _Channel:
+async def _past_its_limit(notifier: _PeerNotifier, channel_id: str, subscriber_id: str) -> _Channel:
     """A peer with as many messages it has not acknowledged as its limit lets
     through: the next delivery to it is past the limit."""
     channel = await _subscribed_peer(notifier, channel_id, subscriber_id)
@@ -197,17 +192,13 @@ async def _deliveries_time_out(
         await notifier.notify([TOPIC], {"n": n})
     await _received(MESSAGES, *silent)
     loop_clock.advance(REPLY_TIMEOUT)
-    await _wait_for(
-        lambda: all(peer.timed_out == MESSAGES for peer in silent), STUCK_AFTER
-    )
+    await _wait_for(lambda: all(peer.timed_out == MESSAGES for peer in silent), STUCK_AFTER)
     await asyncio.sleep(0)
 
 
 async def _received(messages: int, *peers: _Channel) -> None:
     """Wait until each of ``peers`` has been sent ``messages`` messages."""
-    await _wait_for(
-        lambda: all(len(peer.received) == messages for peer in peers), STUCK_AFTER
-    )
+    await _wait_for(lambda: all(len(peer.received) == messages for peer in peers), STUCK_AFTER)
 
 
 async def _past(
@@ -378,8 +369,7 @@ async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
     (warning,) = _warnings(logs, TIMEOUT_WARNING)
     assert warning["level"].name == "WARNING"
     assert warning["message"] == (
-        f"{TIMEOUT_WARNING}{TOPIC} within {REPLY_TIMEOUT} seconds; "
-        "closing its connection"
+        f"{TIMEOUT_WARNING}{TOPIC} within {REPLY_TIMEOUT} seconds; closing its connection"
     )
     await _gone(notifier, peer)
 
@@ -544,10 +534,7 @@ async def test_the_warning_gives_the_seconds_since_the_last_acknowledgement(limi
     warning = await _warning_at_the_breach(notifier)
 
     assert warning["message"].startswith(FIRST_WORDS[limit])
-    assert (
-        "(3 messages and 39 bytes pending; silent for 25.0 seconds)"
-        in (warning["message"])
-    )
+    assert "(3 messages and 39 bytes pending; silent for 25.0 seconds)" in (warning["message"])
     fields = warning["extra"]
     assert (fields["pending"], fields["pending_bytes"]) == (3, 39)
     assert fields["silent_seconds"] == 25.0
@@ -603,8 +590,7 @@ async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted():
     warning = await _warning_at_the_breach(notifier)
 
     assert warning["message"] == (
-        f"{FIRST_WORDS['count']} (3 messages pending, bytes not counted; "
-        "silent for 7.0 seconds)"
+        f"{FIRST_WORDS['count']} (3 messages pending, bytes not counted; silent for 7.0 seconds)"
     )
     assert warning["extra"]["pending_bytes"] is None
     await _gone(notifier, channel)
@@ -650,12 +636,8 @@ async def test_a_silent_opal_peer_is_one_warning_per_connection_and_can_come_bac
                     # Each delivery's task has started, and its time is running.
                     await asyncio.sleep(0)
                     loop_clock.advance(REPLY_TIMEOUT)
-                    await _wait_for(
-                        lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER
-                    )
-                await _wait_for(
-                    lambda: not _kept(pubsub.notifier, channel_id), STUCK_AFTER
-                )
+                    await _wait_for(lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER)
+                await _wait_for(lambda: not _kept(pubsub.notifier, channel_id), STUCK_AFTER)
             token = _token(allowed_scopes=["tenant-a"])
             async with _peer(host, token, [A_DATA]) as peer:
                 await pubsub.endpoint.publish([A_DATA], ACKS)

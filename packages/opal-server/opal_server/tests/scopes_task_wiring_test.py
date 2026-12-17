@@ -23,9 +23,7 @@ class _Recorder:
 
     async def sync_scopes(self, *args, **kwargs):
         self._events.append("sync")
-        self.pass_flags.append(
-            (kwargs.get("only_poll_updates"), kwargs.get("honor_backoff"))
-        )
+        self.pass_flags.append((kwargs.get("only_poll_updates"), kwargs.get("honor_backoff")))
         if self._fail_sync:
             raise RuntimeError("store scan failed")
 
@@ -140,15 +138,12 @@ async def test_periodic_polling_survives_a_raising_sync(monkeypatch):
     # kept alive — one store hiccup must not kill periodic sync.
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0.001)
     events = []
-    task = asyncio.create_task(
-        _task(_Recorder(events, fail_sync=True))._periodic_polling()
-    )
+    task = asyncio.create_task(_task(_Recorder(events, fail_sync=True))._periodic_polling())
     try:
         # A polling loop that died runs no second pass: its end ends the wait.
         await _until(lambda: events.count("sync") >= 2 or task.done())
         assert not task.done(), (
-            "the polling loop died on a raising sync instead of surviving "
-            f"it: {task.exception()!r}"
+            f"the polling loop died on a raising sync instead of surviving it: {task.exception()!r}"
         )
     finally:
         task.cancel()
@@ -216,9 +211,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_server.scopes.purge import subscribe_worker_purge_handler
 
-    monkeypatch.setattr(
-        "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
-    )
+    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
 
     endpoint = PubSubEndpoint()  # real EventNotifier
@@ -247,9 +240,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
     await t.start()
     # The leader's own subscription is there after start()...
-    await endpoint.publish(
-        [opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False)
-    )
+    await endpoint.publish([opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False))
     assert leader_calls == [_purge_cmd(sid, False)], (
         "start() did not subscribe the leader purge handler"
     )
@@ -257,15 +248,11 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     await t.stop()
 
     # ...and gone after stop()...
-    await endpoint.publish(
-        [opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False)
-    )
+    await endpoint.publish([opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False))
     assert leader_calls == [], "leader purge handler still subscribed after stop()"
 
     # ...but the every-worker cache purge still works.
-    await endpoint.publish(
-        [opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, True)
-    )
+    await endpoint.publish([opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, True))
     assert cached_path not in GitPolicyFetcher.repos, (
         "stop() also unsubscribed the every-worker purge handler"
     )
@@ -294,9 +281,7 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
     sid = dead_dir.name
 
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
-    )
+    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
 
     holding = asyncio.Event()
 
@@ -316,9 +301,7 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
 
     await asyncio.wait_for(t.stop(), timeout=30)
 
-    assert [d for d in pubsub.published if d.get("confirmed")], (
-        "the drained purge never completed"
-    )
+    assert [d for d in pubsub.published if d.get("confirmed")], "the drained purge never completed"
 
 
 @pytest.mark.asyncio
@@ -341,9 +324,7 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
 
     holder = asyncio.create_task(_a_delete_floor_holding_the_lock())
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
-    )
+    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
     t = _task(purger)
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, False))  # waits for the lock
@@ -522,9 +503,7 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
                 await asyncio.sleep(3600)  # a fetch against a black-holed remote
 
     pubsub = _RecordingPubSub()
-    purger = LeaderScopePurger(
-        base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
-    )
+    purger = LeaderScopePurger(base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub)
     t = _task(_StuckService(), purger=purger)
     t._webhook_tasks.append(asyncio.create_task(t.trigger(topic=None, data=None)))
 
@@ -536,9 +515,7 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
 
     await asyncio.wait_for(t.stop(), timeout=30)
 
-    assert [d for d in pubsub.published if d.get("confirmed")], (
-        "the drained purge never completed"
-    )
+    assert [d for d in pubsub.published if d.get("confirmed")], "the drained purge never completed"
 
 
 # --- The leader's sync pass after a broadcaster backbone gap. ---
@@ -689,9 +666,7 @@ async def test_stop_removes_the_gap_listener(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_start_removes_the_reflogs_a_dead_process_set_aside(
-    monkeypatch, tmp_path
-):
+async def test_start_removes_the_reflogs_a_dead_process_set_aside(monkeypatch, tmp_path):
     """The leader's start removes, off the event loop, the reflogs a repack set
     aside before its process died, which a quiet clone's next repack may never
     come to remove.
