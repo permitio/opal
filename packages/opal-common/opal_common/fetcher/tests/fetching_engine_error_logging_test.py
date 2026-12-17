@@ -1,24 +1,26 @@
-"""An error raised inside a FetchingEngine context is logged with its
-traceback, without the request headers aiohttp's ``repr()`` would render.
+"""An error raised inside a FetchingEngine context is logged with its traceback.
+
+It is logged without the request headers aiohttp's ``repr()`` would render.
 """
 
 import json
 import logging
-from typing import Never
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.fetcher import FetchingEngine
 from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 FAKE_KEY = "FAKE-KEY-123"
 
 
 @pytest.fixture
-def fetcher_logs_to_loguru():
-    """Route the fetcher's stdlib logger into loguru, as ``configure_logs``
-    does in production.
-    """
+def fetcher_logs_to_loguru() -> Iterator[None]:
+    """Route the fetcher's stdlib logger into loguru, as ``configure_logs`` does in production."""
     fetcher_logger = logging.getLogger("opal.fetcher")
     handler = InterceptHandler()
     fetcher_logger.addHandler(handler)
@@ -29,7 +31,8 @@ def fetcher_logs_to_loguru():
 
 
 @pytest.mark.asyncio
-async def test_engine_context_error_log_omits_auth_header(fetcher_logs_to_loguru) -> None:
+@pytest.mark.usefixtures("fetcher_logs_to_loguru")
+async def test_engine_context_error_log_omits_auth_header() -> None:
     error = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
     with capture_logs() as logs, pytest.raises(type(error)):
         async with FetchingEngine(worker_count=1):

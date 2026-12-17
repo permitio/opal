@@ -1,4 +1,7 @@
-from opal_common.fetcher.events import FetchEvent
+from types import TracebackType  # noqa: TC003  # inspect.signature evaluates signatures at runtime
+from typing import Any, ClassVar, Self
+
+from opal_common.fetcher.events import FetchEvent  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import FetchCertificateError
@@ -21,21 +24,27 @@ class BaseFetchProvider:
     - override __aenter__ and __aexit__ for async context
     """
 
-    DEFAULT_RETRY_CONFIG = {
+    DEFAULT_RETRY_CONFIG: ClassVar[dict[str, Any]] = {
         "wait": wait.wait_random_exponential(),
         "stop": stop.stop_after_attempt(200),
         "reraise": True,
     }
 
-    def __init__(self, event: FetchEvent, retry_config=None) -> None:
-        """Args:
-        event (FetchEvent): the event desciring what we should fetch
-        retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api) for retrying fetching.
+    def __init__(self, event: FetchEvent, retry_config: dict[str, Any] | None = None) -> None:
+        """Keeps the event to fetch, as parse_event parses it, and the retry config.
+
+        Args:
+            event (FetchEvent): the event desciring what we should fetch
+            retry_config (dict): Tenacity.retry config
+                (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
+                for retrying fetching.
         """
         # convert the event as needed and save it
         self._event = self.parse_event(event)
         self._url = event.url
-        self._retry_config = retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
+        self._retry_config: dict[str, Any] = (
+            retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
+        )
         self._entry_guard: EntryFetchGuard | None = None
 
     def parse_event(self, event: FetchEvent) -> FetchEvent:
@@ -49,7 +58,7 @@ class BaseFetchProvider:
         """
         return event
 
-    async def fetch(self):
+    async def fetch(self) -> Any:  # noqa: ANN401  # each provider fetches its own data type
         """Fetch and return data.
 
         Calls self._fetch_ with a retry mechanism. A FetchTargetRefusedError
@@ -63,30 +72,38 @@ class BaseFetchProvider:
         attempter = retry(**config)(self._fetch_)
         return await attempter()
 
-    async def process(self, data):
+    async def process(self, data: Any) -> Any:  # noqa: ANN401  # each provider's own data type
+        """Process fetched data (self._process_), logging a failure."""
         try:
             return await self._process_(data)
-        except:
+        except BaseException:
             logger.exception("Failed to process fetched data")
             raise
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, exc_type=None, exc_val=None, tb=None):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        tb: TracebackType | None = None,
+    ) -> None:
         pass
 
-    async def _fetch_(self) -> None:
-        """Internal fetch operation called by self.fetch() Override this method
-        to implement a new fetch provider.
+    async def _fetch_(self) -> Any:  # noqa: ANN401  # each provider fetches its own data type
+        """Internal fetch operation called by self.fetch().
+
+        Override this method to implement a new fetch provider.
         """
 
-    async def _process_(self, data):
+    async def _process_(self, data: Any) -> Any:  # noqa: ANN401  # each provider's own data type
         return data
 
     def set_entry_guard(self, guard: EntryFetchGuard | None) -> None:
-        """Fetch a data source entry, or a callback a data update message
-        names: refuse the targets ``guard`` refuses.
+        """Fetch a data source entry, or a callback a data update message names.
+
+        Refuse the targets ``guard`` refuses.
 
         The HTTP and RPC fetch providers check each address they connect
         to, and the HTTP one each redirect's URL; other providers may ignore
@@ -95,7 +112,7 @@ class BaseFetchProvider:
         """
         self._entry_guard = guard
 
-    def set_retry_config(self, retry_config: dict) -> None:
+    def set_retry_config(self, retry_config: dict[str, Any]) -> None:
         """Set the configuration for retrying failed fetches.
 
         @see self.DEFAULT_RETRY_CONFIG

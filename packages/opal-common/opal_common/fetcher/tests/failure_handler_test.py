@@ -18,16 +18,16 @@ async def test_retry_failure() -> None:
 
     async with FetchingEngine() as engine:
         # callback to handle failure
-        async def error_callback(error: Exception, event: FetchEvent) -> None:
+        async def error_callback(error: Exception, _event: FetchEvent) -> None:
             # check we got the exception we expected
-            assert isinstance(error, aiohttp.client_exceptions.ClientConnectorError)
+            assert isinstance(error, aiohttp.ClientConnectorError)
             got_error.set()
 
         # register the callback
         engine.register_failure_handler(error_callback)
 
         # callback for success - shouldn't eb called in this test
-        async def callback(result) -> None:
+        async def callback(_result: object) -> None:
             got_data_event.set()
 
         # Use an event on an invalid port - and only to attempts

@@ -4,7 +4,7 @@ from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-def _declared_types(annotation: Any) -> tuple:
+def _declared_types(annotation: object) -> tuple[object, ...]:
     """Flattens ``Optional[X]`` / ``Union[X, Y]`` into its concrete members."""
     args = get_args(annotation)
     if not args:
@@ -12,7 +12,9 @@ def _declared_types(annotation: Any) -> tuple:
     return tuple(arg for arg in args if arg is not type(None))
 
 
-def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> Any:
+def coerce_config_model_to_dict(
+    cls: type[BaseModel], value: object, field_name: str = "config"
+) -> object:
     """Accept a config *model* where a plain ``dict`` is declared.
 
     pydantic v1 silently coerced a BaseModel into a ``dict`` field (falling back
@@ -49,8 +51,9 @@ def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> 
 
 
 class FetcherConfig(RedactedReprMixin, BaseModel):
-    """The configuration of a fetcher, used as part of a FetchEvent Fetch
-    Provider's have their own unique events and configurations.
+    """The configuration of a fetcher, used as part of a FetchEvent.
+
+    Fetch Provider's have their own unique events and configurations.
 
     Configurations
 
@@ -65,14 +68,16 @@ class FetcherConfig(RedactedReprMixin, BaseModel):
 
     fetcher: str | None = Field(
         None,
-        description="indicates to OPAL client that it should use a custom FetcherProvider to fetch the data",
+        description="indicates to OPAL client that it should use a custom FetcherProvider to "
+        "fetch the data",
     )
 
 
 class FetchEvent(RedactedReprMixin, BaseModel):
     """Event used to describe an queue fetching tasks Design note -.
 
-    By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled by other network nodes (perhaps via RPC)
+    By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled
+    by other network nodes (perhaps via RPC)
     """
 
     # ``config`` may carry a FetcherConfig with credentials - mask it in repr/str.
@@ -91,12 +96,12 @@ class FetchEvent(RedactedReprMixin, BaseModel):
     # The url the event targets for fetching
     url: str
     # Specific fetcher configuration (overridden by deriving event classes (FetcherConfig)
-    config: dict | None = None
+    config: dict[Any, Any] | None = None
     # Tenacity.retry - Override default retry configuration for this event
-    retry: dict | None = None
+    retry: dict[Any, Any] | None = None
 
     @field_validator("config", mode="before")
     @classmethod
-    def _coerce_model_config(cls, value):
+    def _coerce_model_config(cls, value: object) -> object:
         """Accept a ``FetcherConfig`` where a plain ``dict`` is declared."""
         return coerce_config_model_to_dict(cls, value)

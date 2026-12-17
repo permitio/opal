@@ -20,10 +20,10 @@ attempts, instead of the RPC library retrying the connection forever.
 import asyncio
 import gc
 import logging
-from typing import Never
+from typing import Any, Never, override
 
 import pytest
-from opal_common.fetcher import FetchingEngine
+from opal_common.fetcher import FetchEvent, FetchingEngine
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchProvider,
@@ -39,17 +39,19 @@ STUCK_AFTER = 30
 
 
 class QuickProvider(BaseFetchProvider):
+    @override
     async def _fetch_(self) -> str:
         return "quick result"
 
 
 class FailingProvider(BaseFetchProvider):
+    @override
     async def _fetch_(self) -> Never:
         msg = "no table named t1"
         raise LookupError(msg)
 
 
-def _engine(**kwargs) -> FetchingEngine:
+def _engine(**kwargs: Any) -> FetchingEngine:
     return FetchingEngine(
         register_config={
             "QuickProvider": QuickProvider,
@@ -80,21 +82,23 @@ _QUICK_URL = "https://quick.example/data"
 
 
 class _HeldFetch:
-    """A fetch that starts, then ends when the test releases it: with a result,
-    or, when it ``fails``, with an error the fetch worker logs as an ERROR.
+    """A fetch that starts, then ends when the test releases it.
+
+    It ends with a result, or, when it ``fails``, with an error the fetch worker logs as an ERROR.
     """
 
-    def __init__(self, fails: bool) -> None:
+    def __init__(self, *, fails: bool) -> None:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.error = LookupError("no table named t1") if fails else None
         # what the engine's failure handlers get
-        self.failures = []
-        self.expected_failures = [self.error] if fails else []
-        self.expected_errors = ["Failed to process fetch event"] if fails else []
+        self.failures: list[Exception] = []
+        self.expected_failures: list[Exception | None] = [self.error] if fails else []
+        self.expected_errors: list[str] = ["Failed to process fetch event"] if fails else []
         held = self
 
         class HeldProvider(BaseFetchProvider):
+            @override
             async def _fetch_(self) -> str:
                 held.started.set()
                 await held.release.wait()
@@ -111,23 +115,25 @@ def _held_engine(held: _HeldFetch) -> FetchingEngine:
     engine = _engine(worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once)
     engine.register.register_fetcher("HeldProvider", held.provider)
 
-    async def on_failure(error, event) -> None:
+    async def on_failure(error: Exception, _event: FetchEvent) -> None:
         held.failures.append(error)
 
     engine.register_failure_handler(on_failure)
     return engine
 
 
-def _errors(caplog) -> list:
+def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog) -> None:
+async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     clock = LoopClock()
-    failures = []
+    failures: list[tuple[type[Exception], str]] = []
 
-    async def on_failure(error, event) -> None:
+    async def on_failure(error: Exception, event: FetchEvent) -> None:
         failures.append((type(error), event.url))
 
     stalled = _HeldFetch(fails=False)
@@ -154,13 +160,16 @@ async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["late-result", "late-error"])
-async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fails) -> None:
-    """The wait times out and takes its waiter with it. The fetch's late result
-    is dropped, its late error goes to the failure handlers only, and the
-    worker takes the next event.
+async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(
+    caplog: pytest.LogCaptureFixture, *, fails: bool
+) -> None:
+    """The wait times out and takes its waiter with it.
+
+    The fetch's late result is dropped, its late error goes to the failure handlers only, and
+    the worker takes the next event.
     """
     clock = LoopClock()
-    held = _HeldFetch(fails)
+    held = _HeldFetch(fails=fails)
     async with _held_engine(held) as engine:
         with caplog.at_level(logging.WARNING):
             caller = asyncio.create_task(
@@ -187,14 +196,17 @@ async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fai
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["result", "error"])
 @pytest.mark.parametrize("first", ["cancel", "fetch-end"])
-async def test_a_cancelled_wait_leaves_no_waiter(caplog, fails, first) -> None:
-    """The caller is cancelled as its fetch ends. The worker gets to the
-    fetch's outcome after the cancel, before the cancelled call has cleaned up
-    ("cancel"), or settles the outcome before the cancel ("fetch-end"). Either
-    way the outcome is dropped, the fetch's own error is the only ERROR, the
-    waiter goes, and the worker takes the next event.
+async def test_a_cancelled_wait_leaves_no_waiter(
+    caplog: pytest.LogCaptureFixture, first: str, *, fails: bool
+) -> None:
+    """The caller is cancelled as its fetch ends.
+
+    The worker gets to the fetch's outcome after the cancel, before the cancelled call has
+    cleaned up ("cancel"), or settles the outcome before the cancel ("fetch-end"). Either way
+    the outcome is dropped, the fetch's own error is the only ERROR, the waiter goes, and the
+    worker takes the next event.
     """
-    held = _HeldFetch(fails)
+    held = _HeldFetch(fails=fails)
     async with _held_engine(held) as engine:
         with caplog.at_level(logging.WARNING):
             caller = asyncio.create_task(
@@ -226,9 +238,9 @@ async def test_a_cancelled_wait_leaves_no_waiter(caplog, fails, first) -> None:
 @pytest.mark.asyncio
 async def test_an_rpc_fetch_stops_after_the_events_attempts() -> None:
     failed = asyncio.Event()
-    failures = []
+    failures: list[Exception] = []
 
-    async def on_failure(error, event) -> None:
+    async def on_failure(error: Exception, _event: FetchEvent) -> None:
         failures.append(error)
         failed.set()
 
@@ -236,7 +248,7 @@ async def test_an_rpc_fetch_stops_after_the_events_attempts() -> None:
     async with _engine(worker_count=1, retry_config=retry) as engine:
         engine.register_failure_handler(on_failure)
 
-        async def ignore(result) -> None:
+        async def ignore(_result: object) -> None:
             pass
 
         await engine.queue_url(

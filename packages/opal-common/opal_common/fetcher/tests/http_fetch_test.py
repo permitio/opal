@@ -1,6 +1,7 @@
 import asyncio
 import os
 from multiprocessing import Process
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import uvicorn
@@ -14,6 +15,11 @@ from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
 )
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.tests.test_utils import wait_for_server
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from fastapi_websocket_rpc.schemas import RpcResponse
 
 # Configurable
 PORT = int(os.environ.get("PORT") or "9110")
@@ -44,11 +50,11 @@ def setup_server() -> None:
     app = FastAPI()
 
     @app.get(DATA_ROUTE)
-    def get_data():
+    def get_data() -> dict[str, str]:
         return {DATA_KEY: DATA_VALUE}
 
-    @app.get(AUTHORIZED_DATA_ROUTE)
-    def get_authorized_data(token=Depends(check_token_header)):
+    @app.get(AUTHORIZED_DATA_ROUTE, dependencies=[Depends(check_token_header)])
+    def get_authorized_data() -> dict[str, str]:
         return {DATA_KEY: DATA_SECRET_VALUE}
 
     WebsocketRPCEndpoint(RpcData()).register_route(app, RPC_ROUTE)
@@ -57,7 +63,7 @@ def setup_server() -> None:
 
 
 @pytest.fixture(scope="module")
-def server():
+def server() -> Iterator[Process]:
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(), daemon=True)
     proc.start()
@@ -88,14 +94,15 @@ def server():
         ),
     ],
 )
-async def test_http_get(server, route, config, expected) -> None:
-    """A queued URL is fetched, with its config's headers, and the callback
-    gets the data.
-    """
+@pytest.mark.usefixtures("server")
+async def test_http_get(
+    route: str, config: HttpFetcherConfig | dict[str, Any] | None, expected: str
+) -> None:
+    """A queued URL is fetched, with its config's headers, and the callback gets the data."""
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
 
-        async def callback(data) -> None:
+        async def callback(data: dict[str, str]) -> None:
             assert data[DATA_KEY] == expected
             got_data_event.set()
 
@@ -105,7 +112,8 @@ async def test_http_get(server, route, config, expected) -> None:
 
 
 @pytest.mark.asyncio
-async def test_simple_http_get_with_wait(server) -> None:
+@pytest.mark.usefixtures("server")
+async def test_simple_http_get_with_wait() -> None:
     """Simple http get - with 'queue_url_and_wait'."""
     async with FetchingEngine() as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
@@ -113,10 +121,9 @@ async def test_simple_http_get_with_wait(server) -> None:
 
 
 @pytest.mark.asyncio
-async def test_simple_rpc_fetch(server) -> None:
-    """A queued RPC fetch event calls the method with its arguments, and the
-    callback gets the result.
-    """
+@pytest.mark.usefixtures("server")
+async def test_simple_rpc_fetch() -> None:
+    """A queued RPC fetch event calls the method with its arguments, and the callback gets it."""
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
         engine.register.register_fetcher(FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider)
@@ -127,7 +134,7 @@ async def test_simple_rpc_fetch(server) -> None:
             ),
         )
 
-        async def callback(result) -> None:
+        async def callback(result: RpcResponse) -> None:
             assert result.result == RPC_DATA_PREFIX + RPC_SUFFIX
             got_data_event.set()
 

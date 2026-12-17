@@ -1,7 +1,7 @@
 """Fetches data with a call to a fastapi_websocket_rpc server."""
 
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketRpcClient
@@ -15,7 +15,7 @@ from opal_common.fetcher.fetch_targets import (
 from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import redact_url
 from websockets.asyncio.client import ClientConnection
-from websockets.client import ClientProtocol
+from websockets.client import ClientProtocol  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from websockets.proxy import get_proxy
 from websockets.uri import parse_uri
 
@@ -23,17 +23,18 @@ logger = get_logger("rpc_fetch_provider")
 
 
 class _GuardedConnection(ClientConnection):
-    """A websockets client connection that refuses, before its opening
-    handshake is sent, an address the entry guard refuses: the connection,
-    and each redirect websockets follows, looks the host up again after
-    _check_target did. A connection to a proxy is not checked: the proxy
-    resolves the entry's host.
+    """A websockets client connection that refuses an address the entry guard refuses.
+
+    It refuses before its opening handshake is sent: the connection, and each redirect
+    websockets follows, looks the host up again after _check_target did. A connection to a
+    proxy is not checked: the proxy resolves the entry's host.
     """
 
     def __init__(self, protocol: ClientProtocol, *, guard: EntryFetchGuard, **kwargs: Any) -> None:
         super().__init__(protocol, **kwargs)
         self._guard = guard
 
+    @override
     async def handshake(self, *args: Any, **kwargs: Any) -> None:
         uri = self.protocol.uri
         if get_proxy(uri) is None:
@@ -55,26 +56,34 @@ class FastApiRpcFetchConfig(FetcherConfig):
     _redacted_repr_fields: ClassVar[set[str]] = {"rpc_arguments"}
 
     rpc_method_name: str
-    rpc_arguments: dict
+    rpc_arguments: dict[Any, Any]
 
 
 class FastApiRpcFetchEvent(FetchEvent):
+    """A fetch event for FastApiRpcFetchProvider, with the RPC call to make."""
+
     fetcher: str = "FastApiRpcFetchProvider"
-    config: FastApiRpcFetchConfig
+    # a pydantic subclass narrows the field to the provider's own config model
+    config: FastApiRpcFetchConfig  # ty: ignore[incompatible-attribute-override]
 
 
 class FastApiRpcFetchProvider(BaseFetchProvider):
+    """Fetches data with a call to a fastapi_websocket_rpc server."""
+
     def __init__(self, event: FastApiRpcFetchEvent) -> None:
         self._event: FastApiRpcFetchEvent
         super().__init__(event)
 
+    @override
     def parse_event(self, event: FetchEvent) -> FastApiRpcFetchEvent:
+        """The event as a FastApiRpcFetchEvent, its config validated as a FastApiRpcFetchConfig."""
         return FastApiRpcFetchEvent(**event.model_dump(exclude={"config"}), config=event.config)
 
-    async def _fetch_(self):
-        assert self._event is not None, (
-            "FastApiRpcFetchEvent not provided for FastApiRpcFetchProvider"
-        )
+    @override
+    async def _fetch_(self) -> object:
+        if self._event is None:
+            msg = "FastApiRpcFetchEvent not provided for FastApiRpcFetchProvider"
+            raise AssertionError(msg)
         try:
             await self._check_target()
             return await self._call()
@@ -83,8 +92,9 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
             raise
 
     async def _check_target(self) -> None:
-        """With an entry guard, refuse the URL as written and, unless a proxy
-        resolves its host, the addresses its host resolves to now.
+        """With an entry guard, refuse the URL as written, and the addresses its host resolves to.
+
+        The addresses its host resolves to now, unless a proxy resolves its host.
         """
         if self._entry_guard is None:
             return
@@ -95,15 +105,18 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
         if get_proxy(uri) is None:
             await check_resolved(self._entry_guard, uri.host, uri.port)
 
-    async def _call(self):
+    async def _call(self) -> object:
         args = self._event.config.rpc_arguments
         method = self._event.config.rpc_method_name
-        result = None
         # Note: ``args`` (rpc_arguments) may carry credentials - never log it.
         logger.info(
-            f"{self.__class__.__name__} fetching from {redact_url(self._url)} with RPC call {method}"
+            "%s fetching from %s with RPC call %s",
+            self.__class__.__name__,
+            redact_url(self._url),
+            method,
         )
-        connect_kwargs = {}
+        # keyword arguments WebSocketRpcClient hands to websockets.connect
+        connect_kwargs: dict[str, Any] = {}
         if self._entry_guard is not None:
             connect_kwargs["create_connection"] = partial(
                 _GuardedConnection, guard=self._entry_guard
