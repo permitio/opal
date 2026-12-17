@@ -27,10 +27,12 @@ TEST_MODULES = ("test_*.py", "*_test.py", "conftest.py")
 CREDENTIALS = ("*.pem", "*.key", "*.p12", "*.pfx", ".env*")
 # What an sdist holds at its top beside the package: what hatchling writes
 # (PKG-INFO, .gitignore) and what each package's pyproject.toml carries with it so that the
-# sdist builds on its own: the README and the hook that reads it (hatch_readme.py).
+# sdist builds on its own: the README and the hook that reads it (hatch_readme.py), and the
+# repository's LICENSE. A wheel holds the LICENSE in its .dist-info directory instead.
 SDIST_ROOT_FILES = {
     "PKG-INFO",
     ".gitignore",
+    "LICENSE",
     "pyproject.toml",
     "README.md",
     "hatch_readme.py",
