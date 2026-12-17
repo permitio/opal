@@ -90,8 +90,8 @@ class Emitted(TypedDict):
 
 
 def _now() -> dt.datetime:
-    """The time now as the fetcher records times, naive and local, for a sync's req_time."""
-    return dt.datetime.now()  # noqa: DTZ005  # req_time is compared with the fetcher's naive times
+    """The time now in UTC, as the fetcher records times, for a sync's req_time."""
+    return dt.datetime.now(dt.UTC)
 
 
 class _Leader:

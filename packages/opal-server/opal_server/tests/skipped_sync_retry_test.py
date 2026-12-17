@@ -271,8 +271,7 @@ async def test_a_sync_after_a_failed_stand_in_that_finds_an_op_says_it_gave_up(
     (fetcher._repo_path / ".git").mkdir(parents=True)
 
     async def _rode_a_failed_fetch(*_args: object, **_kwargs: object) -> _SyncAgain:
-        # Naive local time, as the fetcher stamps its stand-ins.
-        fetcher._failed_stand_in_at = dt.datetime.now(dt.UTC).astimezone().replace(tzinfo=None)
+        fetcher._failed_stand_in_at = dt.datetime.now(dt.UTC)
         return _SyncAgain.AFTER_FAILED_STAND_IN
 
     monkeypatch.setattr(fetcher, "_sync_once", _rode_a_failed_fetch)
