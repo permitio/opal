@@ -41,9 +41,9 @@ def _webhook_secret_is_weak() -> bool:
     if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return False
     # The route's own condition for starting a check (policy/webhook/api.py).
-    if not opal_server_config.POLICY_REPO_URL:
+    if opal_server_config.POLICY_REPO_URL in (None, ""):
         return False
-    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET or ""
     return not secret or len(secret) < WEBHOOK_SECRET_MIN_CHARS
 
 
@@ -69,7 +69,7 @@ def webhook_secret_refusal() -> str | None:
         return None
     problem = (
         f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters, so it can be guessed"
-        if opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+        if opal_server_config.POLICY_REPO_WEBHOOK_SECRET not in (None, "")
         else "not set, so POST /webhook would take any request"
     )
     return (
@@ -118,7 +118,7 @@ def policy_repo_ssh_refusal(*, init_policy_watcher: bool) -> str | None:
         return None
     try:
         validate_git_ssh_settings(
-            opal_server_config.POLICY_REPO_URL,
+            opal_server_config.POLICY_REPO_URL or "",
             opal_server_config.POLICY_REPO_SSH_KEY,
         )
     except ValueError as e:
@@ -161,7 +161,7 @@ def check_webhook_secret() -> None:
     refuse_to_start_on_webhook_secret()
     if not _webhook_secret_is_weak():
         return
-    if not opal_server_config.POLICY_REPO_WEBHOOK_SECRET:
+    if opal_server_config.POLICY_REPO_WEBHOOK_SECRET in (None, ""):
         logger.warning(
             "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
             "set, so anyone who can reach the server can trigger a policy fetch. Set "

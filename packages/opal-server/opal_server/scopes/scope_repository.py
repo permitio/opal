@@ -282,7 +282,7 @@ class ScopeRepository:
         key = self._redis_key(scope_id)
         value = await self._redis_db.get(key)
 
-        if value:
+        if value is not None and value:
             scope = _parse_scope(self._keys, scope_id, value)
             # The policy route and a sync compute its clone id next.
             await compute_clone_ids([scope.policy])

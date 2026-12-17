@@ -77,8 +77,8 @@ def validate_missing_scope_settings() -> None:
     """
     if not opal_server_config.SCOPES:
         return
-    url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
-    token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
+    url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL or ""
+    token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN or ""
     if not url:
         if token:
             msg = (
@@ -92,13 +92,13 @@ def validate_missing_scope_settings() -> None:
         # .port raises on a port that is not a number in range.
         scheme, host, username, password, _ = (
             parts.scheme.lower(),
-            parts.hostname,
+            parts.hostname or "",
             parts.username,
             parts.password,
             parts.port,
         )
     except ValueError:
-        scheme, host, username, password = "", None, None, None
+        scheme, host, username, password = "", "", None, None
     if scheme not in ("http", "https") or not host:
         msg = (
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) is not an "
@@ -118,7 +118,7 @@ def validate_missing_scope_settings() -> None:
         raise ValueError(msg)
     if (
         scheme == "http"
-        and (token or username or password)
+        and (token or bool(username) or bool(password))
         and not _is_loopback(host)
         and os.getpid() not in _cleartext_webhook_warned_pids
     ):
@@ -208,7 +208,7 @@ class MissingScopeReporter:
         # (a store loss makes one per stored scope, and with authentication off
         # every invented id makes one). The WARNING and the POST name it.
         metrics.increment(MISSING_SCOPE_METRIC, tags={"route": route})
-        url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
+        url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL or ""
         if not url:
             return
         now = _now()

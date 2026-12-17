@@ -27,7 +27,7 @@ class PolicyBundleServerType(str, Enum):  # noqa: UP042  # StrEnum would change 
 class OpalServerConfig(Confi):
     """The OPAL_* settings of opal-server."""
 
-    CLIENT_LOAD_LIMIT_NOTATION = confi.str(
+    CLIENT_LOAD_LIMIT_NOTATION: str | None = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
         None,
         description="If supplied, GET /loadlimit is rate limited, across all callers of "
@@ -42,7 +42,7 @@ class OpalServerConfig(Confi):
         "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation"
         "; a value the server cannot read stops the start.",
     )
-    CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION = confi.str(
+    CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION: str | None = confi.str(
         "CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION",
         None,
         description="If supplied, GET /loadlimit is also rate limited for each token, "
@@ -171,7 +171,7 @@ class OpalServerConfig(Confi):
         EncryptionKeyFormat.pem,
         description="The format of the private key for authentication",
     )
-    AUTH_PRIVATE_KEY_PASSPHRASE = confi.str(
+    AUTH_PRIVATE_KEY_PASSPHRASE: str | None = confi.str(
         "AUTH_PRIVATE_KEY_PASSPHRASE",
         None,
         description="The passphrase for the private key",
@@ -203,7 +203,7 @@ class OpalServerConfig(Confi):
         description="The directory for static JWKS files",
     )
 
-    AUTH_MASTER_TOKEN = confi.str(
+    AUTH_MASTER_TOKEN: str | None = confi.str(
         "AUTH_MASTER_TOKEN",
         None,
         description="The master token for authentication",
@@ -244,14 +244,14 @@ class OpalServerConfig(Confi):
         PolicySourceTypes.Git,
         description="Set your policy source can be GIT / API",
     )
-    POLICY_REPO_URL = confi.str(
+    POLICY_REPO_URL: str | None = confi.str(
         "POLICY_REPO_URL",
         None,
         description="Set your remote repo URL "
         "e.g:https://github.com/permitio/opal-example-policy-repo.git"
         "        , relevant only on GIT source type",
     )
-    POLICY_BUNDLE_URL = confi.str(
+    POLICY_BUNDLE_URL: str | None = confi.str(
         "POLICY_BUNDLE_URL",
         None,
         description="Set your API bundle URL, relevant only on API source type",
@@ -277,7 +277,7 @@ class OpalServerConfig(Confi):
         "master",
         description="The main branch of the policy repository",
     )
-    POLICY_REPO_SSH_KEY = confi.str(
+    POLICY_REPO_SSH_KEY: str | None = confi.str(
         "POLICY_REPO_SSH_KEY",
         None,
         description="The SSH key for the policy repository",
@@ -317,7 +317,7 @@ class OpalServerConfig(Confi):
         "a task of its own: a git op holds it only while it is still awaited past that "
         "time, and an op with no timeout never holds it.",
     )
-    SCOPES_GIT_CLONE_TIMEOUT = confi.float(
+    SCOPES_GIT_CLONE_TIMEOUT: float | None = confi.float(
         "SCOPES_GIT_CLONE_TIMEOUT",
         None,
         description="The hard timeout in seconds of a scope clone, which downloads the whole "
@@ -376,7 +376,7 @@ class OpalServerConfig(Confi):
         "command line, where the names go. 0: every fetch fetches every branch, as "
         "releases before 0.10.0 did. The server does not start when it is negative.",
     )
-    SCOPES_GIT_SSH_KNOWN_HOSTS = confi.str(
+    SCOPES_GIT_SSH_KNOWN_HOSTS: str | None = confi.str(
         "SCOPES_GIT_SSH_KNOWN_HOSTS",
         None,
         description="The path of a known_hosts file to verify the git host's SSH key "
@@ -544,7 +544,7 @@ class OpalServerConfig(Confi):
         "above the largest clone. It limits each clone alone: on a volume of "
         "limited size, set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES too.",
     )
-    SCOPES_GIT_MIN_FREE_BYTES = confi.int(
+    SCOPES_GIT_MIN_FREE_BYTES: int | None = confi.int(
         "SCOPES_GIT_MIN_FREE_BYTES",
         None,
         description="The free space, in bytes, that the filesystem holding the "
@@ -1222,7 +1222,7 @@ class OpalServerConfig(Confi):
         "value stops the server at startup, in scopes mode or not, with an error "
         "that names the setting, the value and the two modes.",
     )
-    SCOPES_MISSING_SCOPE_WEBHOOK_URL = confi.str(
+    SCOPES_MISSING_SCOPE_WEBHOOK_URL: str | None = confi.str(
         "SCOPES_MISSING_SCOPE_WEBHOOK_URL",
         None,
         description="An http:// or https:// URL that a worker POSTs to when a "
@@ -1248,7 +1248,7 @@ class OpalServerConfig(Confi):
         "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN is set. Unset, nothing is posted.",
         sensitive=True,
     )
-    SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN = confi.str(
+    SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN: str | None = confi.str(
         "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN",
         None,
         description="The Bearer token of the SCOPES_MISSING_SCOPE_WEBHOOK_URL "
@@ -1271,13 +1271,13 @@ class OpalServerConfig(Confi):
         description="The type of bundle server e.g. basic HTTP , AWS S3. (affects how we "
         "authenticate with it)",
     )
-    POLICY_BUNDLE_SERVER_TOKEN = confi.str(
+    POLICY_BUNDLE_SERVER_TOKEN: str | None = confi.str(
         "POLICY_BUNDLE_SERVER_TOKEN",
         None,
         description="Secret token to be sent to API bundle server",
         sensitive=True,
     )
-    POLICY_BUNDLE_SERVER_TOKEN_ID = confi.str(
+    POLICY_BUNDLE_SERVER_TOKEN_ID: str | None = confi.str(
         "POLICY_BUNDLE_SERVER_TOKEN_ID",
         None,
         description="The id of the secret token to be sent to API bundle server",
@@ -1552,7 +1552,7 @@ class OpalServerConfig(Confi):
     )
 
     # Git service webhook (Default is Github)
-    POLICY_REPO_WEBHOOK_SECRET = confi.str(
+    POLICY_REPO_WEBHOOK_SECRET: str | None = confi.str(
         "POLICY_REPO_WEBHOOK_SECRET",
         None,
         description="The secret for the policy repository webhook",
@@ -1637,7 +1637,7 @@ class OpalServerConfig(Confi):
     )
 
     # client-api server
-    SERVER_WORKER_COUNT = confi.int(
+    SERVER_WORKER_COUNT: int | None = confi.int(
         "SERVER_WORKER_COUNT",
         None,
         description="Worker count for the server when it is started with opal-server "
@@ -1721,7 +1721,7 @@ class OpalServerConfig(Confi):
         ".git/config instead (the remote's url), or have this off.",
     )
 
-    SCOPES_SECRETS_KEY = confi.str(
+    SCOPES_SECRETS_KEY: str | None = confi.str(
         "SCOPES_SECRETS_KEY",
         None,
         description="The key the server encrypts each scope record it stores in "

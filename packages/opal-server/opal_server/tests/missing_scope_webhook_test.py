@@ -39,6 +39,7 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 if TYPE_CHECKING:
@@ -200,7 +201,7 @@ def _client() -> AsyncClient:
         init_scope_router(
             cast("ScopeRepository", _Scopes()),
             cast("JWTAuthenticator", _Authenticator()),
-            None,
+            NO_PUBSUB_ENDPOINT,
             _UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",
@@ -436,7 +437,9 @@ def test_the_printed_configuration_shows_neither_the_url_nor_the_token(
     config = OpalServerConfig(prefix="OPAL_PRINT_TEST_")
     printed = json.loads(repr(config))
 
-    assert config.SCOPES_MISSING_SCOPE_WEBHOOK_URL.endswith(_SECRET_PATH)
+    url = config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
+    assert url is not None
+    assert url.endswith(_SECRET_PATH)
     assert printed["SCOPES_MISSING_SCOPE_WEBHOOK_URL"] == "<redacted>"
     assert printed["SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN"] == "<redacted>"
     assert "path-secret-value" not in config.debug_repr()

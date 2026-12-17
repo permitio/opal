@@ -328,7 +328,7 @@ class OpalServer:
                     "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true or leave it "
                     "unset (on by default)."
                 )
-            if not self.master_token:
+            if self.master_token in (None, ""):
                 logger.warning(
                     "OPAL_AUTH_MASTER_TOKEN is not set: POST /token will refuse every "
                     "request. Set OPAL_AUTH_MASTER_TOKEN to a random secret to issue "

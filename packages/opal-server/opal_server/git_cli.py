@@ -879,7 +879,7 @@ def known_hosts_file() -> str | None:
     are then trusted on first use.
     """
     path = opal_server_config.SCOPES_GIT_SSH_KNOWN_HOSTS
-    if not path:
+    if path is None or path == "":
         return None
     return _absolute_path(path)
 

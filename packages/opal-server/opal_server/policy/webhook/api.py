@@ -148,8 +148,13 @@ async def _answer_git_webhook(
     policy_repo_url = opal_server_config.POLICY_REPO_URL
 
     # Check if the URL we are tracking is mentioned in the webhook
-    if policy_repo_url and (
-        is_matching_webhook_url(policy_repo_url, urls, names) or not webhook_config.match_sender_url
+    if (
+        policy_repo_url is not None
+        and policy_repo_url != ""
+        and (
+            is_matching_webhook_url(policy_repo_url, urls, names)
+            or not webhook_config.match_sender_url
+        )
     ):
         logger.info(
             "triggered webhook on repo: {repo}",
@@ -166,7 +171,7 @@ async def _answer_git_webhook(
     logger.warning(
         "Got an unexpected webhook not matching the tracked repo ({repo}) - with these "
         "URLS: {urls} and those names: {names}.",
-        repo=redact_url(policy_repo_url),
+        repo=None if policy_repo_url is None else redact_url(policy_repo_url),
         urls=urls,
         names=names,
         hook_event=event,
@@ -184,10 +189,11 @@ async def _answer_webhook(
     if source_type == PolicySourceTypes.Git:
         return await _answer_git_webhook(request, git_changes, webhook_config)
     logger.info("Triggered webhook to check API bundle URL")
+    bundle_url = opal_server_config.POLICY_BUNDLE_URL
     return {
         "status": "ok",
         "event": "webhook_trigger",
-        "repo_url": redact_url(opal_server_config.POLICY_BUNDLE_URL),
+        "repo_url": None if bundle_url is None else redact_url(bundle_url),
     }, True
 
 
