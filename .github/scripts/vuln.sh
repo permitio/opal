@@ -4,11 +4,11 @@
 # it, vuln.sh scans and decides on its own, and runs the same way on any clone. It needs the
 # network: it downloads uv, Trivy, the package metadata and the vulnerability database.
 #
-# opal-common, opal-client and opal-server read their install_requires from
-# packages/requirements.txt and packages/<pkg>/requirements.txt, and those ranges are what every
-# downstream install resolves. uv pip compile resolves the four files together for each Python the
-# packages and images support (CPython 3.14) on manylinux x86_64, from wheels only, into two trees
-# of exact pins, each the union of its Pythons' pins:
+# opal-common, opal-client and opal-server declare their dependency ranges in their pyproject.toml
+# files, and those ranges are what every downstream install resolves. package_ranges.py gathers
+# them, and uv pip compile resolves them together for each Python the packages and images support
+# (CPython 3.14) on manylinux x86_64, from wheels only, into two trees of exact pins, each the union
+# of its Pythons' pins:
 #
 #   floor    every direct requirement at the lowest version its range admits (lowest-direct)
 #   ceiling  every requirement at the newest version its range admits
@@ -59,14 +59,17 @@ else
 fi
 mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories failed"
 
-files=(packages/requirements.txt packages/opal-common/requirements.txt
-  packages/opal-client/requirements.txt packages/opal-server/requirements.txt)
+ranges="$trees/ranges.in"
+python3 .github/scripts/package_ranges.py packages/opal-common/pyproject.toml \
+  packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml >"$ranges" ||
+  fail "reading the dependency ranges of the packages failed"
+files=("$ranges")
 pythons=(3.14)
 compile=(bin/uv pip compile --no-config --no-header --quiet --no-build
   --index-url https://pypi.org/simple --python-platform x86_64-manylinux_2_28)
 resolved="$trees/resolved"
 mkdir -- "$resolved" || fail "creating the resolution directory failed"
-echo "vuln: resolving the floor and the ceiling of ${files[*]} for Python ${pythons[*]}"
+echo "vuln: resolving the floor and the ceiling of the packages' ranges for Python ${pythons[*]}"
 for tree in floor ceiling; do
   options=()
   [[ $tree != floor ]] || options=(--resolution lowest-direct)
