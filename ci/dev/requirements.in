@@ -19,8 +19,8 @@
 pip==26.2.2
 setuptools
 pytest==9.2.0
-pytest-asyncio==1.4.1
+pytest-asyncio==1.5.0
 pytest-rerunfailures==16.7
 pytest-timeout==2.4.0
 pytest-cov==7.1.0
-coverage==7.17.0
+coverage==7.18.0

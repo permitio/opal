@@ -7,6 +7,6 @@
 # directory. The pip-compile hook in .pre-commit-config.yaml runs that command and fails when the
 # file changes.
 pytest==9.2.0
-pytest-asyncio==1.4.1
+pytest-asyncio==1.5.0
 pytest-rerunfailures==16.7
 pytest-timeout==2.4.0

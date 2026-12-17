@@ -753,7 +753,7 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   With aiofiles older than 23.2.0 on Python 3.12 and later, the client in
   [offline mode](/getting-started/configuration#opal_offline_mode_enabled) never wrote its policy
   store backup: it logged `failed to backup policy store` each time. The images ship tenacity
-  8.5.0 and aiofiles 25.1.0.
+  9.2.1 and aiofiles 25.1.0.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
