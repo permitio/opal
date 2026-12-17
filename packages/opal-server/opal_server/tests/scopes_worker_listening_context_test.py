@@ -21,14 +21,16 @@ to boot.
 
 import asyncio
 import contextlib
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.config import opal_common_config
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _FakeReaderTask:

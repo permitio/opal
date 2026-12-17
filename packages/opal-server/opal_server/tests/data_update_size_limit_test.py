@@ -23,8 +23,7 @@ refused whole, with nothing published on any of its topics.
 """
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -49,6 +48,9 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),

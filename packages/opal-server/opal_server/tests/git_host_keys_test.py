@@ -9,7 +9,6 @@ that syncs runs against a local sshd, and skips without one.
 
 import os
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -24,10 +23,14 @@ from opal_server.git_cli import (
     validate_git_cli_settings,
 )
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_op_failures as _failures
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

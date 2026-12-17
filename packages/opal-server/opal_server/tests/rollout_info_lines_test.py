@@ -14,9 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
-from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
@@ -29,9 +27,13 @@ from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _TOKEN = "s3cr3t-token-value"

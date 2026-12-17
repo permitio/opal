@@ -1,11 +1,9 @@
 import asyncio
 import os
-import pathlib
 import threading
 import time
 import weakref
 from concurrent.futures import thread as cf_thread
-from pathlib import Path
 
 import pytest
 from opal_server.config import OpalServerConfig
@@ -354,6 +352,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import opal_server.git_fetcher as git_fetcher_module
 from opal_common import logger as opal_common_logger
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    import pathlib
 
 
 @pytest.fixture

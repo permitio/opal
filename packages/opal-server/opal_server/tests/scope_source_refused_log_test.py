@@ -13,8 +13,7 @@ backoff. Either line names the source's URL redacted.
 import shutil
 import socket
 import uuid
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -26,10 +25,13 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import cli_clone
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import git_source as _source
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

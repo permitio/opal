@@ -6,9 +6,7 @@ import asyncio
 import hashlib
 import shutil
 import time
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -19,10 +17,14 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import clone_timeout, validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.source_url import ResolvedHosts
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_op_failures as _failures
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

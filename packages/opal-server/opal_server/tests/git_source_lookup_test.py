@@ -13,8 +13,7 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -25,6 +24,9 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, SourceLookupTimeoutError
 from opal_server.scopes import source_url
 from opal_server.tests.git_clone import ManualClock, TimeWith
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _NAME = "repo.example.test"
 _ADDRESS = "192.0.2.10"

@@ -17,7 +17,6 @@ own app.
 
 import json
 import logging
-from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -28,6 +27,10 @@ from opal_common.utils import get_authorization_header
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import _serving, _token
 from opal_server.tests.token_route_master_token_test import _signer
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),

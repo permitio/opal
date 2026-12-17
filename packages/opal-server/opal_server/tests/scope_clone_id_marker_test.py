@@ -18,7 +18,7 @@ import json
 import os
 import pathlib
 from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -38,13 +38,15 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
 )
 from opal_server.scopes.api import init_scope_router
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
 
 
 @pytest.fixture(autouse=True)

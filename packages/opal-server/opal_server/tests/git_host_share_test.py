@@ -16,10 +16,8 @@ its scopes.
 
 import asyncio
 import threading
-from collections.abc import Callable
 from contextlib import contextmanager
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
@@ -43,6 +41,10 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from collections.abc import Callable
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"

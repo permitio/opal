@@ -12,9 +12,8 @@ must not be the loop's.
 
 import asyncio
 import threading
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import git
 import pytest
@@ -25,8 +24,11 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import RecordingPubSub
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from collections.abc import Callable
 
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")

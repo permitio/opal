@@ -15,8 +15,7 @@ import datetime
 import math
 import os
 import time
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.logger import logger
@@ -37,6 +36,9 @@ from opal_server.tests.git_clone import (
 )
 from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.

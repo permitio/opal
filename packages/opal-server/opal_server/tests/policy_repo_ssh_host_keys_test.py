@@ -7,7 +7,6 @@ known_hosts names must have one of its keys there, and is not recorded
 again.
 """
 
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -17,8 +16,12 @@ from opal_common.git_utils import env
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
-from opal_server.tests.conftest import GitOrigin, Sshd
 from tenacity import stop_after_attempt
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin, Sshd
+    from collections.abc import Callable
 
 _ONCE = {"stop": stop_after_attempt(1), "reraise": True}
 

@@ -13,8 +13,7 @@ data entries to serve.
 """
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import httpx
 import pytest
@@ -39,6 +38,9 @@ from opal_server.tests.data_config_external_fetch_test import _fetch_setting
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _URL = "http://data.example.test/acme"
 _HEADERS = {"Authorization": "Bearer sentinel-token-value"}

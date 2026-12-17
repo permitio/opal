@@ -21,8 +21,6 @@ server's own refusal would not end the command. The scope preload refuses
 before it clones (preload_refusals_test.py).
 """
 
-from pathlib import Path
-
 import pytest
 import uvicorn
 from cryptography.hazmat.primitives import serialization
@@ -41,6 +39,10 @@ from opal_server.policy.webhook.deps import (
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from typer.testing import CliRunner
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _REFUSAL = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]

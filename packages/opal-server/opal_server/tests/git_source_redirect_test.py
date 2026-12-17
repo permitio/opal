@@ -17,11 +17,9 @@ address, is refused.
 import base64
 import shutil
 import socket
-from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from threading import Thread
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import (
@@ -35,8 +33,12 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.source_url import ResolvedHosts
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

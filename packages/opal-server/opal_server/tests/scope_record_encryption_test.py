@@ -21,11 +21,10 @@ import base64
 import json
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import (
     Any,
+    TYPE_CHECKING,
 )
 
 import opal_server.scopes.task as task_module
@@ -56,12 +55,16 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.startup_checks import check_scopes_settings
-from opal_server.tests.conftest import GitOrigin, Sshd
 from opal_server.tests.redis_db_reconnect_test import (
     REDIS_HOST,
     REDIS_PORT,
     requires_redis,
 )
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin, Sshd
+    from pathlib import Path
+    from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 
 _ENVELOPE_FIELDS = {"v", "kid", "nonce", "ct"}
 _FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n"

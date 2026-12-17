@@ -18,18 +18,20 @@ delivering to every subscription made on it.
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from broadcaster import Broadcast, Event
 from broadcaster._backends.base import BroadcastBackend
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_server.config import opal_server_config
-from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
+    from collections.abc import AsyncIterator
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

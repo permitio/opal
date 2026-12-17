@@ -20,8 +20,7 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 
 import time
 from base64 import b64encode
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
@@ -38,7 +37,6 @@ from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data import api as data_api
-from opal_server.tests.conftest import TlsCert
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -46,6 +44,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
 )
 from opal_server.tests.token_route_master_token_test import _signer
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import TlsCert
+    from pathlib import Path
 
 CONFIG = {"entries": [{"url": "https://data.example.com/tenant-a", "topics": ["policy_data"]}]}
 

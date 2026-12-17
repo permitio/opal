@@ -14,7 +14,6 @@ The tests run the real OpalServer app with a small limit.
 """
 
 import json
-from pathlib import Path
 
 import pytest
 import starlette.requests
@@ -33,6 +32,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 LIMIT = 1024
 MIB = 1024 * 1024

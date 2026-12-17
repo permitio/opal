@@ -34,10 +34,8 @@ local origin.
 
 import json
 import os
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import opal_server.scopes.task as task_module
 import pytest
@@ -64,10 +62,14 @@ from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 from typer.testing import CliRunner
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
+    from collections.abc import Iterator
 
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _UVICORN = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]

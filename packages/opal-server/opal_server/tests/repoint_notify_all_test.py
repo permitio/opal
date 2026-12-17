@@ -12,9 +12,7 @@ at the branch head, so a sync publishes only when it owes the notification.
 
 import asyncio
 import contextlib
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import git
 import pytest
@@ -33,7 +31,11 @@ from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-from opal_server.tests.conftest import GitOrigin
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 SCOPE_ID = "s"
 

@@ -18,9 +18,7 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 
 import errno
 import socket
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 from urllib.parse import quote
 
 import pygit2
@@ -58,10 +56,14 @@ from opal_server.scopes.source_url import (
     validate_source_url_settings,
 )
 from opal_server.server import OpalServer
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 REMOTE, LOCAL, UNSUPPORTED = SourceKind.REMOTE, SourceKind.LOCAL, SourceKind.UNSUPPORTED
 _LOCAL_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"

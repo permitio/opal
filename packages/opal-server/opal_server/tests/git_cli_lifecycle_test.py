@@ -22,10 +22,9 @@ import textwrap
 import threading
 import time
 import uuid
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
@@ -58,7 +57,6 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import ignore_sigterm as _ignore_sigterm
@@ -68,6 +66,10 @@ from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_clone import run_on_loop as _run
 from opal_server.tests.git_clone import sigterm_seen as _sigterm_seen
 from opal_server.tests.git_repack_test import _flock_fails_with
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

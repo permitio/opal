@@ -11,7 +11,6 @@ the limit and the setting; the clones on disk keep being served.
 import asyncio
 import shutil
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -21,10 +20,14 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_fetch
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import clone_at as _clone_at
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

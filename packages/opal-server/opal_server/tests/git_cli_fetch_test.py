@@ -14,10 +14,9 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import httpx
 import opal_common.logger as opal_common_logger
@@ -50,7 +49,6 @@ from opal_server.scopes import api as api_module
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_cli_spawn_test import (  # noqa: F401 (fixture)
     _sh_wait_fails,
     sh_starts,
@@ -65,6 +63,10 @@ from opal_server.tests.git_clone import (
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

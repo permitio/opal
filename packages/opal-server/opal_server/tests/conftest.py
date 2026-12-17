@@ -12,7 +12,6 @@ import ssl
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import (
     BaseHTTPRequestHandler,
@@ -20,7 +19,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, NoReturn, cast, TYPE_CHECKING
 
 import opal_server
 import opal_server.scopes.task as task_module
@@ -29,6 +28,9 @@ import pytest
 from opal_common.monitoring import metrics
 from opal_server import git_cli
 from opal_server.config import opal_server_config
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
 CONFIGURATION_MDX = _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"

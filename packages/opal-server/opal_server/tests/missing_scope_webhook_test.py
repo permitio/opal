@@ -22,8 +22,7 @@ import datetime
 import json
 import socket
 import time
-from collections.abc import Callable
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import aiohttp
 import pytest
@@ -39,6 +38,9 @@ from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"

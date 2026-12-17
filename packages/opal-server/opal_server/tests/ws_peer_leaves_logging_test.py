@@ -13,15 +13,17 @@ send; that is the peer leaving, logged at DEBUG, not a failure to deliver.
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
-from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.pubsub import PubSub, _PeerNotifier
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 from uvicorn.protocols.utils import ClientDisconnected
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub.event_notifier import Subscription
 
 _ADDRESS = ("10.0.0.1", 4242)
 _HANDSHAKE_LEFT = "A pub/sub peer 10.0.0.1:4242 left during the websocket handshake"

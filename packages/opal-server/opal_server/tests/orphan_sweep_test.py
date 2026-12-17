@@ -17,10 +17,9 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -63,6 +62,9 @@ from opal_server.scopes.orphans import (
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 INTERVAL = 60.0
 _TOKEN_URL = "https://git.example/org/policy.git"

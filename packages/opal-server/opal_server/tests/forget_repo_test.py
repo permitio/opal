@@ -1,7 +1,9 @@
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
-import pytest
 from opal_server.git_fetcher import GitPolicyFetcher
+
+if TYPE_CHECKING:
+    import pytest
 
 
 class _FakeRepo:

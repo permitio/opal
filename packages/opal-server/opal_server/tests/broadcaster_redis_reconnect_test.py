@@ -14,12 +14,10 @@ import datetime
 import ipaddress
 import re
 import socket
-import ssl
 import struct
 import warnings
 from contextlib import suppress
-from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TYPE_CHECKING
 
 import pytest
 from broadcaster._backends.postgres import PostgresBackend
@@ -39,10 +37,14 @@ from opal_server.broadcast_redis import (
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-from opal_server.tests.conftest import TlsCert
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import TlsCert
+    from pathlib import Path
+    import ssl
 
 # Longer than any wait a test expects to end: a step still waiting by then is
 # stuck.

@@ -15,7 +15,6 @@ request, as before.
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
@@ -37,6 +36,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 from starlette.datastructures import QueryParams
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from httpx import Response
 
 CLIENT_ID = "client-1"
 RPC_ID = "rpc-1"

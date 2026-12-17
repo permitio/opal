@@ -16,7 +16,6 @@ CLONE_ID_MARKER, is cloned again anyway; with it off it is kept.
 
 import base64
 import os
-from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
@@ -26,10 +25,14 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 from opal_server.tests.scope_policy_clone_wait_test import until
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from collections.abc import Callable
 
 _TOKEN = "ghp_reflogTOKENvalue0123"
 

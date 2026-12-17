@@ -15,10 +15,8 @@ one publish for each group of its topics that are sent the same entries,
 as each topic is sent only its own entries.
 """
 
-from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import httpx
 import pytest
@@ -52,6 +50,10 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _Authenticator,
     _datasource,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from collections.abc import AsyncIterator, Sequence
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

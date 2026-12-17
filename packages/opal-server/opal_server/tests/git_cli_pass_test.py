@@ -16,9 +16,8 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import git
 import pygit2
@@ -33,6 +32,9 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

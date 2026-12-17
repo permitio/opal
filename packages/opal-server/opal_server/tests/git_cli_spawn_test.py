@@ -18,10 +18,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -35,10 +34,13 @@ from opal_server.git_cli import (
     GitCliTimeoutError,
     cli_fetch,
 )
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import run_on_loop as _run
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

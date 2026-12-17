@@ -11,8 +11,6 @@ An SSH key on a URL that is not an SSH one is not used, and is not refused:
 such a scope syncs a repository that needs no key. PUT logs a WARNING.
 """
 
-from pathlib import Path
-
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -26,6 +24,10 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.tests.scope_branch_not_a_ref_test import _client, _PubSub, _Scopes
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _PASSWORD = "pw-never-in-a-reply"
 # A real key: PUT /scopes checks an SSH key before it checks the username.

@@ -29,9 +29,7 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import httpx
 import pytest
@@ -46,7 +44,6 @@ from opal_server.git_fetcher import GitPolicyFetcher, fetch_mark_after
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_host_share_test import (  # noqa: F401 (fixture)
     _hang,
     releases,
@@ -58,6 +55,11 @@ from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixt
     on_idle_clock,
     until,
 )
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"

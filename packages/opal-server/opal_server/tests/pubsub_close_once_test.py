@@ -22,10 +22,9 @@ deliveries when it has acknowledged none of them.
 """
 
 import asyncio
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
-from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
@@ -49,6 +48,9 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub.event_notifier import Subscription
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

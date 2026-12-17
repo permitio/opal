@@ -7,10 +7,8 @@ read. Git errors can quote the remote verbatim
 checks a text sink and a ``serialize=True`` sink.
 """
 
-from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import pytest
 import redis.exceptions
@@ -30,6 +28,10 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from collections.abc import Iterator
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"

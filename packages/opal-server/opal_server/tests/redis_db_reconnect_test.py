@@ -20,7 +20,6 @@ import asyncio
 import socket
 import uuid
 import warnings
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import pytest
@@ -31,6 +30,10 @@ from opal_server.redis_utils import RedisDB
 from opal_server.tests.preload_reset_test import _read_command
 from pydantic import BaseModel
 from redis.exceptions import ConnectionError as RedisConnectionError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379

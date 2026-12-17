@@ -12,8 +12,7 @@ limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.p
 
 import json
 import tracemalloc
-from collections.abc import Callable
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from loguru import logger
@@ -25,6 +24,9 @@ from opal_server.statistics import (
     SyncResponse,
     held_bytes,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _FULL = "The statistics table is full"
 

@@ -12,11 +12,14 @@ nothing listens.
 import os
 import re
 import shlex
-from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import run
 from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _STARTS = "THE ENGINE WOULD START"
 

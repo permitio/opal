@@ -18,9 +18,7 @@ import datetime
 import hashlib
 import shutil
 import time
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -45,9 +43,13 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

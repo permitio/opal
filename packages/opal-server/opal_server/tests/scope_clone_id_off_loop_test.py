@@ -10,8 +10,7 @@ new userpass scopes held it for about 280 ms.
 """
 
 import threading
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import (
@@ -24,6 +23,9 @@ from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.scope_repository import ScopeRepository
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _Redis:

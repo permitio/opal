@@ -8,10 +8,13 @@ uvicorn.run and run_gunicorn are replaced: they would start the server.
 
 import pytest
 import uvicorn
-from click.testing import Result
 from opal_server import cli
 from opal_server.config import opal_server_config
 from typer.testing import CliRunner
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from click.testing import Result
 
 
 @pytest.fixture

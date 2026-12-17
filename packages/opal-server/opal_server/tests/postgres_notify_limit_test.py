@@ -23,8 +23,7 @@ nothing, so on a Postgres backbone the server logs a WARNING at start.
 """
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -41,7 +40,6 @@ from opal_server.data.data_update_publisher import (
     json_size,
     largest_broadcast_bytes,
 )
-from opal_server.pubsub import PubSub
 from opal_server.tests.broadcast_replay_buffer_test import (
     PG_NOTIFY_MAX_PAYLOAD,
     _Backbone,
@@ -57,6 +55,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _pubsub_without_auth,
     _wait_for,
 )
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
+    from pathlib import Path
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 

@@ -1,7 +1,6 @@
 import asyncio
 import json
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -13,6 +12,9 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as scopes_task
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.task import ScopesPolicyWatcherTask
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _Watcher(BasePolicyWatcherTask):

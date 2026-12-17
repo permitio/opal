@@ -20,9 +20,7 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import socket
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -41,10 +39,14 @@ from opal_server.scopes.source_url import (
     check_stored_source,
     source_url_refusal,
 )
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 

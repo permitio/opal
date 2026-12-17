@@ -12,8 +12,7 @@ one, the bundle is of the whole repo; a folder the repo does not have gets
 404.
 """
 
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -21,6 +20,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles.api import router
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_path")
 

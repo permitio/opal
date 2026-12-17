@@ -23,8 +23,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
 import jwt
@@ -33,7 +32,6 @@ import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
-from fastapi_websocket_rpc import RpcChannel
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
@@ -56,6 +54,10 @@ from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub import PubSub, _refuse_scope_topics_to_unscoped_tokens
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
+
+if TYPE_CHECKING:
+    from fastapi_websocket_rpc import RpcChannel
+    from collections.abc import AsyncIterator
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"

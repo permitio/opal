@@ -17,8 +17,6 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Callable
-from pathlib import Path
 
 import pygit2
 import pytest
@@ -35,9 +33,14 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import clone_at as _clone_at
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

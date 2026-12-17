@@ -7,7 +7,6 @@ PR2-era regression lock).
 """
 
 import asyncio
-from collections.abc import Callable
 from pathlib import Path
 
 import pygit2
@@ -28,7 +27,6 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
@@ -102,9 +100,13 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(
 # RepoInterface.get_commit_hash collapsed both to None, so a self-healing scope
 # got a non-retryable 409. These exercise the REAL method (not a mock of
 # make_bundle) so the raise path is actually covered. ---
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from collections.abc import Callable
 
 
 class _FakeRepo:

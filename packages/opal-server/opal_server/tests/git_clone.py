@@ -17,15 +17,17 @@ import stat
 import subprocess
 import sys
 import time
-from functools import partial
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import cli_clone, write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from functools import partial
 
 # Taken at import: tests put a git of their own first on PATH, or a stand-in
 # in subprocess.Popen's place, for the git ops they test, not for the clone

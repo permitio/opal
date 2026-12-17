@@ -8,8 +8,7 @@ is deleted. Its lock file goes with it.
 import asyncio
 import errno
 import shutil
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -21,6 +20,9 @@ from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _URL = "https://git.example.test/org/policies.git"
 

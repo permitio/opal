@@ -21,19 +21,15 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable
-from pathlib import Path
 
 import pygit2
 import pytest
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyBundle
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import drop_clone_lock, take_clone_lock
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_cli_fetch_test import _fetcher, _source
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_policy_fresh_fetch_test import (  # noqa: F401 (fixtures)
@@ -52,6 +48,13 @@ from opal_server.tests.scope_policy_fresh_fetch_test import (  # noqa: F401 (fix
     records,
 )
 from starlette.requests import Request
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from opal_common.schemas.policy import PolicyBundle
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

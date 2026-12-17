@@ -7,8 +7,6 @@ refused at PUT /scopes and before every clone or fetch, whatever the
 settings.
 """
 
-from pathlib import Path
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -30,6 +28,10 @@ from opal_server.scopes.source_url import (
 )
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _LISTS = [
     "ssh://git@a.example,github.com/x.git",

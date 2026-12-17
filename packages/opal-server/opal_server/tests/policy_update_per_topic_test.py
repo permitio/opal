@@ -31,7 +31,7 @@ gets what reached the backbone, as that worker's reader hands it on.
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import git
 import pydantic.v1
@@ -54,13 +54,15 @@ from opal_server.policy.watcher.callbacks import (
     publications_of,
     publish_changed_directories,
 )
-from opal_server.pubsub import PubSub
 from opal_server.scopes.service import NewCommitsCallbacks
 from opal_server.tests.broadcast_replay_buffer_test import (
     PG_NOTIFY_MAX_PAYLOAD,
     _Backbone,
 )
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

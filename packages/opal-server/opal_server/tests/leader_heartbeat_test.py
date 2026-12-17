@@ -12,9 +12,8 @@ import asyncio
 import json
 import os
 import time
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.monitoring import metrics
@@ -32,6 +31,9 @@ from opal_server.health import (
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 from opal_server.tests.git_clone import ManualClock
 from opal_server.tests.scope_policy_clone_wait_test import until
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _URL = "https://git.example.com/org/policy.git"
 

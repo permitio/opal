@@ -20,9 +20,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 import pygit2
@@ -49,18 +47,22 @@ from opal_server.git_cli import (
     known_hosts_file,
     validate_git_cli_settings,
 )
-from opal_server.tests.conftest import (
-    Dripper,
-    DumbHttpServer,
-    GitHttpServer,
-    GitOrigin,
-    Sshd,
-    TlsCert,
-)
 from opal_server.tests.git_clone import git_clone, ignore_sigterm, out_of_reach
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import (
+        Dripper,
+        DumbHttpServer,
+        GitHttpServer,
+        GitOrigin,
+        Sshd,
+        TlsCert,
+    )
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

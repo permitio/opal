@@ -5,8 +5,7 @@ subscriber id. Unit-pins them so a refactor can't silently drop one.
 """
 
 import asyncio
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from opal_common.tests.log_capture import capture_records
@@ -16,6 +15,9 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as task_module
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _Recorder:

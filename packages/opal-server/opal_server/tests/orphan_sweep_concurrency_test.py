@@ -19,7 +19,6 @@ import asyncio
 import shutil
 import threading
 import time
-from pathlib import Path
 
 import git
 import pygit2
@@ -41,6 +40,10 @@ from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.readiness import RequiredClonesLatch
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.orphan_sweep_test import Clock, FakeStore
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

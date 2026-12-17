@@ -17,10 +17,8 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Callable
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import opal_server.scopes.readiness as readiness_module
 import opal_server.scopes.task as task_module
@@ -47,8 +45,12 @@ from opal_server.scopes.readiness import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from starlette.testclient import TestClient
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _URL = "https://git.example/policy.git"
 _OTHER = "git@git.example:org/other.git"

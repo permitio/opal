@@ -16,7 +16,6 @@ import hashlib
 import hmac
 import json
 
-import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
@@ -28,6 +27,10 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 from opal_server.tests.git_clone import ManualClock as _Clock
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 SECRET = "the-right-webhook-secret"
 REPO_URL = "https://github.com/permitio/opal"

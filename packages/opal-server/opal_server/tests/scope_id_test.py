@@ -11,8 +11,7 @@ stored with one before is still read, listed and served.
 """
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -26,6 +25,9 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeReposit
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from pydantic import ValidationError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _REFUSED = [
     "x:data:y",

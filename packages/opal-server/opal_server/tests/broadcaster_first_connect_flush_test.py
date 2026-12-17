@@ -17,16 +17,18 @@ contacted.
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Any, Self
+from typing import Any, Self, TYPE_CHECKING
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
-from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
+    from collections.abc import AsyncIterator
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

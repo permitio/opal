@@ -32,9 +32,8 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import git
 import opal_server.scopes.task as task_module
@@ -64,8 +63,11 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
-from opal_server.tests.conftest import DumbHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith, git_clone, unpack_refs
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import DumbHttpServer, GitOrigin
+    from collections.abc import Callable
 
 # The timeout of what ends by itself, or ends where a test says its time is up.
 _AN_HOUR = 3600.0

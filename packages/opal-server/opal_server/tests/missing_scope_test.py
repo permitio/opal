@@ -9,8 +9,7 @@ request logs a WARNING and counts opal_server.scopes.missing_scope.
 """
 
 import re
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -30,6 +29,9 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # The default scope's bundle comes from a real clone, made by either backend.
 _METRIC = "opal_server.scopes.missing_scope"

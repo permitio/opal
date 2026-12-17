@@ -11,8 +11,7 @@ the watcher's run raises.
 """
 
 import asyncio
-from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import pytest
 import uvicorn
@@ -29,6 +28,9 @@ from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
 from typer.testing import CliRunner
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _SSH_URL = "git@git.example.test:org/policy.git"
 _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"

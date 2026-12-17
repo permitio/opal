@@ -18,7 +18,6 @@ Postgres or Redis is contacted.
 
 import asyncio
 import time
-from collections.abc import Callable
 from contextlib import suppress
 from types import SimpleNamespace
 
@@ -39,6 +38,10 @@ from opal_server.tests.broadcaster_first_connect_flush_test import (
     _server,
     _subscribed,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

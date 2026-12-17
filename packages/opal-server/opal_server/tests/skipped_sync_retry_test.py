@@ -17,9 +17,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -52,9 +50,13 @@ from opal_server.git_fetcher import (
     wait_for_scope_op_gone,
 )
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 # The timeout of an op, or a wait, that must not end by itself: it ends when the
 # test moves the loop's clock (LoopClock) on by as much.

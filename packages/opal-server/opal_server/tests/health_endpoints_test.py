@@ -17,9 +17,7 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.config import opal_common_config
@@ -47,9 +45,13 @@ from opal_server.health import (
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from starlette.routing import Match
 from starlette.testclient import TestClient
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 pytestmark = [
     # server.py registers its startup and shutdown callbacks with on_event,

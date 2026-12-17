@@ -24,7 +24,6 @@ the statistics of a real worker.
 import asyncio
 import contextlib
 import hashlib
-from collections.abc import AsyncIterator, Callable
 
 import jwt
 import pytest
@@ -35,7 +34,6 @@ from opal_common.tests.log_capture import capture_records
 from opal_common.utils import get_authorization_header
 from opal_server import statistics
 from opal_server.config import opal_server_config
-from opal_server.pubsub import PubSub
 from opal_server.statistics import ChannelStats, OpalStatistics, SyncResponse
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
@@ -50,6 +48,11 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
+    from collections.abc import AsyncIterator, Callable
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

@@ -14,10 +14,8 @@ import json
 import logging
 import re
 import socket
-from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -54,6 +52,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from collections.abc import Iterator
 
 FAKE_USER = "fakeuser"
 FAKE_KEY = "FAKE-KEY-123"

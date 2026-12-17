@@ -13,9 +13,7 @@ too: ssh gets it as its HostName, and git:// in the host's place
 
 import socket
 import subprocess
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -27,7 +25,11 @@ from opal_server.scopes.source_url import (
     check_stored_source,
     source_url_refusal,
 )
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 

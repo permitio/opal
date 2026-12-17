@@ -6,8 +6,7 @@ test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
 one for the deleted scope's source.
 """
 
-from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -20,6 +19,9 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import git_scope as _scope
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class FakeScopeRepository:

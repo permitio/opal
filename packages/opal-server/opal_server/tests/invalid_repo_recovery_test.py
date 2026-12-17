@@ -1,13 +1,15 @@
-from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TYPE_CHECKING
 
 import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:

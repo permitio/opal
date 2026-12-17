@@ -6,8 +6,6 @@ meaning what the monitor built on it assumes. Each test names the wrong
 reading it prevents.
 """
 
-from pathlib import Path
-
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -25,6 +23,10 @@ from opal_server.server import OpalServer
 from opal_server.tests.scope_fakes import NullPubSub as FakePubSubEndpoint
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from starlette.testclient import TestClient
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture

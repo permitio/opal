@@ -12,14 +12,16 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
-from pathlib import Path
-
 import pytest
 from opal_server.config import opal_server_config
 from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
     _isolated,
     _Server,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 

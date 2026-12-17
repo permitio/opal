@@ -14,13 +14,11 @@ a token whose claim lists the scope, as before.
 """
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -33,6 +31,10 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
+
+if TYPE_CHECKING:
+    from httpx import Response
+    from pathlib import Path
 
 _STORED = ["acme", "acme:prod", "other"]
 _TOKEN = "sentinel-token-value"

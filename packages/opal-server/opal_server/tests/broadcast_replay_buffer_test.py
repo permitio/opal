@@ -28,7 +28,6 @@ import redis.exceptions
 from broadcaster import Broadcast
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
-from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     _app,
@@ -37,6 +36,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from opal_server.pubsub import PubSub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

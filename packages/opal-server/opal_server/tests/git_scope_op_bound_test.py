@@ -15,9 +15,7 @@ once more (skipped_sync_retry_test).
 import asyncio
 import socket
 import threading
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -36,12 +34,16 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import source_url
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
     on_idle_clock,
     until,
 )
+
+if TYPE_CHECKING:
+    from opal_server.tests.conftest import GitOrigin
+    from pathlib import Path
+    from collections.abc import Callable
 
 _SILENT = "192.0.2.66"
 # A timeout that runs out only when a test moves the loop's clock on.

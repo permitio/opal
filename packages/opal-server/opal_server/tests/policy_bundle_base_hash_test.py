@@ -26,10 +26,9 @@ import os
 import shutil
 import time
 from collections import OrderedDict
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import opal_server.policy.bundles.api as bundles_api
 import pygit2
@@ -37,16 +36,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from git import Repo
-from httpx import Response
 from opal_common.git_utils.branch_tracker import FETCH_RECORD_NAME, BranchTracker
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder, RepoCloner
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
-from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.token_route_master_token_test import _signer
 from tenacity import stop_after_attempt
+
+if TYPE_CHECKING:
+    from httpx import Response
+    from opal_server.tests.conftest import GitOrigin
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

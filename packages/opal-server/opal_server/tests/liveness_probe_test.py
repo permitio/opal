@@ -6,8 +6,7 @@ test_randomized_churn_holds_invariants is lifted once this holds).
 """
 
 import asyncio
-from pathlib import Path
-from typing import Never
+from typing import Never, TYPE_CHECKING
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -17,6 +16,9 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import git_scope as _git_scope
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _source(url="https://git/repo-a.git"):
