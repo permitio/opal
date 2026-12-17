@@ -102,17 +102,22 @@ jobs:
           tags: |
             permitio/opal-server:test
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          python-version: "3.14"
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
 
       - name: Install the E2E suite's requirements
-        run: python -m pip install --require-hashes -r app-tests/requirements.txt
+        run: uv sync --locked --group app-tests
 
       - name: E2E tests, policy repo on GitHub over SSH
         working-directory: app-tests
         env:
           OPAL_IMAGE_TAG: test
           OPAL_TESTS_POLICY_REPO_DEPLOY_KEY: ${{ secrets.OPAL_TESTS_POLICY_REPO_DEPLOY_KEY }}
-        run: python -m pytest --policy-repo=github -m policy_repo
+        run: uv run --locked --group app-tests pytest --policy-repo=github -m policy_repo
