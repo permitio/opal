@@ -15,6 +15,7 @@ import ipaddress
 import re
 import socket
 import struct
+import sys
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -975,7 +976,7 @@ async def test_every_redis_connection_has_tcp_keepalive() -> None:
         assert connection is not None
         sock = connection._writer.get_extra_info("socket")
         assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
-        idle = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
+        idle = socket.TCP_KEEPALIVE if sys.platform == "darwin" else socket.TCP_KEEPIDLE
         assert sock.getsockopt(socket.IPPROTO_TCP, idle) == 30
         assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL) == 10
         assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT) == 3
