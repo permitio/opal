@@ -36,7 +36,7 @@ okEOHA1r6hQCIH4jaSUrDN51u9uTvYw0UPmGk5TqaBtWpEuzgCKzOjy+
 -----END CERTIFICATE-----"""
 
 
-def test_constuctor_should_panic_tls_configured_without_all_parts() -> None:
+def test_constructor_should_panic_tls_configured_without_all_parts() -> None:
     with pytest.raises(Exception, match="required variables for tls are not set"):
         OpaClient(
             "http://example.com",
