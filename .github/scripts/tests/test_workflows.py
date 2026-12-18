@@ -747,8 +747,8 @@ class TestTests:
 
         assert packages in release_code
         assert packages in code
-        assert "uv run --locked --only-group release uv build" in release_code
-        assert "uv run --locked --only-group release uv build" in code
+        assert "uv run --frozen --only-group release uv build" in release_code
+        assert "uv run --frozen --only-group release uv build" in code
         assert "--no-build-isolation" in release_code
         assert "--no-build-isolation" in code
         assert "git archive HEAD LICENSE packages README.md" in code
@@ -2009,6 +2009,29 @@ class TestRelease:
             build_system = map_of(toml(PACKAGES / package / "pyproject.toml"), "build-system")
             assert strs_of(build_system, "requires") == [f"hatchling=={hatchling}"], package
         assert {"uv.lock", "pyproject.toml"} <= set(pull_request_paths(workflow))
+
+    def test_builds_the_stamped_packages_from_the_frozen_lock(self, jobs: dict[str, Job]) -> None:
+        """The packages are built after the job stamps the release version into them, with --frozen.
+
+        The stamp sets each pyproject.toml's version from the release, but uv.lock records the
+        workspace at 0.0.0, and uv run --locked refuses that mismatch. --frozen builds from the
+        lock as it is, and uv still checks the hashes the lock records for the build tools.
+        """
+        steps = steps_of(jobs["build-packages"])
+        stamps = [
+            index
+            for index, step in enumerate(steps)
+            if "sed -i" in run_of(step) and "packages/*/pyproject.toml" in run_of(step)
+        ]
+        builds = [index for index, step in enumerate(steps) if "uv build" in run_of(step)]
+
+        assert stamps
+        assert builds
+        assert max(stamps) < min(builds)
+        for index in builds:
+            code = code_of(run_of(steps[index]))
+            assert "uv run --frozen --only-group release uv build" in code
+            assert "--locked" not in code
 
     def test_checks_what_the_packages_will_publish_before_it_keeps_them(
         self, workflow: Workflow, jobs: dict[str, Job]
