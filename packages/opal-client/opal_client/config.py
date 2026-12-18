@@ -456,6 +456,15 @@ class OpalClientConfig(Confi):
         description="Should the client report on updates to callbacks defined in "
         "DEFAULT_UPDATE_CALLBACKS or within the given updates",
     )
+    DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES = confi.int(
+        "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES",
+        10 * 1024 * 1024,
+        description="The size of a data entry's data, in bytes, counted as compact JSON in "
+        "UTF-8, over which the client logs a WARNING with the entry's dst_path, its URL "
+        "(credentials masked) and the size: a policy store can run out of memory storing that "
+        "much data. It covers every fetch provider, custom ones included, and data sent inline "
+        "in an update. The data is still saved. 0 turns the warning off.",
+    )
     DEFAULT_UPDATE_CALLBACK_CONFIG = confi.model(
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
         HttpFetcherConfig,
