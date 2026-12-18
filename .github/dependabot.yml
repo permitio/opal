@@ -8,7 +8,7 @@ updates:
   # build time, so an update to uv.lock reaches them with no other change.
   - package-ecosystem: uv
     directory: /
-    versioning-strategy: increase
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
       day: monday
