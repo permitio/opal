@@ -155,7 +155,6 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         policy_store: BasePolicyStoreClient,
         transaction_id: str | None = None,
         transaction_type: str | None = None,
-        creation_time: str | None = None,  # noqa: ARG002  # public parameter; the time is taken here
     ) -> None:
         self._store = policy_store
         # make sure we have  a transaction id
@@ -261,6 +260,10 @@ class BasePolicyStoreClient(AbstractPolicyStore):
             transaction_type: The type of the transaction (policy or data).
             remotes_status: The status of each remote source the transaction read.
             creation_time: When the transaction started (ISO 8601).
+
+        Raises:
+            ValueError: ``remotes_status`` is given without ``transaction_id`` or
+                ``actions``.
         """
         exception_fetching_transaction: list[_RemoteStatusRecord] = []
         if remotes_status is not None and remotes_status:
@@ -269,6 +272,9 @@ class BasePolicyStoreClient(AbstractPolicyStore):
             ]
         elif transaction_id is None or actions is None or not actions:
             return  # skip, nothing to do if we have no data to log
+        if transaction_id is None or actions is None:
+            msg = "A transaction with remote statuses is logged with its id and actions"
+            raise ValueError(msg)
 
         end_time = datetime.now(UTC).replace(tzinfo=None).isoformat()
         if exc is not None or exception_fetching_transaction:
@@ -287,8 +293,8 @@ class BasePolicyStoreClient(AbstractPolicyStore):
                 error_message = None
 
             transaction = StoreTransaction(
-                id=transaction_id,  # ty: ignore[invalid-argument-type]  # None only from a caller other than __aexit__: refused as before
-                actions=actions,  # ty: ignore[invalid-argument-type]  # None only from a caller other than __aexit__: refused as before
+                id=transaction_id,
+                actions=actions,
                 success=False,
                 error=error_message or "",
                 creation_time=creation_time,
@@ -305,8 +311,8 @@ class BasePolicyStoreClient(AbstractPolicyStore):
             )
         else:
             transaction = StoreTransaction(
-                id=transaction_id,  # ty: ignore[invalid-argument-type]  # None only from a caller other than __aexit__: refused as before
-                actions=actions,  # ty: ignore[invalid-argument-type]  # None only from a caller other than __aexit__: refused as before
+                id=transaction_id,
+                actions=actions,
                 success=True,
                 creation_time=creation_time,
                 end_time=end_time,
