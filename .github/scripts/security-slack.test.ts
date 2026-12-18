@@ -551,6 +551,33 @@ describe("report parity with test_format_security_report.py", () => {
     );
   });
 
+  it("keeps the failing target's cause when a later target in the log passed", () => {
+    result("floor", "2", {
+      out: "trivy: scanning\nfetch-tool: database download failed\ntrivy: PASS\n",
+    });
+    const report = build(REPO, RUN_URL, dir, ["floor"]);
+    expect(slackOf(report)).toContain("did not complete: database download failed");
+    expect(slackOf(report)).not.toContain("did not complete: PASS");
+  });
+
+  it("keeps the failing target's cause when an earlier target in the log passed", () => {
+    result("floor", "2", {
+      out: "trivy: scanning\ntrivy: PASS\ntrivy: scanning\nfetch-tool: database download failed\n",
+    });
+    const report = build(REPO, RUN_URL, dir, ["floor"]);
+    expect(slackOf(report)).toContain("did not complete: database download failed");
+  });
+
+  it("does not take a FAIL verdict as the cause when a passing target follows it", () => {
+    result("floor", "2", {
+      out:
+        "trivy: scanning\nfetch-tool: database download failed\ntrivy: FAIL\n" +
+        "trivy: scanning\ntrivy: PASS\n",
+    });
+    const report = build(REPO, RUN_URL, dir, ["floor"]);
+    expect(slackOf(report)).toContain("did not complete: database download failed");
+  });
+
   it("leads with the count when findings and an incomplete source are both present", () => {
     result("floor", "1", { findings: lines(finding({ id: "CVE-2026-13" })) });
     result("ceiling", "2", { out: "security-scan: vuln.sh --prepare failed\n" });
