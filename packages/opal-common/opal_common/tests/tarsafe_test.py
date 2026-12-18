@@ -15,17 +15,14 @@ import io
 import os
 import stat
 import tarfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
 from opal_common.security.tarsafe import TarSafe, TarSafeException
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 POLICY = b"package policy\n"
 _Member = tuple[tarfile.TarInfo, bytes]

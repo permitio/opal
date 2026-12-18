@@ -8,14 +8,11 @@ on shows that the socket receives what the client sends.
 """
 
 import socket
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import datadog
 import pytest
 from opal_common.monitoring import metrics
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 
 @pytest.fixture

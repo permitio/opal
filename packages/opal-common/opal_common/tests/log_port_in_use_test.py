@@ -11,12 +11,9 @@ application start and stop, then exited 3 without a word about the port.
 
 import socket
 import textwrap
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 from opal_common.tests.keyless_start import COLOUR, error_lines, keyless_env, run
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: A port held by another socket, served as OPAL's app is served by one
 #: uvicorn worker: a ``Config`` without a log config of its own, and

@@ -23,11 +23,15 @@ refused whole, with nothing published on any of its topics.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast, override
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast, override
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import TopicPublisher
@@ -46,13 +50,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    import httpx2
-    from opal_common.authentication.deps import JWTAuthenticator
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
@@ -138,7 +135,7 @@ def _post(
         init_data_updates_router(
             DataUpdatePublisher(recorder),
             ServerDataSourceConfig(config={"entries": []}),
-            cast("JWTAuthenticator", _Authenticator({"peer_type": "datasource"} if auth else None)),
+            cast(JWTAuthenticator, _Authenticator({"peer_type": "datasource"} if auth else None)),
         )
     )
     response = TestClient(app).post(
@@ -365,7 +362,7 @@ def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
         headers=_HEADERS,
     )
     published = _dst_paths_by_topics(
-        [(cast("list[str]", topics), data) for topics, data in server.pubsub.published]
+        [(cast(list[str], topics), data) for topics, data in server.pubsub.published]
     )
     too_big = server.client.post(
         "/scopes/acme/data/update",

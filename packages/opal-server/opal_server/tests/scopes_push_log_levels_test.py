@@ -12,8 +12,9 @@ means OPAL's own loggers; third-party loggers are excluded.
 """
 
 import datetime as dt
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import git
 import pygit2
@@ -22,22 +23,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import PubSubEndpoint
 from loguru import logger
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import RecordingPubSub
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 # These syncs fetch real local origins with git.
 SCOPE_ID = "s1"
@@ -103,7 +100,7 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(
     old = _commit(repo, "README.txt", "one\n")
     new = _commit(repo, "README.txt", "two\n")
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast("PubSubEndpoint", pubsub))
+    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub))
 
     with capture_records() as logs:
         await callbacks.on_update(old.hexsha, new.hexsha)
@@ -143,7 +140,7 @@ async def test_on_update_error_lines_stay_error(
     if clone_state == "not a repo":
         GitPolicyFetcher.repo_clone_path(tmp_path, source).mkdir(parents=True)
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast("PubSubEndpoint", pubsub))
+    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub))
 
     with capture_records() as logs:
         await callbacks.on_update("a" * 40, "b" * 40)
@@ -168,8 +165,8 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(tmp_path: 
     scope = Scope(scope_id=SCOPE_ID, policy=_source(url=str(tmp_path / "remote")))
     service = ScopesService(
         base_dir=tmp_path / "opal",
-        scopes=cast("ScopeRepository", FakeScopeRepository([scope])),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, FakeScopeRepository([scope])),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scope(scope_id=SCOPE_ID)  # clones; the first sync
     assert len(pubsub.published) == 1
@@ -206,9 +203,9 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
     service = ScopesService(
         base_dir=tmp_path / "opal",
         scopes=cast(
-            "ScopeRepository", FakeScopeRepository([Scope(scope_id=SCOPE_ID, policy=source)])
+            ScopeRepository, FakeScopeRepository([Scope(scope_id=SCOPE_ID, policy=source)])
         ),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     await service.sync_scopes(only_poll_updates=only_poll_updates)  # clones
     assert len(pubsub.published) == 1
@@ -235,8 +232,8 @@ async def test_duplicate_refresh_logs_no_info_line(tmp_path: Path) -> None:
     scope = Scope(scope_id=SCOPE_ID, policy=_source(url=str(tmp_path / "remote")))
     service = ScopesService(
         base_dir=tmp_path / "opal",
-        scopes=cast("ScopeRepository", FakeScopeRepository([scope])),
-        pubsub_endpoint=cast("PubSubEndpoint", RecordingPubSub()),
+        scopes=cast(ScopeRepository, FakeScopeRepository([scope])),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
     )
     # Back a second, so a coarse clock can't stamp the clone at the same time.
     req_time = _now() - dt.timedelta(seconds=1)
@@ -252,16 +249,14 @@ async def test_duplicate_refresh_logs_no_info_line(tmp_path: Path) -> None:
 
 
 def test_refresh_scope_line_is_debug_and_still_publishes(tmp_path: Path) -> None:
-    repo = cast(
-        "ScopeRepository", FakeScopeRepository([Scope(scope_id=SCOPE_ID, policy=_source())])
-    )
+    repo = cast(ScopeRepository, FakeScopeRepository([Scope(scope_id=SCOPE_ID, policy=_source())]))
     pubsub = RecordingPubSub()
     # The refresh route publishes through the router's endpoint; the service's is not used.
     service = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=PubSubEndpoint())
-    authenticator = cast("JWTAuthenticator", FakeAuthenticator())
+    authenticator = cast(JWTAuthenticator, FakeAuthenticator())
     app = FastAPI()
     app.include_router(
-        init_scope_router(repo, authenticator, cast("PubSubEndpoint", pubsub), service),
+        init_scope_router(repo, authenticator, cast(PubSubEndpoint, pubsub), service),
         prefix="/scopes",
     )
 

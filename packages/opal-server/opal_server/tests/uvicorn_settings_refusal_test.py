@@ -9,13 +9,10 @@ gunicorn's master before it starts a worker; uvicorn run directly has
 neither.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import free_port, keyless_env, run
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 #: ``topics`` is a list in the settings model.
 _DATA_SOURCES_TOPICS_NOT_A_LIST = (

@@ -7,15 +7,11 @@ TESTS_REQUIRE_SSHD=1 says one must.
 import os
 import shutil
 import stat
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    from opal_server.tests.conftest import Sshd
+from opal_server.tests.conftest import Sshd
 
 pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 

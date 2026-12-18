@@ -9,33 +9,30 @@ subscriber id. Unit-pins them so a refactor can't silently drop one.
 import asyncio
 import threading
 import time
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+from typing import Any, cast
 
+import pygit2
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
+from opal_server.pubsub_resilience import ReconnectCallback, ReconnectingBroadcaster
 from opal_server.scopes import task as task_module
+from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_handler
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
-    from pathlib import Path
+type _Callback = Callable[[Subscription, object], Awaitable[object]]
 
-    import pygit2
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.schemas.scopes import Scope
-    from opal_server.pubsub_resilience import ReconnectCallback
-    from opal_server.scopes.orphans import OrphanCloneSweeper
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.scopes.service import ScopesService
-
-    type _Callback = Callable[[Subscription, object], Awaitable[object]]
 
 # ScopesPolicyWatcherTask.trigger reads only its data.
 _TOPIC = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
@@ -108,14 +105,14 @@ def _task(
     The purger is the service unless one is given.
     """
     t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = cast("PubSubEndpoint", _FakeEndpoint() if endpoint is None else endpoint)
-    t._service = cast("ScopesService", service)
-    t._purger = cast("LeaderScopePurger", service if purger is None else purger)
+    t._pubsub_endpoint = cast(PubSubEndpoint, _FakeEndpoint() if endpoint is None else endpoint)
+    t._service = cast(ScopesService, service)
+    t._purger = cast(LeaderScopePurger, service if purger is None else purger)
     t._tasks = []
     t._webhook_tasks = []
     t._purger_sub_id = None
     t._passes = _SyncPassQueue(t._run_pass)
-    t._orphans = cast("OrphanCloneSweeper", _IdleSweep())
+    t._orphans = cast(OrphanCloneSweeper, _IdleSweep())
     t._remove_gap_listener = None
     return t
 
@@ -258,7 +255,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
     sid = "a" * 64 + "-0"
     cached_path = str(GitPolicyFetcher.base_dir(tmp_path) / sid)
-    GitPolicyFetcher.repos[cached_path] = cast("pygit2.Repository", object())
+    GitPolicyFetcher.repos[cached_path] = cast(pygit2.Repository, object())
 
     leader_calls: list[object] = []
 
@@ -331,8 +328,8 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _EmptyStore()),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, _EmptyStore()),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
     holding = asyncio.Event()
@@ -382,8 +379,8 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _EmptyStore()),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, _EmptyStore()),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     t = _task(purger)
     await holding.wait()
@@ -585,8 +582,8 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _EmptyStore()),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, _EmptyStore()),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
     t = _task(_StuckService(), purger=purger)
     t._webhook_tasks.append(asyncio.create_task(t.trigger(topic=_TOPIC, data=None)))

@@ -747,8 +747,11 @@ class TestTests:
 
         assert packages in release_code
         assert packages in code
-        assert "uv build" in release_code
-        assert "git archive HEAD packages README.md" in code
+        assert "uv run --locked --only-group release uv build" in release_code
+        assert "uv run --locked --only-group release uv build" in code
+        assert "--no-build-isolation" in release_code
+        assert "--no-build-isolation" in code
+        assert "git archive HEAD LICENSE packages README.md" in code
         assert 'uv build --quiet "$build/packages/$package"' in code
         assert '.github/scripts/check_dist.py "$build"/dist/*' in code
         assert uv_setup(jobs["build"]) == uv_setup(release)

@@ -16,7 +16,8 @@ names ``OPAL_AUTH_JWKS_STATIC_DIR``.
 """
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
@@ -30,10 +31,6 @@ from opal_common.tests.log_capture import capture_records
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.tests.scoped_topic_subscriptions_test import AUDIENCE, ISSUER
 from opal_server.tests.token_route_master_token_test import _signer
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
 
 JWKS_URL = "/.well-known/jwks.json"
 

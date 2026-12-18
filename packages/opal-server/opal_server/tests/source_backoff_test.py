@@ -17,7 +17,10 @@ import datetime as dt
 import math
 import os
 import time
-from typing import TYPE_CHECKING, ClassVar, Never, TypedDict, cast
+from collections.abc import Awaitable, Iterator
+from functools import partial
+from pathlib import Path
+from typing import ClassVar, Never, TypedDict, cast
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
@@ -36,7 +39,9 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
 )
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.scopes.purge import purge_local_memory
+from opal_server.scopes.orphans import OrphanCloneSweeper
+from opal_server.scopes.purge import LeaderScopePurger, purge_local_memory
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 from opal_server.tests.git_clone import (
@@ -47,15 +52,6 @@ from opal_server.tests.git_clone import (
 )
 from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterator
-    from functools import partial
-    from pathlib import Path
-
-    from opal_server.scopes.orphans import OrphanCloneSweeper
-    from opal_server.scopes.purge import LeaderScopePurger
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.
@@ -745,7 +741,7 @@ async def test_the_delete_floor_forgets_the_backoff(tmp_path: Path) -> None:
     # A purge of the local clone notifies no one: the endpoint is not used.
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _EmptyRepo()),
+        scopes=cast(ScopeRepository, _EmptyRepo()),
         pubsub_endpoint=PubSubEndpoint(),
     )
     GitPolicyFetcher.source_backoff[source_id] = SourceBackoff(2, time.monotonic(), "x")
@@ -786,7 +782,7 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
     # The pass does not notify: the endpoint is not used.
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _FakeScopeRepository(dead + live)),
+        scopes=cast(ScopeRepository, _FakeScopeRepository(dead + live)),
         pubsub_endpoint=PubSubEndpoint(),
     )
     dead_id = GitPolicyFetcher.source_id(dead[0].policy)
@@ -834,7 +830,7 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
     # The sync does not notify: the endpoint is not used.
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _FakeScopeRepository([scope])),
+        scopes=cast(ScopeRepository, _FakeScopeRepository([scope])),
         pubsub_endpoint=PubSubEndpoint(),
     )
     source_id = GitPolicyFetcher.source_id(scope.policy)
@@ -961,7 +957,7 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
     # A pass with no scope notifies no one: the endpoint is not used.
     service = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _NoScopes()),
+        scopes=cast(ScopeRepository, _NoScopes()),
         pubsub_endpoint=PubSubEndpoint(),
     )
     before = len(gauges)
@@ -1042,11 +1038,11 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
 
     def _task() -> ScopesPolicyWatcherTask:
         t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-        t._pubsub_endpoint = cast("PubSubEndpoint", _Endpoint())
-        t._purger = cast("LeaderScopePurger", type("P", (), {"handle": None})())
+        t._pubsub_endpoint = cast(PubSubEndpoint, _Endpoint())
+        t._purger = cast(LeaderScopePurger, type("P", (), {"handle": None})())
         t._tasks = []
         t._should_stop = None
-        t._orphans = cast("OrphanCloneSweeper", _NoSweep())
+        t._orphans = cast(OrphanCloneSweeper, _NoSweep())
         t._passes = _SyncPassQueue(t._run_pass)
         return t
 

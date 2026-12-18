@@ -119,9 +119,10 @@ jobs:
       run: |
         build=$RUNNER_TEMP/release-build
         mkdir -p "$build"
-        git archive HEAD packages README.md | tar -x -C "$build"
+        git archive HEAD LICENSE packages README.md | tar -x -C "$build"
         for package in opal-common opal-client opal-server; do
-          uv build --quiet "$build/packages/$package" --out-dir "$build/dist"
+          uv run --locked --only-group release uv build --quiet "$build/packages/$package" \
+            --out-dir "$build/dist" --no-build-isolation
         done
         .github/scripts/check_dist.py "$build"/dist/*
 
@@ -572,7 +573,7 @@ jobs:
     env:
       # The number of hooks in .pre-commit-config.yaml but the commit-msg one, which
       # `prek run --all-files` leaves out; change it when a hook is added or removed.
-      EXPECTED_HOOKS: "16"
+      EXPECTED_HOOKS: "13"
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

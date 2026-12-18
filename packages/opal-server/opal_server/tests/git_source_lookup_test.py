@@ -13,8 +13,10 @@ import socket
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, Never, TypedDict
+from pathlib import Path
+from typing import Any, Never, TypedDict
 
 import pytest
 from opal_common.monitoring import metrics
@@ -27,10 +29,6 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, SourceLookupTimeoutError
 from opal_server.scopes import source_url
 from opal_server.tests.git_clone import ManualClock, TimeWith
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 _NAME = "repo.example.test"
 _ADDRESS = "192.0.2.10"

@@ -1,9 +1,10 @@
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Never, override
+from pathlib import Path
+from typing import Any, Never, override
 
 import pytest
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import PubSubEndpoint, Topic
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import health
 from opal_server.config import opal_server_config
@@ -13,11 +14,6 @@ from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.scopes import task as scopes_task
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.task import ScopesPolicyWatcherTask
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import Topic
 
 
 class _Watcher(BasePolicyWatcherTask):

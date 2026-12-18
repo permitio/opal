@@ -11,11 +11,14 @@ token permitted ``policy_data/users`` sends on ``policy_data/users``.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import TopicList
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
@@ -27,11 +30,6 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _datasource,
 )
 from opal_server.tests.scoped_topic_subscriptions_test import TIMEOUT, _pubsub
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub import TopicList
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.authentication.deps import JWTAuthenticator
 
 PERMITTED = _datasource(permitted_topics=["policy_data/users"])
 
@@ -73,7 +71,7 @@ async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int
         init_data_updates_router(
             DataUpdatePublisher(ServerSideTopicPublisher(pubsub.endpoint)),
             ServerDataSourceConfig(config={"entries": []}),
-            cast("JWTAuthenticator", _Authenticator(PERMITTED)),
+            cast(JWTAuthenticator, _Authenticator(PERMITTED)),
         )
     )
     entry = {"url": "https://data.example.test/users", "dst_path": "/users"}

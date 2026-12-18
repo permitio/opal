@@ -7,17 +7,13 @@ kept). The callbacks themselves still send their real headers. Off, the
 responses carry the values, as before.
 """
 
-from typing import TYPE_CHECKING
-
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
-
-if TYPE_CHECKING:
-    import httpx2
 
 STORE_TOKEN = "store-token-for-tests"
 OAUTH_SECRET = "oauth-secret-for-tests"

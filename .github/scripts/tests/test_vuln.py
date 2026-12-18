@@ -8,14 +8,11 @@ bin/uv are fakes that record how they were run, so no test uses the network.
 """
 
 import re
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/vuln.sh"
 # Each fake appends a line to its log in FAKE_LOG: its arguments, and whether GH_TOKEN and

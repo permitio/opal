@@ -13,19 +13,15 @@ minute log at DEBUG.
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
-from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
 from opal_common.monitoring import metrics
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.pubsub import NOTIFY_CHANNEL_CLOSED_METRIC, _PeerNotifier
 from opal_server.tests.git_clone import ManualClock as _Clock
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from fastapi_websocket_rpc.rpc_channel import RpcChannel
-    from opal_common.tests.log_capture import CapturedRecords
 
 _WARNING = "Pub/sub subscriber {subscriber} disconnected with messages still unacknowledged"
 _DEBUG = "Pub/sub subscriber {subscriber} disconnected before acknowledging a message"
@@ -62,7 +58,7 @@ async def _closed(notifier: _PeerNotifier, subscriber: str, topics: list[str]) -
         msg = "closed before the response"
         raise RpcChannelClosedException(msg)
 
-    await notifier.subscribe(subscriber, topics, send, cast("RpcChannel", _Channel(subscriber)))
+    await notifier.subscribe(subscriber, topics, send, cast(RpcChannel, _Channel(subscriber)))
     for topic in topics:
         await notifier.notify([topic], {"topic": topic})
     while notifier._tasks:

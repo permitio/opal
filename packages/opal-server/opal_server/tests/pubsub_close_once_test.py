@@ -24,11 +24,12 @@ deliveries when it has acknowledged none of them.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import Any, cast, override
 
 import pytest
-from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
-from opal_common.tests.log_capture import capture_records, starting_with
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.pubsub import PubSub, _PeerNotifier
@@ -50,11 +51,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from fastapi_websocket_rpc.rpc_channel import RpcChannel
-    from opal_common.tests.log_capture import CapturedRecords
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -167,7 +163,7 @@ class _DeafPeer(_Peer):
 
 def _rpc(channel: _Channel) -> RpcChannel:
     """``channel`` as the notifier takes it."""
-    return cast("RpcChannel", channel)
+    return cast(RpcChannel, channel)
 
 
 def _notifier(trigger: str, clock: _Clock | None = None) -> _PeerNotifier:

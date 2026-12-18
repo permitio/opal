@@ -9,16 +9,12 @@ per fetch that brought something, forever.
 import os
 import re
 import time
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import pytest
-from helpers import RepoMutator, compose, gitea_repo_url, wait_until
+from helpers import GiteaAdmin, OpalServerClient, RepoMutator, compose, gitea_repo_url, wait_until
 from invariants import BASE_DIR_IN_CONTAINER, source_id
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from helpers import GiteaAdmin, OpalServerClient
 
 # The gate's bound. opal_server runs with it for this test only (see
 # OPAL_TEST_REPACK_PACK_LIMIT in docker-compose.yml): 55 pushes against the
@@ -92,7 +88,7 @@ def _repack_log_entries(sid: str) -> list[dict[str, str]]:
 
 def _served_hash(opal: OpalServerClient) -> str | None:
     # The bundle's hash is a str, when it has one.
-    return cast("str | None", opal.get_scope_policy(_SCOPE).json().get("hash"))
+    return cast(str | None, opal.get_scope_policy(_SCOPE).json().get("hash"))
 
 
 def _recreate_opal_server(opal: OpalServerClient) -> float:

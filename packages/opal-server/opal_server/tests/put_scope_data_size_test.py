@@ -12,15 +12,13 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from opal_server.config import opal_server_config
 from opal_server.tests import scope_routes_allowed_scopes_test
 from opal_server.tests.scope_routes_allowed_scopes_test import _Server
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.
 _isolated = scope_routes_allowed_scopes_test._isolated
@@ -80,7 +78,7 @@ def _data_parts(server: _Server) -> list[tuple[list[str], list[str]]]:
     """Each data publish's topics and the destinations of its entries."""
     assert server.pubsub is not None
     return sorted(
-        (sorted(topics), [entry["dst_path"] for entry in cast("dict[str, Any]", data)["entries"]])
+        (sorted(topics), [entry["dst_path"] for entry in cast(dict[str, Any], data)["entries"]])
         for topics, data in server.pubsub.published
         if isinstance(topics, list) and any(":data:" in t for t in topics)
     )

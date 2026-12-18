@@ -19,13 +19,12 @@ import re
 import sys
 import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 import yaml
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/image_gate.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -37,7 +36,7 @@ image_gate = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = image_gate
 SPEC.loader.exec_module(image_gate)
 
-TODAY = cast("dt.date", image_gate.local_today())
+TODAY = cast(dt.date, image_gate.local_today())
 SERVER = "permitio/opal-server:test"
 CLIENT = "permitio/opal-client:test"
 CEDAR = "permitio/opal-client-cedar:test"

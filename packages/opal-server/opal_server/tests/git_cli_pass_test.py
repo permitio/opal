@@ -18,29 +18,25 @@ import shutil
 import subprocess
 import time
 import uuid
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import git
 import pygit2
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import git_clone, on_path
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as _Scopes
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -90,8 +86,8 @@ def _scope(scope_id: str, url: str, branch: str = "main") -> Scope:
 def _service(tmp_path: Path, scopes: list[Scope], pubsub: _PubSub | None = None) -> ScopesService:
     return ScopesService(
         base_dir=tmp_path / "opal",
-        scopes=cast("ScopeRepository", _Scopes(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub if pubsub is not None else _PubSub()),
+        scopes=cast(ScopeRepository, _Scopes(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub if pubsub is not None else _PubSub()),
     )
 
 

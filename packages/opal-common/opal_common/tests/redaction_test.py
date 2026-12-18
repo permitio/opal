@@ -11,7 +11,9 @@ protected at once - while leaving ``.model_dump()`` / ``.model_dump_json()`` (th
 untouched.
 """
 
-from typing import TYPE_CHECKING, Never
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Never
 
 import pytest
 from loguru import logger
@@ -25,12 +27,7 @@ from opal_common.git_utils import env
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.redaction_fixtures import without_log_patcher
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
-    from pydantic import BaseModel
+from pydantic import BaseModel
 
 SECRET_TOKEN = "Bearer super-secret-token-must-not-leak"
 

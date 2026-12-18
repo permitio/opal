@@ -18,10 +18,13 @@ import datetime as dt
 import hashlib
 import shutil
 import time
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pygit2
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -42,18 +45,15 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.scopes.purge import purge_local_memory
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -163,8 +163,8 @@ def _scope_on(url: str, branch: str) -> Scope:
 def _service(tmp_path: Path, scopes: list[Scope]) -> ScopesService:
     return ScopesService(
         base_dir=tmp_path / "base",
-        scopes=cast("ScopeRepository", _Scopes(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
+        scopes=cast(ScopeRepository, _Scopes(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, _PubSub()),
     )
 
 
@@ -522,7 +522,7 @@ def test_a_branch_whose_ref_cannot_be_looked_up_is_left_out_with_one_warning(
 
     for _ in range(2):
         args = fetcher._narrow_fetch_args(
-            cast("pygit2.Repository", _Repo()), frozenset({"ok", "bad"})
+            cast(pygit2.Repository, _Repo()), frozenset({"ok", "bad"})
         )
 
     assert args == {
@@ -971,8 +971,8 @@ async def test_a_poll_only_pass_asks_for_the_branches_of_scopes_it_does_not_poll
     polled.policy.poll_updates = True
     service = ScopesService(
         base_dir=tmp_path / "base",
-        scopes=cast("ScopeRepository", _Scopes([polled, _scope("s-quiet", url, "quiet")])),
-        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
+        scopes=cast(ScopeRepository, _Scopes([polled, _scope("s-quiet", url, "quiet")])),
+        pubsub_endpoint=cast(PubSubEndpoint, _PubSub()),
     )
     await service.sync_scope(scope_id="s-polled")
     git_http.bodies.clear()
@@ -1317,5 +1317,5 @@ async def test_force_fetch_not_downgraded_by_sibling_source(
         lambda _repo, _branch, _remote: True,
     )
 
-    repo = cast("pygit2.Repository", object())
+    repo = cast(pygit2.Repository, object())
     assert await fetcher_y._should_fetch(repo=repo, force_fetch=True, req_time=req_time) is True

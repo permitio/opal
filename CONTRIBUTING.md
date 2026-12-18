@@ -146,10 +146,10 @@ uvicorn opal_client.main:app --reload
 
 You can build the Docker images for the OPAL server and client using the following commands:
 ```bash
-make docker-build-server
-make docker-build-client  # with inline OPA engine
-make docker-build-client-cedar  # with inline cedar agent engine
-make docker-build-client-standalone  # without inline engine
+docker build -t permitio/opal-server --target server -f docker/Dockerfile .
+docker build -t permitio/opal-client --target client -f docker/Dockerfile .  # with inline OPA engine
+docker build -t permitio/opal-client-cedar --target client-cedar -f docker/Dockerfile .  # with inline cedar agent engine
+docker build -t permitio/opal-client-standalone --target client-standalone -f docker/Dockerfile .  # without inline engine
 ```
 
 The images install their Python packages from `uv.lock`: their Dockerfile exports the `image`

@@ -12,8 +12,10 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Never, cast
+from typing import Any, Never, cast
 
 import pytest
 from opal_common.monitoring import metrics
@@ -22,22 +24,17 @@ from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, health
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
+from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import GitPolicyFetcher, cli_ops_past_bound, run_git_cli_op
 from opal_server.health import (
     HEARTBEAT_FILE_NAME,
     LeaderHeartbeat,
     emit_repo_fetch_metrics,
 )
+from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 from opal_server.tests.git_clone import ManualClock
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    from opal_server.git_cli import OnGone
-    from opal_server.scopes.service import ScopesService
 
 _URL = "https://git.example.com/org/policy.git"
 
@@ -560,7 +557,7 @@ class _Service:
 
 def _task(*, fail: bool = False) -> ScopesPolicyWatcherTask:
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = cast("ScopesService", _Service(fail=fail))
+    task._service = cast(ScopesService, _Service(fail=fail))
     task._passes = _SyncPassQueue(task._run_pass)
     return task
 

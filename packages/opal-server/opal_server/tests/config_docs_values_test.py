@@ -26,17 +26,15 @@ import re
 import shlex
 import tokenize
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from opal_client.config import OpalClientConfig, opal_client_config
+from opal_common.confi import Confi
 from opal_common.config import OpalCommonConfig, opal_common_config
 from opal_server import config as server_config_module
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
-
-if TYPE_CHECKING:
-    from opal_common.confi import Confi
 
 _PACKAGES = Path(server_config_module.__file__).parents[2]
 _CONFIGS = (
@@ -56,15 +54,15 @@ _PLACEHOLDERS = {
 def _sections(mdx: str) -> list[tuple[str, str]]:
     """(key, body) of each `#### OPAL_<key>` section."""
     sections = re.findall(r"^#### OPAL_(\w+)\n(.*?)(?=^#{2,4} |\Z)", mdx, re.MULTILINE | re.DOTALL)
-    return cast("list[tuple[str, str]]", sections)
+    return cast(list[tuple[str, str]], sections)
 
 
 def _default(body: str) -> str | None:
     inline = re.search(r"^Default: `([^`]*)`", body, re.MULTILINE)
     if inline:
-        return cast("str", inline.group(1))
+        return cast(str, inline.group(1))
     block = re.search(r"^Default:\s*\n```\w*\n(.*?)\n```", body, re.MULTILINE | re.DOTALL)
-    return cast("str", block.group(1)) if block else None
+    return cast(str, block.group(1)) if block else None
 
 
 def _documented_values(mdx: str) -> list[tuple[str, str | None, str]]:
@@ -81,7 +79,7 @@ def _documented_values(mdx: str) -> list[tuple[str, str | None, str]]:
         for token in shlex.split(block, comments=True):
             assignment = re.fullmatch(r"OPAL_(\w+)=(.*)", token, re.DOTALL)
             if assignment:
-                key, value = cast("tuple[str, str]", assignment.groups())
+                key, value = cast(tuple[str, str], assignment.groups())
                 values.append((key, value, "export example"))
     for key, value in re.findall(r"`OPAL_(\w+)=([^`]*)`", mdx):
         values.append((key, value, "inline example"))

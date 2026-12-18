@@ -8,13 +8,10 @@ removed imports cleanly and fails later, in whoever reads it first.
 import importlib
 import inspect
 import pkgutil
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from types import ModuleType
 
 import opal_common
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from types import ModuleType
 
 
 def _modules() -> Iterator[ModuleType]:

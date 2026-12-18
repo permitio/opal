@@ -19,8 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 from opal_client.engine.options import (
@@ -30,9 +30,6 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.engine.runner import OpaRunner
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
 
 # A port nothing else in the suite binds; the server is killed immediately.
 PROBE_ADDR = "127.0.0.1:18181"

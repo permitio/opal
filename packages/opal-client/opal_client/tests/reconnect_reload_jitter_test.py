@@ -17,7 +17,8 @@ none. Each then follows the updater from event to event.
 
 import asyncio
 import socket
-from typing import TYPE_CHECKING, Any, Self
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -26,7 +27,7 @@ import uvicorn
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from fastapi import FastAPI
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint
 from fastapi_websocket_rpc import RpcMethodsBase
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_client import pubsub_connection
@@ -35,11 +36,6 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-
-    from fastapi_websocket_pubsub import PubSubClient
 
 AN_HOUR = 3600
 #: How long a test waits for an event before it fails. Only a broken wait gets there.

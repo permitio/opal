@@ -19,7 +19,7 @@ cancelled.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, override
+from typing import Any, override
 
 import pytest
 from opal_client.data.fetcher import DataFetcher
@@ -28,10 +28,8 @@ from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
     JsonableValue,
 )
+from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
-
-if TYPE_CHECKING:
-    from opal_common.fetcher.events import FetcherConfig
 
 DATA_TOPICS = ["policy_data"]
 

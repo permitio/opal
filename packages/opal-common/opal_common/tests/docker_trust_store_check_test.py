@@ -19,17 +19,15 @@ import ssl
 import subprocess
 import sys
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import certifi
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.utils import CryptographyDeprecationWarning
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 _SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "check_trust_store.py"
 FIXTURE = Path(__file__).with_name("emudhra_compromised_cas.pem")
@@ -306,7 +304,7 @@ SERIAL, ISSUER, SUBJECT, KEY = (
 def _field_content_length(field: bytes) -> int:
     # The script is loaded by path, so its types are unknown; _element returns
     # where the element's content starts and where the element ends.
-    content_start, end = cast("tuple[int, int]", check_trust_store._element(field, 0))
+    content_start, end = cast(tuple[int, int], check_trust_store._element(field, 0))
     return end - content_start
 
 

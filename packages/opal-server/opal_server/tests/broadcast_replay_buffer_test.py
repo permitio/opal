@@ -20,15 +20,16 @@ payload limit emulated; no Postgres is contacted.
 """
 
 import json
-from typing import TYPE_CHECKING, Protocol, cast, override
+from typing import Protocol, cast, override
 
 import aiokafka.errors
 import asyncpg.exceptions
 import pytest
 import redis.exceptions
 from broadcaster import Broadcast
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
@@ -38,10 +39,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
-
-if TYPE_CHECKING:
-    from opal_common.tests.redaction_fixtures import CapturedLogs
-    from opal_server.pubsub import PubSub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -197,7 +194,7 @@ async def _publish(pubsub: PubSub, number: int, size: int = SMALL, topic: str = 
 
 def _held(pubsub: PubSub) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [cast("dict[str, int]", data)["n"] for _, data in _broadcaster(pubsub)._outbound_buffer]
+    return [cast(dict[str, int], data)["n"] for _, data in _broadcaster(pubsub)._outbound_buffer]
 
 
 async def _replay(pubsub: PubSub) -> None:

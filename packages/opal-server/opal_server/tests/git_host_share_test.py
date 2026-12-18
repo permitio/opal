@@ -19,12 +19,23 @@ its scopes.
 import asyncio
 import threading
 import weakref
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+)
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Never, cast
+from pathlib import Path
+from typing import Any, Never, cast
 
 import opal_server.git_fetcher as git_fetcher_module
 import pytest
 import pytest_asyncio
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -32,6 +43,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitHostShareExceeded,
@@ -44,25 +56,10 @@ from opal_server.git_fetcher import (
     shutdown_git_executor,
 )
 from opal_server.scopes import source_url
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
 from opal_server.tests.scope_fakes import NullPubSub
-
-if TYPE_CHECKING:
-    from collections.abc import (
-        AsyncIterator,
-        Awaitable,
-        Callable,
-        Collection,
-        Generator,
-        Iterable,
-        Iterator,
-    )
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.git_cli import OnGone
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
@@ -1069,8 +1066,8 @@ def _held_pass(
     """
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", _Store(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", NullPubSub()),
+        scopes=cast(ScopeRepository, _Store(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, NullPubSub()),
     )
     started: list[str] = []
     end = asyncio.Event()

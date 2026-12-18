@@ -13,7 +13,7 @@ logged without its body. Either way it is retried as before.
 
 import gzip
 import json
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Callable, Iterable
 
 import pytest
 import pytest_asyncio
@@ -27,9 +27,6 @@ from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreCli
 from opal_common.config import opal_common_config
 from opal_common.http_utils import FetchedResponseTooLargeError
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable
 
 LIMIT = 2000
 

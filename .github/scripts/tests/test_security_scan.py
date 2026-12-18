@@ -19,12 +19,11 @@ import secrets
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCAN = ".github/scripts/security-scan.sh"
 COPIED = (

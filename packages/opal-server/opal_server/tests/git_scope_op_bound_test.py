@@ -18,16 +18,19 @@ import asyncio
 import socket
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, Never, cast
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+from typing import Any, Never, cast
 
 import pygit2
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, GitCliTimeoutError
+from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitHostShareExceeded,
@@ -36,19 +39,12 @@ from opal_server.git_fetcher import (
     shutdown_git_executor,
 )
 from opal_server.scopes import source_url
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import NullPubSub
 from opal_server.tests.scope_policy_clone_wait_test import on_idle_clock, until
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_server.git_cli import OnGone
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitOrigin
 
 # The fixture a test here uses, from the module that defines it.
 __all__ = ["on_idle_clock"]
@@ -411,7 +407,7 @@ async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
     service = ScopesService(
         base_dir=base,
         scopes=cast(
-            "ScopeRepository",
+            ScopeRepository,
             _Store(
                 [
                     _on("moved", git_origin.url, "master"),
@@ -419,7 +415,7 @@ async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
                 ]
             ),
         ),
-        pubsub_endpoint=cast("PubSubEndpoint", NullPubSub()),
+        pubsub_endpoint=cast(PubSubEndpoint, NullPubSub()),
     )
     await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
     clone = GitPolicyFetcher.repo_clone_path(base, (await service._scopes.get("sibling")).policy)

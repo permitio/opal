@@ -4,7 +4,7 @@ The server's watcher factory passes None then. A git source refuses it when made
 source is made, and an AWS S3 signature, which needs the server's host, is refused.
 """
 
-from pathlib import Path  # noqa: TC003  # plain imports in tests
+from pathlib import Path  # plain imports in tests
 
 import pytest
 from opal_common.sources.api_policy_source import ApiPolicySource

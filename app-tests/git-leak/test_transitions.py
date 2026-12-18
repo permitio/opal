@@ -6,11 +6,11 @@ See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
 import contextlib
 import os
 import random
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from helpers import (
+    OpalServerClient,
     bounce_postgres,
     gitea_repo_url,
     list_seeded_repos,
@@ -21,9 +21,6 @@ from helpers import (
     worker_pids,
 )
 from invariants import clone_dirs, source_id
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
 
 
 def _put_hung_scope(opal: OpalServerClient, scope_id: str, url: str) -> None:

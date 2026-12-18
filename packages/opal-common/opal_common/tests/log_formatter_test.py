@@ -7,14 +7,12 @@ into it reached the serialized output and each sink after the formatter's.
 """
 
 import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 from loguru import logger
 from opal_common.logging_utils.formatter import Formatter
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
 
 LONG_NAME = "fastapi_websocket_rpc.websocket_rpc_endpoint"
 SHORT_NAME = "fastapi_websocket_rpc.websocket_rpc_e..."

@@ -11,15 +11,12 @@ network.
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/verify_release.py"
 IMAGE = "permitio/opal-server@sha256:" + "a" * 64

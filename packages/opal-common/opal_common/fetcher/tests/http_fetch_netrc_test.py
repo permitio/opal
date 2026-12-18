@@ -7,7 +7,9 @@ environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) are still used, with the
 netrc credentials of the proxy itself.
 """
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -15,10 +17,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_common.config import opal_common_config
 from opal_common.fetcher.tests.conftest import fetch_once
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
 
 
 class Recorder:

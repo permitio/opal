@@ -11,29 +11,26 @@ stored with one before is still read, listed and served.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from httpx2 import Response
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope, scope_id_refusal
 from opal_server.config import opal_server_config
 from opal_server.pubsub import foreign_topics_for_log
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from pydantic import ValidationError
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from httpx2 import Response
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.redis_utils import RedisDB
 
 _REFUSED = [
     "x:data:y",
@@ -108,12 +105,12 @@ def _app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: _Scopes, pubsub: _PubSub
 ) -> TestClient:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    scopes = cast("ScopeRepository", store)
-    endpoint = cast("PubSubEndpoint", pubsub)
+    scopes = cast(ScopeRepository, store)
+    endpoint = cast(PubSubEndpoint, pubsub)
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, cast("JWTAuthenticator", _Authenticator()), endpoint, service),
+        init_scope_router(scopes, cast(JWTAuthenticator, _Authenticator()), endpoint, service),
         prefix="/scopes",
     )
     return TestClient(app)
@@ -179,7 +176,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
     scope, does not fail on it.
     """
     stored = {"x:data:y": _record("x:data:y"), "acme": _record("acme")}
-    repository = ScopeRepository(cast("RedisDB", _RedisDB(stored)))
+    repository = ScopeRepository(cast(RedisDB, _RedisDB(stored)))
 
     assert (await repository.get("x:data:y")).scope_id == "x:data:y"
     assert sorted(s.scope_id for s in await repository.all()) == ["acme", "x:data:y"]
@@ -189,7 +186,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
 async def test_a_scope_stored_with_such_an_id_before_is_still_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repository = ScopeRepository(cast("RedisDB", _RedisDB({"x:data": _record("x:data")})))
+    repository = ScopeRepository(cast(RedisDB, _RedisDB({"x:data": _record("x:data")})))
     store = _Scopes()
     store.records["x:data"] = await repository.get("x:data")
     http = _app(tmp_path, monkeypatch, store, _PubSub())

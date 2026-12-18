@@ -15,16 +15,14 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 import yaml
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/mutation_gate.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -473,7 +471,7 @@ def test_more_than_a_quarter_of_the_sample_not_run_is_inconclusive(
 
 
 def test_a_mutant_in_error_did_not_run_however_many_were_not_run() -> None:
-    run = cast("gate.Run", run_of(killed=1, not_run=3))
+    run = cast(gate.Run, run_of(killed=1, not_run=3))
     run.errors.append("p.py:1: 1 -> 2: pytest exited 3: INTERNALERROR")
 
     assert gate.verdict(run, full=False)[0] == 2

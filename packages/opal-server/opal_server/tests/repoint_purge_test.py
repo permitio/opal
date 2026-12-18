@@ -6,28 +6,24 @@ test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
 one for the deleted scope's source.
 """
 
-from typing import TYPE_CHECKING, Any, Never, cast, override
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Never, cast, override
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import git_scope as _scope
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.schemas.scopes import Scope
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 
 class FakeScopeRepository:
@@ -61,12 +57,12 @@ class FakePubSubEndpoint:
 def _client(
     repo: FakeScopeRepository, pubsub: FakePubSubEndpoint | None, base_dir: Path
 ) -> TestClient:
-    scopes = cast("ScopeRepository", repo)
-    endpoint = cast("PubSubEndpoint", pubsub)
+    scopes = cast(ScopeRepository, repo)
+    endpoint = cast(PubSubEndpoint, pubsub)
     service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=endpoint)
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, cast("JWTAuthenticator", FakeAuthenticator()), endpoint, service),
+        init_scope_router(scopes, cast(JWTAuthenticator, FakeAuthenticator()), endpoint, service),
         prefix="/scopes",
     )
     return TestClient(app)

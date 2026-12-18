@@ -140,7 +140,8 @@ uv run --locked opal-client --help
 uv run --locked pytest            # run the unit tests
 ```
 
-The images are built with `make docker-build-server` and `make docker-build-client`. See
+The images are built with `docker build -t permitio/opal-server --target server -f docker/Dockerfile .`
+and the same with `--target client` and `permitio/opal-client`. See
 [CONTRIBUTING.md](CONTRIBUTING.md#development) for the full setup.
 
 ## Contributing to OPAL

@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never
 from urllib.parse import unquote, urlsplit
@@ -29,6 +30,7 @@ import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
+    GitPolicyScopeSource,
     SSHAuthData,
     UserPassAuthData,
 )
@@ -41,6 +43,7 @@ from opal_server.git_cli import (
     GitCliLocalError,
     GitCliRefusedSourceError,
     GitCliTimeoutError,
+    OnGone,
     cli_clone,
     cli_fetch,
     clone_lock_path,
@@ -48,25 +51,22 @@ from opal_server.git_cli import (
     known_hosts_file,
     validate_git_cli_settings,
 )
+from opal_server.tests.conftest import (
+    Dripper,
+    DumbHttpServer,
+    GitHttpServer,
+    GitOrigin,
+    Sshd,
+    TlsCert,
+)
 from opal_server.tests.git_clone import git_clone, ignore_sigterm, on_path, out_of_reach
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator
-
     from loguru import Record
-    from opal_common.schemas.policy_source import GitPolicyScopeSource
-    from opal_server.git_cli import OnGone
-    from opal_server.tests.conftest import (
-        Dripper,
-        DumbHttpServer,
-        GitHttpServer,
-        GitOrigin,
-        Sshd,
-        TlsCert,
-    )
+
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

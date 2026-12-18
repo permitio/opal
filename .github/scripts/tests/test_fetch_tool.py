@@ -10,12 +10,10 @@ import hashlib
 import io
 import tarfile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/fetch-tool.sh"
 LOCK = ".github/binaries.lock"

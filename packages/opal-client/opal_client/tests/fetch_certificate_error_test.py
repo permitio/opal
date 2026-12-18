@@ -14,7 +14,8 @@ The server here presents a self-signed certificate for 127.0.0.1.
 """
 
 import asyncio
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -31,10 +32,6 @@ from opal_common.fetcher.tests.http_fetch_custom_ca_test import (
     _Tls,
 )
 from opal_common.http_utils import FetchCertificateError, redact_url
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
 
 DATA = {"served": "over TLS"}
 SETTINGS = (

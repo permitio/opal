@@ -19,21 +19,17 @@ endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 import asyncio
 import contextlib
 import time
-from typing import TYPE_CHECKING
+from collections.abc import AsyncGenerator
 
 import pytest
 from aiohttp import web
 from opal_client.config import opal_client_config
 from opal_client.policy_store.cedar_client import CedarClient
+from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 
 
 def _make_transaction(transaction_type: TransactionType, *, success: bool) -> StoreTransaction:

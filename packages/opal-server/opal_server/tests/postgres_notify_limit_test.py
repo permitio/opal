@@ -23,11 +23,19 @@ nothing, so on a Postgres backbone the server logs a WARNING at start.
 """
 
 import json
-from typing import TYPE_CHECKING, Any, cast, override
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast, override
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import TopicList
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataUpdate, ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -40,6 +48,7 @@ from opal_server.data.data_update_publisher import (
     json_size,
     largest_broadcast_bytes,
 )
+from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests import scope_routes_allowed_scopes_test
 from opal_server.tests.broadcast_replay_buffer_test import (
@@ -54,18 +63,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _pubsub_without_auth,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    import httpx2
-    from fastapi_websocket_pubsub import TopicList
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
-    from fastapi_websocket_rpc.rpc_channel import RpcChannel
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.pubsub import PubSub
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -135,7 +132,7 @@ def _post(update: dict[str, Any]) -> tuple[httpx2.Response, _Recorder]:
         init_data_updates_router(
             DataUpdatePublisher(recorder),
             ServerDataSourceConfig(config={"entries": []}),
-            cast("JWTAuthenticator", _Authenticator()),
+            cast(JWTAuthenticator, _Authenticator()),
         )
     )
     response = TestClient(app).post(
@@ -356,7 +353,7 @@ def _ws_peer(
     """
     channel.context["claims"] = claims
     # The library's endpoint does not type its methods.
-    methods = cast("RpcEventServerMethods", pubsub.endpoint.methods._copy_())
+    methods = cast(RpcEventServerMethods, pubsub.endpoint.methods._copy_())
     methods._set_channel_(channel)
     return methods
 
@@ -370,8 +367,8 @@ async def _listener_on(pubsub: PubSub, topic: str) -> RpcEventServerMethods:
 
 async def _delivered(pubsub: PubSub, listener: RpcEventServerMethods) -> list[object]:
     """What ``listener`` was sent, once every message is acknowledged."""
-    channel = cast("_Listener", listener.channel)
-    await _wait_for(lambda: pubsub.notifier.pending(cast("RpcChannel", channel)) == 0)
+    channel = cast(_Listener, listener.channel)
+    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)) == 0)
     return channel.received
 
 

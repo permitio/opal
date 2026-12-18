@@ -29,7 +29,8 @@ import base64
 import json
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import jwt
 import pytest
@@ -52,9 +53,6 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_common.tests.log_capture import capture_records
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"

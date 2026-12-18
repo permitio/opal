@@ -16,7 +16,8 @@ setting off, nothing changes: an entry is fetched once per load.
 
 import asyncio
 from collections import Counter
-from typing import TYPE_CHECKING, Any, override
+from collections.abc import Callable, Iterable
+from typing import Any, override
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,18 +26,14 @@ from opal_client.data import updater as updater_module
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.fetcher.events import FetcherConfig
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.schemas.data import (
     DataSourceConfig,
     DataSourceEntryWithPollingInterval,
+    JsonableValue,
 )
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
-    from opal_common.fetcher.events import FetcherConfig
-    from opal_common.schemas.data import JsonableValue
 
 TOPIC = "policy_data"
 A = "https://data.example/a"

@@ -10,16 +10,12 @@ and credentials allowed, as before. The answers of the server's 500 handler
 follow the same rule.
 """
 
-from typing import TYPE_CHECKING
-
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.config import opal_common_config
 from opal_common.middleware import configure_middleware
-
-if TYPE_CHECKING:
-    import httpx2
 
 SITE = "https://site.example"
 

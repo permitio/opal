@@ -17,14 +17,18 @@ The tests run the real OpalServer app with a small limit.
 
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 
 import pytest
 import starlette.requests
 from fastapi.testclient import TestClient
 from opal_common.authentication import deps as authentication_deps
 from opal_common.authentication.signer import JWTSigner
-from opal_common.authentication.types import JWTAlgorithm
+from opal_common.authentication.types import JWTAlgorithm, JWTClaims
+from opal_common.authentication.verifier import JWTVerifier
+from opal_common.schemas.data import DataUpdate
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
@@ -36,15 +40,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
-    from opal_common.authentication.types import JWTClaims
-    from opal_common.authentication.verifier import JWTVerifier
-    from opal_common.schemas.data import DataUpdate
-    from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 LIMIT = 1024
 MIB = 1024 * 1024

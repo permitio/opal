@@ -1,13 +1,9 @@
 import os
 import time
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
-from helpers import compose, gitea_repo_url, list_seeded_repos
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
+from helpers import OpalServerClient, compose, gitea_repo_url, list_seeded_repos
 
 
 @pytest.mark.timeout(2400)

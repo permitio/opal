@@ -37,8 +37,10 @@ local origin.
 import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Never
+from pathlib import Path
+from typing import Any, Never
 
 import opal_server.scopes.task as task_module
 import pytest
@@ -56,7 +58,7 @@ from opal_common.tests.keyless_start import (
     keyless_env,
     run,
 )
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import cli, git_cli, git_fetcher, startup_checks
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
@@ -65,16 +67,10 @@ from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
+from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 from typer.testing import CliRunner
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.tests.conftest import GitOrigin
 
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _UVICORN = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]

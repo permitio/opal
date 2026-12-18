@@ -48,6 +48,7 @@ git-leak = [
 ]
 # The release: the version the release computes with semver2pypi.py, and the tools of the build.
 release = [
+    "hatchling==1.33.0",
     "packaging==26.4",
     "semver==3.2.1",
     "setuptools==84.2.1",
@@ -180,6 +181,10 @@ detect-same-package = false
     "SLF001",  # white-box tests reach into private state on purpose
     "D1",      # test names document the test; docstrings where they add something
     "S603",    # tests run opa, git, docker or this interpreter with the test's own arguments
+    "TC001",   # tests import at runtime, so an import's side effects run when the test loads
+    "TC002",   # same: third-party imports stay plain, not under TYPE_CHECKING
+    "TC003",   # same: standard-library imports stay plain, not under TYPE_CHECKING
+    "TC006",   # casts in tests name the imported types directly, not as quoted strings
 ]
 # Probes that record every exception a provider raises as that probe's result, and print
 # the report: narrowing the catch would end the sweep at the first failure.
@@ -189,6 +194,8 @@ detect-same-package = false
 
 [tool.ty.environment]
 python-version = "3.14"
+# The images and CI run on Linux; the same answer on every machine.
+python-platform = "linux"
 # The three packages' source roots, so first-party imports resolve without an install.
 extra-paths = [
     "packages/opal-common",
@@ -215,9 +222,25 @@ respect-type-ignore-comments = false
 # Lock files and the docs site's package metadata hold hashes and names, not prose.
 extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
 
+[tool.typos.default]
+# Base64 runs (PEM keys and certificates in tests) and lines that misspell on purpose
+# and already say so with a codespell:ignore marker: their letters are data, not prose.
+extend-ignore-re = [
+    "[A-Za-z0-9+/]{40,}={0,2}",
+    "(?Rm)^.*#\\s*codespell:ignore.*$",
+]
+
+[tool.typos.default.extend-identifiers]
+# pydantic's model_config key, as in ser_json_timedelta.
+ser_json_timedelta = "ser_json_timedelta"
+
 [tool.typos.default.extend-words]
 # A module name (opal_common.logging_utils.thirdparty), not a misspelling.
 thirdparty = "thirdparty"
+# The Confi boolean and number tests read this misspelling of "true" on purpose.
+ture = "ture"
+# pydantic's serializer name, as in ser_json_timedelta.
+ser = "ser"
 # The PyPI package name, in a Dockerfile's pip command.
 certifi = "certifi"
 

@@ -11,16 +11,14 @@ non-https webhook run the real notify.sh, which does not post in those cases.
 
 import json
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/digest.sh"
 NOTIFY = ".github/scripts/notify.sh"

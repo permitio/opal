@@ -6,23 +6,19 @@ test_randomized_churn_holds_invariants is lifted once this holds).
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Never, cast, override
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+from typing import Never, cast, override
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import ScopePurgeCommand, handle_purge_message
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import git_scope as _git_scope
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
-    from pathlib import Path
-
-    from opal_common.schemas.scopes import Scope
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 
 def _source(url: str = "https://git/repo-a.git") -> GitPolicyScopeSource:
@@ -118,7 +114,7 @@ async def test_repointed_scope_is_not_cloned_against_stale_source(
     repointed = _git_scope("scope-1", "https://git/repo-b.git")
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository(repointed)),
+        scopes=cast(ScopeRepository, FakeScopeRepository(repointed)),
         pubsub_endpoint=None,
     )
 
@@ -134,7 +130,7 @@ async def test_unrepointed_scope_still_clones(
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository(scope)),
+        scopes=cast(ScopeRepository, FakeScopeRepository(scope)),
         pubsub_endpoint=None,
     )
 
@@ -158,7 +154,7 @@ async def test_deleted_scope_is_not_cloned_through_real_closure(
     svc = ScopesService(
         base_dir=tmp_path,
         # get() raises ScopeNotFoundError
-        scopes=cast("ScopeRepository", FakeScopeRepository(None)),
+        scopes=cast(ScopeRepository, FakeScopeRepository(None)),
         pubsub_endpoint=None,
     )
 
@@ -237,7 +233,7 @@ async def test_sync_after_the_delete_purge_leaves_no_repo_lock(
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
     svc = ScopesService(
-        base_dir=tmp_path, scopes=cast("ScopeRepository", store), pubsub_endpoint=None
+        base_dir=tmp_path, scopes=cast(ScopeRepository, store), pubsub_endpoint=None
     )
     sid = GitPolicyFetcher.source_id(scope.policy)
     clones = _record_clones(monkeypatch)
@@ -267,7 +263,7 @@ async def test_sync_after_the_fleet_purge_leaves_no_repo_lock(
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     store = _StoreWithDelete(scope)
     svc = ScopesService(
-        base_dir=tmp_path, scopes=cast("ScopeRepository", store), pubsub_endpoint=None
+        base_dir=tmp_path, scopes=cast(ScopeRepository, store), pubsub_endpoint=None
     )
     sid = GitPolicyFetcher.source_id(scope.policy)
     clones = _record_clones(monkeypatch)
@@ -307,7 +303,7 @@ async def test_sync_queued_behind_the_delete_purge_leaves_no_repo_lock(
     read_gate = asyncio.Event()
     store.read_gate = read_gate
     svc = ScopesService(
-        base_dir=tmp_path, scopes=cast("ScopeRepository", store), pubsub_endpoint=None
+        base_dir=tmp_path, scopes=cast(ScopeRepository, store), pubsub_endpoint=None
     )
     sid = GitPolicyFetcher.source_id(scope.policy)
     clones = _record_clones(monkeypatch)

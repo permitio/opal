@@ -8,16 +8,13 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable
+from typing import Any
 from unittest.mock import NonCallableMock
 
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.scope_repository import ScopeNotFoundError
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
 
 # --- authenticators -----------------------------------------------------------
 

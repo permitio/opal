@@ -1,10 +1,11 @@
 import hashlib
 import hmac
 import json
+import multiprocessing.synchronize
 import os
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
-from typing import TYPE_CHECKING
 
 import pytest
 import uvicorn
@@ -18,10 +19,6 @@ from opal_server.policy.webhook.deps import (
     extracted_git_changes,
     validate_git_secret_or_throw_factory,
 )
-
-if TYPE_CHECKING:
-    import multiprocessing.synchronize
-    from collections.abc import AsyncGenerator, Iterator
 
 PORT = int(os.environ.get("PORT") or "9125")
 

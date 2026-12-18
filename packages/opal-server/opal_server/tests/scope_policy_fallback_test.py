@@ -7,8 +7,9 @@ PR2-era regression lock).
 """
 
 import asyncio
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Never, cast
+from typing import Never, cast
 
 import httpx
 import pygit2
@@ -16,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from git import NoSuchPathError
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
@@ -34,19 +36,14 @@ from opal_server.git_fetcher import (
     clone_landed,
 )
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import git_clone, unpack_refs
 from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import until
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 type _Auth = NoAuthData | GitHubTokenAuthData | UserPassAuthData | SSHAuthData
 
@@ -66,12 +63,12 @@ def _scope(scope_id: str, url: str, branch: str = "main", auth: _Auth | None = N
 
 def _app(repo: FakeScopeRepository, base_dir: Path) -> tuple[FastAPI, ScopesService]:
     """The scopes routes on ``repo``, with authentication off and no pub/sub."""
-    scopes = cast("ScopeRepository", repo)
+    scopes = cast(ScopeRepository, repo)
     service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=None)
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            scopes, cast("JWTAuthenticator", FakeAuthenticator()), NO_PUBSUB_ENDPOINT, service
+            scopes, cast(JWTAuthenticator, FakeAuthenticator()), NO_PUBSUB_ENDPOINT, service
         ),
         prefix="/scopes",
     )

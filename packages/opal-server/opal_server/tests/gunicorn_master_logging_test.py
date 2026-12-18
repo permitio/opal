@@ -18,7 +18,10 @@ import json
 import logging
 import sys
 import threading
+from collections.abc import Callable, Generator, Iterator, Sequence
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Never, Protocol, cast, override
 
 import opal_common.logger as opal_logger
@@ -36,11 +39,8 @@ from opal_server.server import OpalServer
 from uvicorn.config import LOGGING_CONFIG
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Sequence
-    from importlib.machinery import ModuleSpec
-    from types import ModuleType
-
     from loguru import Record
+
 
 GUNICORN_CONF = Path(__file__).resolve().parents[4] / "scripts" / "gunicorn_conf.py"
 CREDENTIAL = "s3cret-FAKE-123"
@@ -133,7 +133,7 @@ def master_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[MasterLogs]:
     monkeypatch.setattr(opal_common_config, "LOG_TO_FILE", False)
     monkeypatch.setattr(opal_common_config, "LOG_PIPE_TO_STDERR", True)
     monkeypatch.setattr(opal_logger, "_logs_configured", False)
-    core = cast("_LoguruLogger", logger)._core
+    core = cast(_LoguruLogger, logger)._core
     # Private loguru state (as in redaction_fixtures.without_log_patcher):
     # fail loudly if a loguru upgrade renames it, rather than swap nothing.
     assert isinstance(core.handlers, dict), "loguru internals changed"

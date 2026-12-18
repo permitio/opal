@@ -10,16 +10,13 @@ unless the setting is sensitive.
 """
 
 import logging
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 from opal_common.confi import Confi, confi
 from opal_common.config import LOG_LEVELS, OpalCommonConfig
 from opal_common.tests.keyless_start import print_config
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 FAKE_KEY = "FAKE-KEY-123"
 # A typo of "true" that OPAL must refuse, not read as a default.

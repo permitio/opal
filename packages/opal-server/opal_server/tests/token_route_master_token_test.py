@@ -8,24 +8,19 @@ startup.
 The tests run the real OpalServer app.
 """
 
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
     PRIVATE_KEY,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from opal_common.tests.redaction_fixtures import CapturedLogs
 
 MASTER_TOKEN = "master-token-for-the-token-route-tests"
 DATASOURCE_REQUEST = {"type": "datasource"}

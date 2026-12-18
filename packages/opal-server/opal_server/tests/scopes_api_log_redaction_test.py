@@ -7,14 +7,17 @@ read. Git errors can quote the remote verbatim
 checks a text sink and a ``serialize=True`` sink.
 """
 
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Never, cast
+from pathlib import Path
+from typing import Never, cast
 
 import pytest
 import redis.exceptions
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -26,18 +29,12 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import api as scopes_api_module
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 
-if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
-    from pathlib import Path
+type _MakeBundle = Callable[[GitPolicyFetcher, str | None], Never]
 
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
-
-    type _MakeBundle = Callable[[GitPolicyFetcher, str | None], Never]
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -86,15 +83,15 @@ def _scope(scope_id: str) -> Scope:
 
 
 def _client(repo: FakeScopeRepository, base_dir: Path) -> TestClient:
-    scopes = cast("ScopeRepository", repo)
+    scopes = cast(ScopeRepository, repo)
     # Only the scope delete route uses the service's endpoint; these tests do not delete.
     service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=PubSubEndpoint())
     app = FastAPI()
     app.include_router(
         init_scope_router(
             scopes,
-            cast("JWTAuthenticator", FakeAuthenticator()),
-            cast("PubSubEndpoint", FakePubSub()),
+            cast(JWTAuthenticator, FakeAuthenticator()),
+            cast(PubSubEndpoint, FakePubSub()),
             service,
         ),
         prefix="/scopes",

@@ -13,9 +13,10 @@ off, are served as before.
 """
 
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import uuid4
 
+import httpx2
 import jwt
 import pytest
 from fastapi import FastAPI
@@ -25,16 +26,13 @@ from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
+from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
     PRIVATE_KEY,
 )
 from opal_server.tests.token_route_master_token_test import _signer
-
-if TYPE_CHECKING:
-    import httpx2
-    from opal_server.data.data_update_publisher import DataUpdatePublisher
 
 SECRET_HEADER = "Bearer secret-of-the-global-source"
 CONFIG = ServerDataSourceConfig(
@@ -50,7 +48,7 @@ CONFIG = ServerDataSourceConfig(
 )
 EXTERNAL = ServerDataSourceConfig(external_source_url="https://config.example.com/data/config")
 #: GET /data/config publishes nothing: the data router's publisher is never called.
-_UNUSED_PUBLISHER = cast("DataUpdatePublisher", object())
+_UNUSED_PUBLISHER = cast(DataUpdatePublisher, object())
 
 
 def _token(**claims: Any) -> str:

@@ -11,6 +11,7 @@ that syncs runs against a local sshd, and skips without one.
 
 import asyncio
 import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,15 +27,14 @@ from opal_server.git_cli import (
     validate_git_cli_settings,
 )
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-
     from loguru import Message, Record
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
+
 
 type _LogLines = Callable[[str], list[str]]
 

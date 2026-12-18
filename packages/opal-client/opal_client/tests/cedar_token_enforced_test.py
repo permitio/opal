@@ -16,7 +16,8 @@ enforcing the token from its environment or ignoring it.
 import asyncio
 import stat
 import sys
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -25,10 +26,6 @@ from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
 
 TOKEN = "cedar-token-for-tests"
 

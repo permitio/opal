@@ -8,14 +8,11 @@ packages' wheels and sdists, and runs the script on them in a throwaway copy of 
 import io
 import tarfile
 import zipfile
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from conftest import ThrowawayRepo
+from conftest import ThrowawayRepo
 
 SCRIPT = ".github/scripts/check_dist.py"
 WHEEL = "opal_common-0.0.0-py3-none-any.whl"

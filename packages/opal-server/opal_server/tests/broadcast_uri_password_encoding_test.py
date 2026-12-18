@@ -13,25 +13,24 @@ operator at startup when the password decodes to something no password
 holds, a control character, without warning about a correctly escaped one.
 """
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, cast
 
 import pytest
 from loguru import logger
+from opal_common.authentication.signer import JWTSigner
 from opal_server.broadcast_redis import connection_options
 from opal_server.publisher import password_decodes_to_control_characters
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from loguru import Record
-    from opal_common.authentication.signer import JWTSigner
 
 
 def _signer() -> JWTSigner:
     """A stand-in for the signer, which PubSub only keeps."""
-    return cast("JWTSigner", object())
+    return cast(JWTSigner, object())
 
 
 @pytest.fixture

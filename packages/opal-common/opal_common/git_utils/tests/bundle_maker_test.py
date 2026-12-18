@@ -1,17 +1,15 @@
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
+from git import Repo
+from git.objects import Commit
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
+from opal_common.git_utils.tests.conftest import Helpers
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.log_capture import capture_records
-
-if TYPE_CHECKING:
-    from git import Repo
-    from git.objects import Commit
-    from opal_common.git_utils.tests.conftest import Helpers
-    from opal_common.schemas.policy import PolicyBundle
 
 OPA_FILE_EXTENSIONS = [".rego", ".json"]
 
@@ -26,7 +24,7 @@ def test_bundle_maker_only_includes_opa_files(local_repo: Repo, helpers: Helpers
     repo: Repo = local_repo
 
     maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
     bundle: PolicyBundle = maker.make_bundle(commit)
     # assert the bundle is a complete bundle (no old hash, etc)
     assert_is_complete_bundle(bundle)
@@ -66,7 +64,7 @@ def test_bundle_maker_only_includes_opa_files(local_repo: Repo, helpers: Helpers
 def test_bundle_maker_can_filter_on_directories(local_repo: Repo, helpers: Helpers) -> None:
     """Test bundle maker filtered on directory only returns opa files from that directory."""
     repo: Repo = local_repo
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     maker = BundleMaker(
         repo,
@@ -200,7 +198,7 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(
         contents="other/abac.rego\nrbac.rego",
     )
 
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_bundle(commit)
@@ -224,7 +222,7 @@ def test_bundle_maker_sorts_according_to_explicit_manifest(
         contents="some/dir/to/file.rego\nother/abac.rego",
     )
 
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     bundle: PolicyBundle = maker.make_bundle(commit)
     # assert the bundle is a complete bundle (no old hash, etc)
@@ -309,7 +307,7 @@ def test_bundle_maker_sorts_according_to_explicit_manifest_nested(
     helpers.create_new_file_commit(repo, root / "some/dir/.manifest", contents="to")
     helpers.create_new_file_commit(repo, root / "some/dir/to/.manifest", contents="file.rego")
 
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
     bundle: PolicyBundle = maker.make_bundle(commit)
@@ -362,7 +360,7 @@ def test_bundle_maker_nested_manifest_cycle(local_repo: Repo, helpers: Helpers) 
     )
     helpers.create_new_file_commit(repo, root / "some/dir/to/.manifest", contents="file.rego")
 
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     maker = BundleMaker(repo, in_directories={Path()}, extensions=OPA_FILE_EXTENSIONS)
     # Here we check the explicit manifest directly, rather than checking the final result is sorted
@@ -379,7 +377,7 @@ def test_bundle_maker_can_ignore_files_using_a_glob_path(
 ) -> None:
     """Test bundle maker with ignore glob does not include files matching the provided glob."""
     repo: Repo = local_repo
-    commit = cast("Commit", repo.head.commit)
+    commit = cast(Commit, repo.head.commit)
 
     maker = BundleMaker(
         repo,

@@ -3,6 +3,7 @@
 For tests that pin the level of a log line.
 """
 
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -11,8 +12,6 @@ from loguru import logger
 from opal_common.tests.redaction_fixtures import without_log_patcher
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     from loguru import Message
 
 
@@ -26,7 +25,7 @@ class CapturedRecords:
 
 def _record_of(message: Message) -> dict[str, Any]:
     # loguru types the record as a TypedDict; at runtime it is a plain dict.
-    return cast("dict[str, Any]", message.record)
+    return cast(dict[str, Any], message.record)
 
 
 def starting_with(records: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:

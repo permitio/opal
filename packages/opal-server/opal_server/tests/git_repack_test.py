@@ -35,6 +35,8 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -46,6 +48,8 @@ import opal_server.scopes.service as service_module
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from ddtrace.trace import Span, Tracer
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
@@ -72,19 +76,14 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
 )
 from opal_server.scopes.purge import purge_local_memory
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.conftest import DumbHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith, git_clone, unpack_refs
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
-    from collections.abc import Set as AbstractSet
-
-    from ddtrace.trace import Span, Tracer
-    from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import DumbHttpServer, GitOrigin
+
 
 # The timeout of what ends by itself, or ends where a test says its time is up.
 _AN_HOUR = 3600.0
@@ -2709,8 +2708,8 @@ def _scope_on(repo: _ScopeRepo, scope_id: str) -> Scope:
 def _service(tmp_path: Path, *scopes: Scope, pubsub: _FakePubSub | None = None) -> ScopesService:
     return ScopesService(
         base_dir=tmp_path / "base",
-        scopes=cast("ScopeRepository", _FakeScopes(*scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub if pubsub is not None else _FakePubSub()),
+        scopes=cast(ScopeRepository, _FakeScopes(*scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub if pubsub is not None else _FakePubSub()),
     )
 
 
@@ -3316,8 +3315,8 @@ def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
 
     leader = ScopesService(
         base_dir=tmp_path / "base",
-        scopes=cast("ScopeRepository", scopes),
-        pubsub_endpoint=cast("PubSubEndpoint", _FakePubSub()),
+        scopes=cast(ScopeRepository, scopes),
+        pubsub_endpoint=cast(PubSubEndpoint, _FakePubSub()),
     )
     asyncio.run(leader.sync_scopes(only_poll_updates=True))
     assert spy.calls == [str(repo.clone_path)]
@@ -3462,7 +3461,7 @@ async def test_new_commits_callback_closes_its_repo(
         base_dir=tmp_path / "base",
         scope_id="s1",
         source=scope.fetcher._source,
-        pubsub_endpoint=cast("PubSubEndpoint", _FakePubSub()),
+        pubsub_endpoint=cast(PubSubEndpoint, _FakePubSub()),
     )
     published: list[PolicyUpdateMessageNotification] = []
 

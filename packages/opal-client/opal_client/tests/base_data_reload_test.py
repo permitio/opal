@@ -8,7 +8,8 @@ concurrent triggers leave exactly one poller per periodic entry.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,9 +17,6 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.tests.loop_clock import loop_turns
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
 
 PERIODIC_CONFIG = DataSourceConfig(
     entries=[

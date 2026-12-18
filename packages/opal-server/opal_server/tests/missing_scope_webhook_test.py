@@ -22,8 +22,9 @@ import datetime as dt
 import json
 import socket
 import time
+from collections.abc import AsyncIterator, Callable
 from types import CoroutineType
-from typing import TYPE_CHECKING, Any, Never, cast
+from typing import Any, Never, cast
 
 import aiohttp
 import pytest
@@ -31,22 +32,16 @@ import pytest_asyncio
 from aiohttp import web
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.monitoring import metrics
 from opal_common.tests.loop_clock import LoopClock
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.tests.redaction_fixtures import CapturedLogs
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
@@ -194,8 +189,8 @@ def _client() -> AsyncClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", _Scopes()),
-            cast("JWTAuthenticator", _Authenticator()),
+            cast(ScopeRepository, _Scopes()),
+            cast(JWTAuthenticator, _Authenticator()),
             NO_PUBSUB_ENDPOINT,
             UNUSED_SCOPES_SERVICE,
         ),

@@ -16,34 +16,30 @@ clone lacks. Every request still gets its answer and its metrics event.
 """
 
 import socket
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Never, cast
+from typing import Never, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
@@ -102,9 +98,9 @@ def _client(*scopes: Scope) -> TestClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", _Scopes(scopes)),
-            cast("JWTAuthenticator", _Authenticator()),
-            cast("PubSubEndpoint", _PubSub()),
+            cast(ScopeRepository, _Scopes(scopes)),
+            cast(JWTAuthenticator, _Authenticator()),
+            cast(PubSubEndpoint, _PubSub()),
             UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",

@@ -3,13 +3,15 @@ import json
 import logging
 import multiprocessing
 import os
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
-from typing import TYPE_CHECKING
+from multiprocessing.synchronize import Event as EventType
 
 import pytest
 import uvicorn
 from aiohttp import ClientSession
+from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
 from opal_client import OpalClient
 from opal_client.config import opal_client_config
@@ -34,12 +36,6 @@ from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from pydantic_core import to_jsonable_python
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterator
-    from multiprocessing.synchronize import Event as EventType
-
-    from fastapi import FastAPI
 
 logger = logging.getLogger(__name__)
 

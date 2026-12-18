@@ -17,7 +17,7 @@ checked.
 """
 
 import asyncio
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
@@ -34,9 +34,6 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpMethods,
 )
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 OPERATOR_AUTH = "Bearer operator-callback-token-for-tests"
 OPERATOR_URL = "http://opal-server.example.com:7002/data/callback_report"

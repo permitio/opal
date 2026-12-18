@@ -24,25 +24,21 @@ import math
 import os
 import threading
 import time
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import git
 import pytest
 import pytest_asyncio
-from opal_common.git_utils.commit_viewer import CommitViewer
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedFile
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.scopes import service
 from opal_server.scopes.service import NewCommitsCallbacks
 from opal_server.tests.scope_fakes import RecordingPubSub
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.git_utils.commit_viewer import VersionedFile
 
 type _Cpus = Callable[[int | None], None]
 
@@ -96,7 +92,7 @@ class Builds:
 
     def _callbacks(self, name: str, source: GitPolicyScopeSource) -> PolicyFetcherCallbacks:
         """The scope's NewCommitsCallbacks, as the scope's fetcher holds them."""
-        return NewCommitsCallbacks(self.base_dir, name, source, cast("PubSubEndpoint", self.pubsub))
+        return NewCommitsCallbacks(self.base_dir, name, source, cast(PubSubEndpoint, self.pubsub))
 
     async def end(self) -> None:
         """Open every gate and wait for every sync.

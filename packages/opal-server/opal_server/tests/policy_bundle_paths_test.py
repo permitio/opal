@@ -14,8 +14,10 @@ one, the bundle is of the whole repo; a folder the repo does not have gets
 404.
 """
 
-from typing import TYPE_CHECKING, Any, ClassVar, cast, override
+from pathlib import Path
+from typing import Any, ClassVar, cast, override
 
+import httpx2
 import pygit2
 import pytest
 from fastapi import FastAPI
@@ -24,11 +26,6 @@ from git.repo import Repo
 from opal_server.config import opal_server_config
 from opal_server.policy.bundles import api as bundles_api
 from opal_server.policy.bundles.api import router
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    import httpx2
 
 CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_path")
 
@@ -128,7 +125,7 @@ def other_location(request: pytest.FixtureRequest, tmp_path: Path) -> dict[str, 
 
 
 def test_the_route_takes_no_parameters_for_the_clones_location() -> None:
-    parameters = cast("FastAPI", _route().app).openapi()["paths"]["/policy"]["get"]["parameters"]
+    parameters = cast(FastAPI, _route().app).openapi()["paths"]["/policy"]["get"]["parameters"]
     names = {parameter["name"] for parameter in parameters}
 
     assert names.isdisjoint(CLONE_LOCATION)

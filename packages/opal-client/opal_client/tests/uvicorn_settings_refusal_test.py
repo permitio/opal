@@ -13,15 +13,12 @@ package reads no setting: it imports ``OpalClient`` when the name is first
 read.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import opal_client
 import pytest
 from opal_client.client import OpalClient
 from opal_common.tests.keyless_start import free_port, keyless_env, run
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.mark.parametrize(

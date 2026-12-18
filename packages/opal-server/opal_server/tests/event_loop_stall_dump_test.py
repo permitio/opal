@@ -25,12 +25,9 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 LAG_METRIC = "permit.opal.opal_server.event_loop.lag_seconds"
 WARNING_TEXT = "Event loop stalled for at least"

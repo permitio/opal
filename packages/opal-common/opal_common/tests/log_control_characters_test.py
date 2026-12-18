@@ -9,15 +9,12 @@ import os
 import subprocess
 import sys
 import textwrap
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from loguru import logger
 from opal_common.logger import _scrub_record_message
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 INJECTED = "2026-01-01 00:00:00 | opal_server.scopes.api | ERROR | injected line"
 

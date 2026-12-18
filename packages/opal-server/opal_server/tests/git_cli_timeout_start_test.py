@@ -17,7 +17,8 @@ import shutil
 import socket
 import threading
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pygit2
 import pytest
@@ -26,7 +27,7 @@ from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliTimeoutError, cli_clone, cli_fetch
+from opal_server.git_cli import GitCliTimeoutError, OnGone, cli_clone, cli_fetch
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
     cli_op_bound,
@@ -34,15 +35,9 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import clone_at as _clone_at
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    from opal_server.git_cli import OnGone
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

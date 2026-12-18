@@ -11,23 +11,19 @@ client's and the server's settings, then reconnects.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Self
+from collections.abc import AsyncIterator
+from typing import Self
 
 import pytest
 import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    from fastapi_websocket_pubsub import PubSubClient
-    from fastapi_websocket_rpc.rpc_channel import RpcChannel
 
 TOPIC = "policy_data"
 

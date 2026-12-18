@@ -321,7 +321,7 @@ class _Holder:
                     conn.settimeout(0.0)
                     self._selector.register(conn, selectors.EVENT_READ)
                     continue
-                conn = cast("socket.socket", key.fileobj)
+                conn = cast(socket.socket, key.fileobj)
                 try:
                     data = conn.recv(65536)
                 except OSError:
@@ -330,7 +330,7 @@ class _Holder:
                     self._selector.unregister(conn)
                     conn.close()
         for key in list(self._selector.get_map().values()):
-            cast("socket.socket", key.fileobj).close()
+            cast(socket.socket, key.fileobj).close()
         self._selector.close()
 
     def close(self) -> None:
@@ -486,7 +486,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         self._serve()
 
     def _serve(self) -> None:
-        server = cast("GitHttpServer", self.server)
+        server = cast(GitHttpServer, self.server)
         over_tls = isinstance(self.connection, ssl.SSLSocket)
         server.requests.append((self.command, self.path, dict(self.headers)))
         server.schemes.append("https" if over_tls else "http")
@@ -671,7 +671,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
 
     @override
     def send_head(self) -> BinaryIO | None:
-        server = cast("DumbHttpServer", self.server)
+        server = cast(DumbHttpServer, self.server)
         server.paths.append(self.path)
         path = self.path.partition("?")[0]
         if path.endswith("/info/refs"):
@@ -687,7 +687,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
     def copyfile[S: (str, bytes)](
         self, source: SupportsRead[S], outputfile: SupportsWrite[S]
     ) -> None:
-        server = cast("DumbHttpServer", self.server)
+        server = cast(DumbHttpServer, self.server)
         # ``source`` is the file send_head opened, ``outputfile`` the connection's wfile.
         assert isinstance(source, io.BufferedIOBase)
         assert isinstance(outputfile, io.BufferedIOBase)

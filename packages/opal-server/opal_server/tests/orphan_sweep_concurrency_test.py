@@ -20,11 +20,14 @@ import asyncio
 import shutil
 import threading
 import time
-from typing import TYPE_CHECKING, cast
+from collections.abc import Iterator
+from pathlib import Path
+from typing import cast
 
 import git
 import pygit2
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -38,18 +41,11 @@ from opal_server.git_fetcher import (
     remove_clone_dir_exclusive,
 )
 from opal_server.health import emit_repo_fetch_metrics
-from opal_server.scopes.orphans import OrphanCloneSweeper
+from opal_server.scopes.orphans import OrphanCloneSweeper, SweepOutcome
 from opal_server.scopes.readiness import RequiredClonesLatch
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.orphan_sweep_test import Clock, FakeStore
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
-    from opal_server.scopes.orphans import SweepOutcome
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -113,8 +109,8 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
     store = FakeStore([live, gone])
     service = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", store),
-        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
+        scopes=cast(ScopeRepository, store),
+        pubsub_endpoint=cast(PubSubEndpoint, _PubSub()),
     )
     await service.sync_scopes()
     clones = GitPolicyFetcher.base_dir(tmp_path)
@@ -124,7 +120,7 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
     assert clone_landed(gone_clone / ".git")
     store.remove("gone")
     clock = Clock()
-    sweeper = OrphanCloneSweeper(tmp_path, cast("ScopeRepository", store), clock=clock)
+    sweeper = OrphanCloneSweeper(tmp_path, cast(ScopeRepository, store), clock=clock)
 
     async def keep_syncing() -> None:
         for i in range(6):

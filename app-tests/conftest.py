@@ -6,7 +6,8 @@ Redis in the Redis lane.
 """
 
 import os
-from typing import TYPE_CHECKING, cast
+from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from stack import (
@@ -26,9 +27,6 @@ from stack import (
     create_auth,
     new_test_branch,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 # The scope bed has its own stack, fixtures and pytest.ini.
 collect_ignore = ["git-leak"]
@@ -79,13 +77,13 @@ def pytest_terminal_summary(
 @pytest.fixture(scope="session")
 def lane(request: pytest.FixtureRequest) -> str:
     # The option's value is one of its str choices.
-    return cast("str", request.config.getoption("--policy-repo"))
+    return cast(str, request.config.getoption("--policy-repo"))
 
 
 @pytest.fixture(scope="session")
 def broadcaster(request: pytest.FixtureRequest) -> str:
     # The option's value is one of its str choices.
-    return cast("str", request.config.getoption("--broadcaster"))
+    return cast(str, request.config.getoption("--broadcaster"))
 
 
 @pytest.fixture(scope="session")

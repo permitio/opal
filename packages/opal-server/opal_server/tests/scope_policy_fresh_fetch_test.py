@@ -31,13 +31,18 @@ import math
 import os
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Hashable, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, TypedDict, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server import git_fetcher
@@ -46,25 +51,19 @@ from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, fetch_mark_after
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests import git_host_share_test as host_share
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
-from opal_server.tests.git_host_share_test import _hang
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.git_host_share_test import _hang, _Release
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock, until
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Hashable, Iterator
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_common.schemas.policy import PolicyBundle
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
-    from opal_server.tests.git_host_share_test import _Release
+
 
 # Fixtures of other modules, which the tests here take by name.
 on_idle_clock = clone_wait.on_idle_clock
@@ -131,17 +130,17 @@ class _Bed:
             ),
         )
         self.leader = _Leader()
-        leader = cast("PubSubEndpoint", self.leader)
+        leader = cast(PubSubEndpoint, self.leader)
         self.service = ScopesService(
             base_dir=tmp_path,
-            scopes=cast("ScopeRepository", _Scopes([self.scope])),
+            scopes=cast(ScopeRepository, _Scopes([self.scope])),
             pubsub_endpoint=leader,
         )
         self.app = FastAPI()
         self.app.include_router(
             init_scope_router(
-                cast("ScopeRepository", _Scopes([self.scope])),
-                cast("JWTAuthenticator", _Authenticator()),
+                cast(ScopeRepository, _Scopes([self.scope])),
+                cast(JWTAuthenticator, _Authenticator()),
                 leader,
                 self.service,
             ),

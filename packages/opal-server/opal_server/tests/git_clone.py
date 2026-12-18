@@ -19,8 +19,10 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import cast, override
 
 import pygit2
 import pytest
@@ -33,10 +35,6 @@ from opal_common.schemas.policy_source import (
 )
 from opal_server.git_cli import cli_clone, write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator
-    from functools import partial
 
 # Taken at import: tests put a git of their own first on PATH, or a stand-in
 # in subprocess.Popen's place, for the git ops they test, not for the clone
@@ -227,7 +225,7 @@ def run_on_loop[T](loop: str, main: Callable[[], Awaitable[T]]) -> T:
     """
     if loop == "uvloop":
         uvloop = pytest.importorskip("uvloop")
-        new_loop = cast("asyncio.AbstractEventLoop", uvloop.new_event_loop())
+        new_loop = cast(asyncio.AbstractEventLoop, uvloop.new_event_loop())
     else:
         new_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(new_loop)

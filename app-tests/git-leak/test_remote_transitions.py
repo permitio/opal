@@ -4,15 +4,10 @@ Both are CHARACTERIZATION tests — they pin today's behavior. If one fails,
 the behavior changed: decide deliberately, don't just update the assert.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
-from helpers import RepoMutator, gitea_repo_url, wait_until
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from helpers import GiteaAdmin, OpalServerClient
+from helpers import GiteaAdmin, OpalServerClient, RepoMutator, gitea_repo_url, wait_until
 
 
 @pytest.mark.timeout(900)

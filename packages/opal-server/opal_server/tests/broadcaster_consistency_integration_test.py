@@ -11,23 +11,19 @@ be guaranteed.
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
 import pytest
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
+from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
-    from fastapi_websocket_pubsub.event_notifier import Subscription
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

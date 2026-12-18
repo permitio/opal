@@ -4,7 +4,7 @@ Clients log the 401 body.
 """
 
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 from uuid import uuid4
 
 import jwt
@@ -16,9 +16,6 @@ from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthen
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import JWTVerifier
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"

@@ -16,11 +16,14 @@ still serves them in full.
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Iterator
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -30,17 +33,10 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import NullPubSub as NullPubSubEndpoint
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 SCOPE_ID = "fake-scope"
 FAKE_URL_PASSWORD = "FAKE-URL-PASS-123"
@@ -160,9 +156,9 @@ def _app(scopes: InMemoryScopeRepository) -> FastAPI:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", scopes),
-            cast("JWTAuthenticator", FakeAuthenticator()),
-            cast("PubSubEndpoint", NullPubSubEndpoint()),
+            cast(ScopeRepository, scopes),
+            cast(JWTAuthenticator, FakeAuthenticator()),
+            cast(PubSubEndpoint, NullPubSubEndpoint()),
             UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",

@@ -5,15 +5,12 @@ It is logged without the request headers aiohttp's ``repr()`` would render.
 
 import json
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import pytest
 from opal_common.fetcher import FetchingEngine
 from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 FAKE_KEY = "FAKE-KEY-123"
 

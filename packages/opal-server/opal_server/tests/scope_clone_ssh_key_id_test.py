@@ -14,16 +14,13 @@ key's public half but not its private one gets a clone of its own.
 import base64
 import shutil
 import subprocess
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_server.git_fetcher import GitPolicyFetcher
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _URL = "git@git.example.test:org/policy.git"
 

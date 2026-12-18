@@ -21,24 +21,21 @@ to boot.
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any, Never, Protocol, Self, cast, override
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Never, Protocol, Self, cast, override
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
 from opal_common.config import opal_common_config
+from opal_common.topics.publisher import TopicPublisher
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.server import OpalServer
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-    from types import TracebackType
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
-    from opal_common.topics.publisher import TopicPublisher
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.statistics import OpalStatistics
+from opal_server.statistics import OpalStatistics
 
 
 class _SetStatistics(Protocol):
@@ -266,7 +263,7 @@ async def _run_until_entered(
         subscribed.append(endpoint)
 
     monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
-    server.publisher = cast("TopicPublisher", _FakePublisher())
+    server.publisher = cast(TopicPublisher, _FakePublisher())
     server.broadcast_keepalive = None
     task = asyncio.create_task(server.start_server_background_tasks())
     try:
@@ -302,7 +299,7 @@ async def _run_to_completion(
         subscribed.append(endpoint)
 
     monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
-    server.publisher = cast("TopicPublisher", _FakePublisher())
+    server.publisher = cast(TopicPublisher, _FakePublisher())
     server.broadcast_keepalive = None
     server._init_policy_watcher = False
     await asyncio.wait_for(server.start_server_background_tasks(), within)
@@ -325,7 +322,7 @@ async def test_scopes_worker_enters_the_listening_context_without_statistics(
         "with SCOPES on and a broadcaster, every worker must hold the global listening context"
     )
     ctx = _FakeListeningContext()
-    server.broadcast_listening_context = cast("EventBroadcasterContextManager", ctx)
+    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
 
     subscribed = await _run_until_entered(server, ctx, monkeypatch)
 
@@ -387,7 +384,7 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
     statistics(enabled=False)
     server = _build("postgres://localhost/test")
     ctx = _RaisingListeningContext()
-    server.broadcast_listening_context = cast("EventBroadcasterContextManager", ctx)
+    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
     warnings: list[str] = []
     monkeypatch.setattr(
         server_module.logger, "warning", lambda msg, *_args, **_kwargs: warnings.append(str(msg))
@@ -470,7 +467,7 @@ async def test_exit_path_through_the_mainline_watcher_shape(
     statistics(enabled=False)
     server = _build("postgres://localhost/test")
     ctx = _FakeListeningContext()
-    server.broadcast_listening_context = cast("EventBroadcasterContextManager", ctx)
+    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
     shutdowns: list[int] = []
     monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
     monkeypatch.setattr(
@@ -487,7 +484,7 @@ async def test_exit_path_through_the_mainline_watcher_shape(
 
     monkeypatch.setattr(server_module, "load_scopes", _fake_load)
     monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
-    server.publisher = cast("TopicPublisher", _FakePublisher())
+    server.publisher = cast(TopicPublisher, _FakePublisher())
     server.broadcast_keepalive = None
     server._init_policy_watcher = True
 
@@ -538,8 +535,8 @@ async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     statistics(enabled=True)
     server = _build("postgres://localhost/test")
     ctx = _FakeListeningContext()
-    server.broadcast_listening_context = cast("EventBroadcasterContextManager", ctx)
-    server.opal_statistics = cast("OpalStatistics", _FakeStatistics())
+    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
+    server.opal_statistics = cast(OpalStatistics, _FakeStatistics())
     shutdowns: list[int] = []
     monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
 
@@ -570,8 +567,8 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
         "with SCOPES and STATISTICS both on, the worker must hold the listening context"
     )
     ctx = _FakeListeningContext()
-    server.broadcast_listening_context = cast("EventBroadcasterContextManager", ctx)
-    server.opal_statistics = cast("OpalStatistics", _FakeStatistics())
+    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
+    server.opal_statistics = cast(OpalStatistics, _FakeStatistics())
     shutdowns: list[int] = []
     monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
 

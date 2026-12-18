@@ -1,15 +1,11 @@
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
-from opal_common.git_utils.commit_viewer import CommitViewer
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from git import Repo
-    from git.objects import Commit
-    from opal_common.git_utils.commit_viewer import VersionedNode
-    from opal_common.git_utils.tests.conftest import Helpers
+from git import Repo
+from git.objects import Commit
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedNode
+from opal_common.git_utils.tests.conftest import Helpers
 
 
 def node_paths(nodes: Iterable[VersionedNode]) -> list[Path]:
@@ -131,7 +127,7 @@ def test_file_removed_file_does_not_exist(local_repo: Repo, helpers: Helpers) ->
     perspective, and won't see the file from the 2nd commit perspective.
     """
     repo: Repo = local_repo
-    previous_head = cast("Commit", repo.head.commit)
+    previous_head = cast(Commit, repo.head.commit)
 
     with CommitViewer(previous_head) as viewer:
         paths = node_paths(list(viewer.files(lambda node: str(node.path).startswith("some"))))
@@ -142,7 +138,7 @@ def test_file_removed_file_does_not_exist(local_repo: Repo, helpers: Helpers) ->
         local_repo, Path(local_repo.working_dir) / "some/dir/to/file.rego"
     )
 
-    new_head = cast("Commit", repo.head.commit)
+    new_head = cast(Commit, repo.head.commit)
     assert previous_head != new_head
 
     with CommitViewer(new_head) as viewer:

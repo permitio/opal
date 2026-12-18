@@ -13,8 +13,10 @@ certificate would fail again; a connection that fails otherwise still is.
 import datetime as dt
 import ipaddress
 import ssl
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Never
+from pathlib import Path
+from typing import Never
 
 import aiohttp
 import httpx
@@ -31,10 +33,6 @@ from opal_common.fetcher.tests.conftest import fetch_once
 from opal_common.http_utils import FetchCertificateError, redact_url
 from opal_common.tests.keyless_start import free_port
 from yarl import URL
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from pathlib import Path
 
 DATA = {"served": "over TLS"}
 

@@ -16,7 +16,8 @@ import base64
 import fnmatch
 import secrets
 import threading
-from typing import TYPE_CHECKING, Any, Self, cast
+from collections.abc import Iterable
+from typing import Any, Self, cast
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -27,12 +28,8 @@ from opal_server.scopes import scope_repository as scope_repository_module
 from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from pydantic import ValidationError
+from redis.asyncio import Redis
 from redis.exceptions import ResponseError
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from redis.asyncio import Redis
 
 
 def _encoded(key: str | bytes) -> bytes:
@@ -223,7 +220,7 @@ async def test_parsing_the_records_never_stalls_the_event_loop(
 
 def _db(redis: _Redis) -> RedisDB:
     db = RedisDB("redis://localhost:1")
-    db._redis = cast("Redis", redis)
+    db._redis = cast(Redis, redis)
     return db
 
 

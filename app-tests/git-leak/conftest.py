@@ -1,7 +1,7 @@
 # pytest imports these modules from their directory, not a package.
 import os
 import shutil
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import pytest
 from helpers import (
@@ -13,9 +13,6 @@ from helpers import (
     worker_pids,
 )
 from invariants import check_invariants
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

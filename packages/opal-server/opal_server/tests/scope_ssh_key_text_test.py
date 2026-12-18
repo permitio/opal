@@ -1,6 +1,6 @@
 """A scope's SSH key is checked as key text: a key that names a file on the server is refused."""
 
-from pathlib import Path  # noqa: TC003  # plain imports in tests
+from pathlib import Path  # plain imports in tests
 
 import pytest
 from cryptography.hazmat.primitives import serialization

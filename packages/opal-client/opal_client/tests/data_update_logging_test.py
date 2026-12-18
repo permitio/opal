@@ -4,7 +4,7 @@ They are logged without the update's fetcher auth headers or credentialed source
 """
 
 import asyncio
-from typing import TYPE_CHECKING, override
+from typing import override
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -16,11 +16,9 @@ from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
+from opal_common.schemas.store import StoreTransaction
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
-
-if TYPE_CHECKING:
-    from opal_common.schemas.store import StoreTransaction
 
 FAKE_KEY = "FAKE-KEY-123"
 CLIENT_TOKEN = "fake-client-token"

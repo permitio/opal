@@ -23,9 +23,10 @@ import hmac
 import json
 import threading
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import Any, cast, override
 from uuid import uuid4
 
 import jwt
@@ -46,9 +47,6 @@ from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
 from opal_common.start_refusal import StartRefused
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"
@@ -170,7 +168,7 @@ def _refusal(token: str, verifier: JWTVerifier) -> str:
     with pytest.raises(Unauthorized) as refused:
         verifier.verify(token)
     # Unauthorized's detail is a dict; starlette declares a str
-    detail = cast("object", refused.value.detail)
+    detail = cast(object, refused.value.detail)
     assert isinstance(detail, dict)
     error = detail["error"]
     assert isinstance(error, str)

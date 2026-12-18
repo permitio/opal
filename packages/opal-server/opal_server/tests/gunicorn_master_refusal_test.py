@@ -14,7 +14,8 @@ opal-client.
 """
 
 import os
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import (
@@ -25,10 +26,6 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
 
 _GUNICORN = [
     "-m",

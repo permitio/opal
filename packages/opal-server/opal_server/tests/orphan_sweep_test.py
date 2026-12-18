@@ -10,6 +10,7 @@ has a test that fails with that guard alone removed.
 """
 
 import asyncio
+import datetime as dt
 import errno
 import fcntl
 import math
@@ -19,9 +20,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never, cast, override
+from typing import Any, Never, cast, override
 
 import pygit2
 import pytest
@@ -58,19 +60,14 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes import orphans
 from opal_server.scopes.orphans import (
     OrphanCloneSweeper,
+    SweepOutcome,
     orphan_sweep_interval,
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
-
-if TYPE_CHECKING:
-    import datetime as dt
-    from collections.abc import Callable, Iterable, Iterator, Sequence
-
-    from opal_server.scopes.orphans import SweepOutcome
-    from redis.asyncio import Redis
+from redis.asyncio import Redis
 
 INTERVAL = 60.0
 _TOKEN_URL = "https://git.example/org/policy.git"
@@ -273,7 +270,7 @@ def _make_clone(clones: Path, source_id: str) -> Path:
 def _sweeper(
     tmp_path: Path, store: FakeStore | ScopeRepository, clock: Clock, **kwargs: Any
 ) -> OrphanCloneSweeper:
-    return OrphanCloneSweeper(tmp_path, cast("ScopeRepository", store), clock=clock, **kwargs)
+    return OrphanCloneSweeper(tmp_path, cast(ScopeRepository, store), clock=clock, **kwargs)
 
 
 def _on_disk(clones: Path) -> set[str]:
@@ -1235,7 +1232,7 @@ async def test_a_failed_removal_backs_off_doubling_from_the_interval(
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     # The real rmtree, given whatever its caller passed.
-    real_rmtree = cast("Callable[..., None]", shutil.rmtree)
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
     attempts: list[float] = []
 
     def failing(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
@@ -1263,7 +1260,7 @@ async def test_a_clone_in_backoff_does_not_use_the_budget(
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     # The real rmtree, given whatever its caller passed.
-    real_rmtree = cast("Callable[..., None]", shutil.rmtree)
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
 
     def failing(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path).name == stuck:
@@ -1390,8 +1387,8 @@ async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
 
     for source_id in (orphan, live[0]):
         path = str(clones / source_id)
-        GitPolicyFetcher.repos[path] = cast("pygit2.Repository", Handle(source_id))
-        GitPolicyFetcher.repos_last_fetched[source_id] = cast("dt.datetime", object())
+        GitPolicyFetcher.repos[path] = cast(pygit2.Repository, Handle(source_id))
+        GitPolicyFetcher.repos_last_fetched[source_id] = cast(dt.datetime, object())
         GitPolicyFetcher.pending_branches[source_id] = {"main": 1}
         GitPolicyFetcher.fetch_failures[source_id] = 3
         _repacks_due[source_id] = _DueRepack(
@@ -1427,7 +1424,7 @@ async def test_the_repo_locks_entry_is_popped_on_every_exit(
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     # The real rmtree, given whatever its caller passed.
-    real_rmtree = cast("Callable[..., None]", shutil.rmtree)
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
 
     def rmtree(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path).name == failing:
@@ -2043,9 +2040,7 @@ async def test_the_sweep_looks_once_an_interval(
             looked_four_times.set()
 
     with idle_clock.driving():
-        sweeper = OrphanCloneSweeper(
-            tmp_path, cast("ScopeRepository", FakeStore()), clock=loop.time
-        )
+        sweeper = OrphanCloneSweeper(tmp_path, cast(ScopeRepository, FakeStore()), clock=loop.time)
         monkeypatch.setattr(sweeper, "sweep_once", _look)
         started = loop.time()
         running = asyncio.ensure_future(sweeper.run())
@@ -2079,7 +2074,7 @@ async def test_run_survives_a_sweep_that_raises(
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await Raising(tmp_path, cast("ScopeRepository", FakeStore()), clock=loop.time).run()
+        await Raising(tmp_path, cast(ScopeRepository, FakeStore()), clock=loop.time).run()
 
     assert len(calls) == 2
     assert any(level == "ERROR" and "Orphan sweep" in m for level, m in logs)
@@ -2255,7 +2250,7 @@ async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
     redis = _Redis(latency=0.001)
     redis.values[b"permit.io/Scope:live"] = live.model_dump_json().encode()
     db = RedisDB("redis://localhost:1")
-    db._redis = cast("Redis", redis)
+    db._redis = cast(Redis, redis)
     sweeper = _sweeper(tmp_path, ScopeRepository(db), clock)
 
     _, second = await _two_sightings(sweeper, clock)

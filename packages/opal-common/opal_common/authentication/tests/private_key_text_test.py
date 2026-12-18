@@ -1,6 +1,6 @@
 """Loading a private key from its text, and from a file or its text for config."""
 
-from pathlib import Path  # noqa: TC003  # plain imports in tests
+from pathlib import Path  # plain imports in tests
 
 import pytest
 from cryptography.hazmat.primitives import serialization

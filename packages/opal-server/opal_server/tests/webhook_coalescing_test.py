@@ -11,19 +11,16 @@ burst of webhooks costs at most two checks, not one each.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from typing import Any, cast
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.sources.base_policy_source import BasePolicySource
 from opal_server.config import opal_server_config
 from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.scopes import task as scopes_task_module
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from opal_common.sources.base_policy_source import BasePolicySource
-    from opal_server.scopes.service import ScopesService
+from opal_server.scopes.service import ScopesService
 
 
 class _BlockingSource:
@@ -59,7 +56,7 @@ async def _drain(tasks: list[asyncio.Task[None]]) -> None:
 @pytest.mark.asyncio
 async def test_a_burst_of_webhooks_costs_at_most_two_pulls() -> None:
     source = _BlockingSource()
-    watcher = PolicyWatcherTask(cast("BasePolicySource", source), pubsub_endpoint=None)
+    watcher = PolicyWatcherTask(cast(BasePolicySource, source), pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
     await watcher._on_webhook(topic, None)
@@ -82,7 +79,7 @@ async def test_a_webhook_after_the_queued_pull_started_gets_one_of_its_own() -> 
     push) queues one more.
     """
     source = _BlockingSource()
-    watcher = PolicyWatcherTask(cast("BasePolicySource", source), pubsub_endpoint=None)
+    watcher = PolicyWatcherTask(cast(BasePolicySource, source), pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
     await watcher._on_webhook(topic, None)
@@ -119,7 +116,7 @@ async def test_in_scopes_mode_a_burst_of_webhooks_costs_at_most_two_passes() -> 
     )
     # These webhooks reach the task directly; the endpoint is not used.
     scopes_task_module.BasePolicyWatcherTask.__init__(task, PubSubEndpoint())
-    task._service = cast("ScopesService", service)
+    task._service = cast(ScopesService, service)
     task._passes = scopes_task_module._SyncPassQueue(task._run_pass)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     try:

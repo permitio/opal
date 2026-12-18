@@ -11,7 +11,7 @@ import pathlib
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -37,6 +37,7 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
@@ -47,9 +48,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _pubsub,
     _token,
 )
-
-if TYPE_CHECKING:
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 _URL = "https://git.example.test/org/private-policies.git"
 _SSH_URL = "git@git.example.test:org/private-policies.git"
@@ -256,7 +254,7 @@ def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     app = FastAPI()
     app.include_router(
         init_scope_router(
-            cast("ScopeRepository", scopes),
+            cast(ScopeRepository, scopes),
             JWTAuthenticator(signer),
             _pubsub().endpoint,
             UNUSED_SCOPES_SERVICE,

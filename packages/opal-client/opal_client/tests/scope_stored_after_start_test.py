@@ -35,8 +35,10 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypedDict, cast, override
+from pathlib import Path
+from typing import TypedDict, cast, override
 
 import pytest
 import redis
@@ -48,15 +50,11 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaTransactionLogState
 from opal_client.policy_store.schemas import PolicyStoreTypes
-from opal_common.schemas.policy import PolicyBundle  # noqa: TC002  # read at runtime, see set_policies
+from opal_common.schemas.policy import PolicyBundle  # read at runtime, see set_policies
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379
@@ -346,7 +344,7 @@ class _Stack:
     def held(self) -> _Held:
         response = requests.get(f"{self.client_url}{HELD_POLICY_ROUTE}", timeout=REQUEST_SECONDS)
         response.raise_for_status()
-        return cast("_Held", response.json())
+        return cast(_Held, response.json())
 
     def ready_status(self) -> int:
         return requests.get(f"{self.client_url}/ready", timeout=REQUEST_SECONDS).status_code

@@ -17,13 +17,12 @@ nothing to the registry.
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 import yaml
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -125,7 +124,7 @@ def run_step(
 
 @pytest.fixture(params=sorted(PUBLISHERS))
 def file_name(request: pytest.FixtureRequest) -> str:
-    return cast("str", request.param)
+    return cast(str, request.param)
 
 
 def test_attests_once_the_published_images_are_verified(file_name: str) -> None:

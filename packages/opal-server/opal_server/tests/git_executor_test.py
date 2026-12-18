@@ -6,14 +6,18 @@ import re
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import thread as cf_thread
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import opal_server.git_fetcher as git_fetcher_module
+import pygit2
 import pytest
 from opal_common import logger as opal_common_logger
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitPolicyFetcher,
@@ -30,13 +34,6 @@ from opal_server.git_fetcher import (
     shutdown_git_executor,
 )
 from opal_server.tests.git_clone import TimeWith
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    import pygit2
-    from opal_server.git_cli import OnGone
 
 
 async def _until(predicate: Callable[[], object]) -> None:
@@ -241,9 +238,9 @@ def test_reset_caches_frees_and_clears_all() -> None:
             freed.append(True)
 
     try:
-        GitPolicyFetcher.repos["/clones/x"] = cast("pygit2.Repository", _Handle())
+        GitPolicyFetcher.repos["/clones/x"] = cast(pygit2.Repository, _Handle())
         GitPolicyFetcher.repos_last_fetched["sid"] = dt.datetime.now(dt.UTC)
-        GitPolicyFetcher.repo_locks["sid"] = cast("asyncio.Lock", object())
+        GitPolicyFetcher.repo_locks["sid"] = cast(asyncio.Lock, object())
 
         GitPolicyFetcher.reset_caches()
 
@@ -562,8 +559,8 @@ def test_reset_caches_skips_free_for_in_flight_source() -> None:
     busy_path = "/base/git_sources/busysha-0"
     free_path = "/base/git_sources/freesha-1"
     try:
-        GitPolicyFetcher.repos[busy_path] = cast("pygit2.Repository", _Handle("busy"))
-        GitPolicyFetcher.repos[free_path] = cast("pygit2.Repository", _Handle("free"))
+        GitPolicyFetcher.repos[busy_path] = cast(pygit2.Repository, _Handle("busy"))
+        GitPolicyFetcher.repos[free_path] = cast(pygit2.Repository, _Handle("free"))
         _mark_git_op_started("busysha-0")  # basename(busy_path) == source_id
         GitPolicyFetcher.reset_caches()
         assert freed == ["free"], f"in-flight handle was freed: {freed}"

@@ -11,10 +11,9 @@ publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``; it never
 subscribes to it. With authentication off nothing is checked.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -34,9 +33,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from opal_common.authentication.types import JWTClaims
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

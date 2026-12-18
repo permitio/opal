@@ -8,16 +8,13 @@ which cedar-agent reads, and no ``-a <token>`` argument.
 
 import asyncio
 import stat
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner
 from tenacity import stop_after_attempt
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 TOKEN = "cedar-token-for-tests"
 

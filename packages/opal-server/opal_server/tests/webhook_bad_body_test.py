@@ -10,8 +10,9 @@ is handled as before.
 """
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
+import httpx2
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -23,11 +24,6 @@ from opal_server.policy.webhook.deps import (
     extracted_git_changes,
     validate_git_secret_or_throw_factory,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    import httpx2
 
 REPO_URL = "https://github.com/permitio/opal"
 

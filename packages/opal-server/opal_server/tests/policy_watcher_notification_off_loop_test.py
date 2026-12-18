@@ -8,18 +8,16 @@ long as the diff is large.
 
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import Any, Self, cast
 
 import git
 import pytest
+from fastapi_websocket_pubsub import TopicList
 from opal_common.git_utils.diff_viewer import DiffViewer
+from opal_common.schemas.policy import PolicyUpdateMessageNotification
+from opal_common.topics.publisher import TopicPublisher
 from opal_server.policy.watcher import callbacks
 from opal_server.policy.watcher.callbacks import publish_changed_directories
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub import TopicList
-    from opal_common.schemas.policy import PolicyUpdateMessageNotification
-    from opal_common.topics.publisher import TopicPublisher
 
 AUTHOR = git.Actor("test", "test@example.com")
 
@@ -66,7 +64,7 @@ async def test_the_diff_never_stalls_the_event_loop(
     with git.Repo.init(tmp_path / "repo") as repo:
         old = _commit(repo, "policy/a.rego", "package a\n")
         new = _commit(repo, "policy/a.rego", "package a\n\ndefault allow := false\n")
-        await publish_changed_directories(old, new, cast("TopicPublisher", publisher), [".rego"])
+        await publish_changed_directories(old, new, cast(TopicPublisher, publisher), [".rego"])
 
     assert publisher.published == [["policy:.", "policy:policy"]]
     assert threads
@@ -99,7 +97,7 @@ async def test_the_diff_runs_on_a_repo_of_its_own(
     with git.Repo.init(tmp_path / "repo") as repo:
         old = _commit(repo, "policy/a.rego", "package a\n")
         new = _commit(repo, "policy/a.rego", "package a\n\ndefault allow := false\n")
-        await publish_changed_directories(old, new, cast("TopicPublisher", publisher), [".rego"])
+        await publish_changed_directories(old, new, cast(TopicPublisher, publisher), [".rego"])
 
     [(old_repo, new_repo, thread)] = seen
     assert old_repo is new_repo

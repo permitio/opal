@@ -1,11 +1,13 @@
 import json
 import os
 import secrets
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.fetcher.providers.http_fetch_provider import (
@@ -14,7 +16,7 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 )
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.log_capture import capture_records, starting_with
-from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
@@ -24,12 +26,6 @@ from opal_server.data.data_update_publisher import (
 )
 from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.tests.scope_fakes import RecordingPubSub as _RecordingPublisher
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_common.topics.publisher import TopicPublisher
 
 
 def test_topic_combos() -> None:
@@ -62,7 +58,7 @@ async def test_published_payload_is_json_serializable() -> None:
         ],
     )
 
-    await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
+    await DataUpdatePublisher(cast(TopicPublisher, publisher)).publish_data_updates(update)
 
     assert publisher.published, "nothing was published"
     for _topics, payload in publisher.published:
@@ -88,7 +84,7 @@ async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_sta
 
     publisher = _RecordingPublisher()
     with capture_records() as logs:
-        await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
+        await DataUpdatePublisher(cast(TopicPublisher, publisher)).publish_data_updates(update)
 
     # The update is still published, with every topic combination.
     [(topics, data)] = publisher.published
@@ -227,7 +223,7 @@ def _inline_entry(topic: str, pad: int) -> DataSourceEntry:
 
 async def _publish(update: DataUpdate) -> _RecordingPublisher:
     publisher = _RecordingPublisher()
-    await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
+    await DataUpdatePublisher(cast(TopicPublisher, publisher)).publish_data_updates(update)
     return publisher
 
 

@@ -7,8 +7,6 @@ WARNING; one without ``Origin`` is not affected. Empty, the default, checks
 nothing.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -20,10 +18,8 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
+from websockets.asyncio.client import ClientConnection
 from websockets.typing import Origin
-
-if TYPE_CHECKING:
-    from websockets.asyncio.client import ClientConnection
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 

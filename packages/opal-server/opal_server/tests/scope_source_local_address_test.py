@@ -20,11 +20,15 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import socket
-from typing import TYPE_CHECKING, cast
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -33,24 +37,17 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
     check_stored_source,
     source_url_refusal,
 )
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
-    from opal_common.authentication.deps import JWTAuthenticator
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 
@@ -253,10 +250,10 @@ def test_put_refuses_a_local_address_and_stores_nothing(
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
-    scopes = cast("ScopeRepository", store)
-    endpoint = cast("PubSubEndpoint", pubsub)
+    scopes = cast(ScopeRepository, store)
+    endpoint = cast(PubSubEndpoint, pubsub)
     service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
-    authenticator = cast("JWTAuthenticator", _Authenticator())
+    authenticator = cast(JWTAuthenticator, _Authenticator())
     app = FastAPI()
     app.include_router(
         init_scope_router(scopes, authenticator, endpoint, service), prefix="/scopes"
@@ -288,8 +285,8 @@ async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     base_dir = tmp_path / "opal"
     service = ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", _Scopes([scope])),
-        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
+        scopes=cast(ScopeRepository, _Scopes([scope])),
+        pubsub_endpoint=cast(PubSubEndpoint, _PubSub()),
     )
     clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
 

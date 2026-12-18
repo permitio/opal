@@ -14,19 +14,17 @@ and error tracker in front of it. It also bypasses `RedactedReprMixin`, because
 pydantic-core builds the error from the raw input and never consults the repr.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
+from opal_client.data.updater import DataUpdater
+from opal_client.policy.updater import PolicyUpdater
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from pydantic import BaseModel
-
-if TYPE_CHECKING:
-    from opal_client.data.updater import DataUpdater
-    from opal_client.policy.updater import PolicyUpdater
 
 # A value that must never come back. Distinctive enough that a substring match
 # cannot be a coincidence.
@@ -82,8 +80,8 @@ def _client_app() -> FastAPI:
     """
     return OpalClient(
         inline_opa_enabled=False,
-        data_updater=cast("DataUpdater", _NO_UPDATER),
-        policy_updater=cast("PolicyUpdater", _NO_UPDATER),
+        data_updater=cast(DataUpdater, _NO_UPDATER),
+        policy_updater=cast(PolicyUpdater, _NO_UPDATER),
     ).app
 
 

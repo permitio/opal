@@ -6,12 +6,10 @@ for.
 """
 
 import json
-from typing import TYPE_CHECKING
 
 import pytest
 
-if TYPE_CHECKING:
-    from conftest import ScriptRun, ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 NOTIFY = ".github/scripts/notify.sh"
 WEBHOOK = "https://hooks.example.invalid/services/T0/B0/x"

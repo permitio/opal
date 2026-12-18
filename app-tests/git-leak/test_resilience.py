@@ -1,11 +1,11 @@
 import time
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from helpers import (
     BROADCASTER_CONNECTED,
     HEALTHY_PROBE_REPO,
+    OpalServerClient,
     bounce_postgres,
     gitea_repo_url,
     list_seeded_repos,
@@ -14,9 +14,6 @@ from helpers import (
     worker_log_counts,
     worker_pids,
 )
-
-if TYPE_CHECKING:
-    from helpers import OpalServerClient
 
 # Enough hanging clones to exhaust opal's default fetch executor
 # (run_sync -> run_in_executor(None, ...), a ThreadPoolExecutor of

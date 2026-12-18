@@ -22,19 +22,16 @@ tags at run time in _TAGS_BUILT_AT_RUN_TIME.
 import ast
 import inspect
 import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, override
+from typing import Any, override
 
 import opal_server
+import pytest
 from opal_common.monitoring import metrics
 from opal_server.git_fetcher import _emit_repack_attempt
 from opal_server.tests.conftest import require_in_checkout
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
-    import pytest
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
 _PACKAGES = _REPO_ROOT / "packages"

@@ -50,6 +50,9 @@ const NO_FIX = "no fix released";
 const HTTPS_URL = /^https:\/\/[^\s<>|()[\]"]+$/;
 // The name a script of .github/scripts puts in front of each line of its log.
 const SCRIPT_PREFIX = /^(security-scan|trivy|vuln|fetch-tool|notify): /;
+// The lines that name no cause: the end marker of a failed run, a target's verdict and its
+// progress line. A target that failed and a later target that passed both write to the same log.
+const NO_CAUSE = /(DID NOT RUN|: (PASS|FAIL|scanning))$/;
 // Whitespace and control characters, which collapse into one space.
 const WHITESPACE = /[\s\p{Cc}]+/gu;
 
@@ -302,7 +305,7 @@ function readText(path: string): string | null {
   }
 }
 
-/** Why a source did not complete: the last line of its log that is not a "DID NOT RUN" line. */
+/** Why a source did not complete: the last line of its log that names a cause. */
 function reasonOf(log: string | null): string {
   if (log === null) {
     return "it left no log";
@@ -311,7 +314,7 @@ function reasonOf(log: string | null): string {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  const causes = lines.filter((line) => !line.endsWith("DID NOT RUN"));
+  const causes = lines.filter((line) => !NO_CAUSE.test(line));
   const last = causes.at(-1);
   if (last === undefined) {
     return "its log names no cause";

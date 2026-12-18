@@ -14,13 +14,11 @@ import re
 import subprocess
 import sys
 import textwrap
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import cast
 
 import pytest
 from opal_common.confi.confi import build_config
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # The module: the package's name "confi" is the entry factory.
 confi_module = importlib.import_module("opal_common.confi.confi")
@@ -325,7 +323,7 @@ def _level_of(stderr: str, text: str) -> str:
     match = re.search(r"\|\s*(DEBUG|INFO|WARNING|ERROR)\s*\|", line)
     assert match is not None, line
     # The pattern's one group is not optional: it is a str whenever the pattern matched.
-    return cast("str", match.group(1))
+    return cast(str, match.group(1))
 
 
 def _run_python(

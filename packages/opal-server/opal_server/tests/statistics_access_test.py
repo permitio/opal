@@ -12,11 +12,10 @@ list every scope (``GET /scopes``). With authentication off they answer any
 request, as before.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm, JWTClaims
@@ -39,9 +38,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 from starlette.datastructures import QueryParams
-
-if TYPE_CHECKING:
-    from httpx2 import Response
 
 CLIENT_ID = "client-1"
 RPC_ID = "rpc-1"

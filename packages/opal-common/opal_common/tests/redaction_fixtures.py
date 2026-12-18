@@ -3,6 +3,7 @@
 The tests assert that sensitive values stay out of logs, wire payloads and error text.
 """
 
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -13,9 +14,8 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     from loguru import Record
+
 
 # loguru keeps its global patcher on the logger's core, which its type stubs leave out.
 _core = logger._core  # ty: ignore[missing-attribute]  # not in loguru's stubs

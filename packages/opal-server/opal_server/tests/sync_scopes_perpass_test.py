@@ -16,28 +16,28 @@ rotated within minutes of a boot. The ERROR line names the scope, remote and
 reason without a traceback; the traceback is logged at DEBUG only.
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, cast
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
 from loguru import logger
+from opal_common.schemas.policy_source import GitPolicyScopeSource
+from opal_common.schemas.scopes import Scope
 from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import service as service_module
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import git_scope as _scope
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from loguru import Record
-    from opal_common.schemas.policy_source import GitPolicyScopeSource
-    from opal_common.schemas.scopes import Scope
-    from opal_server.scopes.scope_repository import ScopeRepository
+
 
 BROKEN_URL = "http://broken.invalid/repo.git"
 
@@ -64,7 +64,7 @@ async def test_both_passes_bounded_by_the_git_worker_knob(
 
     svc = ScopesService(
         base_dir=tmp_path,
-        scopes=cast("ScopeRepository", FakeScopeRepository(scopes)),
+        scopes=cast(ScopeRepository, FakeScopeRepository(scopes)),
         pubsub_endpoint=PubSubEndpoint(),
     )
 
@@ -159,9 +159,7 @@ async def test_failed_sync_logs_one_error_line_without_a_traceback(
     monkeypatch.setattr(service_module, "GitPolicyFetcher", _ExplodingFetcher)
     service = ScopesService(
         base_dir=Path(tmp_path),
-        scopes=cast(
-            "ScopeRepository", FakeScopeRepository([_scope("gitops-http401-0", BROKEN_URL)])
-        ),
+        scopes=cast(ScopeRepository, FakeScopeRepository([_scope("gitops-http401-0", BROKEN_URL)])),
         pubsub_endpoint=PubSubEndpoint(),
     )
 
@@ -206,7 +204,7 @@ async def test_sync_scopes_pass_wrapper_also_stays_traceback_free(
     service = ScopesService(
         base_dir=Path(tmp_path),
         scopes=cast(
-            "ScopeRepository",
+            ScopeRepository,
             FakeScopeRepository([_scope("s1", BROKEN_URL), _scope("s2", BROKEN_URL)]),
         ),
         pubsub_endpoint=PubSubEndpoint(),

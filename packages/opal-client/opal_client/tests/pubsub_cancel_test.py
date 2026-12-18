@@ -9,17 +9,14 @@ propagate.
 
 import asyncio
 import http
-from typing import TYPE_CHECKING, Never
+from collections.abc import AsyncIterator
+from typing import Never
 
 import pytest
 import pytest_asyncio
 from opal_client.pubsub_connection import OpalPubSubClient, pubsub_retry_config
 from websockets.asyncio.server import ServerConnection, serve
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    from websockets.http11 import Request, Response
+from websockets.http11 import Request, Response
 
 
 @pytest_asyncio.fixture

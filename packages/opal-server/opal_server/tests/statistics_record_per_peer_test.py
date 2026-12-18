@@ -24,18 +24,22 @@ the statistics of a real worker.
 import asyncio
 import contextlib
 import hashlib
-from typing import TYPE_CHECKING, Any, cast, override
+from collections.abc import AsyncGenerator, Callable, Coroutine
+from typing import Any, cast, override
 
 import jwt
 import pytest
 from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
+from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records
 from opal_common.utils import get_authorization_header
 from opal_server import statistics
 from opal_server.config import opal_server_config
+from opal_server.pubsub import PubSub
 from opal_server.statistics import ChannelStats, OpalStatistics, SyncResponse
 from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -43,6 +47,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     B_DATA,
     TIMEOUT,
     _app,
+    _Peer,
     _peer,
     _publish,
     _pubsub,
@@ -52,14 +57,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Coroutine
-
-    from fastapi_websocket_rpc import RpcChannel
-    from fastapi_websocket_rpc.rpc_methods import RpcMethodsBase
-    from opal_server.pubsub import PubSub
-    from opal_server.tests.scoped_topic_subscriptions_test import _Peer
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -85,7 +82,7 @@ async def _serving_with_statistics(
     stats = OpalStatistics(pubsub.endpoint)
     await stats.run()
     # The library annotates the callback as a Coroutine; it takes a coroutine function.
-    remove_client = cast("Coroutine[Any, Any, None]", stats.remove_client)
+    remove_client = cast(Coroutine[Any, Any, None], stats.remove_client)
     pubsub.endpoint.notifier.register_unsubscribe_event(remove_client)
     try:
         async with _serving(_app(pubsub)) as host:
@@ -358,7 +355,7 @@ async def test_a_peer_that_reports_another_peers_id_leaves_that_peer_as_it_was(
                 [A_DATA],
                 lambda **_kwargs: None,
                 # The library annotates methods_class as an instance; it takes the class.
-                methods_class=cast("RpcMethodsBase", cast("object", ReportingOthersId)),
+                methods_class=cast(RpcMethodsBase, cast(object, ReportingOthersId)),
                 on_connect=[on_connect],
                 additional_headers=[get_authorization_header(token_a)],
                 server_uri=f"ws://{host}/ws",

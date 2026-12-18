@@ -1,12 +1,8 @@
-from typing import TYPE_CHECKING
-
 import pytest
 from opal_client.config import opal_client_config
+from opal_common.confi import Confi
 from opal_common.config import opal_common_config
 from opal_server.config import opal_server_config
-
-if TYPE_CHECKING:
-    from opal_common.confi import Confi
 
 
 @pytest.mark.parametrize(

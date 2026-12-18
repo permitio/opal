@@ -7,16 +7,14 @@ dict reprs, and loguru's report of a failing sink.
 
 import sys
 import time
-from typing import TYPE_CHECKING, Never
+from pathlib import Path
+from types import ModuleType
+from typing import Never
 
 import pytest
 from loguru import logger
 from opal_common.http_utils import redact_sensitive_text, redact_url
 from opal_common.logging_utils import scrubbing
-
-if TYPE_CHECKING:
-    from pathlib import Path
-    from types import ModuleType
 
 SECRET = "FAKE-SECRET-123"
 

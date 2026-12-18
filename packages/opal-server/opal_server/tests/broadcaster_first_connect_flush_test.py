@@ -17,20 +17,16 @@ contacted.
 import asyncio
 import json
 import time
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
-from typing import TYPE_CHECKING, Any, NoReturn, Self, cast
+from typing import Any, NoReturn, Self, cast
 
 import pytest
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.config import opal_server_config
+from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from opal_common.tests.log_capture import CapturedRecords
-    from opal_server.pubsub import PubSub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -186,7 +182,7 @@ async def _publish(pubsub: PubSub, number: int, pad: int = 0) -> None:
 
 def _held(broadcaster: ReconnectingBroadcaster) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [cast("dict[str, int]", data)["n"] for _, data in broadcaster._outbound_buffer]
+    return [cast(dict[str, int], data)["n"] for _, data in broadcaster._outbound_buffer]
 
 
 async def _subscribed(backbone: _Backbone, times: int = 1) -> None:

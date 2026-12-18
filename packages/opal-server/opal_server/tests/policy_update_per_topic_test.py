@@ -33,11 +33,12 @@ gets what reached the backbone, as that worker's reader hands it on.
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import Any, cast, override
 
 import git
 import pydantic.v1
 import pytest
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_client.config import opal_client_config
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
@@ -56,16 +57,13 @@ from opal_server.policy.watcher.callbacks import (
     publications_of,
     publish_changed_directories,
 )
+from opal_server.pubsub import PubSub
 from opal_server.scopes.service import NewCommitsCallbacks
 from opal_server.tests.broadcast_replay_buffer_test import (
     PG_NOTIFY_MAX_PAYLOAD,
     _Backbone,
 )
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub.event_notifier import Subscription
-    from opal_server.pubsub import PubSub
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -616,7 +614,7 @@ async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_w
 
     with capture_records() as logs:
         # As the fetcher calls it at a first sync, through PolicyFetcherCallbacks.
-        await cast("PolicyFetcherCallbacks", callbacks).on_update(None, new.hexsha)
+        await cast(PolicyFetcherCallbacks, callbacks).on_update(None, new.hexsha)
     await client.get_broadcasts(backbone)
 
     topics = sorted(topic for note in backbone.published for topic in note["topics"])

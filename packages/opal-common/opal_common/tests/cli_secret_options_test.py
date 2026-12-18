@@ -14,17 +14,14 @@ import json
 import re
 import socket
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, override
+from pathlib import Path
+from typing import Any, override
 
 import pytest
 from opal_common.cli.typer_app import get_typer_app
 from typer.testing import CliRunner, Result
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
 
 MASTER_TOKEN = "FAKE-MASTER-TOKEN-123"
 CLIENT_TOKEN = "FAKE-CLIENT-TOKEN-456"

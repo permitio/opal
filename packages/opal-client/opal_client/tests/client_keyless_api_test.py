@@ -10,9 +10,8 @@ allows it. A callback with its own config, a default config with no such
 header, or a client that verifies tokens registers as before.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
+from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 from fastapi.testclient import TestClient
 from opal_client import client as client_module
 from opal_client.client import OpalClient
@@ -21,9 +20,6 @@ from opal_client.tests.client_api_auth_test import RSA_KEY, _token, _use_key
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.tests.redaction_fixtures import capture_logs
-
-if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 
 DEFAULT_AUTH = "Bearer default-callback-token-for-tests"
 

@@ -12,28 +12,27 @@ must not be the loop's.
 
 import asyncio
 import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, cast
 
 import git
 import pytest
-from opal_common.git_utils.commit_viewer import CommitViewer
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedFile
 from opal_common.git_utils.diff_viewer import DiffViewer
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.scope_fakes import RecordingPubSub
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-
-    from fastapi_websocket_pubsub import PubSubEndpoint
     from loguru import Record
-    from opal_common.git_utils.commit_viewer import VersionedFile
-    from opal_server.scopes.scope_repository import ScopeRepository
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
+
 
 type _Clone = tuple[GitPolicyScopeSource, str, str]
 
@@ -96,7 +95,7 @@ def _callbacks(
 ) -> PolicyFetcherCallbacks:
     """The scope's NewCommitsCallbacks, as the scope's fetcher holds them."""
     return NewCommitsCallbacks(
-        tmp_path, SCOPE_ID, source, cast("PubSubEndpoint", pubsub), notify_all=notify_all
+        tmp_path, SCOPE_ID, source, cast(PubSubEndpoint, pubsub), notify_all=notify_all
     )
 
 
@@ -264,8 +263,8 @@ async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     pubsub = RecordingPubSub()
     service = ScopesService(
         base_dir=base_dir,
-        scopes=cast("ScopeRepository", _Scopes(scopes)),
-        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+        scopes=cast(ScopeRepository, _Scopes(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, pubsub),
     )
 
     await asyncio.gather(*(service.sync_scope(scope_id=s.scope_id) for s in scopes))

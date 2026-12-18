@@ -1,5 +1,6 @@
 import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator, Iterator, Sequence
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -20,9 +21,6 @@ from opal_common.schemas.data import (
 )
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 from pydantic import BaseModel
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator, Sequence
 
 CALLBACK_URL = "http://callback.example.com/report"
 EXTRA_CALLBACK_URL = "http://extra-callback.example.com/report"

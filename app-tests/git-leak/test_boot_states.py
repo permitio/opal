@@ -4,13 +4,15 @@ The cold-empty start (S1) is covered by test_boot.py.
 """
 
 import os
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from helpers import (
     HEALTHY_PROBE_REPO,
     SYNC_PASS_ENDED,
+    OpalServerClient,
     compose,
     gitea_repo_url,
     list_seeded_repos,
@@ -19,14 +21,6 @@ from helpers import (
     wait_until,
 )
 from invariants import clone_dirs, source_id
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from helpers import OpalServerClient
 
 
 def _clone_log_count() -> int:

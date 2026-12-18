@@ -7,19 +7,16 @@ wedges its leadership.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, cast
+from collections.abc import Iterable
+from typing import cast
 
 import pytest
+from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.scopes import loader as loader_module
 from opal_server.scopes.loader import DEFAULT_SCOPE_ID, load_scopes
+from opal_server.scopes.scope_repository import ScopeRepository
 from redis.exceptions import ConnectionError as RedisConnectionError
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from opal_common.schemas.scopes import Scope
-    from opal_server.scopes.scope_repository import ScopeRepository
 
 type _Logged = list[tuple[str, str, dict[str, object]]]
 
@@ -51,7 +48,7 @@ class _Store:
         self.stored.append(scope)
 
     def repository(self) -> ScopeRepository:
-        return cast("ScopeRepository", self)
+        return cast(ScopeRepository, self)
 
 
 @pytest.fixture

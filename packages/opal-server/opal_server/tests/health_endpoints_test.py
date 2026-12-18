@@ -17,8 +17,11 @@ import socket
 import subprocess
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Never, Self, cast
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, Never, Self, cast
 
+import httpx2
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
@@ -47,16 +50,10 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes import loader as loader_module
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.routing import Match
 from starlette.testclient import TestClient
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from pathlib import Path
-
-    import httpx2
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _REQUIRED = "https://git.example.com/org/policy.git"
 _STORE_FAILURE = "the default scope cannot be stored"
@@ -152,7 +149,7 @@ def _broadcaster(
         "memory://", notifier=server.pubsub.notifier, channel="test"
     )
     broadcaster._listen_count = listeners
-    broadcaster._subscription_task = cast("asyncio.Task[None] | None", reader)
+    broadcaster._subscription_task = cast(asyncio.Task[None] | None, reader)
     return broadcaster
 
 

@@ -19,7 +19,9 @@ import shutil
 import socket
 import subprocess
 import time
-from typing import TYPE_CHECKING, Any, Never, TypedDict
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any, Never, TypedDict
 
 import pygit2
 import pytest
@@ -29,14 +31,9 @@ from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source_with as _source
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
-    from pathlib import Path
-
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 

@@ -11,7 +11,7 @@ master the same way. The client image installs opal-client without
 opal-server.
 """
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from opal_client.tests.gunicorn_unreadable_boolean_test import _without_opal_server
@@ -22,9 +22,6 @@ from opal_common.tests.keyless_start import (
     keyless_env,
     run,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _GUNICORN = [
     "-m",

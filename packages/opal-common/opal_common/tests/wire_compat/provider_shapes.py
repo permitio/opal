@@ -17,14 +17,12 @@ runs it; ``provider_conformance_test.py`` asserts the v2 column in CI.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from typing import Any, cast
 
 import pydantic
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from pydantic import Field
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 V1 = pydantic.VERSION.startswith("1.")
 

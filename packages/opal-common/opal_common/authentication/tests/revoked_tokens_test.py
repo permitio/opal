@@ -6,8 +6,9 @@ token whose ``jti`` or ``sub`` is one of them with 401; by default none is.
 """
 
 import time
+from collections.abc import Iterable
 from datetime import timedelta
-from typing import TYPE_CHECKING, cast
+from typing import cast
 from uuid import uuid4
 
 import jwt
@@ -16,9 +17,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"
@@ -48,7 +46,7 @@ def test_a_token_whose_id_is_revoked_is_refused(claim: str) -> None:
     with pytest.raises(Unauthorized) as refused:
         _verifier(revoked=["revoked-id"]).verify(token)
     # Unauthorized's detail is a dict; starlette declares a str
-    detail = cast("object", refused.value.detail)
+    detail = cast(object, refused.value.detail)
     assert isinstance(detail, dict)
     assert detail["error"] == "Access token is revoked"
 

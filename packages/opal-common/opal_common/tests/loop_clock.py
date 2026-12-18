@@ -1,12 +1,9 @@
 """A clock for the running event loop that a test can move on."""
 
 import asyncio
+from collections.abc import Callable
+from contextvars import Context
 from functools import partial
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from contextvars import Context
 
 
 class LoopClock:

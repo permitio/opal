@@ -14,7 +14,7 @@ import ipaddress
 import itertools
 import os
 import subprocess
-from typing import TYPE_CHECKING
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -30,9 +30,6 @@ from opal_server.tests.scope_source_url_test import (
     _password_url,
     _source,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _FAKE_SSH = """#!/bin/sh
 for arg in "$@"; do printf 'ssh-arg %s\\n' "$arg" >&2; done
