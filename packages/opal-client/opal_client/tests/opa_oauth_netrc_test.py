@@ -5,8 +5,8 @@ reads the netrc file (``NETRC``, else ``~/.netrc``) for a request that carries n
 """
 
 import base64
-from collections.abc import AsyncIterator  # noqa: TC003  # plain imports in tests
-from pathlib import Path  # noqa: TC003  # plain imports in tests
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
