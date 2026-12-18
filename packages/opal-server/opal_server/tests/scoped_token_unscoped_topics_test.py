@@ -29,8 +29,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.server_topic_subscriptions_test import _refused_subscribe
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 SCOPED_CLAIMS = [
     {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
     {"allowed_scopes": ["tenant-a"]},

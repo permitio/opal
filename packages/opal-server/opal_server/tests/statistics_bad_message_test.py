@@ -40,8 +40,6 @@ from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 LIST = ["list-content"]
 STRING = "string-content"
 NOT_OBJECTS = [

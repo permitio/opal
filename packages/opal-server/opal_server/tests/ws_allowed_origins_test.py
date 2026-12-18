@@ -21,8 +21,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from websockets.asyncio.client import ClientConnection
 from websockets.typing import Origin
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 SITE = "https://admin.example.com"
 
 

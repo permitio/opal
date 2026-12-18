@@ -25,10 +25,6 @@ from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 CHANNEL = "EventNotifier"
 _CLOSED = object()
 

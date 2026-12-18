@@ -55,8 +55,6 @@ from opal_server.tests.scoped_datasource_publish_test import (
     _datasource,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 SCOPE = "documents"
 _ENTRY = {

@@ -53,8 +53,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # A limit that runs out only once a test moves the loop's clock past it. The
 # token of a test's peer lives 300 seconds, which such a move must not pass.
 REPLY_TIMEOUT = 100.0

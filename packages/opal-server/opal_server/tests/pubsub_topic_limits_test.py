@@ -56,8 +56,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.ws_publish_size_test import _connected_peers
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 _REFUSED = "Refused a pub/sub subscribe"
 _REFUSED_CALL = "Refused a pub/sub call"
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL

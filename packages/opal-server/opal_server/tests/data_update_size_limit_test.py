@@ -51,10 +51,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
 
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
-]
-
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.
 _isolated = scope_routes_allowed_scopes_test._isolated
 

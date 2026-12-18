@@ -24,8 +24,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from websockets.asyncio.client import ClientConnection
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 
 async def _connect(host: str, token: str) -> ClientConnection:
     return await websockets.connect(

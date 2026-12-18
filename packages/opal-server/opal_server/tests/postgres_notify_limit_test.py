@@ -64,8 +64,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.
 _isolated = scope_routes_allowed_scopes_test._isolated
 

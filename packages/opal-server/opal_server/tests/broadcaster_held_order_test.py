@@ -41,10 +41,6 @@ from opal_server.tests.broadcaster_first_connect_flush_test import (
     _subscribed,
 )
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # A topic the publish freeze of a backbone gap lets through, as it does the
 # statistics and keepalive topics.
 EXEMPT_TOPIC = "__held_order_test"

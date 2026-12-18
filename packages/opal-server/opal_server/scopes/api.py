@@ -2282,7 +2282,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         # clone this cannot read yet, after the build).
         ahead = (
             bool(base_hash)
-            and pubsub_endpoint is not None
             and _bounded_fresh_fetch_wait() > 0
             and await run_sync(fetcher.branch_behind, base_hash)
         )
@@ -2296,7 +2295,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 asked_at,
                 _bounded_fresh_fetch_wait(),
             )
-        if pubsub_endpoint is not None and (base_hash is None or base_hash == "" or ahead):  # ty: ignore[redundant-condition-strict]  # no caller passes None any more: left for the dead-code pass
+        if base_hash is None or base_hash == "" or ahead:
             fresh = await _fresh_fetch_wait(
                 fetcher,
                 repo_path,
@@ -2336,10 +2335,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 # which asked for the sync already, nor for a request that
                 # wait shed.
                 request_refresh=(
-                    _request_refresh
-                    if pubsub_endpoint is not None  # ty: ignore[redundant-condition-strict]  # no caller passes None any more: left for the dead-code pass
-                    and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
-                    else None
+                    _request_refresh if fresh not in _FRESH_FETCH_NO_BRANCH_WAIT else None
                 ),
                 holder=holder,
                 # Both holds together stay within the clone wait's ceiling.
@@ -2351,7 +2347,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 and base_hash != ""
                 and bundle.old_hash is None
                 and not (ahead and fresh is not None)
-                and pubsub_endpoint is not None  # ty: ignore[redundant-condition-strict]  # no caller passes None any more: left for the dead-code pass
                 and _bounded_fresh_fetch_wait() > 0
             ):
                 # The full bundle for a base_hash the check above could not

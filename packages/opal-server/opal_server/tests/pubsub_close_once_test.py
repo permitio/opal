@@ -52,8 +52,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 TOPIC = "tenant-a:data:policy_data"
 # A message the peer does not acknowledge, 13 bytes as compact JSON.
 WAITS = {"ack": False}

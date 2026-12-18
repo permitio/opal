@@ -16,6 +16,7 @@ import re
 import socket
 import ssl
 import struct
+import sys
 import warnings
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -628,9 +629,6 @@ async def test_a_wrong_password_is_a_counted_attempt_and_is_not_logged() -> None
         assert "no other worker's updates" in line
 
 
-# The stock EventBroadcaster parses each incoming broadcast with pydantic's V1 API.
-@pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
-@pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
 async def test_the_stock_broadcaster_resubscribes_with_backoff(
     monkeypatch: pytest.MonkeyPatch,
@@ -701,8 +699,6 @@ def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(
     assert waits == (bases if jitter == "top" else [base / 2 for base in bases])
 
 
-@pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
-@pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
 async def test_the_resubscribe_attempts_are_counted_one_by_one(
     monkeypatch: pytest.MonkeyPatch,
@@ -976,7 +972,7 @@ async def test_every_redis_connection_has_tcp_keepalive() -> None:
         assert connection is not None
         sock = connection._writer.get_extra_info("socket")
         assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
-        idle = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
+        idle = socket.TCP_KEEPALIVE if sys.platform == "darwin" else socket.TCP_KEEPIDLE
         assert sock.getsockopt(socket.IPPROTO_TCP, idle) == 30
         assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL) == 10
         assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT) == 3

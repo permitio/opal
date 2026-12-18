@@ -29,8 +29,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 KEEPALIVE = opal_server_config.BROADCAST_KEEPALIVE_TOPIC
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL

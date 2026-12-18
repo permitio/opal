@@ -2991,6 +2991,12 @@ def _stop_repack(
 
 
 def _outlived_sigkill(proc: subprocess.Popen[bytes]) -> bool:
+    """Log the git that outlived its SIGKILL, and close the server's end of its stderr.
+
+    Nothing reads that stderr after a stop, and the SIGKILLed members die
+    before they write again. Left open, the pipe lasts until the Popen is
+    freed, which subprocess puts off while sh still runs.
+    """
     logger.error(
         "git (pid {pid}) of a scope clone repack still running {secs}s after "
         "SIGKILL (stuck in uninterruptible I/O?); leaving its files for the "
@@ -2998,6 +3004,8 @@ def _outlived_sigkill(proc: subprocess.Popen[bytes]) -> bool:
         pid=proc.pid,
         secs=_REPACK_KILL_WAIT_SECONDS,
     )
+    if proc.stderr is not None:
+        proc.stderr.close()
     return False
 
 

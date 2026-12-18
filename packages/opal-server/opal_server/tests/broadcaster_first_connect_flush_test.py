@@ -28,10 +28,6 @@ from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # Longer than any wait a test expects to end.
 TIMEOUT = 30.0
 # A broadcast of _data(n, PAD) takes about 1,100 bytes: four fit in 5,000.

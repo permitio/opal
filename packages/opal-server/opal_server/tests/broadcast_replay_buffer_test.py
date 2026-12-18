@@ -40,10 +40,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 PG_NOTIFY_MAX_PAYLOAD = 8000
 # Data whose broadcast Postgres's NOTIFY refuses, and data well under that.
 BIG = 10_000

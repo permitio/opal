@@ -31,8 +31,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from websockets.asyncio.client import ClientConnection
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # How long the tokens here live, in seconds. The server waits for a token's
 # expiry on the event loop's clock, which the tests move on.
 LIFETIME = 3600

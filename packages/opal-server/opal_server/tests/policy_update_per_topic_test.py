@@ -65,10 +65,6 @@ from opal_server.tests.broadcast_replay_buffer_test import (
 )
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 AUTHOR = git.Actor("test", "test@example.com")
 POSTGRES = "postgres://opal:secret@db:5432/opal"
 SCOPE_ID = "acme"

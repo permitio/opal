@@ -63,10 +63,6 @@ ISSUER = "https://opal.example/"
 PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 TIMEOUT = 30  # only ends a wait for something that never comes
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 A_POLICY = "tenant-a:policy:."
 A_DATA = "tenant-a:data:policy_data"
 B_POLICY = "tenant-b:policy:."
