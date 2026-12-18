@@ -193,6 +193,8 @@ detect-same-package = false
 
 [tool.ty.environment]
 python-version = "3.14"
+# The images and CI run on Linux; the same answer on every machine.
+python-platform = "linux"
 # The three packages' source roots, so first-party imports resolve without an install.
 extra-paths = [
     "packages/opal-common",
@@ -220,8 +222,16 @@ respect-type-ignore-comments = false
 extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
 
 [tool.typos.default]
-# A test certificate and other base64 blobs: their letters are data, not prose.
-extend-ignore-re = ["[A-Za-z0-9+/]{60,}={0,2}"]
+# Base64 runs (PEM keys and certificates in tests) and lines that misspell on purpose
+# and already say so with a codespell:ignore marker: their letters are data, not prose.
+extend-ignore-re = [
+    "[A-Za-z0-9+/]{40,}={0,2}",
+    "(?Rm)^.*#\\s*codespell:ignore.*$",
+]
+
+[tool.typos.default.extend-identifiers]
+# pydantic's model_config key, as in ser_json_timedelta.
+ser_json_timedelta = "ser_json_timedelta"
 
 [tool.typos.default.extend-words]
 # A module name (opal_common.logging_utils.thirdparty), not a misspelling.
