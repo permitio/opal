@@ -1,26 +1,29 @@
-"""The credential files that git and the images' build context leave out.
+"""Checks the credential files that git and the images' build context leave out.
 
-.gitignore keeps environment files, private keys (OpenSSH's included), certificate bundles,
-Terraform state and credentials files out of git, and .dockerignore keeps them out of the build context the images
-are built from (context: . in CI and the release). git itself decides what .gitignore ignores
-here, in a throwaway repository that holds the repository's .gitignore and nothing else, so no
-global or local exclude file of the machine counts. What .dockerignore leaves out follows Docker's
-matching rules (in_build_context), since a docker build is too heavy for these tests.
+.gitignore keeps environment files, private keys (OpenSSH's included), certificate
+bundles, Terraform state and credentials files out of git, and .dockerignore keeps them
+out of the build context the images are built from (context: . in CI and the release).
+git itself decides what .gitignore ignores here, in a throwaway repository that holds the
+repository's .gitignore and nothing else, so no global or local exclude file of the machine
+counts. What .dockerignore leaves out follows Docker's matching rules (in_build_context),
+since a docker build is too heavy for these tests.
 """
 
 import os
 import subprocess
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from conftest import ThrowawayRepo
 
 ROOT = Path(__file__).resolve().parents[3]
 
 # The one tracked file that a credential rule matches: public CA certificates without a key, which
 # opal-common's trust-store test reads.
-CERTIFICATE_FIXTURE = (
-    "packages/opal-common/opal_common/tests/emudhra_compromised_cas.pem"
-)
+CERTIFICATE_FIXTURE = "packages/opal-common/opal_common/tests/emudhra_compromised_cas.pem"
 
 # Credential files, at the root and deeper, that git must not pick up.
 IGNORED_BY_GIT = [
@@ -38,8 +41,7 @@ IGNORED_BY_GIT = [
     "credentials",
     "credentials.json",
     "packages/opal-client/credentials.yaml",
-    # OpenSSH key files, which carry no extension: ssh-keygen's default names and <name>_rsa,
-    # such as the opal_rsa the Makefile reads.
+    # OpenSSH key files, which carry no extension: ssh-keygen's default names and <name>_rsa.
     "id_rsa",
     "id_rsa.pub",
     "id_dsa",
@@ -106,21 +108,20 @@ IN_BUILD_CONTEXT = [
 
 
 @pytest.fixture
-def git_repo(throwaway_repo) -> Path:
-    """A repository that holds the repository's .gitignore and no other
-    exclude file."""
+def git_repo(throwaway_repo: ThrowawayRepo) -> Path:
+    """Returns a repository that holds the repository's .gitignore and no other exclude file."""
     throwaway_repo.copy(".gitignore")
     git(throwaway_repo.root, throwaway_repo.home, "init", "--quiet")
     return throwaway_repo.root
 
 
-def git(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run git in a repository without the machine's git configuration.
+def git(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Runs git in a repository without the machine's git configuration.
 
     Without it, the global ignore file and core.excludesFile of the machine count too.
     """
-    return subprocess.run(
-        ["git", *args],
+    return subprocess.run(  # noqa: S603  # git from PATH, with a fixed argv
+        ["git", *args],  # noqa: S607  # see the line above
         cwd=repo,
         env={
             "PATH": os.environ["PATH"],
@@ -136,11 +137,11 @@ def git(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def ignored_by_git(repo: Path, home: Path, path: str) -> bool:
-    """Whether git ignores a path, tracked or not, by the repository's
-    rules."""
+    """Returns whether git ignores a path, tracked or not, by the repository's rules."""
     completed = git(repo, home, "check-ignore", "--no-index", "--quiet", path)
     if completed.returncode not in (0, 1):
-        raise RuntimeError(f"git check-ignore {path} failed: {completed.stderr}")
+        message = f"git check-ignore {path} failed: {completed.stderr}"
+        raise RuntimeError(message)
     return completed.returncode == 0
 
 
@@ -166,20 +167,21 @@ def in_build_context(path: str) -> bool:
 
 
 @pytest.mark.parametrize("path", IGNORED_BY_GIT)
-def test_git_ignores_credential_files(git_repo, throwaway_repo, path):
+def test_git_ignores_credential_files(
+    git_repo: Path, throwaway_repo: ThrowawayRepo, path: str
+) -> None:
     assert ignored_by_git(git_repo, throwaway_repo.home, path)
 
 
 @pytest.mark.parametrize("path", KEPT_BY_GIT)
 def test_git_keeps_the_env_example_credentials_modules_and_the_fixture(
-    git_repo, throwaway_repo, path
-):
+    git_repo: Path, throwaway_repo: ThrowawayRepo, path: str
+) -> None:
     assert not ignored_by_git(git_repo, throwaway_repo.home, path)
 
 
-def test_git_ignores_no_tracked_file(tmp_path):
-    """A tracked file that .gitignore matches is one that a rule meant for
-    something else hides from git status."""
+def test_git_ignores_no_tracked_file(tmp_path: Path) -> None:
+    """Checks that no tracked file is one that .gitignore matches."""
     completed = git(
         ROOT,
         tmp_path,
@@ -194,15 +196,15 @@ def test_git_ignores_no_tracked_file(tmp_path):
 
 
 @pytest.mark.parametrize("path", OUT_OF_BUILD_CONTEXT)
-def test_the_build_context_leaves_out_credential_files(path):
+def test_the_build_context_leaves_out_credential_files(path: str) -> None:
     assert not in_build_context(path)
 
 
 @pytest.mark.parametrize("path", IN_BUILD_CONTEXT)
-def test_the_build_context_keeps_the_packages_modules(path):
+def test_the_build_context_keeps_the_packages_modules(path: str) -> None:
     assert in_build_context(path)
 
 
 @pytest.mark.parametrize("path", LOCAL_BUILD_LEFTOVERS)
-def test_the_build_context_leaves_out_local_build_leftovers(path):
+def test_the_build_context_leaves_out_local_build_leftovers(path: str) -> None:
     assert not in_build_context(path)
