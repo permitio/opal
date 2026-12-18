@@ -56,8 +56,6 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub.event_notifier import Subscription
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # A limit that runs out only once a test moves the loop's clock past it. The
 # token of a test's peer lives 300 seconds, which such a move must not pass.
 REPLY_TIMEOUT = 100.0

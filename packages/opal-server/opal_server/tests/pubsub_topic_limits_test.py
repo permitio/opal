@@ -59,8 +59,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
     from fastapi_websocket_rpc.rpc_channel import RpcCaller, RpcChannel
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 _REFUSED = "Refused a pub/sub subscribe"
 _REFUSED_CALL = "Refused a pub/sub call"
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL

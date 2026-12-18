@@ -32,15 +32,6 @@ from opal_server.tests.token_route_master_token_test import _signer
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
-    # slowapi tells async endpoints apart with asyncio.iscoroutinefunction, which
-    # Python 3.14 deprecates; what the limits do is what is tested here.
-    pytest.mark.filterwarnings(
-        "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning"
-    ),
-]
-
 LIMIT = "2 per minute"
 PER_TOKEN_SETTING = "OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION"
 

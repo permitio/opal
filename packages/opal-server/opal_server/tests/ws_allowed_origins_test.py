@@ -25,8 +25,6 @@ from websockets.typing import Origin
 if TYPE_CHECKING:
     from websockets.asyncio.client import ClientConnection
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 SITE = "https://admin.example.com"
 
 

@@ -59,8 +59,6 @@ if TYPE_CHECKING:
     from opal_common.authentication.deps import JWTAuthenticator
     from opal_server.scopes.scope_repository import ScopeRepository
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
 SCOPE = "documents"
 _ENTRY = {

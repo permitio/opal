@@ -56,8 +56,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
     from opal_common.tests.log_capture import CapturedRecords
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 TOPIC = "tenant-a:data:policy_data"
 # A message the peer does not acknowledge, 13 bytes as compact JSON.
 WAITS = {"ack": False}

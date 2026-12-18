@@ -38,10 +38,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 if TYPE_CHECKING:
     from opal_common.authentication.types import JWTClaims
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 SERVER_TOPIC_KEYS = [
     (opal_server_config, "POLICY_REPO_WEBHOOK_TOPIC"),
     (opal_server_config, "BROADCAST_KEEPALIVE_TOPIC"),

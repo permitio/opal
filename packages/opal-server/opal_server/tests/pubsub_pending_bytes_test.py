@@ -29,8 +29,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 # Data of exactly 1000 bytes as compact JSON: a string of 998 characters.
 KB = "x" * 998
 

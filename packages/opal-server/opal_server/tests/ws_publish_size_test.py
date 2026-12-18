@@ -49,10 +49,6 @@ if TYPE_CHECKING:
     from opal_common.authentication.types import JWTClaims
     from opal_server.pubsub import PubSub
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 LIMIT = 100
 DATA_MARK = "data-that-is-never-logged"

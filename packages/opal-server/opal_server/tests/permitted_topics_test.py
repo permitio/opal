@@ -35,8 +35,6 @@ if TYPE_CHECKING:
 
 PERMITTED = _datasource(permitted_topics=["policy_data/users"])
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 
 @pytest.fixture(autouse=True)
 def publish_within_the_request(monkeypatch: pytest.MonkeyPatch) -> None:

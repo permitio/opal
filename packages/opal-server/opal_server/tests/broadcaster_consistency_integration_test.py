@@ -29,10 +29,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
     from fastapi_websocket_pubsub.event_notifier import Subscription
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 CHANNEL = "EventNotifier"
 _CLOSED = object()
 

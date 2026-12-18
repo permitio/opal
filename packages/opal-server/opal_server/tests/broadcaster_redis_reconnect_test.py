@@ -632,9 +632,6 @@ async def test_a_wrong_password_is_a_counted_attempt_and_is_not_logged() -> None
         assert "no other worker's updates" in line
 
 
-# The stock EventBroadcaster parses each incoming broadcast with pydantic's V1 API.
-@pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
-@pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
 async def test_the_stock_broadcaster_resubscribes_with_backoff(
     monkeypatch: pytest.MonkeyPatch,
@@ -705,8 +702,6 @@ def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(
     assert waits == (bases if jitter == "top" else [base / 2 for base in bases])
 
 
-@pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
-@pytest.mark.filterwarnings("ignore:`load_str_bytes` is deprecated")
 @pytest.mark.asyncio
 async def test_the_resubscribe_attempts_are_counted_one_by_one(
     monkeypatch: pytest.MonkeyPatch,

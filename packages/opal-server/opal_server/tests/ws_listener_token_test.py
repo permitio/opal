@@ -28,8 +28,6 @@ if TYPE_CHECKING:
     from opal_server.pubsub import PubSub
     from websockets.asyncio.client import ClientConnection
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 
 async def _connect(host: str, token: str) -> ClientConnection:
     return await websockets.connect(

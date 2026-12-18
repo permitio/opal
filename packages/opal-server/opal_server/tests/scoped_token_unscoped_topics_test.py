@@ -33,8 +33,6 @@ from opal_server.tests.server_topic_subscriptions_test import _refused_subscribe
 if TYPE_CHECKING:
     from opal_common.authentication.types import JWTClaims
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 SCOPED_CLAIMS = [
     {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
     {"allowed_scopes": ["tenant-a"]},

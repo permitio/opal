@@ -67,10 +67,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.event_notifier import Subscription
     from opal_server.pubsub import PubSub
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 AUTHOR = git.Actor("test", "test@example.com")
 POSTGRES = "postgres://opal:secret@db:5432/opal"
 SCOPE_ID = "acme"

@@ -61,8 +61,6 @@ if TYPE_CHECKING:
     from opal_server.pubsub import PubSub
     from opal_server.tests.scoped_topic_subscriptions_test import _Peer
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 SLOTS = 3
 # What the statistics callbacks are handed; they do not read it.

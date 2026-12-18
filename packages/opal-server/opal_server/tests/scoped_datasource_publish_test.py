@@ -54,10 +54,6 @@ if TYPE_CHECKING:
     from opal_common.authentication.deps import JWTAuthenticator
     from opal_common.authentication.types import JWTClaims
 
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 _TOKEN = "sentinel-token-value"

@@ -42,8 +42,6 @@ from opal_server.tests.statistics_record_per_peer_test import (
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
 
-pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
-
 LIST = ["list-content"]
 STRING = "string-content"
 NOT_OBJECTS = [
