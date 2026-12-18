@@ -63,7 +63,8 @@ class ApiPolicySource(BasePolicySource):
     https://www.openpolicyagent.org/docs/latest/management-bundles/
 
     Args:
-        remote_source_url(str): the base address to request the policy from
+        remote_source_url(str | None): the base address to request the policy from; with
+            None, each fetch fails and is retried
         local_clone_path(str):  path for the local git to manage policies
         polling_interval(int):  how many seconds need to wait between polling
         token (str, optional):  auth token to include in connections to bundle server.
@@ -78,7 +79,7 @@ class ApiPolicySource(BasePolicySource):
 
     def __init__(
         self,
-        remote_source_url: str,
+        remote_source_url: str | None,
         local_clone_path: str,
         *,
         polling_interval: int = 0,
@@ -228,7 +229,8 @@ class ApiPolicySource(BasePolicySource):
                 AWS S3 server's signature covers.
 
         Raises:
-            TypeError: an AWS S3 server's signature lacks the path or the region.
+            TypeError: an AWS S3 server's signature lacks the path, the region or the
+                server's address.
         """
         # if it's a simple HTTP server with a bearer token
         if self.server_type == PolicyBundleServerType.HTTP and token is not None:
@@ -241,6 +243,12 @@ class ApiPolicySource(BasePolicySource):
         ):
             if path is None:
                 msg = "An AWS S3 bundle server's signature needs the path of the bundle"
+                raise TypeError(msg)
+            if self.remote_source_url is None:
+                msg = (
+                    "An AWS S3 bundle server's signature needs the bundle server's "
+                    "address: set POLICY_BUNDLE_URL"
+                )
                 raise TypeError(msg)
             split_url = urlparse(self.remote_source_url)
             host = split_url.netloc
@@ -255,7 +263,9 @@ class ApiPolicySource(BasePolicySource):
             return build_aws_rest_auth_headers(self.token_id, token, host, path, self.region)
         return {}
 
-    async def fetch_policy_bundle_from_api_source(self, url: str, token: str | None) -> FetchResult:
+    async def fetch_policy_bundle_from_api_source(
+        self, url: str | None, token: str | None
+    ) -> FetchResult:
         """Fetches the bundle. May throw, in which case we retry again.
 
         Checks that the bundle file isn't the same with Etag, if server doesn't
@@ -265,7 +275,7 @@ class ApiPolicySource(BasePolicySource):
         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
 
         Args:
-            url(str): the base address to request the bundle.tar.gz file from
+            url(str | None): the base address to request the bundle.tar.gz file from
             token (str, optional): Auth token to include in connections to OPAL server.
                 Defaults to POLICY_BUNDLE_SERVER_TOKEN.
 
@@ -400,7 +410,7 @@ class ApiPolicySource(BasePolicySource):
 
     def _too_large(self, limit: int) -> PolicyBundleTooLarge:
         return PolicyBundleTooLarge(
-            f"The policy bundle at {redact_url(self.remote_source_url)} is over "
+            f"The policy bundle at {redact_url(str(self.remote_source_url))} is over "
             f"{limit} bytes (POLICY_BUNDLE_MAX_BYTES): it is refused, and the last "
             "policy stays served"
         )
@@ -419,7 +429,7 @@ class ApiPolicySource(BasePolicySource):
     async def _check_for_changes(self) -> None:
         logger.info(
             "Fetching changes from remote: '{remote}'",
-            remote=redact_url(self.remote_source_url),
+            remote=redact_url(str(self.remote_source_url)),
         )
         (
             has_changes,

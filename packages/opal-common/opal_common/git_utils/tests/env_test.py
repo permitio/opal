@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """The SSH environment of the policy repository's git (outside scopes mode).
 
 The private key file is created readable by its owner only, before any

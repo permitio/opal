@@ -51,7 +51,7 @@ LEGACY_WEBSOCKET_ENV = "DD_ASGI_TRACE_WEBSOCKET"
 
 def configure_apm(
     enable_apm: bool,  # noqa: FBT001  # opal-server passes it positionally
-    service_name: str,  # noqa: ARG001  # kept for callers; ddtrace reads DD_SERVICE
+    _service_name: str,  # ddtrace reads DD_SERVICE instead
 ) -> None:
     """Enable Datadog APM and install the DropRootPathTraces filter."""
     if not enable_apm:

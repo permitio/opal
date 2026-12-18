@@ -9,9 +9,10 @@ anything else waits for the publisher's tasks.
 """
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
 from opal_common.tests.loop_clock import loop_turns
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
 
@@ -23,18 +24,21 @@ SLOW = "slow-topic"
 TIMEOUT = 30
 
 
-class _Endpoint:
-    """The part of a PubSubEndpoint the publisher calls.
+class _Endpoint(PubSubEndpoint):
+    """A PubSubEndpoint that records the topics published, and serves no subscriber.
 
     A publish on SLOW finishes only once ``release`` is set.
     """
 
     def __init__(self) -> None:
+        super().__init__()
         self.release = asyncio.Event()
         self.published: list[str] = []
         self._published_more = asyncio.Event()
 
-    async def publish(self, topics: list[str], data: object = None) -> None:  # noqa: ARG002  # the publisher passes data by keyword
+    @override
+    async def publish(self, topics: TopicList | Topic, data: object = None) -> None:
+        topics = [topics] if isinstance(topics, str) else topics
         self.published.extend(topics)
         self._published_more.set()
         if SLOW in topics:
@@ -49,7 +53,7 @@ class _Endpoint:
 
 async def _publisher_with_a_slow_publish() -> tuple[_Endpoint, ServerSideTopicPublisher]:
     endpoint = _Endpoint()
-    publisher = ServerSideTopicPublisher(endpoint)  # ty: ignore[invalid-argument-type]  # test double
+    publisher = ServerSideTopicPublisher(endpoint)
     await publisher.publish([SLOW])
     await asyncio.sleep(0)
     return endpoint, publisher
@@ -88,7 +92,7 @@ async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending() -> No
     A pending publish there neither stops it nor blocks the other publishes.
     """
     endpoint, publisher = await _publisher_with_a_slow_publish()
-    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")  # ty: ignore[invalid-argument-type]  # takes any seconds
+    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
     keepalive.start()
     try:
         await asyncio.wait_for(

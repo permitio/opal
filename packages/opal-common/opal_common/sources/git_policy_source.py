@@ -23,7 +23,8 @@ class GitPolicySource(BasePolicySource):
     by a polling task.
 
     Args:
-        remote_source_url(str): the base address to request the policy from
+        remote_source_url(str | None): the base address to request the policy from; the
+            cloner refuses None with a ValueError
         local_clone_path(str):  path for the local git to manage policies
         branch_name(str):  name of remote branch in git to pull, default to master
         ssh_key (str, optional): private ssh key used to gain access to the cloned repo
@@ -33,7 +34,7 @@ class GitPolicySource(BasePolicySource):
 
     def __init__(
         self,
-        remote_source_url: str,
+        remote_source_url: str | None,
         local_clone_path: str | os.PathLike[str],
         *,
         branch_name: str = "master",

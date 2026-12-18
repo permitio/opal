@@ -386,7 +386,7 @@ class PolicyUpdater:
             bundle_hash,
             transaction_type=TransactionType.policy,
         ) as store_transaction:
-            store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API
+            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                 url=self._policy_fetcher.policy_endpoint_url,
                 status=bundle_succeeded,
                 error=bundle_error,

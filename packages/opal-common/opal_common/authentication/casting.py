@@ -55,11 +55,40 @@ def cast_private_key(
     if isinstance(value, PrivateKey):
         return value
 
-    password = None if passphrase is None else passphrase.encode("utf-8")
-
     raw_key = _key_file_contents(value)
     if raw_key is None:
-        raw_key = maybe_decode_multiline_key(value)
+        return load_private_key_from_text(value, key_format, passphrase)
+    return _load_private_key(raw_key, key_format, passphrase)
+
+
+def load_private_key_from_text(
+    key_text: str,
+    key_format: EncryptionKeyFormat | None,
+    passphrase: str | None = None,
+) -> PrivateKey | None:
+    """Load a private key from its text; text that names a file is read as key text too.
+
+    Args:
+        key_text: The key, multiline or in the one-line form with each newline
+            written as an underscore.
+        key_format: The format to load it in.
+        passphrase: The key's passphrase, if it has one.
+
+    Returns:
+        The key, or None for a format this function does not load.
+
+    Raises:
+        ValueError: the text is not a key in ``key_format``.
+    """
+    return _load_private_key(maybe_decode_multiline_key(key_text), key_format, passphrase)
+
+
+def _load_private_key(
+    raw_key: bytes,
+    key_format: EncryptionKeyFormat | None,
+    passphrase: str | None,
+) -> PrivateKey | None:
+    password = None if passphrase is None else passphrase.encode("utf-8")
 
     if key_format == EncryptionKeyFormat.pem:
         return serialization.load_pem_private_key(
