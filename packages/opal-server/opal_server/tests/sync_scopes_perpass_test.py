@@ -38,6 +38,7 @@ from opal_server.tests.scope_fakes import git_scope as _scope
 if TYPE_CHECKING:
     from loguru import Record
 
+
 BROKEN_URL = "http://broken.invalid/repo.git"
 
 

@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # engine/tests has no __init__.py (outside this change)
 from pathlib import Path
 
 from opal_common.engine.paths import is_data_module, is_policy_module

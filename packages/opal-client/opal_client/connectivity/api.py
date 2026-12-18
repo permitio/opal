@@ -45,7 +45,7 @@ def init_connectivity_router(client: OpalClient, authenticator: JWTAuthenticator
     # The module's annotations are strings that FastAPI resolves in the module's globals, where
     # the closure's authenticator is not: the dependency stays a default.
     async def require_listener_token(
-        claims: JWTClaims = Depends(authenticator),  # noqa: B008  # FastAPI dependency
+        claims: JWTClaims = Depends(authenticator),
     ) -> None:
         try:
             require_peer_type(authenticator, claims, PeerType.listener)

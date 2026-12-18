@@ -70,9 +70,11 @@ from opal_server.tests.git_clone import (
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 
 if TYPE_CHECKING:
     from loguru import Record
+
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -658,7 +660,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
         init_scope_router(
             cast(ScopeRepository, _Scopes(scope)),
             cast(JWTAuthenticator, _NoAuth()),
-            None,
+            NO_PUBSUB_ENDPOINT,
             ScopesService(
                 base_dir=tmp_path,
                 scopes=cast(ScopeRepository, _Scopes(scope)),

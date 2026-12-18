@@ -1,39 +1,44 @@
-"""Facts about .github/workflows that the repository relies on: permissions,
-pinned actions, checkouts without stored credentials, the jobs the CI check
-needs, the Python that CI and the release run on, the release's jobs and
-environments as the one path to PyPI, the Slack notices, the code owners
-in .github/CODEOWNERS, what Dependabot updates and how it groups the
-updates (.github/dependabot.yml), and what every workflow shares: the
-strict shell, a timeout and a versioned runner on every job, the pull
-request concurrency, and always() on the CI job only.
+"""Facts about .github/workflows that the repository relies on.
 
-A change that breaks one of them fails here. A deliberate change, such
-as a new job or a new write permission, also edits the fact pinned here.
+Permissions, pinned actions, checkouts without stored credentials, the jobs the CI check needs, the
+Python that CI and the release run on, the release's jobs and environments as the one path to PyPI,
+the Slack notices, the code owners in .github/CODEOWNERS, what Dependabot updates and how it groups
+the updates (.github/dependabot.yml), uv.lock as the one lock that every install takes its packages
+from, and what every workflow shares: the strict shell, a timeout and a versioned runner on every
+job, the pull request concurrency, and always() only on the jobs that report a run whatever it did.
+
+A change that breaks one of them fails here. A deliberate change, such as a new job or a new write
+permission, also edits the fact pinned here.
 """
 
 import ast
-import os
 import re
 import shlex
+import shutil
 import subprocess
+import tomllib
+from collections.abc import Iterator, Sequence
 from fnmatch import fnmatch, fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import ClassVar, NamedTuple, NoReturn
 
 import pytest
 import yaml
+
+from conftest import ThrowawayRepo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGES = ROOT / "packages"
+PACKAGE_NAMES = ("opal-common", "opal-client", "opal-server")
 
-# The Python that CI tests the three packages on and the release builds them on: the classifier
-# in packages/*/setup.py names it, and python_requires admits it and every later Python.
+# The Python that CI tests the three packages on and the release builds them on: the classifier in
+# packages/*/pyproject.toml names it, and requires-python admits it and every later Python.
 PACKAGES_PYTHON = "3.14"
-PACKAGES_PYTHON_REQUIRES = '">=3.14"'
 
-# The required checks of the branch ruleset: the job names, per workflow.
-REQUIRED_CHECKS = {"tests.yml": "CI", "pre-commit.yml": "pre-commit"}
+# The required checks of the branch ruleset: (workflow, job name).
+REQUIRED_CHECKS = {("tests.yml", "CI"), ("tests.yml", "pre-commit")}
 
 # The jobs that the CI job of tests.yml needs, and of them the ones that run on pull requests
 # only. Adding a job to tests.yml means adding it here and to the CI job's needs.
@@ -46,8 +51,11 @@ CI_NEEDS = {
     "secrets",
     "dependency-review",
     "vuln",
+    "pre-commit",
+    "docs-build",
+    "slack-scripts",
 }
-CI_PULL_REQUEST_JOBS = {"dependency-review", "vuln"}
+CI_PULL_REQUEST_JOBS = {"dependency-review"}
 
 # The images the release publishes: (Docker Hub repository, docker/Dockerfile target). Every image
 # builds on Wolfi, in one variant.
@@ -68,10 +76,12 @@ IMAGE_NAME_LOOP = re.compile(r"for name in ([^;]+); do")
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
+    ("security.yml", "gitleaks-history", "security-events"),
     ("on_release.yml", "publish-packages", "id-token"),
     ("on_release.yml", "publish-images", "id-token"),
     ("on_release.yml", "attest-images", "id-token"),
     ("on_release.yml", "attest-images", "attestations"),
+    ("on_release.yml", "attest-images", "artifact-metadata"),
     ("rebuild_images.yml", "publish", "id-token"),
     ("rebuild_images.yml", "attest-images", "id-token"),
     ("rebuild_images.yml", "attest-images", "attestations"),
@@ -88,24 +98,206 @@ CONTEXT_READ = (
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+\.\d+\.\d+\s*$")
 
+# What a YAML or TOML file of the repository parses into, as parsed() checks it.
+type Data = str | int | float | bool | list[Data] | dict[str, Data] | None
+type Map = dict[str, Data]
+# A workflow, one of its jobs, and one of a job's steps.
+type Workflow = Map
+type Job = Map
+type Step = Map
 
-def load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text())
+BOOL_TAG = "tag:yaml.org,2002:bool"
 
 
-def steps_of(job: dict) -> list[dict]:
-    return job.get("steps") or []
+class GithubLoader(yaml.SafeLoader):
+    """PyYAML's safe loader with the booleans of YAML 1.2, by which GitHub reads a workflow.
+
+    Only true and false are booleans, so the key on: of a workflow stays the string "on", where
+    YAML 1.1 reads on, off, yes and no as booleans too.
+    """
 
 
-def expressions_in(node) -> list[str]:
-    """The text of every expression in a parsed workflow node: each ${{ }} of
-    its strings, mapping keys included, and each if: written without one."""
+GithubLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+GithubLoader.add_implicit_resolver(
+    BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+
+
+def parsed(node: object, path: Path) -> Data:
+    """A value that PyYAML or tomllib parsed from a file, checked to be plain data.
+
+    Raises:
+        TypeError: The value holds something other than strings, numbers, booleans, nulls, lists
+            and mappings with string keys, such as a date.
+    """
+    match node:
+        case None | bool() | int() | float() | str():
+            return node
+        case list():
+            return [parsed(item, path) for item in node]
+        case dict():
+            return {key_of(key, path): parsed(value, path) for key, value in node.items()}
+        case _:
+            message = f"{path}: {node!r} is not a string, number, boolean, null, list or mapping"
+            raise TypeError(message)
+
+
+def key_of(key: object, path: Path) -> str:
+    """A mapping key of a parsed file, which must be a string.
+
+    Raises:
+        TypeError: The key is not a string.
+    """
+    if not isinstance(key, str):
+        message = f"{path}: the mapping key {key!r} is not a string"
+        raise TypeError(message)
+    return key
+
+
+def as_map(node: Data, what: str = "a value") -> Map:
+    assert isinstance(node, dict), f"{what}: {node!r} is not a mapping"
+    return node
+
+
+def as_list(node: Data, what: str = "a value") -> list[Data]:
+    assert isinstance(node, list), f"{what}: {node!r} is not a list"
+    return node
+
+
+def as_str(node: Data, what: str = "a value") -> str:
+    assert isinstance(node, str), f"{what}: {node!r} is not a string"
+    return node
+
+
+def map_of(node: Map, key: str) -> Map:
+    """A field that holds a mapping, or an empty mapping when the field is unset or null."""
+    value = node.get(key)
+    return {} if value is None else as_map(value, key)
+
+
+def list_of(node: Map, key: str) -> list[Data]:
+    """A field that holds a list, or an empty list when the field is unset or null."""
+    value = node.get(key)
+    return [] if value is None else as_list(value, key)
+
+
+def strs_of(node: Map, key: str) -> list[str]:
+    """A field that holds a list of strings, or an empty list when the field is unset or null."""
+    return [as_str(item, key) for item in list_of(node, key)]
+
+
+def text_of(node: Map, key: str) -> str:
+    """A field that holds a string, or "" when the field is unset."""
+    return as_str(node.get(key, ""), key)
+
+
+def load(path: Path) -> Map:
+    """A YAML file of the repository, read as GitHub reads a workflow."""
+    loader = GithubLoader(path.read_text())
+    try:
+        data = loader.get_single_data()
+    finally:
+        loader.dispose()
+    return as_map(parsed(data, path), str(path))
+
+
+def toml(path: Path) -> Map:
+    """A TOML file of the repository."""
+    return as_map(parsed(tomllib.loads(path.read_text()), path), str(path))
+
+
+def jobs_of(workflow: Workflow) -> dict[str, Job]:
+    return {job_id: as_map(job, job_id) for job_id, job in map_of(workflow, "jobs").items()}
+
+
+def workflow_jobs(file_name: str) -> dict[str, Job]:
+    """The jobs of a workflow of .github/workflows, by job id."""
+    return jobs_of(load(WORKFLOWS / file_name))
+
+
+def triggers_of(workflow: Workflow) -> Map:
+    """The events that start a workflow: its on: key."""
+    return map_of(workflow, "on")
+
+
+def pull_request_paths(workflow: Workflow) -> list[str]:
+    """The paths filter of a workflow's pull_request trigger."""
+    return strs_of(map_of(triggers_of(workflow), "pull_request"), "paths")
+
+
+def steps_of(job: Job) -> list[Step]:
+    return [as_map(step, "a step") for step in list_of(job, "steps")]
+
+
+def run_of(step: Step) -> str:
+    """A step's run: script, or "" for a step that uses an action."""
+    return text_of(step, "run")
+
+
+def uses_of(node: Map) -> str:
+    """The action a step uses, or the workflow a job calls; "" when it names none."""
+    return text_of(node, "uses")
+
+
+def needs_of(job: Job) -> list[str]:
+    """The jobs a job needs: needs: names one, or lists them."""
+    needs = job.get("needs")
+    if isinstance(needs, str):
+        return [needs]
+    return strs_of(job, "needs")
+
+
+def matrix_legs(job: Job) -> list[Map]:
+    """The legs that a job's matrix includes."""
+    matrix = map_of(map_of(job, "strategy"), "matrix")
+    return [as_map(leg, "a matrix leg") for leg in list_of(matrix, "include")]
+
+
+def shell_of(workflow: Workflow) -> str:
+    """The shell that runs every run: of a workflow, with {0} for the script."""
+    return text_of(map_of(map_of(workflow, "defaults"), "run"), "shell")
+
+
+def write_step(repo: ThrowawayRepo, workflow: Workflow, step: Step) -> None:
+    """Write a step's run: to step.sh, and run-step.sh, which runs it as the runner does."""
+    repo.write("step.sh", run_of(step))
+    shell = shell_of(workflow).replace("{0}", "step.sh")
+    repo.write("run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True)
+
+
+def executable(name: str) -> str:
+    """The absolute path of a command on PATH, so that a test runs the command it found."""
+    path = shutil.which(name)
+    assert path is not None, f"{name} is not on PATH; the tests need it"
+    return path
+
+
+def tracked(*pathspecs: str) -> list[str]:
+    """The files that git tracks in the checkout and the pathspecs match, as paths from the root."""
+    listed = subprocess.run(
+        [executable("git"), "-C", str(ROOT), "ls-files", "-z", "--", *pathspecs],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return [name for name in listed.stdout.split("\0") if name]
+
+
+def expressions_in(node: Data) -> list[str]:
+    """The text of every expression in a parsed workflow node.
+
+    Each ${{ }} of its strings, mapping keys included, and each if: written without one.
+    """
     if isinstance(node, str):
-        return EXPRESSION.findall(node)
+        return [match[1] for match in EXPRESSION.finditer(node)]
     if isinstance(node, list):
         return [found for item in node for found in expressions_in(item)]
     if isinstance(node, dict):
-        found = []
+        found: list[str] = []
         for key, value in node.items():
             found.extend(expressions_in(key))
             if key == "if" and isinstance(value, str) and "${{" not in value:
@@ -116,10 +308,12 @@ def expressions_in(node) -> list[str]:
     return []
 
 
-def context_reads(node, context: str) -> list[str]:
-    """What the expressions in a parsed workflow node read from a context, in
-    order: each property's name, or "*" for the whole context or a name that is
-    computed, such as toJSON(secrets) or secrets[format(...)]."""
+def context_reads(node: Data, context: str) -> list[str]:
+    """What the expressions in a parsed workflow node read from a context, in order.
+
+    Each property's name, or "*" for the whole context or a name that is computed, such as
+    toJSON(secrets) or secrets[format(...)].
+    """
     pattern = re.compile(CONTEXT_READ.format(context=context), re.IGNORECASE)
     return [
         match["dotted"] or match["indexed"] or "*"
@@ -128,16 +322,14 @@ def context_reads(node, context: str) -> list[str]:
     ]
 
 
-def token_reads(node) -> list[str]:
-    """The reads of the job's GITHUB_TOKEN that a node names: github.token,
-    the github context as a whole, or secrets.GITHUB_TOKEN."""
-    from_github = [
-        name for name in context_reads(node, "github") if name in ("token", "*")
-    ]
+def token_reads(node: Data) -> list[str]:
+    """The reads of the job's GITHUB_TOKEN that a node names.
+
+    github.token, the github context as a whole, or secrets.GITHUB_TOKEN.
+    """
+    from_github = [name for name in context_reads(node, "github") if name in {"token", "*"}]
     from_secrets = [
-        name
-        for name in context_reads(node, "secrets")
-        if name.upper() == "GITHUB_TOKEN"
+        name for name in context_reads(node, "secrets") if name.upper() == "GITHUB_TOKEN"
     ]
     return from_github + from_secrets
 
@@ -150,12 +342,8 @@ def token_reads(node) -> list[str]:
         pytest.param('${{ secrets["A_KEY"] }}', ["A_KEY"], id="a double-quoted index"),
         pytest.param("${{ Secrets . A_KEY }}", ["A_KEY"], id="capitals and spaces"),
         pytest.param("${{ toJSON(secrets) }}", ["*"], id="the whole context"),
-        pytest.param(
-            "${{ secrets[format('{0}', 'A_KEY')] }}", ["*"], id="a computed name"
-        ),
-        pytest.param(
-            "a ${{ secrets.A }} b ${{\n  secrets.B }}", ["A", "B"], id="two expressions"
-        ),
+        pytest.param("${{ secrets[format('{0}', 'A_KEY')] }}", ["*"], id="a computed name"),
+        pytest.param("a ${{ secrets.A }} b ${{\n  secrets.B }}", ["A", "B"], id="two expressions"),
         pytest.param({"env": {"K": "${{ secrets.A }}"}}, ["A"], id="a nested value"),
         pytest.param({"${{ secrets.A }}": "v"}, ["A"], id="a key"),
         pytest.param({"if": "secrets.A != ''"}, ["A"], id="an if without ${{ }}"),
@@ -167,7 +355,7 @@ def token_reads(node) -> list[str]:
         ),
     ],
 )
-def test_context_reads_finds_every_form_of_a_read(node, reads):
+def test_context_reads_finds_every_form_of_a_read(node: Data, reads: list[str]) -> None:
     assert context_reads(node, "secrets") == reads
 
 
@@ -176,53 +364,51 @@ def test_context_reads_finds_every_form_of_a_read(node, reads):
     [
         pytest.param("${{ github.token }}", ["token"], id="github.token"),
         pytest.param("${{ toJSON(github) }}", ["*"], id="the whole github context"),
-        pytest.param(
-            "${{ secrets.GITHUB_TOKEN }}", ["GITHUB_TOKEN"], id="secrets.GITHUB_TOKEN"
-        ),
+        pytest.param("${{ secrets.GITHUB_TOKEN }}", ["GITHUB_TOKEN"], id="secrets.GITHUB_TOKEN"),
         pytest.param("${{ github.event.pull_request.head.sha }}", [], id="an event"),
     ],
 )
-def test_token_reads_finds_the_job_token(node, reads):
+def test_token_reads_finds_the_job_token(node: Data, reads: list[str]) -> None:
     assert token_reads(node) == reads
 
 
-def all_jobs():
+def all_jobs() -> Iterator[tuple[str, str, Job]]:
     """Each job of every workflow, as (workflow file name, job id, job)."""
     for path in WORKFLOW_FILES:
-        for job_id, job in load(path)["jobs"].items():
+        for job_id, job in jobs_of(load(path)).items():
             yield path.name, job_id, job
 
 
-def all_uses(workflow: dict) -> list[str]:
+def all_uses(workflow: Workflow) -> list[str]:
     """Every uses: value of a workflow, of its jobs and of their steps."""
-    found = []
-    for job in workflow["jobs"].values():
+    found: list[str] = []
+    for job in jobs_of(workflow).values():
         if "uses" in job:
-            found.append(job["uses"])
-        found.extend(step["uses"] for step in steps_of(job) if "uses" in step)
+            found.append(uses_of(job))
+        found.extend(uses_of(step) for step in steps_of(job) if "uses" in step)
     return found
 
 
-def setup_python_versions(job: dict) -> list:
+def setup_python_versions(job: Job) -> list[str]:
     return [
-        step.get("with", {}).get("python-version")
+        text_of(map_of(step, "with"), "python-version")
         for step in steps_of(job)
-        if step.get("uses", "").startswith("actions/setup-python@")
+        if uses_of(step).startswith("actions/setup-python@")
     ]
 
 
-def image_gate_runs(job: dict) -> list[str]:
+def image_gate_runs(job: Job) -> list[str]:
     """The run: of each step of a job that runs .github/scripts/image_gate.py."""
-    return [
-        step["run"] for step in steps_of(job) if "image_gate.py" in step.get("run", "")
-    ]
+    return [run_of(step) for step in steps_of(job) if "image_gate.py" in run_of(step)]
 
 
-def environment_name(job: dict) -> str | None:
+def environment_name(job: Job) -> str | None:
     environment = job.get("environment")
+    if environment is None:
+        return None
     if isinstance(environment, dict):
-        return environment.get("name")
-    return environment
+        return text_of(environment, "name")
+    return as_str(environment, "environment")
 
 
 def code_of(text: str) -> str:
@@ -232,15 +418,15 @@ def code_of(text: str) -> str:
 
 
 def scripts_that_run_python() -> set[str]:
-    """The paths of the scripts in .github/scripts that need the packages'
-    Python: each Python script, and each shell script that runs one, itself or
-    through another shell script. The scripts call each other by their path
-    from the repository root."""
+    """The paths of the scripts in .github/scripts that need the packages' Python.
+
+    Each Python script, and each shell script that runs one, itself or through another shell
+    script. The scripts call each other by their path from the repository root.
+    """
     scripts = WORKFLOWS.parent / "scripts"
     found = {f".github/scripts/{path.name}" for path in scripts.glob("*.py")}
     shell = {
-        f".github/scripts/{path.name}": code_of(path.read_text())
-        for path in scripts.glob("*.sh")
+        f".github/scripts/{path.name}": code_of(path.read_text()) for path in scripts.glob("*.sh")
     }
     grown = True
     while grown:
@@ -252,30 +438,33 @@ def scripts_that_run_python() -> set[str]:
     return found
 
 
-def steps_that_run_python() -> list[tuple[str, str, dict, int]]:
-    """Each step of every workflow whose run: starts a script of
-    scripts_that_run_python(): (workflow file name, job id, job, step index)."""
+def steps_that_run_python() -> list[tuple[str, str, Job, int]]:
+    """Each step of every workflow whose run: starts a script of scripts_that_run_python().
+
+    As (workflow file name, job id, job, step index).
+    """
     scripts = scripts_that_run_python()
     return [
         (workflow, job_id, job, index)
         for workflow, job_id, job in all_jobs()
         for index, step in enumerate(steps_of(job))
-        if any(script in code_of(step.get("run", "")) for script in scripts)
+        if any(script in code_of(run_of(step)) for script in scripts)
     ]
 
 
-def test_finds_the_workflows():
+def test_finds_the_workflows() -> None:
     assert {path.name for path in WORKFLOW_FILES} >= {
-        "tests.yml",
-        "pre-commit.yml",
-        "security.yml",
+        "e2e-github.yml",
+        "mutation.yml",
         "on_release.yml",
-        "docs-build.yml",
+        "rebuild_images.yml",
+        "security.yml",
+        "tests.yml",
     }
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-def test_every_workflow_sets_read_only_top_level_permissions(path):
+def test_every_workflow_sets_read_only_top_level_permissions(path: Path) -> None:
     workflow = load(path)
 
     assert "permissions" in workflow, f"{path.name} has no top-level permissions"
@@ -289,18 +478,16 @@ def test_every_workflow_sets_read_only_top_level_permissions(path):
     list(all_jobs()),
     ids=[f"{name}:{job_id}" for name, job_id, _ in all_jobs()],
 )
-def test_every_job_sets_its_permissions(workflow, job_id, job):
+def test_every_job_sets_its_permissions(workflow: str, job_id: str, job: Job) -> None:
     assert "permissions" in job, f"{workflow}: job {job_id} has no permissions block"
-    assert isinstance(job["permissions"], dict), (
-        f"{workflow}: {job_id}: {job['permissions']!r}"
-    )
+    assert isinstance(job["permissions"], dict), f"{workflow}: {job_id}: {job['permissions']!r}"
 
 
-def test_only_the_known_jobs_can_write():
+def test_only_the_known_jobs_can_write() -> None:
     writes = {
         (workflow, job_id, scope)
         for workflow, job_id, job in all_jobs()
-        for scope, level in job["permissions"].items()
+        for scope, level in map_of(job, "permissions").items()
         if level == "write"
     }
 
@@ -308,53 +495,51 @@ def test_only_the_known_jobs_can_write():
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-def test_every_remote_action_is_pinned_to_a_commit_with_its_version(path):
+def test_every_remote_action_is_pinned_to_a_commit_with_its_version(path: Path) -> None:
     lines = path.read_text().splitlines()
     uses_lines = [match for line in lines if (match := USES_LINE.match(line))]
 
-    assert sorted(match["ref"] for match in uses_lines) == sorted(
-        all_uses(load(path))
-    ), "a uses: in a form this test does not read"
+    assert sorted(match["ref"] for match in uses_lines) == sorted(all_uses(load(path))), (
+        "a uses: in a form this test does not read"
+    )
     for match in uses_lines:
         ref = match["ref"]
         if ref.startswith("./"):
             continue
-        assert SHA_PIN.match(ref), (
-            f"{path.name}: {ref} is not pinned to a full commit SHA"
-        )
+        assert SHA_PIN.match(ref), f"{path.name}: {ref} is not pinned to a full commit SHA"
         assert VERSION_COMMENT.match(match["rest"]), (
             f"{path.name}: {ref} has no '# vX.Y.Z' comment on its line"
         )
 
 
-def test_one_version_of_an_action_is_one_commit():
+def test_one_version_of_an_action_is_one_commit() -> None:
     commits: dict[tuple[str, str], set[str]] = {}
     for path in WORKFLOW_FILES:
         for line in path.read_text().splitlines():
             match = USES_LINE.match(line)
             if not match or match["ref"].startswith("./"):
                 continue
-            action, sha = match["ref"].split("@")
-            version = match["rest"].strip().lstrip("#").strip()
+            action, sha = str(match["ref"]).split("@")
+            version = str(match["rest"]).strip().lstrip("#").strip()
             commits.setdefault((action, version), set()).add(sha)
 
     assert {key: shas for key, shas in commits.items() if len(shas) > 1} == {}
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-def test_every_checkout_keeps_no_credentials(path):
-    for job_id, job in load(path)["jobs"].items():
+def test_every_checkout_keeps_no_credentials(path: Path) -> None:
+    for job_id, job in jobs_of(load(path)).items():
         for step in steps_of(job):
-            if not step.get("uses", "").startswith("actions/checkout@"):
+            if not uses_of(step).startswith("actions/checkout@"):
                 continue
-            assert step.get("with", {}).get("persist-credentials") is False, (
+            assert map_of(step, "with").get("persist-credentials") is False, (
                 f"{path.name}: a checkout in {job_id} does not set persist-credentials: false"
             )
 
 
-@pytest.mark.parametrize(("file_name", "check"), REQUIRED_CHECKS.items())
-def test_the_required_checks_keep_their_names(file_name, check):
-    jobs = load(WORKFLOWS / file_name)["jobs"]
+@pytest.mark.parametrize(("file_name", "check"), sorted(REQUIRED_CHECKS))
+def test_the_required_checks_keep_their_names(file_name: str, check: str) -> None:
+    jobs = workflow_jobs(file_name)
 
     assert check in {job.get("name", job_id) for job_id, job in jobs.items()}
 
@@ -366,55 +551,57 @@ class TestCiJob:
     """
 
     @pytest.fixture
-    def jobs(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]
+    def jobs(self) -> dict[str, Job]:
+        return workflow_jobs("tests.yml")
 
     @pytest.fixture
-    def env(self, jobs):
-        steps = [
-            step
-            for step in steps_of(jobs["ci"])
-            if "ci-aggregate.sh" in step.get("run", "")
-        ]
+    def env(self, jobs: dict[str, Job]) -> Map:
+        steps = [step for step in steps_of(jobs["ci"]) if "ci-aggregate.sh" in run_of(step)]
         assert len(steps) == 1, "the CI job runs .github/scripts/ci-aggregate.sh once"
-        return steps[0]["env"]
+        return map_of(steps[0], "env")
 
-    def test_needs_every_other_job(self, jobs):
-        assert set(jobs["ci"]["needs"]) == set(jobs) - {"ci", "notify"}
+    def test_needs_every_other_job(self, jobs: dict[str, Job]) -> None:
+        assert set(needs_of(jobs["ci"])) == set(jobs) - {"ci", "notify"}
 
-    def test_needs_the_pinned_jobs(self, jobs):
-        assert set(jobs["ci"]["needs"]) == CI_NEEDS
+    def test_needs_the_pinned_jobs(self, jobs: dict[str, Job]) -> None:
+        assert set(needs_of(jobs["ci"])) == CI_NEEDS
 
-    def test_runs_whatever_the_needed_jobs_did(self, jobs):
+    def test_runs_whatever_the_needed_jobs_did(self, jobs: dict[str, Job]) -> None:
         assert jobs["ci"]["if"] == "always()"
 
-    def test_expects_as_many_results_as_it_needs(self, jobs, env):
-        assert int(env["EXPECTED_JOBS"]) == len(jobs["ci"]["needs"])
+    def test_expects_as_many_results_as_it_needs(self, jobs: dict[str, Job], env: Map) -> None:
+        assert int(str(env["EXPECTED_JOBS"])) == len(needs_of(jobs["ci"]))
 
-    def test_passes_the_results_and_the_event(self, env):
+    def test_passes_the_results_and_the_event(self, env: Map) -> None:
         assert env["NEEDS"] == "${{ toJSON(needs) }}"
         assert env["EVENT"] == "${{ github.event_name }}"
 
-    def test_the_jobs_that_run_on_pull_requests_only(self, jobs, env):
-        pull_request_jobs = set(env["PULL_REQUEST_JOBS"].split())
+    def test_the_jobs_that_run_on_pull_requests_only(self, jobs: dict[str, Job], env: Map) -> None:
+        pull_request_jobs = set(as_str(env["PULL_REQUEST_JOBS"]).split())
 
         assert pull_request_jobs == CI_PULL_REQUEST_JOBS
         for job_id in pull_request_jobs:
             assert jobs[job_id]["if"] == "github.event_name == 'pull_request'"
 
-    def test_every_other_needed_job_runs_on_every_event(self, jobs, env):
-        pull_request_jobs = set(env["PULL_REQUEST_JOBS"].split())
-        conditional = {job_id for job_id in jobs["ci"]["needs"] if "if" in jobs[job_id]}
+    def test_every_other_needed_job_runs_on_every_event(
+        self, jobs: dict[str, Job], env: Map
+    ) -> None:
+        pull_request_jobs = set(as_str(env["PULL_REQUEST_JOBS"]).split())
+        conditional = {job_id for job_id in needs_of(jobs["ci"]) if "if" in jobs[job_id]}
 
         assert conditional == pull_request_jobs, (
             "ci-aggregate.sh fails a skipped job that is not in PULL_REQUEST_JOBS"
         )
 
-    def test_the_vuln_job_scans_the_published_ranges_with_vuln_sh(self, jobs):
-        """vuln.sh resolves the packages' requirements at their floor and
-        ceiling and fails on a fixable HIGH or CRITICAL vulnerability; the job
-        only runs it."""
-        runs = [step["run"] for step in steps_of(jobs["vuln"]) if "run" in step]
+    def test_the_vuln_job_scans_the_published_ranges_with_vuln_sh(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """The vuln job runs vuln.sh and nothing else.
+
+        vuln.sh resolves the packages' requirements at their floor and ceiling and fails on a
+        fixable HIGH or CRITICAL vulnerability.
+        """
+        runs = [run_of(step) for step in steps_of(jobs["vuln"]) if "run" in step]
 
         assert runs == [".github/scripts/vuln.sh"]
         assert jobs["vuln"]["permissions"] == {"contents": "read"}
@@ -424,10 +611,10 @@ class TestImageGate:
     """tests.yml's E2E job gates the images it builds on Trivy and Grype."""
 
     @pytest.fixture
-    def jobs(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]
+    def jobs(self) -> dict[str, Job]:
+        return workflow_jobs("tests.yml")
 
-    def test_the_e2e_job_gates_the_images_it_builds(self, jobs):
+    def test_the_e2e_job_gates_the_images_it_builds(self, jobs: dict[str, Job]) -> None:
         (gate,) = image_gate_runs(jobs["e2e-tests"])
 
         assert "permitio/opal-client:test" in gate
@@ -442,14 +629,12 @@ class TestImageGate:
         ],
     )
     def test_the_e2e_checks_after_the_gate_still_run_when_only_the_gate_failed(
-        self, jobs, status, runs
-    ):
+        self, jobs: dict[str, Job], status: str, *, runs: bool
+    ) -> None:
         """A blocking finding fails the job, but the E2E still reports."""
         steps = steps_of(jobs["e2e-tests"])
-        (index,) = [
-            i for i, step in enumerate(steps) if "image_gate.py" in step.get("run", "")
-        ]
-        context = {
+        (index,) = [i for i, step in enumerate(steps) if "image_gate.py" in run_of(step)]
+        context: Map = {
             "github": {"event_name": "push"},
             "job": {"status": status},
             "steps": {
@@ -462,19 +647,19 @@ class TestImageGate:
         assert steps[index + 1 :]
         for step in steps[index + 1 :]:
             # A status function, so the runner adds no success() of its own.
-            assert "!cancelled()" in step.get("if", ""), step
-            assert bool(evaluate(step["if"], context)) is runs, step
+            assert "!cancelled()" in text_of(step, "if"), step
+            assert truthy(evaluate(text_of(step, "if"), context)) is runs, step
 
 
-@pytest.mark.parametrize("package", ["opal-common", "opal-client", "opal-server"])
-def test_every_package_requires_the_python_ci_runs(package):
-    setup_py = (PACKAGES / package / "setup.py").read_text()
+@pytest.mark.parametrize("package", PACKAGE_NAMES)
+def test_every_package_requires_the_python_ci_runs(package: str) -> None:
+    project = map_of(toml(PACKAGES / package / "pyproject.toml"), "project")
 
-    assert f"python_requires={PACKAGES_PYTHON_REQUIRES}," in setup_py
-    assert f'"Programming Language :: Python :: {PACKAGES_PYTHON}",' in setup_py
+    assert project["requires-python"] == f">={PACKAGES_PYTHON}"
+    assert f"Programming Language :: Python :: {PACKAGES_PYTHON}" in strs_of(project, "classifiers")
 
 
-def test_finds_the_jobs_that_run_a_workflow_script():
+def test_finds_the_jobs_that_run_a_workflow_script() -> None:
     jobs = {(workflow, job_id) for workflow, job_id, _, _ in steps_that_run_python()}
 
     assert ".github/scripts/security-scan.sh" in scripts_that_run_python()
@@ -495,100 +680,107 @@ def test_finds_the_jobs_that_run_a_workflow_script():
 @pytest.mark.parametrize(
     ("workflow", "job_id", "job", "index"),
     steps_that_run_python(),
-    ids=[
-        f"{name}:{job_id}:{index}" for name, job_id, _, index in steps_that_run_python()
-    ],
+    ids=[f"{name}:{job_id}:{index}" for name, job_id, _, index in steps_that_run_python()],
 )
-def test_a_workflow_script_runs_on_the_packages_python(workflow, job_id, job, index):
-    """The scripts are written for 3.14, ruff's target-version, which formats
-    them with syntax that older Pythons cannot parse. The runner's own python3
-    is older, so the job sets up 3.14 before the step, with no condition that
-    could skip it."""
+def test_a_workflow_script_runs_on_the_packages_python(
+    workflow: str, job_id: str, job: Job, index: int
+) -> None:
+    """A step that runs a workflow script first sets up the packages' Python.
+
+    The scripts are written for 3.14, ruff's target-version, which formats them with syntax that
+    older Pythons cannot parse. The runner's own python3 is older, so the job sets up 3.14 before
+    the step, with no condition that could skip it.
+    """
     setups = [
         step
         for step in steps_of(job)[:index]
-        if step.get("uses", "").startswith("actions/setup-python@") and "if" not in step
+        if uses_of(step).startswith("actions/setup-python@") and "if" not in step
     ]
 
-    assert setups, (
-        f"{workflow}: {job_id} runs a workflow script before it sets up Python"
-    )
-    versions = [str(setups[-1].get("with", {}).get("python-version"))]
+    assert setups, f"{workflow}: {job_id} runs a workflow script before it sets up Python"
+    versions = [text_of(map_of(setups[-1], "with"), "python-version")]
     if versions == ["${{ matrix.python-version }}"]:
-        versions = [str(leg) for leg in job["strategy"]["matrix"]["python-version"]]
+        versions = strs_of(map_of(map_of(job, "strategy"), "matrix"), "python-version")
     assert versions, (workflow, job_id)
     for version in versions:
-        assert version in (PACKAGES_PYTHON, f"{PACKAGES_PYTHON}.x"), (workflow, job_id)
+        assert version in {PACKAGES_PYTHON, f"{PACKAGES_PYTHON}.x"}, (workflow, job_id)
+
+
+def uv_setup(job: Job) -> Map:
+    """The inputs of a job's one setup-uv step, which pick the uv the job runs."""
+    (step,) = [step for step in steps_of(job) if uses_of(step).startswith("astral-sh/setup-uv@")]
+    return map_of(step, "with")
 
 
 class TestTests:
-    """tests.yml: the Python of the unit and E2E jobs, and the unit job's
-    check of what the packages would publish."""
+    """tests.yml: the Python of the unit and E2E jobs, and what the packages would publish."""
 
     @pytest.fixture
-    def jobs(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]
+    def jobs(self) -> dict[str, Job]:
+        return workflow_jobs("tests.yml")
 
-    def test_the_unit_job_runs_on_the_packages_python_only(self, jobs):
-        assert jobs["build"]["strategy"]["matrix"] == {
-            "python-version": [PACKAGES_PYTHON]
-        }
+    def test_the_unit_job_runs_on_the_packages_python_only(self, jobs: dict[str, Job]) -> None:
+        assert map_of(jobs["build"], "strategy")["matrix"] == {"python-version": [PACKAGES_PYTHON]}
 
-    def test_the_e2e_job_runs_on_the_packages_python(self, jobs):
+    def test_the_e2e_job_runs_on_the_packages_python(self, jobs: dict[str, Job]) -> None:
         assert setup_python_versions(jobs["e2e-tests"]) == [PACKAGES_PYTHON]
 
-    def test_the_unit_job_checks_what_the_packages_would_publish(self, jobs):
-        """The release refuses a wheel or an sdist that carries a test module,
-        a conftest.py or a key (check_dist.py), and its dry run starts only on
-        a packaging change. The unit job builds the same dists from the
-        committed files, with the release's hashed tools, and runs the same
-        check, so the pull request that adds such a file fails, not the
-        release."""
-        release = load(WORKFLOWS / "on_release.yml")["jobs"]["build-packages"]
+    def test_the_unit_job_checks_what_the_packages_would_publish(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """The unit job builds the release's dists from the committed files and checks them.
+
+        The release refuses a wheel or an sdist that carries a test module, a conftest.py or a key
+        (check_dist.py), and its dry run starts only on a packaging change. The unit job builds the
+        same dists from the committed files, with uv build at the uv the release builds with, and
+        runs the same check, so the pull request that adds such a file fails, not the release.
+        """
+        release = workflow_jobs("on_release.yml")["build-packages"]
+        release_code = "\n".join(code_of(run_of(step)) for step in steps_of(release))
         packages = "for package in opal-common opal-client opal-server; do"
         (step,) = [
             step
             for step in steps_of(jobs["build"])
-            if ".github/scripts/check_dist.py" in step.get("run", "")
+            if ".github/scripts/check_dist.py" in run_of(step)
         ]
-        code = code_of(step["run"]).replace("\\\n", " ")
+        code = code_of(run_of(step)).replace("\\\n", " ")
 
-        assert any(packages in step.get("run", "") for step in steps_of(release))
+        assert packages in release_code
         assert packages in code
+        assert "uv build" in release_code
         assert "git archive HEAD packages README.md" in code
-        assert (
-            "install --quiet --require-hashes --only-binary :all: "
-            "-r ci/release-build/requirements.txt"
-        ) in " ".join(code.split())
-        assert "setup.py -q sdist" in code
-        assert "bdist_wheel" in code
+        assert 'uv build --quiet "$build/packages/$package"' in code
+        assert '.github/scripts/check_dist.py "$build"/dist/*' in code
+        assert uv_setup(jobs["build"]) == uv_setup(release)
+
+
+# The E2E suite, as tests.yml and e2e-github.yml run it: from app-tests, in the app-tests group of
+# uv.lock. tests.yml runs it on Postgres, and again with the servers' broadcast channel on Redis.
+E2E_SUITE = "uv run --locked --group app-tests pytest"
+E2E_POSTGRES_RUN = f'{E2E_SUITE} --junitxml="$RUNNER_TEMP/pytest-e2e.xml"'
+E2E_REDIS_RUN = f"{E2E_SUITE} --broadcaster=redis"
 
 
 class TestE2e:
-    """tests.yml: the E2E job runs the pytest suite in app-tests on the stack's
-    own git server, with no secret. One step names the job's token, which the
-    job's permissions keep to reading the repository; the actions read it too,
-    through their inputs' defaults."""
+    """tests.yml: the E2E job runs the pytest suite in app-tests on the stack's own git server.
 
-    TOKEN_READERS = ["Check the server image's SSH known_hosts and home"]
+    It sees no secret. One step names the job's token, which the job's permissions keep to reading
+    the repository; the actions read it too, through their inputs' defaults.
+    """
+
+    TOKEN_READERS = ("Check the server image's SSH known_hosts and home",)
 
     @pytest.fixture
-    def job(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]["e2e-tests"]
+    def job(self) -> Job:
+        return workflow_jobs("tests.yml")["e2e-tests"]
 
-    def test_installs_the_suite_from_its_hashed_requirements(self, job):
-        assert any(
-            "pip install --require-hashes -r app-tests/requirements.txt"
-            in step.get("run", "")
-            for step in steps_of(job)
-        )
-
-    def test_runs_the_whole_suite_on_the_images_it_built(self, job):
-        (suite,) = [
-            step
-            for step in steps_of(job)
-            if step.get("run", "").strip() == "python -m pytest"
+    def test_installs_the_suite_from_the_lock(self, job: Job) -> None:
+        assert "uv sync --locked --group app-tests" in [
+            run_of(step).strip() for step in steps_of(job)
         ]
+
+    def test_runs_the_whole_suite_on_the_images_it_built(self, job: Job) -> None:
+        (suite,) = [step for step in steps_of(job) if run_of(step).strip() == E2E_POSTGRES_RUN]
 
         assert suite["working-directory"] == "app-tests"
         assert suite["env"] == {"OPAL_IMAGE_TAG": "test"}
@@ -597,15 +789,13 @@ class TestE2e:
             "${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}"
         )
 
-    def test_no_step_sees_a_secret(self, job):
+    def test_no_step_sees_a_secret(self, job: Job) -> None:
         assert [
-            name
-            for name in context_reads(job, "secrets")
-            if name.upper() != "GITHUB_TOKEN"
+            name for name in context_reads(job, "secrets") if name.upper() != "GITHUB_TOKEN"
         ] == []
 
-    def test_only_the_known_hosts_check_names_the_read_only_token(self, job):
-        readers = [step.get("name") for step in steps_of(job) if token_reads(step)]
+    def test_only_the_known_hosts_check_names_the_read_only_token(self, job: Job) -> None:
+        readers = tuple(text_of(step, "name") for step in steps_of(job) if token_reads(step))
         outside_the_steps = {key: value for key, value in job.items() if key != "steps"}
 
         assert readers == self.TOKEN_READERS
@@ -614,56 +804,51 @@ class TestE2e:
 
 
 class TestE2eGithub:
-    """e2e-github.yml: the E2E suite's policy repo tests with the repo on
-    github.com over SSH, where the deploy key's secret is set, outside the
-    required checks."""
+    """e2e-github.yml: the E2E suite's policy repo tests with the repo on github.com over SSH.
+
+    They run where the deploy key's secret is set, outside the required checks.
+    """
 
     WORKFLOW = "e2e-github.yml"
     DEPLOY_KEY = "${{ secrets.OPAL_TESTS_POLICY_REPO_DEPLOY_KEY }}"
 
     @pytest.fixture
-    def jobs(self):
-        return load(WORKFLOWS / self.WORKFLOW)["jobs"]
+    def jobs(self) -> dict[str, Job]:
+        return workflow_jobs(self.WORKFLOW)
 
-    def test_is_not_a_required_check(self, jobs):
-        assert self.WORKFLOW not in REQUIRED_CHECKS
-        assert not set(jobs) & set(load(WORKFLOWS / "tests.yml")["jobs"])
+    def test_is_not_a_required_check(self, jobs: dict[str, Job]) -> None:
+        assert self.WORKFLOW not in {file_name for file_name, _ in REQUIRED_CHECKS}
+        assert not set(jobs) & set(workflow_jobs("tests.yml"))
 
-    def test_runs_weekly_so_the_deploy_key_stays_in_use(self):
-        triggers = load(WORKFLOWS / self.WORKFLOW)[True]
+    def test_runs_weekly_so_the_deploy_key_stays_in_use(self) -> None:
+        triggers = triggers_of(load(WORKFLOWS / self.WORKFLOW))
 
-        assert set(triggers) == {
-            "push",
-            "pull_request",
-            "workflow_dispatch",
-            "schedule",
-        }
-        (entry,) = triggers["schedule"]
-        minute, hour, day_of_month, month, day_of_week = entry["cron"].split()
+        assert set(triggers) == {"push", "pull_request", "workflow_dispatch", "schedule"}
+        (entry,) = list_of(triggers, "schedule")
+        minute, hour, day_of_month, month, day_of_week = text_of(as_map(entry), "cron").split()
         assert (day_of_month, month) == ("*", "*")
-        assert day_of_week.isdigit() and minute.isdigit() and hour.isdigit()
+        assert day_of_week.isdigit()
+        assert minute.isdigit()
+        assert hour.isdigit()
 
-    def test_runs_only_when_the_deploy_key_is_set(self, jobs):
+    def test_runs_only_when_the_deploy_key_is_set(self, jobs: dict[str, Job]) -> None:
         (check,) = steps_of(jobs["deploy-key"])
         lane = jobs["e2e-github-ssh"]
 
         assert check["env"] == {"DEPLOY_KEY": self.DEPLOY_KEY}
-        assert jobs["deploy-key"]["outputs"] == {
-            "present": "${{ steps.check.outputs.present }}"
-        }
+        assert jobs["deploy-key"]["outputs"] == {"present": "${{ steps.check.outputs.present }}"}
         assert lane["needs"] == "deploy-key"
         assert lane["if"] == "needs.deploy-key.outputs.present == 'true'"
 
-    def run_key_check(self, throwaway_repo, deploy_key: str) -> tuple[str, str, str]:
-        """Run the deploy-key job's step as the runner does, with DEPLOY_KEY
-        set to deploy_key: (its stdout, its outputs file, its job summary)."""
+    def run_key_check(self, throwaway_repo: ThrowawayRepo, deploy_key: str) -> tuple[str, str, str]:
+        """Run the deploy-key job's step as the runner does, with DEPLOY_KEY set to deploy_key.
+
+        Returns:
+            Its stdout, its outputs file and its job summary.
+        """
         workflow = load(WORKFLOWS / self.WORKFLOW)
-        (check,) = steps_of(workflow["jobs"]["deploy-key"])
-        throwaway_repo.write("step.sh", check["run"])
-        shell = workflow["defaults"]["run"]["shell"].replace("{0}", "step.sh")
-        throwaway_repo.write(
-            "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
-        )
+        (check,) = steps_of(jobs_of(workflow)["deploy-key"])
+        write_step(throwaway_repo, workflow, check)
         outputs = throwaway_repo.write("outputs", "")
         summary = throwaway_repo.write("summary", "")
 
@@ -680,55 +865,53 @@ class TestE2eGithub:
         return result.stdout, outputs.read_text(), summary.read_text()
 
     def test_says_why_the_lane_skipped_when_the_key_is_not_in_the_run(
-        self, throwaway_repo
-    ):
-        """A Dependabot or fork pull request runs without the secret: the run
-        says so in a notice and in the job summary, not only in a skipped job."""
+        self, throwaway_repo: ThrowawayRepo
+    ) -> None:
+        """A Dependabot or fork pull request runs without the secret.
+
+        The run says so in a notice and in the job summary, not only in a skipped job.
+        """
         stdout, outputs, summary = self.run_key_check(throwaway_repo, "")
 
         assert outputs == "present=false\n"
-        (notice,) = [
-            line for line in stdout.splitlines() if line.startswith("::notice")
-        ]
+        (notice,) = [line for line in stdout.splitlines() if line.startswith("::notice")]
         assert "OPAL_TESTS_POLICY_REPO_DEPLOY_KEY" in notice
         assert "OPAL_TESTS_POLICY_REPO_DEPLOY_KEY" in summary
         assert "skipped" in summary
 
-    def test_runs_the_lane_quietly_when_the_key_is_in_the_run(self, throwaway_repo):
+    def test_runs_the_lane_quietly_when_the_key_is_in_the_run(
+        self, throwaway_repo: ThrowawayRepo
+    ) -> None:
         stdout, outputs, summary = self.run_key_check(throwaway_repo, "a deploy key")
 
         assert outputs == "present=true\n"
         assert stdout == ""
         assert summary == ""
 
-    def test_runs_the_policy_repo_tests_on_the_images_it_built(self, jobs):
+    def test_runs_the_policy_repo_tests_on_the_images_it_built(self, jobs: dict[str, Job]) -> None:
         steps = steps_of(jobs["e2e-github-ssh"])
         builds = {
-            step["with"]["target"]: step["with"]["tags"].strip()
+            text_of(map_of(step, "with"), "target"): text_of(map_of(step, "with"), "tags").strip()
             for step in steps
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         }
-        (suite,) = [
-            step for step in steps if step.get("run", "").startswith("python -m pytest")
-        ]
+        (suite,) = [step for step in steps if run_of(step).startswith(E2E_SUITE)]
 
         assert builds == {
             "client": "permitio/opal-client:test",
             "server": "permitio/opal-server:test",
         }
-        assert suite["run"].strip() == (
-            "python -m pytest --policy-repo=github -m policy_repo"
-        )
+        assert run_of(suite).strip() == f"{E2E_SUITE} --policy-repo=github -m policy_repo"
         assert suite["working-directory"] == "app-tests"
         assert suite["env"] == {
             "OPAL_IMAGE_TAG": "test",
             "OPAL_TESTS_POLICY_REPO_DEPLOY_KEY": self.DEPLOY_KEY,
         }
 
-    def test_only_the_key_check_and_the_tests_see_the_key(self, jobs):
+    def test_only_the_key_check_and_the_tests_see_the_key(self, jobs: dict[str, Job]) -> None:
         workflow = load(WORKFLOWS / self.WORKFLOW)
         readers = [
-            (job_id, step.get("id", step.get("name")))
+            (job_id, text_of(step, "id") or text_of(step, "name"))
             for job_id, job in jobs.items()
             for step in steps_of(job)
             if context_reads(step, "secrets")
@@ -751,35 +934,34 @@ class TestE2eGithub:
 
 
 class TestGitCliInImage:
-    """tests.yml: the git command-line tests run in the server image, under its
-    sh, git and ssh."""
+    """tests.yml: the git command-line tests run in the server image, under its sh, git and ssh."""
 
     TESTS = PACKAGES / "opal-server" / "opal_server" / "tests"
-    DOCKERFILE = WORKFLOWS.parents[1] / "docker" / "Dockerfile"
+    DOCKERFILE = ROOT / "docker" / "Dockerfile"
 
     @pytest.fixture
-    def job(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]["git-cli-in-image"]
+    def job(self) -> Job:
+        return workflow_jobs("tests.yml")["git-cli-in-image"]
 
     @pytest.fixture
-    def command(self, job):
-        (run,) = [
-            step["run"] for step in steps_of(job) if "docker run" in step.get("run", "")
-        ]
+    def command(self, job: Job) -> list[str]:
+        (run,) = [run_of(step) for step in steps_of(job) if "docker run" in run_of(step)]
         return run.split()
 
-    def test_builds_the_server_test_target(self, job):
+    def test_builds_the_server_test_target(self, job: Job) -> None:
         (build,) = [
-            step["with"]
+            map_of(step, "with")
             for step in steps_of(job)
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         ]
 
         assert build["target"] == "server-test"
         assert build["push"] is False
         assert build["load"] is True
 
-    def test_runs_the_tests_from_the_checkout_offline_with_sshd_required(self, command):
+    def test_runs_the_tests_from_the_checkout_offline_with_sshd_required(
+        self, command: list[str]
+    ) -> None:
         assert command[:4] == ["docker", "run", "--rm", "--init"]
         # As the image's user, not root, for whom the permission tests skip themselves.
         assert "--user 1000:1000" in " ".join(command)
@@ -787,22 +969,24 @@ class TestGitCliInImage:
         assert "TESTS_REQUIRE_SSHD=1" in command
         assert '"$PWD:/src:ro"' in command
 
-    def test_a_build_with_no_target_is_still_the_server_image(self):
-        """Docker builds the last stage when it gets no --target, and server-
-        test comes after the server stage it builds on."""
+    def test_a_build_with_no_target_is_still_the_server_image(self) -> None:
+        """Docker builds the last stage when it gets no --target.
+
+        server-test comes after the server stage it builds on, so the last stage is the server.
+        """
         lines = [line.strip() for line in self.DOCKERFILE.read_text().splitlines()]
         last = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
 
         assert lines[last] == "FROM server"
         assert all(not line or line.startswith("#") for line in lines[last + 1 :])
 
-    def test_installs_pytest_from_hashed_requirements(self):
+    def test_installs_pytest_from_hashed_requirements(self) -> None:
         assert (
             "pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt"
             in self.DOCKERFILE.read_text()
         )
 
-    def test_runs_every_git_cli_test_file(self, command):
+    def test_runs_every_git_cli_test_file(self, command: list[str]) -> None:
         files = {Path(arg).name for arg in command if arg.endswith("_test.py")}
         git_cli = {path.name for path in self.TESTS.glob("git_cli*_test.py")}
 
@@ -820,59 +1004,160 @@ class TestGitCliInImage:
             assert (self.TESTS / name).is_file(), name
 
 
-class TestImageLock:
-    """The images install their Python packages from the hashed lock
-    docker/lock/requirements.txt, which one Dependabot entry updates."""
+# A pip install, by pip, python -m pip, a venv's "$venv/bin/pip" or uv pip, up to the end of its
+# command.
+PIP_INSTALL = re.compile(r"\bpip3?[\"']?\s+install\b[^\n;&|]*")
+# A uv command that installs or runs the workspace as uv.lock pins it, or exports the lock, up to
+# the end of its command.
+UV_LOCK_COMMAND = re.compile(r"\buv\s+(?:sync|run|export)\b[^\n;&|]*")
+# The options of pip install that take a value, which is not a package to install.
+PIP_VALUE_OPTIONS = frozenset({"--only-binary", "--python"})
 
-    ROOT = WORKFLOWS.parents[1]
+
+def commands(pattern: re.Pattern[str], code: str) -> list[str]:
+    """The commands that a pattern finds in shell code, each with its whitespace collapsed."""
+    return [" ".join(found.split()) for found in pattern.findall(code)]
+
+
+def exported_locks(code: str) -> frozenset[str]:
+    """The files that the uv export commands of shell code write from uv.lock.
+
+    Only an export with --frozen, which takes uv.lock as it is, and without --no-hashes, so that
+    every requirement carries its files' hashes.
+    """
+    found: set[str] = set()
+    for command in commands(UV_LOCK_COMMAND, code):
+        words = command.split()
+        if words[1] != "export" or "--frozen" not in words or "--no-hashes" in words:
+            continue
+        for option in ("--output-file", "-o"):
+            if option in words:
+                found.add(words[words.index(option) + 1])
+    return frozenset(found)
+
+
+def install_arguments(words: list[str]) -> tuple[list[str], list[str]]:
+    """The requirements files (-r) and the packages that the arguments of a pip install name."""
+    files: list[str] = []
+    targets: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word in {"-r", "--requirement"}:
+            files.append(words[index + 1])
+            index += 2
+        elif word in PIP_VALUE_OPTIONS:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            targets.append(word)
+            index += 1
+    return files, targets
+
+
+def install_gap(command: str, exported: frozenset[str]) -> str | None:
+    """Why a pip install takes a package from elsewhere than uv.lock, or None when it does not.
+
+    It may install requirements files (-r) with --require-hashes, each one that a uv export
+    --frozen wrote from uv.lock (exported), or the package of its directory (.) with --no-deps and
+    --no-build-isolation, which install nothing but the package itself.
+    """
+    words = [word.strip("\"'") for word in command.split()]
+    words = words[words.index("install") + 1 :]
+    files, targets = install_arguments(words)
+    if targets == ["."] and not files:
+        if {"--no-deps", "--no-build-isolation"} <= set(words):
+            return None
+        return "installs the package of its directory with its dependencies or a build backend"
+    gaps: list[str] = []
+    if targets:
+        gaps.append(f"installs {targets} by name or path")
+    if not files:
+        gaps.append("installs no requirements file")
+    if "--require-hashes" not in words:
+        gaps.append("installs without --require-hashes")
+    loose = sorted(set(files) - exported)
+    if loose:
+        gaps.append(f"installs {loose}, which no uv export --frozen wrote from uv.lock")
+    return "; ".join(gaps) or None
+
+
+def dockerfile_runs(path: Path) -> list[str]:
+    """The commands of a Dockerfile's RUN instructions, each on one line; comments left out."""
+    code = code_of(path.read_text()).replace("\\\n", " ")
+    return [
+        line.removeprefix("RUN ").strip() for line in code.splitlines() if line.startswith("RUN ")
+    ]
+
+
+class TestImageLock:
+    """The images install their Python packages from uv.lock.
+
+    The build exports the image group and the server test group from uv.lock with every file's
+    hash, and installs the three OPAL packages on top without their dependencies.
+    """
+
     DOCKERFILE = ROOT / "docker" / "Dockerfile"
 
     @pytest.fixture
-    def code(self):
+    def code(self) -> list[str]:
         """The lines of docker/Dockerfile that are not comments."""
         lines = self.DOCKERFILE.read_text().splitlines()
         return [line.strip() for line in lines if not line.lstrip().startswith("#")]
 
-    def test_pip_installs_the_lock_the_test_requirements_and_no_package_dependency(
-        self, code
-    ):
-        installs = [re.search(r"pip install [^&]*", line) for line in code]
+    def test_installs_the_image_group_the_packages_and_the_test_group_from_the_lock(
+        self, code: list[str]
+    ) -> None:
+        runs = dockerfile_runs(self.DOCKERFILE)
+        installs = [install for run in runs for install in commands(PIP_INSTALL, run)]
+        exports = [command for run in runs for command in commands(UV_LOCK_COMMAND, run)]
         package = "pip install --no-cache-dir --no-deps --no-build-isolation ."
 
-        assert [m.group().strip() for m in installs if m] == [
-            "pip install --no-cache-dir --require-hashes --no-deps --only-binary :all:"
-            " -r ./requirements.txt",
+        assert installs == [
+            (
+                "pip install --no-cache-dir --require-hashes --no-deps --only-binary :all:"
+                " -r /tmp/requirements.txt"
+            ),
             package,
             package,
             package,
             "pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt",
         ]
-        assert "COPY docker/lock/requirements.txt ./requirements.txt" in code
+        assert exports == [
+            (
+                "uv export --frozen --no-default-groups --group image --all-packages"
+                " --no-emit-workspace --format requirements.txt --output-file /tmp/requirements.txt"
+            ),
+            (
+                "uv export --frozen --only-group server-test --no-emit-workspace"
+                " --format requirements.txt --output-file /tmp/server-test-requirements.txt"
+            ),
+        ]
+        assert "COPY pyproject.toml uv.lock ./" in code
 
-    def test_pip_check_follows_every_opal_package_install(self, code):
+    def test_pip_check_follows_every_opal_package_install(self, code: list[str]) -> None:
         package = "pip install --no-cache-dir --no-deps --no-build-isolation . && \\"
         starts = [i for i, line in enumerate(code) if line == package]
 
-        assert len(starts) == 3
+        assert len(starts) == len(PACKAGE_NAMES)
         for i in starts:
-            assert code[i + 1 : i + 3] == [
-                "rm -rf build ./*.egg-info && \\",
-                "pip check",
-            ]
+            assert code[i + 1] == "pip check"
 
 
-def test_the_image_check_finds_tests_certificates_keys_and_env_files(tmp_path):
-    """The E2E job's check that the images carry none of the packages'
-    tests, certificates, keys or environment files, run on a made-up image:
-    its find command, with /opal/packages and /opt/venv under tmp_path."""
+def test_the_image_check_finds_tests_certificates_keys_and_env_files(tmp_path: Path) -> None:
+    """The E2E job's check that the images carry none of the packages' tests or credentials.
+
+    It looks for tests, certificates, keys and environment files. This runs its find command on a
+    made-up image, with /opal/packages and /opt/venv under tmp_path.
+    """
     (step,) = [
         step
-        for step in steps_of(load(WORKFLOWS / "tests.yml")["jobs"]["e2e-tests"])
-        if step.get("name") == "Check that the packages' tests are not in the images"
+        for step in steps_of(workflow_jobs("tests.yml")["e2e-tests"])
+        if text_of(step, "name") == "Check that the packages' tests are not in the images"
     ]
     (command,) = re.findall(
-        r"""found=\$\(docker run --rm --entrypoint sh "\$image" -c '([^']+)'\)""",
-        step["run"],
+        r"""found=\$\(docker run --rm --entrypoint sh "\$image" -c '([^']+)'\)""", run_of(step)
     )
     site_packages = "opt/venv/lib/python3.14/site-packages"
     expected = [
@@ -908,248 +1193,261 @@ def test_the_image_check_finds_tests_certificates_keys_and_env_files(tmp_path):
     )
 
     completed = subprocess.run(
-        ["sh", "-c", script], capture_output=True, text=True, timeout=30, check=True
+        [executable("sh"), "-c", script], capture_output=True, text=True, timeout=30, check=True
     )
 
-    assert sorted(completed.stdout.split()) == sorted(
-        str(tmp_path / p) for p in expected
-    )
+    assert sorted(completed.stdout.split()) == sorted(str(tmp_path / p) for p in expected)
 
 
-class TestUvLocks:
-    """Each lock that uv pip compile writes has one Dependabot entry, of the uv
-    ecosystem, and a pip-compile hook that compiles it again with the command
-    its header records."""
+# A requirement of a dependency group that pins one version.
+EXACT_PIN = re.compile(r"(?P<name>[A-Za-z0-9][\w.-]*)(?:\[[\w,-]+\])?==(?P<version>\S+)")
 
-    ROOT = WORKFLOWS.parents[1]
-    HEADER = "# This file was autogenerated by uv via the following command:"
-    LOCKS = {
-        "docker/lock/requirements.txt",
-        "docker/server-test/requirements.txt",
-        "app-tests/requirements.txt",
-        "app-tests/git-leak/requirements.txt",
-        "ci/script-tests/requirements.txt",
-        "ci/release-build/requirements.txt",
-        "ci/dev/requirements.txt",
+
+def pyproject() -> Map:
+    """The root pyproject.toml, which holds the workspace and its dependency groups."""
+    return toml(ROOT / "pyproject.toml")
+
+
+def dependency_groups() -> dict[str, list[Data]]:
+    """The dependency groups of the root pyproject.toml, by name."""
+    groups = map_of(pyproject(), "dependency-groups")
+    return {name: as_list(group, name) for name, group in groups.items()}
+
+
+def group_pins(group: str) -> dict[str, str]:
+    """The packages that a dependency group pins exactly: lowercase name to version."""
+    pins: dict[str, str] = {}
+    for requirement in dependency_groups()[group]:
+        if isinstance(requirement, str) and (pin := EXACT_PIN.fullmatch(requirement)):
+            pins[pin.group("name").lower()] = pin.group("version")
+    return pins
+
+
+def lock_versions() -> dict[str, str]:
+    """The version of each package that uv.lock pins, by name."""
+    packages = list_of(toml(ROOT / "uv.lock"), "package")
+    return {
+        text_of(package, "name"): text_of(package, "version")
+        for package in (as_map(entry, "a package of uv.lock") for entry in packages)
     }
 
-    @pytest.fixture
-    def locks(self):
-        """The locks in the checkout, as paths from the repository root."""
-        found = set()
-        skipped = ("node_modules", "venv", "bin")
-        for top, dirs, files in os.walk(self.ROOT):
-            hidden = [d for d in dirs if d.startswith((".", "_")) and d != ".github"]
-            dirs[:] = [d for d in dirs if d not in skipped and d not in hidden]
-            for name in files:
-                path = Path(top) / name
-                if name.endswith(".txt"):
-                    with path.open(errors="replace") as file:
-                        if file.readline().rstrip("\n") == self.HEADER:
-                            found.add(path.relative_to(self.ROOT).as_posix())
-        return found
 
-    @pytest.fixture
-    def updates(self):
-        return load(self.ROOT / ".github" / "dependabot.yml")["updates"]
-
-    def included(self, lock: str) -> list[str]:
-        """The requirements files that a lock's requirements.in includes with
-        -r, as paths from the repository root."""
-        source = self.ROOT / (lock.removesuffix(".txt") + ".in")
-        return [
-            Path(os.path.normpath(source.parent / line.split(maxsplit=1)[1]))
-            .relative_to(self.ROOT)
-            .as_posix()
-            for line in source.read_text().splitlines()
-            if line.startswith("-r ")
-        ]
-
-    def test_finds_every_lock(self, locks):
-        assert locks == self.LOCKS
-
-    def test_one_dependabot_entry_owns_each_lock_and_it_is_uv(self, updates):
-        """Dependabot's pip and uv fetchers read a directory and its immediate
-        subdirectories; exclude-paths drops what it matches."""
-        for lock in self.LOCKS:
-            lock_dir = str(Path(lock).parent)
-            owners = []
-            for update in updates:
-                if update["package-ecosystem"] not in ("pip", "uv"):
-                    continue
-                excluded = any(
-                    fnmatch(lock, p) for p in update.get("exclude-paths", [])
-                )
-                for directory in update.get("directories", [update.get("directory")]):
-                    directory = directory.strip("/") or "."
-                    reached = directory in (lock_dir, str(Path(lock_dir).parent))
-                    if reached and not excluded:
-                        owners.append((update["package-ecosystem"], directory))
-
-            assert [ecosystem for ecosystem, _ in owners] == ["uv"], (lock, owners)
-
-    def test_the_locks_of_the_packages_ranges_move_only_inside_them(self, updates):
-        """The images' lock and the unit tests' lock are compiled from the
-        published packages' requirements files. Those ranges belong to the pip
-        entry: an entry of the lock that edits requirements, as increase does,
-        would raise their floors."""
-        compiled_from_ranges = sorted(
-            str(Path(lock).parent)
-            for lock in self.LOCKS
-            if "packages/requirements.txt" in self.included(lock)
-        )
-
-        assert compiled_from_ranges == ["ci/dev", "docker/lock"]
-        for directory in compiled_from_ranges:
-            (entry,) = [u for u in updates if entry_directories(u) == [directory]]
-            assert entry["versioning-strategy"] == "lockfile-only", directory
-
-    def test_a_hook_compiles_each_lock_with_its_header_command(self):
-        """The hook runs when the lock, its requirements.in or a file that one
-        includes changes."""
-        config = load(self.ROOT / ".pre-commit-config.yaml")
-        hooks = [
-            hook
-            for repo in config["repos"]
-            for hook in repo["hooks"]
-            if hook["id"] == "pip-compile"
-        ]
-        for lock in self.LOCKS:
-            source = lock.removesuffix(".txt") + ".in"
-            (hook,) = [h for h in hooks if re.search(h["files"], lock)]
-            command = (self.ROOT / lock).read_text().splitlines()[1]
-
-            for path in [source, *self.included(lock)]:
-                assert re.search(hook["files"], path), (lock, path)
-            assert command == "#    uv pip compile " + " ".join(hook["args"]), lock
-
-    def test_the_workflow_scripts_tests_run_on_the_packages_python(self):
-        job = load(WORKFLOWS / "pre-commit.yml")["jobs"]["pre-commit"]
-        (versions,) = setup_python_versions(job)
-        (tests,) = [
-            step["run"] for step in steps_of(job) if "pytest" in step.get("run", "")
-        ]
-
-        assert versions.split()[-1] == f"{PACKAGES_PYTHON}.x"
-        assert f'--python {PACKAGES_PYTHON} "$venv"' in tests
-
-
-def test_expected_hooks_counts_the_hooks_that_run_on_every_file():
-    """prek-count.sh fails the pre-commit job when another number of hooks
-    than EXPECTED_HOOKS reports. `prek run --all-files` runs the hooks of the
-    pre-commit stage, which leaves out the commit-msg one."""
+def precommit_hooks() -> list[Map]:
+    """The hooks of .pre-commit-config.yaml, in order."""
     config = load(ROOT / ".pre-commit-config.yaml")
-    hooks = [
-        hook["id"]
-        for repo in config["repos"]
-        for hook in repo["hooks"]
-        if "pre-commit" in hook.get("stages", config["default_stages"])
+    return [
+        as_map(hook, "a hook")
+        for repo in list_of(config, "repos")
+        for hook in list_of(as_map(repo, "a hook repository"), "hooks")
     ]
 
-    expected = load(WORKFLOWS / "pre-commit.yml")["env"]["EXPECTED_HOOKS"]
-    assert int(expected) == len(hooks)
+
+def dependabot_updates() -> list[Map]:
+    """The entries of .github/dependabot.yml, in order."""
+    config = load(ROOT / ".github" / "dependabot.yml")
+    return [as_map(update, "an update entry") for update in list_of(config, "updates")]
+
+
+def entry_directories(update: Map) -> list[str]:
+    """An entry's directories, as paths from the repository root."""
+    if "directories" in update:
+        found = strs_of(update, "directories")
+    else:
+        found = [text_of(update, "directory")]
+    return [directory.strip("/") or "." for directory in found]
+
+
+def ecosystem_entries(*ecosystems: str) -> list[Map]:
+    """The entries of dependabot.yml of the given package ecosystems, in order."""
+    return [
+        update
+        for update in dependabot_updates()
+        if text_of(update, "package-ecosystem") in ecosystems
+    ]
+
+
+class TestUvLock:
+    """uv.lock is the one lock of the repository's Python packages.
+
+    The images, the test images, the scope bed's seed image and every CI job install from it, and
+    one Dependabot entry, of the uv ecosystem, updates it with the ranges it is resolved from.
+    """
+
+    def test_is_the_only_lock(self) -> None:
+        assert (ROOT / "uv.lock").is_file()
+        assert tracked("*requirements*.txt", "*requirements*.in") == []
+
+    def test_every_dockerfile_install_takes_its_packages_from_the_lock(self) -> None:
+        """A Dockerfile installs only what a uv export --frozen of the same RUN wrote.
+
+        Each pip install takes the requirements that the export wrote from uv.lock with every
+        file's hash, or an OPAL package without its dependencies; none installs a requirements
+        file of the checkout.
+        """
+        dockerfiles = tracked("*Dockerfile")
+        gaps: list[str] = []
+        for name in dockerfiles:
+            for run in dockerfile_runs(ROOT / name):
+                exported = exported_locks(run)
+                for command in commands(PIP_INSTALL, run):
+                    gap = install_gap(command, exported)
+                    if gap is not None:
+                        gaps.append(f"{name}: {command}: {gap}")
+
+        assert {"docker/Dockerfile", "app-tests/git-leak/seed/Dockerfile"} <= set(dockerfiles)
+        assert gaps == []
+
+    def test_one_dependabot_entry_owns_the_lock_and_it_is_uv(self) -> None:
+        """The uv entry at the root reads uv.lock and the workspace's members, the packages."""
+        owners = [
+            (text_of(update, "package-ecosystem"), entry_directories(update))
+            for update in ecosystem_entries("pip", "uv")
+        ]
+        workspace = map_of(map_of(map_of(pyproject(), "tool"), "uv"), "workspace")
+
+        assert owners == [("uv", ["."])]
+        assert strs_of(workspace, "members") == [f"packages/{name}" for name in PACKAGE_NAMES]
+
+    def test_the_ranges_move_only_when_a_release_needs_it(self) -> None:
+        """Dependabot leaves a range that admits the new release as it is.
+
+        The packages' pyproject.toml ranges are floors that every install of a package resolves.
+        An entry that raises a floor whenever a newer release exists, as increase does, would raise
+        them; increase-if-necessary moves a range only when the new release is outside it.
+        """
+        (entry,) = ecosystem_entries("uv")
+
+        assert entry["versioning-strategy"] in {"increase-if-necessary", "lockfile-only"}
+
+    def test_a_hook_checks_the_lock_against_every_pyproject(self) -> None:
+        (hook,) = [hook for hook in precommit_hooks() if hook["id"] == "uv-lock"]
+        checked = ["uv.lock", "pyproject.toml"]
+        checked += [f"packages/{name}/pyproject.toml" for name in PACKAGE_NAMES]
+
+        assert hook["entry"] == "uv lock --check"
+        assert hook["pass_filenames"] is False
+        for path in checked:
+            assert re.search(text_of(hook, "files"), path), path
+
+    def test_the_workflow_scripts_tests_run_on_the_packages_python(self) -> None:
+        """The tests run on the Python of .python-version, which the job sets up."""
+        job = workflow_jobs("tests.yml")["pre-commit"]
+        (version,) = setup_python_versions(job)
+        (tests,) = [run_of(step) for step in steps_of(job) if "pytest" in run_of(step)]
+
+        assert version == PACKAGES_PYTHON
+        assert tests.startswith("uv run --locked pytest")
+        assert (ROOT / ".python-version").read_text().strip() == PACKAGES_PYTHON
+
+
+def test_expected_hooks_counts_the_hooks_that_run_on_every_file() -> None:
+    """EXPECTED_HOOKS of the pre-commit job of tests.yml counts the hooks that run on files.
+
+    prek-count.sh fails the job when another number of hooks reports. `prek run --all-files` runs
+    the hooks of the pre-commit stage, which leaves out the commit-msg one.
+    """
+    default_stages = strs_of(load(ROOT / ".pre-commit-config.yaml"), "default_stages")
+    hooks = [
+        hook["id"]
+        for hook in precommit_hooks()
+        if "pre-commit" in (strs_of(hook, "stages") if "stages" in hook else default_stages)
+    ]
+
+    expected = map_of(workflow_jobs("tests.yml")["pre-commit"], "env")["EXPECTED_HOOKS"]
+    assert int(str(expected)) == len(hooks)
 
 
 class TestRedisMajors:
-    """The Redis broadcaster turns redis-py's retries off in the API of
-    redis-py 6 and later, so nothing holds a redis major back any more:
-    Dependabot proposes redis updates, majors included, for opal-server's
-    range and for the locks compiled from it (the images' lock and the unit
-    tests' lock), as for any other package. An ignore of redis, of any update
-    type, would leave the range on a line that gets no more fixes."""
+    """Dependabot proposes redis updates, majors included, as for any other package.
 
-    @pytest.fixture
-    def updates(self):
-        return load(ROOT / ".github" / "dependabot.yml")["updates"]
+    The Redis broadcaster turns redis-py's retries off in the API of redis-py 6 and later, so
+    nothing holds a redis major back any more: the uv entry moves opal-server's range and uv.lock,
+    which the images and the unit tests install from. An ignore of redis, of any update type,
+    would leave the range on a line that gets no more fixes.
+    """
 
-    def test_dependabot_updates_the_redis_range_and_its_locks(self, updates):
-        ranges = [
-            u for u in updates if "/packages/opal-server" in u.get("directories", [])
-        ]
-        locks = [
-            u for u in updates if u.get("directory") in ("/docker/lock", "/ci/dev")
-        ]
+    def test_dependabot_updates_the_redis_range_and_the_lock(self) -> None:
+        (entry,) = ecosystem_entries("uv")
+        server = map_of(toml(PACKAGES / "opal-server" / "pyproject.toml"), "project")
 
-        assert (len(ranges), len(locks)) == (1, 2)
+        assert entry_directories(entry) == ["."]
+        assert any(
+            requirement.startswith("redis") for requirement in strs_of(server, "dependencies")
+        )
 
-    def test_dependabot_holds_back_no_redis_update(self, updates):
+    def test_dependabot_holds_back_no_redis_update(self) -> None:
         held_back = [
-            (entry["package-ecosystem"], ignore)
-            for entry in updates
-            for ignore in entry.get("ignore", [])
-            if fnmatchcase("redis", ignore["dependency-name"].lower())
+            (text_of(entry, "package-ecosystem"), ignore)
+            for entry in dependabot_updates()
+            for ignore in list_of(entry, "ignore")
+            if fnmatchcase("redis", text_of(as_map(ignore), "dependency-name").lower())
         ]
 
         assert held_back == []
 
 
-def test_only_the_actions_entry_of_dependabot_reads_under_github():
-    """GitHub refuses a Dependabot pull request that changes a file under
-    .github/ unless it updates GitHub Actions (dependabot/dependabot-core#15721):
-    the update fails with dependency_file_not_supported. So the files that every
-    other entry updates live outside .github."""
-    updates = load(ROOT / ".github" / "dependabot.yml")["updates"]
+def test_only_the_actions_entry_of_dependabot_reads_under_github() -> None:
+    """Every entry but the actions one updates files outside .github.
+
+    GitHub refuses a Dependabot pull request that changes a file under .github/ unless it updates
+    GitHub Actions (dependabot/dependabot-core#15721): the update fails with
+    dependency_file_not_supported.
+    """
     under_github = [
-        (update["package-ecosystem"], directory)
-        for update in updates
+        (text_of(update, "package-ecosystem"), directory)
+        for update in dependabot_updates()
         if update["package-ecosystem"] != "github-actions"
-        for directory in update.get("directories", [update.get("directory")])
-        if Path(directory.strip("/")).parts[:1] == (".github",)
+        for directory in entry_directories(update)
+        if PurePosixPath(directory).parts[:1] == (".github",)
     ]
 
     assert under_github == []
 
 
-def dependabot_updates() -> list[dict]:
-    return load(ROOT / ".github" / "dependabot.yml")["updates"]
+# The semver levels of a version update, which a group takes all of when it names none.
+UPDATE_LEVELS = ["major", "minor", "patch"]
 
 
-def entry_directories(update: dict) -> list[str]:
-    """An entry's directories, as paths from the repository root."""
-    found = update.get("directories", [update.get("directory")])
-    return [directory.strip("/") or "." for directory in found]
+def group_of(update: Map, package: str, level: str) -> str | None:
+    """The group of an entry whose pull request takes a version update of a package.
 
-
-def group_of(update: dict, package: str, level: str) -> str | None:
-    """The group of an entry whose pull request takes a version update of a
-    package, or None when the update gets a pull request of its own.
-
-    Dependabot puts an update in the first group, in the file's order, whose
-    patterns match the package's name and whose update types hold the update's
-    level.
+    Dependabot puts an update in the first group, in the file's order, whose patterns match the
+    package's name and whose update types hold the update's level.
 
     Args:
         update: The entry of dependabot.yml.
         package: The dependency's name.
         level: major, minor or patch.
+
+    Returns:
+        The group's name, or None when the update gets a pull request of its own.
     """
-    for name, group in (update.get("groups") or {}).items():
-        if group.get("applies-to", "version-updates") != "version-updates":
+    for name, group in map_of(update, "groups").items():
+        settings = as_map(group, name)
+        if settings.get("applies-to", "version-updates") != "version-updates":
             continue
-        if level not in group.get("update-types", ["major", "minor", "patch"]):
+        if level not in (strs_of(settings, "update-types") or UPDATE_LEVELS):
             continue
-        excluded = group.get("exclude-patterns", [])
-        if any(fnmatchcase(package, pattern) for pattern in excluded):
+        if any(fnmatchcase(package, pattern) for pattern in strs_of(settings, "exclude-patterns")):
             continue
-        if any(fnmatchcase(package, pattern) for pattern in group.get("patterns", [])):
+        if any(fnmatchcase(package, pattern) for pattern in strs_of(settings, "patterns")):
             return name
     return None
 
 
-def test_every_dependabot_entry_runs_weekly_with_a_cooldown_and_a_limit():
+def test_every_dependabot_entry_runs_weekly_with_a_cooldown_and_a_limit() -> None:
     """What the header of dependabot.yml says of every entry."""
     for update in dependabot_updates():
         where = (update["package-ecosystem"], entry_directories(update))
 
         assert update["schedule"] == {"interval": "weekly", "day": "monday"}, where
-        assert update["cooldown"]["default-days"] == 7, where
+        assert map_of(update, "cooldown")["default-days"] == 7, where
         assert update["open-pull-requests-limit"] == 5, where
 
 
 @pytest.mark.parametrize("level", ["minor", "patch"])
-def test_every_dependabot_entry_groups_minor_and_patch_updates(level):
-    """A minor or patch update of any dependency lands in a grouped pull
-    request, so a week's updates of one entry come as one pull request."""
+def test_every_dependabot_entry_groups_minor_and_patch_updates(level: str) -> None:
+    """A week's minor and patch updates of one entry come as one pull request."""
     ungrouped = [
         (update["package-ecosystem"], entry_directories(update))
         for update in dependabot_updates()
@@ -1159,77 +1457,76 @@ def test_every_dependabot_entry_groups_minor_and_patch_updates(level):
     assert ungrouped == []
 
 
-def test_no_dependabot_group_takes_the_majors_of_two_packages():
-    """A major update can break what uses the package, so it arrives alone,
-    where a failure points at it."""
-    shared = [
-        (update["package-ecosystem"], name, group.get("patterns"))
-        for update in dependabot_updates()
-        for name, group in (update.get("groups") or {}).items()
-        if group.get("applies-to", "version-updates") == "version-updates"
-        and "major" in group.get("update-types", ["major", "minor", "patch"])
-        and (len(group.get("patterns", [])) != 1 or "*" in group["patterns"][0])
-    ]
+def test_no_dependabot_group_takes_the_majors_of_two_packages() -> None:
+    """A major update arrives alone, where a failure points at it.
+
+    A major can break what uses the package.
+    """
+    shared = []
+    for update in dependabot_updates():
+        ecosystem = text_of(update, "package-ecosystem")
+        # A submodule update moves a pinned commit, so it has no semver level and no major.
+        if ecosystem == "gitsubmodule":
+            continue
+        for name, group in map_of(update, "groups").items():
+            settings = as_map(group, name)
+            patterns = strs_of(settings, "patterns")
+            if settings.get("applies-to", "version-updates") != "version-updates":
+                continue
+            if "major" not in (strs_of(settings, "update-types") or UPDATE_LEVELS):
+                continue
+            if len(patterns) != 1 or "*" in patterns[0]:
+                shared.append((ecosystem, name, patterns))
 
     assert shared == []
 
 
-class TestDependabotPipGroups:
-    """The groups of the pip entry, which reads the packages' ranges and the
-    root requirements.txt."""
+class TestDependabotUvGroups:
+    """The groups of the uv entry, which reads the packages' ranges and the dependency groups.
+
+    Each minor or patch update lands in one pull request; a major arrives alone.
+    """
 
     @pytest.fixture
-    def entry(self):
-        (entry,) = [u for u in dependabot_updates() if u["package-ecosystem"] == "pip"]
+    def entry(self) -> Map:
+        (entry,) = ecosystem_entries("uv")
         return entry
 
     @pytest.mark.parametrize(
         ("package", "level", "group"),
         [
-            # The test tools of the root requirements.txt come apart from the packages'
-            # ranges. A major of one of them arrives alone.
-            ("pytest", "minor", "tooling"),
-            ("pytest-asyncio", "patch", "tooling"),
-            ("pytest-rerunfailures", "minor", "tooling"),
-            ("pytest-timeout", "patch", "tooling"),
+            ("pytest", "minor", "minor-and-patch"),
+            ("pytest-asyncio", "patch", "minor-and-patch"),
             ("pytest", "major", None),
             ("fastapi", "minor", "minor-and-patch"),
             ("fastapi", "major", None),
-            # Declared in more than one directory: one group each, so a major moves the
-            # directories together and still arrives alone.
-            ("aiohttp", "major", "aiohttp-major"),
-            ("click", "major", "click-major"),
-            ("gitpython", "major", "gitpython-major"),
-            ("pyjwt", "major", "pyjwt-major"),
-            ("tenacity", "major", "tenacity-major"),
+            ("redis", "major", None),
+            ("gitpython", "major", None),
         ],
     )
-    def test_an_update_lands_in_its_group(self, entry, package, level, group):
+    def test_an_update_lands_in_its_group(
+        self, entry: Map, package: str, level: str, group: str | None
+    ) -> None:
         assert group_of(entry, package, level) == group
 
 
 class TestDependabotCompose:
-    """Dependabot moves the images that the compose files pin by tag and
-    digest, as it moves the FROM lines of the Dockerfiles: a pin that nothing
-    moves keeps every vulnerability found after it was set."""
+    """Dependabot moves the images that the compose files pin by tag and digest.
+
+    It moves them as it moves the FROM lines of the Dockerfiles: a pin that nothing moves keeps
+    every vulnerability found after it was set.
+    """
 
     # Dependabot's compose fetcher reads the files of an entry's directory whose names match this
     # pattern, found anywhere in the name, in any case: FILENAME_REGEX in
     # docker/lib/dependabot/docker_compose/file_fetcher.rb of dependabot/dependabot-core.
-    NAME = re.compile(
-        r"(docker-)?compose(-\w+)?(?>\.[\w-]+)?\.ya?ml", re.IGNORECASE | re.ASCII
-    )
+    NAME = re.compile(r"(docker-)?compose(-\w+)?(?>\.[\w-]+)?\.ya?ml", re.IGNORECASE | re.ASCII)
 
-    def entries(self) -> list[dict]:
-        return [
-            u
-            for u in dependabot_updates()
-            if u["package-ecosystem"] == "docker-compose"
-        ]
+    def entries(self) -> list[Map]:
+        return ecosystem_entries("docker-compose")
 
     def read_by_dependabot(self) -> set[str]:
-        """The files that the docker-compose entries read, as paths from the
-        repository root."""
+        """The files that the docker-compose entries read, as paths from the repository root."""
         return {
             (Path(directory) / path.name).as_posix()
             for update in self.entries()
@@ -1241,25 +1538,10 @@ class TestDependabotCompose:
     @staticmethod
     def pinned_by_digest() -> set[str]:
         """The tracked compose files with an image pinned by digest."""
-        listed = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(ROOT),
-                "ls-files",
-                "-z",
-                "*compose*.yml",
-                "*compose*.yaml",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=True,
-        )
         found = set()
-        for relative in filter(None, listed.stdout.split("\0")):
-            services = load(ROOT / relative).get("services") or {}
-            images = [spec.get("image") or "" for spec in services.values()]
+        for relative in tracked("*compose*.yml", "*compose*.yaml"):
+            services = map_of(load(ROOT / relative), "services")
+            images = [text_of(as_map(spec, relative), "image") for spec in services.values()]
             if any("@sha256:" in image for image in images):
                 found.add(relative)
         return found
@@ -1277,24 +1559,22 @@ class TestDependabotCompose:
             ("compose.json", False),
         ],
     )
-    def test_the_name_pattern_is_dependabots(self, name, read):
+    def test_the_name_pattern_is_dependabots(self, name: str, *, read: bool) -> None:
         assert bool(self.NAME.search(name)) is read
 
-    def test_one_entry_reads_the_compose_files_ci_runs(self):
+    def test_one_entry_reads_the_compose_files_ci_runs(self) -> None:
         assert [sorted(entry_directories(u)) for u in self.entries()] == [
             ["app-tests", "app-tests/git-leak", "docker"]
         ]
 
-    def test_each_directory_of_the_entry_holds_a_file_dependabot_reads(self):
+    def test_each_directory_of_the_entry_holds_a_file_dependabot_reads(self) -> None:
         directories = [d for u in self.entries() for d in entry_directories(u)]
         read = self.read_by_dependabot()
 
         assert directories
-        assert [
-            d for d in directories if not any(Path(f).parent == Path(d) for f in read)
-        ] == []
+        assert [d for d in directories if not any(Path(f).parent == Path(d) for f in read)] == []
 
-    def test_every_image_pinned_by_digest_is_in_a_file_dependabot_reads(self):
+    def test_every_image_pinned_by_digest_is_in_a_file_dependabot_reads(self) -> None:
         pinned = self.pinned_by_digest()
 
         assert pinned
@@ -1302,56 +1582,42 @@ class TestDependabotCompose:
 
 
 class TestE2eScopes:
-    """tests.yml: the scope bed runs once, with its base compose file alone:
-    scope sources are fetched with git only."""
+    """tests.yml: the scope bed runs once, with its base compose file alone.
 
-    BED = WORKFLOWS.parents[1] / "app-tests" / "git-leak"
+    Scope sources are fetched with git only.
+    """
+
+    BED = ROOT / "app-tests" / "git-leak"
+    SUITE = "uv run --locked --group git-leak pytest"
 
     @pytest.fixture
-    def job(self):
-        return load(WORKFLOWS / "tests.yml")["jobs"]["e2e-scopes"]
+    def job(self) -> Job:
+        return workflow_jobs("tests.yml")["e2e-scopes"]
 
     @pytest.fixture
-    def run(self, job):
-        (step,) = [
-            step
-            for step in steps_of(job)
-            if step.get("run", "").startswith("python -m pytest")
-        ]
+    def run(self, job: Job) -> Step:
+        (step,) = [step for step in steps_of(job) if run_of(step).startswith(self.SUITE)]
         return step
 
-    def test_runs_once(self, job):
+    def test_runs_once(self, job: Job) -> None:
         assert "strategy" not in job
         assert job["name"] == "Scope E2E"
 
-    def test_runs_the_base_compose_file_alone(self, run):
+    def test_runs_the_base_compose_file_alone(self, run: Step) -> None:
         assert run["working-directory"] == "app-tests/git-leak"
-        assert run["env"]["COMPOSE_FILE"] == "docker-compose.yml"
+        assert map_of(run, "env")["COMPOSE_FILE"] == "docker-compose.yml"
         assert sorted(p.name for p in self.BED.glob("docker-compose*.yml")) == [
             "docker-compose.yml"
         ]
 
-    def test_runs_the_backend_check(self, run):
-        assert "test_backend.py" in run["run"].split()
+    def test_runs_the_backend_check(self, run: Step) -> None:
+        assert "test_backend.py" in run_of(run).split()
 
-    def test_installs_the_bed_from_its_hashed_requirements(self, job):
-        assert any(
-            "pip install --require-hashes -r app-tests/git-leak/requirements.txt"
-            in step.get("run", "")
-            for step in steps_of(job)
-        )
+    def test_installs_the_bed_from_the_lock(self, job: Job) -> None:
+        assert "uv sync --locked --group git-leak" in [
+            run_of(step).strip() for step in steps_of(job)
+        ]
 
-
-# A pip install, by pip, python -m pip, a venv's "$venv/bin/pip" or uv pip, up to the end of its
-# command.
-PIP_INSTALL = re.compile(r"\bpip3?[\"']?\s+install\b[^\n;&|]*")
-
-# The three packages, as the unit and mutation jobs install them: editable, with --no-deps.
-EDITABLE_PACKAGES = (
-    "./packages/opal-common",
-    "./packages/opal-client",
-    "./packages/opal-server",
-)
 
 # The pip installs of a workflow that take no hashed lock: (workflow, job id, the start of the
 # command).
@@ -1371,242 +1637,207 @@ UNLOCKED_INSTALLS = {
 }
 
 
-def requirement_lines(path: Path) -> list[str]:
-    """The requirements of a requirements file, each with its continuation
-    lines; comments and blank lines left out."""
-    lines = path.read_text().replace("\\\n", " ").splitlines()
-    return [
-        line.strip()
-        for line in lines
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+def workflow_installs() -> list[tuple[str, str, str, frozenset[str]]]:
+    """Each pip install that a run step of a workflow runs.
 
-
-def install_gap(command: str, locate) -> str | None:
-    """Why a pip install takes a package from elsewhere than a hashed lock,
-    or None when it does not.
-
-    It may install requirements files (-r) with --require-hashes, each of
-    whose requirements carries a sha256 hash, or the three packages,
-    editable, with --no-deps. locate maps a requirements file the command
-    names to its path in the checkout, or to None.
+    As (workflow, job id, command, the files that a uv export --frozen of the step wrote).
     """
-    words = [word.strip("\"'") for word in command.split()]
-    words = words[words.index("install") + 1 :]
-    files, editables, targets = [], [], []
-    index = 0
-    while index < len(words):
-        word = words[index]
-        if word in ("-r", "--requirement"):
-            files.append(words[index + 1])
-            index += 2
-        elif word in ("-e", "--editable"):
-            editables.append(words[index + 1])
-            index += 2
-        elif word in ("--python", "--only-binary"):
-            index += 2
-        elif word.startswith("-"):
-            index += 1
-        else:
-            targets.append(word)
-            index += 1
-
-    if targets:
-        return f"installs {targets} by name or path"
-    if editables:
-        if files or "--no-deps" not in words:
-            return (
-                "installs editable packages with other packages or their dependencies"
-            )
-        if set(editables) - set(EDITABLE_PACKAGES):
-            return (
-                f"installs {sorted(set(editables) - set(EDITABLE_PACKAGES))} editable"
-            )
-        return None
-    if not files:
-        return "installs no requirements file"
-    if "--require-hashes" not in words:
-        return "installs without --require-hashes"
-    for name in files:
-        path = locate(name)
-        if path is None or not path.is_file():
-            return f"{name} is not a file of the checkout"
-        unhashed = [
-            line for line in requirement_lines(path) if "--hash=sha256:" not in line
-        ]
-        if unhashed:
-            return f"{name} has requirements without a sha256 hash: {unhashed}"
-    return None
-
-
-def workflow_installs() -> list[tuple[str, str, str, Path]]:
-    """Each pip install a run step of a workflow runs: (workflow, job id,
-    command, the step's directory)."""
     found = []
     for workflow, job_id, job in all_jobs():
         for step in steps_of(job):
-            code = code_of(step.get("run", "")).replace("\\\n", " ")
-            directory = ROOT / step.get("working-directory", ".")
-            for install in PIP_INSTALL.findall(code):
-                found.append((workflow, job_id, " ".join(install.split()), directory))
+            code = code_of(run_of(step)).replace("\\\n", " ")
+            exported = exported_locks(code)
+            found.extend(
+                (workflow, job_id, command, exported) for command in commands(PIP_INSTALL, code)
+            )
     return found
+
+
+def workflow_uv_commands() -> list[tuple[str, str, str]]:
+    """Each uv sync, uv run and uv export that a run step of a workflow runs.
+
+    As (workflow, job id, command).
+    """
+    return [
+        (workflow, job_id, command)
+        for workflow, job_id, job in all_jobs()
+        for step in steps_of(job)
+        for command in commands(UV_LOCK_COMMAND, code_of(run_of(step)).replace("\\\n", " "))
+    ]
 
 
 def is_unlocked(workflow: str, job_id: str, command: str) -> bool:
     return any(
-        (workflow, job_id) == (allowed_workflow, allowed_job)
-        and command.startswith(start)
+        (workflow, job_id) == (allowed_workflow, allowed_job) and command.startswith(start)
         for allowed_workflow, allowed_job, start in UNLOCKED_INSTALLS
     )
 
 
 class TestHashedInstalls:
-    """Every pip install in a workflow's run: steps takes its packages from a
-    lock that records each file's sha256, so such a run installs the files the
-    lock was reviewed with, never what PyPI resolves on the day (prek's installs
-    of the hooks are pinned by version only): the unit and mutation jobs
-    install ci/dev/requirements.txt and then the three packages without their
-    dependencies, and the scope bed's seed image installs the bed's own
-    lock."""
+    """Every install of a workflow's run: steps takes its packages from uv.lock.
+
+    uv.lock records each file's sha256, so such a run installs the files the lock was reviewed
+    with, never what PyPI resolves on the day (prek's installs of the hooks are pinned by version
+    only): uv sync and uv run with --locked, or pip with --require-hashes on what a uv export
+    --frozen wrote. The unit and mutation jobs install the workspace with uv sync --locked, and the
+    scope bed's seed image installs the bed's group of the lock.
+    """
 
     BED = ROOT / "app-tests" / "git-leak"
 
-    def test_every_workflow_install_takes_its_packages_from_a_hashed_lock(self):
+    def test_every_workflow_install_takes_its_packages_from_a_hashed_lock(self) -> None:
         gaps = []
-        for workflow, job_id, command, directory in workflow_installs():
+        for workflow, job_id, command, exported in workflow_installs():
             if is_unlocked(workflow, job_id, command):
                 continue
-            gap = install_gap(
-                command, lambda name, directory=directory: directory / name
-            )
-            if gap:
+            gap = install_gap(command, exported)
+            if gap is not None:
                 gaps.append(f"{workflow}: {job_id}: {command}: {gap}")
 
         assert gaps == []
 
-    def test_finds_every_kind_of_install(self):
-        commands = [command for _, _, command, _ in workflow_installs()]
+    def test_every_uv_command_of_a_workflow_keeps_to_the_lock(self) -> None:
+        """--locked fails when uv.lock is out of date, and --frozen takes it as it is."""
+        unlocked = [
+            (workflow, job_id, command)
+            for workflow, job_id, command in workflow_uv_commands()
+            if not {"--locked", "--frozen"} & set(command.split())
+        ]
 
-        assert any(c.startswith("pip install --require-hashes") for c in commands)
-        assert any(c.startswith("pip install --quiet --python") for c in commands)
-        assert any(c.startswith('pip" install') for c in commands)
+        assert unlocked == []
 
-    def test_every_install_left_unlocked_is_still_there(self):
+    def test_finds_every_kind_of_install(self) -> None:
+        installs = [command for _, _, command, _ in workflow_installs()]
+        uv_commands = [command for _, _, command in workflow_uv_commands()]
+
+        assert any(c.startswith("pip install --quiet") for c in installs)
+        assert any(c.startswith('pip" install') for c in installs)
+        assert "uv sync --locked" in uv_commands
+        assert any(c.startswith("uv run --locked") for c in uv_commands)
+
+    def test_every_install_left_unlocked_is_still_there(self) -> None:
         installs = workflow_installs()
 
         for workflow, job_id, start in UNLOCKED_INSTALLS:
             assert any(
-                (found_workflow, found_job) == (workflow, job_id)
-                and command.startswith(start)
+                (found_workflow, found_job) == (workflow, job_id) and command.startswith(start)
                 for found_workflow, found_job, command, _ in installs
             ), (workflow, job_id, start)
 
     @pytest.mark.parametrize(
         ("workflow", "job_id"), [("tests.yml", "build"), ("mutation.yml", "mutation")]
     )
-    def test_the_unit_and_mutation_jobs_install_the_dev_lock_then_the_packages(
-        self, workflow, job_id
-    ):
-        editable = " ".join(f"-e {package}" for package in EDITABLE_PACKAGES)
-        (step,) = [
-            step["run"]
-            for step in steps_of(load(WORKFLOWS / workflow)["jobs"][job_id])
-            if "pip install" in step.get("run", "")
+    def test_the_unit_and_mutation_jobs_install_the_workspace_from_the_lock(
+        self, workflow: str, job_id: str
+    ) -> None:
+        """The job installs the three packages and the dev group as uv.lock pins them."""
+        codes = [code_of(run_of(step)) for step in steps_of(workflow_jobs(workflow)[job_id])]
+        syncs = [
+            command
+            for code in codes
+            for command in commands(UV_LOCK_COMMAND, code)
+            if command.startswith("uv sync")
         ]
+
+        assert syncs == ["uv sync --locked"]
+        assert [command for code in codes for command in commands(PIP_INSTALL, code)] == []
+
+    def test_every_dependency_group_holds_exact_pins_only(self) -> None:
+        """The test tools that CI runs are pins that only a reviewed change moves.
+
+        The unit and mutation jobs install the dev group, which includes server-test, the group of
+        pytest and its plugins. Each requirement of every group is one exact version.
+        """
+        groups = dependency_groups()
+        loose = [
+            (name, requirement)
+            for name, group in groups.items()
+            for requirement in group
+            if isinstance(requirement, str) and not EXACT_PIN.fullmatch(requirement)
+        ]
+
+        assert {"include-group": "server-test"} in groups["dev"]
+        assert "pytest" in group_pins("server-test")
+        assert loose == []
+
+    def test_the_seed_image_installs_the_beds_group_of_the_lock(self) -> None:
+        seed = map_of(map_of(load(self.BED / "docker-compose.yml"), "services"), "seed")
+        build = map_of(seed, "build")
+        context = (self.BED / text_of(build, "context")).resolve()
+        dockerfile = context / text_of(build, "dockerfile")
+        runs = dockerfile_runs(dockerfile)
         installs = [
-            " ".join(install.split())
-            for install in PIP_INSTALL.findall(code_of(step).replace("\\\n", " "))
+            (command, exported_locks(run)) for run in runs for command in commands(PIP_INSTALL, run)
         ]
+        exports = [command for run in runs for command in commands(UV_LOCK_COMMAND, run)]
 
-        assert installs == [
-            "pip install --require-hashes -r ci/dev/requirements.txt",
-            f"pip install --no-deps --no-build-isolation {editable}",
+        # The repository root, whose uv.lock the image exports from.
+        assert context == ROOT
+        assert "COPY pyproject.toml uv.lock ./" in dockerfile.read_text()
+        assert exports == [
+            (
+                "uv export --frozen --only-group git-leak --no-emit-workspace"
+                " --format requirements.txt --output-file /tmp/requirements.txt"
+            )
         ]
-        assert code_of(step).strip().splitlines()[-1] == "pip check"
-
-    def test_the_dev_lock_pins_the_test_tools_the_root_requirements_pin(self):
-        """Dependabot's tooling group moves pytest and its plugins in the root
-        requirements.txt, and nothing moves ci/dev's exact pins, which the unit
-        and mutation jobs run: a tooling pull request fails here until
-        ci/dev/requirements.in moves with it."""
-        tool = re.compile(r"^(pytest(?:-[\w-]+)?)==([^\s#]+)", re.MULTILINE)
-        root = dict(tool.findall((ROOT / "requirements.txt").read_text()))
-        dev = dict(tool.findall((ROOT / "ci" / "dev" / "requirements.in").read_text()))
-
-        assert "pytest" in root
-        assert {name: dev.get(name) for name in root} == root
-
-    def test_the_seed_image_installs_the_beds_lock(self):
-        build = load(self.BED / "docker-compose.yml")["services"]["seed"]["build"]
-        if isinstance(build, str):
-            build = {"context": build}
-        context = self.BED / build["context"]
-        dockerfile = context / build.get("dockerfile", "Dockerfile")
-        text = dockerfile.read_text().replace("\\\n", " ")
-        copies = {
-            destination: source
-            for source, destination in re.findall(r"^COPY (\S+) (\S+)$", text, re.M)
-        }
-        installs = [
-            " ".join(install.split())
-            for line in text.splitlines()
-            if line.startswith("RUN ")
-            for install in PIP_INSTALL.findall(line)
-        ]
-
-        def locate(name):
-            return context / copies[name] if name in copies else None
-
         assert installs
-        for command in installs:
-            assert install_gap(command, locate) is None, command
-        locks = re.findall(r"-r (\S+)", " ".join(installs))
-        assert [locate(name) for name in locks] == [self.BED / "requirements.txt"]
+        for command, exported in installs:
+            assert install_gap(command, exported) is None, command
 
 
 class TestRelease:
-    """on_release.yml: built once, gated and tested, then the same bytes
-    published from protected environments; a dry run on pull requests."""
+    """on_release.yml: built once, gated and tested, then the same bytes published.
 
-    PUBLISH_JOBS = {"publish-images": "docker-hub", "publish-packages": "pypi"}
-    RELEASE_ONLY = {"publish-images", "publish-packages", "verify", "attest-images"}
+    The jobs that publish run in protected environments, and pull requests get a dry run.
+    """
+
+    PUBLISH_JOBS: ClassVar[dict[str, str]] = {
+        "publish-images": "docker-hub",
+        "publish-packages": "pypi",
+    }
+    RELEASE_ONLY = frozenset({"publish-images", "publish-packages", "verify", "attest-images"})
 
     @pytest.fixture
-    def workflow(self):
+    def workflow(self) -> Workflow:
         return load(WORKFLOWS / "on_release.yml")
 
     @pytest.fixture
-    def jobs(self, workflow):
-        return workflow["jobs"]
+    def jobs(self, workflow: Workflow) -> dict[str, Job]:
+        return jobs_of(workflow)
 
     @pytest.mark.parametrize("job_id", ["version", "build-packages", "test-packages"])
-    def test_the_packages_are_built_and_tested_on_their_python(self, jobs, job_id):
+    def test_the_packages_are_built_and_tested_on_their_python(
+        self, jobs: dict[str, Job], job_id: str
+    ) -> None:
         assert setup_python_versions(jobs[job_id]) == [PACKAGES_PYTHON]
 
-    def test_builds_the_wolfi_images_only(self, jobs):
-        legs = jobs["build-images"]["strategy"]["matrix"]["include"]
+    def test_builds_the_wolfi_images_only(self, jobs: dict[str, Job]) -> None:
+        legs = matrix_legs(jobs["build-images"])
 
-        assert {(leg["repository"], leg["target"]) for leg in legs} == RELEASE_IMAGES
+        assert {(text_of(leg, "repository"), text_of(leg, "target")) for leg in legs} == (
+            RELEASE_IMAGES
+        )
         assert len(legs) == len(RELEASE_IMAGES)
 
-    def test_publishes_every_image_it_builds(self, jobs):
-        legs = jobs["publish-images"]["strategy"]["matrix"]["include"]
+    def test_publishes_every_image_it_builds(self, jobs: dict[str, Job]) -> None:
+        legs = matrix_legs(jobs["publish-images"])
 
-        assert {leg["repository"] for leg in legs} == {
+        assert {text_of(leg, "repository") for leg in legs} == {
             repository for repository, _ in RELEASE_IMAGES
         }
 
-    def test_every_dry_run_path_names_files_of_the_repository(self, workflow):
-        """A path that names no file never starts the dry run, so a renamed
-        file would leave the release untested on the pull request that
-        changes it."""
-        paths = workflow[True]["pull_request"]["paths"]
+    def test_every_dry_run_path_names_files_of_the_repository(self, workflow: Workflow) -> None:
+        """A path that names no file never starts the dry run.
+
+        A renamed file would leave the release untested on the pull request that changes it.
+        """
+        paths = pull_request_paths(workflow)
 
         assert [path for path in paths if not any(ROOT.glob(path))] == []
 
     def test_every_image_of_both_platforms_passes_the_gate_before_any_is_published(
-        self, jobs
-    ):
+        self, jobs: dict[str, Job]
+    ) -> None:
         (gate,) = image_gate_runs(jobs["test-images"])
         names = gate.split()
 
@@ -1614,63 +1845,66 @@ class TestRelease:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
 
-    def test_the_gate_reads_the_cedar_agent_source_of_its_own_checkout(self, jobs):
-        """The release builds its Cedar image from the checkout the gate runs
-        in, so the gate's own docker/cedar-agent/source.toml names the binary's
-        Cargo.lock."""
+    def test_the_gate_reads_the_cedar_agent_source_of_its_own_checkout(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """The gate's own docker/cedar-agent/source.toml names the binary's Cargo.lock.
+
+        The release builds its Cedar image from the checkout the gate runs in.
+        """
         (gate,) = image_gate_runs(jobs["test-images"])
 
         assert "--cedar-source" not in shlex.split(gate)
 
-    def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs):
-        """The jobs a pull request runs, from a fork too, use nothing
-        stored."""
+    def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs: dict[str, Job]) -> None:
+        """The jobs that a pull request runs, from a fork too, use nothing stored."""
+        dry_run: Map = {"github": {"event_name": "pull_request"}, "job": {"status": "success"}}
         for job_id, job in jobs.items():
-            # A job runs on a release only when its condition requires the release event.
-            if re.search(
-                r"(^|&& )github\.event_name == 'release'( &&|$)", job.get("if", "")
-            ):
+            # A job whose condition is false on a pull request runs on a release only.
+            if "if" in job and not truthy(evaluate(text_of(job, "if"), dry_run)):
                 continue
             assert context_reads(job, "secrets") == [], job_id
             assert context_reads(job, "vars") == [], job_id
             assert "environment" not in job, job_id
 
-    def test_a_dry_run_attaches_no_provenance(self, jobs):
+    def test_a_dry_run_attaches_no_provenance(self, jobs: dict[str, Job]) -> None:
         (build,) = [
-            step
+            map_of(step, "with")
             for step in steps_of(jobs["build-images"])
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         ]
 
-        assert build["with"]["provenance"].endswith("|| 'false' }}")
-        assert "github.event_name == 'release'" in build["with"]["provenance"]
+        assert text_of(build, "provenance").endswith("|| 'false' }}")
+        assert "github.event_name == 'release'" in text_of(build, "provenance")
 
     @pytest.mark.parametrize("job_id", sorted(PUBLISH_JOBS))
-    def test_publishes_on_a_release_only_after_every_test(self, jobs, job_id):
+    def test_publishes_on_a_release_only_after_every_test(
+        self, jobs: dict[str, Job], job_id: str
+    ) -> None:
         job = jobs[job_id]
 
         assert job["if"] == "github.event_name == 'release'"
-        assert {"test-images", "test-packages"} <= set(job["needs"])
+        assert {"test-images", "test-packages"} <= set(needs_of(job))
         assert environment_name(job) == self.PUBLISH_JOBS[job_id]
 
-    def test_publishes_the_packages_only_after_every_image(self, jobs):
-        """A PyPI upload can be neither removed nor repeated, and an image
-        push can be repeated: a failed image publish must leave PyPI
-        untouched."""
-        assert "publish-images" in jobs["publish-packages"]["needs"]
+    def test_publishes_the_packages_only_after_every_image(self, jobs: dict[str, Job]) -> None:
+        """A failed image publish leaves PyPI untouched.
 
-    def test_publishes_the_archive_it_tested_without_rebuilding(self, jobs):
+        A PyPI upload can be neither removed nor repeated, and an image push can be repeated.
+        """
+        assert "publish-images" in needs_of(jobs["publish-packages"])
+
+    def test_publishes_the_archive_it_tested_without_rebuilding(self, jobs: dict[str, Job]) -> None:
         steps = steps_of(jobs["publish-images"])
-        runs = "\n".join(step.get("run", "") for step in steps)
+        runs = "\n".join(run_of(step) for step in steps)
 
         assert "skopeo copy --all --preserve-digests" in runs
         assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"' in runs
-        assert not any(
-            step.get("uses", "").startswith("docker/build-push-action@")
-            for step in steps
-        )
+        assert not any(uses_of(step).startswith("docker/build-push-action@") for step in steps)
 
-    def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(self, jobs):
+    def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(
+        self, jobs: dict[str, Job]
+    ) -> None:
         release_only = {
             job_id
             for job_id, job in jobs.items()
@@ -1679,54 +1913,50 @@ class TestRelease:
 
         assert release_only == self.RELEASE_ONLY
 
-    def test_release_images_carry_provenance_and_an_sbom(self, jobs):
+    def test_release_images_carry_provenance_and_an_sbom(self, jobs: dict[str, Job]) -> None:
         (build,) = [
-            step
+            map_of(step, "with")
             for step in steps_of(jobs["build-images"])
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         ]
 
-        assert build["with"]["provenance"] == (
+        assert build["provenance"] == (
             "${{ github.event_name == 'release' && 'mode=max,version=v1' || 'false' }}"
         )
         assert re.fullmatch(
             r"\$\{\{ github\.event_name == 'release' && 'generator=[^']+' \|\| 'false' \}\}",
-            build["with"]["sbom"],
-        ), build["with"]["sbom"]
+            text_of(build, "sbom"),
+        ), build["sbom"]
 
-    def test_verifies_what_was_published(self, jobs):
+    def test_verifies_what_was_published(self, jobs: dict[str, Job]) -> None:
         job = jobs["verify"]
-        runs = "\n".join(step.get("run", "") for step in steps_of(job))
+        runs = "\n".join(run_of(step) for step in steps_of(job))
 
-        assert {"publish-images", "publish-packages"} <= set(job["needs"])
+        assert {"publish-images", "publish-packages"} <= set(needs_of(job))
         assert 'verify_release.py image "permitio/opal-$name@sha256:$digest"' in runs
         for _, target in RELEASE_IMAGES:
             assert target in runs
         assert "verify_release.py packages" in runs
-        for project in ("opal-common", "opal-client", "opal-server"):
+        for project in PACKAGE_NAMES:
             assert f"--project {project}" in runs
 
-    def test_the_digest_each_image_was_pushed_as_reaches_verify(self, jobs):
-        publish = steps_of(jobs["publish-images"])
+    def test_the_digest_each_image_was_pushed_as_reaches_verify(self, jobs: dict[str, Job]) -> None:
         (upload,) = [
             step
-            for step in publish
-            if step.get("uses", "").startswith("actions/upload-artifact@")
+            for step in steps_of(jobs["publish-images"])
+            if uses_of(step).startswith("actions/upload-artifact@")
         ]
         (download,) = [
             step
             for step in steps_of(jobs["verify"])
-            if step.get("uses", "").startswith("actions/download-artifact@")
+            if uses_of(step).startswith("actions/download-artifact@")
         ]
 
-        assert upload["with"]["name"] == "digest-${{ matrix.name }}"
-        assert download["with"]["pattern"] == "digest-*"
+        assert map_of(upload, "with")["name"] == "digest-${{ matrix.name }}"
+        assert map_of(download, "with")["pattern"] == "digest-*"
 
-    def test_runs_as_a_dry_run_on_pull_requests(self, workflow):
-        # PyYAML reads the key on: as True.
-        triggers = workflow[True]
-
-        assert set(triggers) == {"release", "pull_request"}
+    def test_runs_as_a_dry_run_on_pull_requests(self, workflow: Workflow) -> None:
+        triggers = triggers_of(workflow)
         # What decides the release's build, its gate and its scanners' versions.
         decides = [
             ".github/workflows/on_release.yml",
@@ -1736,283 +1966,337 @@ class TestRelease:
             "docker/grype/Dockerfile",
             "docker/Dockerfile",
         ]
-        paths = triggers["pull_request"]["paths"]
-        assert [
-            name for name in decides if not any(fnmatch(name, path) for path in paths)
-        ] == []
+        paths = pull_request_paths(workflow)
 
-    def test_installs_the_build_tools_from_their_hashed_lock_only(self, workflow, jobs):
-        """semver and packaging compute the version, and setuptools and wheel
-        write the sdists and wheels that PyPI gets (Python 3.14 ships no
-        setuptools, which each setup.py imports). Each is installed as a wheel
-        whose hash ci/release-build/requirements.txt records, never by a name
-        that PyPI resolves. test-packages is left out: it installs the built
-        wheels as a user does, letting pip find their dependencies, and
-        publishes nothing."""
-        lock = "ci/release-build/requirements.txt"
-        lock_install = f"pip install --require-hashes --only-binary :all: -r {lock}"
-        installs = {}
-        for job_id, job in jobs.items():
-            if job_id == "test-packages":
-                continue
-            for step in steps_of(job):
-                code = code_of(step.get("run", "")).replace("\\\n", " ")
-                for found in re.findall(r"\bpip install\b[^\n;&|]*", code):
-                    installs.setdefault(job_id, []).append(" ".join(found.split()))
+        assert set(triggers) == {"release", "pull_request"}
+        assert [name for name in decides if not any(fnmatch(name, path) for path in paths)] == []
 
-        assert installs == {"version": [lock_install], "build-packages": [lock_install]}
-        pins = (ROOT / lock).read_text()
-        for tool in ("semver", "packaging", "setuptools", "wheel"):
-            assert re.search(rf"^{tool}==\S+ \\$", pins, re.MULTILINE), tool
-        assert lock in workflow[True]["pull_request"]["paths"]
+    def test_builds_with_the_tools_that_uv_lock_pins(
+        self, workflow: Workflow, jobs: dict[str, Job]
+    ) -> None:
+        """No job of the release installs a tool by a name that PyPI resolves on the day.
+
+        semver and packaging compute the version, run in the release group of uv.lock, and
+        hatchling, the build backend that each package's pyproject.toml pins to the version
+        uv.lock holds, writes the sdists and wheels that PyPI gets. test-packages is left out: it
+        installs the built wheels as a user does, letting pip find their dependencies, and
+        publishes nothing.
+        """
+        installs = {
+            job_id: found
+            for job_id, job in jobs.items()
+            if job_id != "test-packages"
+            and (
+                found := [
+                    command
+                    for step in steps_of(job)
+                    for command in commands(PIP_INSTALL, run_of(step))
+                ]
+            )
+        }
+        version = "\n".join(code_of(run_of(step)) for step in steps_of(jobs["version"]))
+        build = "\n".join(code_of(run_of(step)) for step in steps_of(jobs["build-packages"]))
+        hatchling = lock_versions()["hatchling"]
+
+        assert installs == {}
+        assert "uv run --locked --only-group release python semver2pypi.py" in version
+        assert {"semver", "packaging"} <= set(group_pins("release"))
+        assert "uv build" in build
+        for package in PACKAGE_NAMES:
+            build_system = map_of(toml(PACKAGES / package / "pyproject.toml"), "build-system")
+            assert strs_of(build_system, "requires") == [f"hatchling=={hatchling}"], package
+        assert {"uv.lock", "pyproject.toml"} <= set(pull_request_paths(workflow))
 
     def test_checks_what_the_packages_will_publish_before_it_keeps_them(
-        self, workflow, jobs
-    ):
-        """check_dist.py fails the build when a wheel or an sdist carries a
-        test, a conftest.py, a certificate, key or .env file, or a file
-        outside its package, so neither the dry run nor the release hands
-        such a dist to test-packages and PyPI."""
+        self, workflow: Workflow, jobs: dict[str, Job]
+    ) -> None:
+        """check_dist.py fails the build of a dist that must not reach PyPI.
+
+        A wheel or an sdist that carries a test, a conftest.py, a certificate, key or .env file,
+        or a file outside its package fails the build, so neither the dry run nor the release
+        hands such a dist to test-packages and PyPI.
+        """
         steps = steps_of(jobs["build-packages"])
-        runs = [code_of(step.get("run", "")) for step in steps]
-        (build,) = [
-            index
-            for index, run in enumerate(runs)
-            if "setup.py sdist bdist_wheel" in run
-        ]
+        runs = [code_of(run_of(step)) for step in steps]
+        (build,) = [index for index, run in enumerate(runs) if "uv build" in run]
         (check,) = [
-            index
-            for index, run in enumerate(runs)
-            if ".github/scripts/check_dist.py" in run
+            index for index, run in enumerate(runs) if ".github/scripts/check_dist.py" in run
         ]
         (keep,) = [
             index
             for index, step in enumerate(steps)
-            if step.get("uses", "").startswith("actions/upload-artifact@")
+            if uses_of(step).startswith("actions/upload-artifact@")
         ]
 
         assert build < check < keep
         assert "if" not in steps[check]
-        assert steps[keep]["with"]["path"] == "packages/opal-*/dist/"
+        assert map_of(steps[keep], "with")["path"] == "packages/opal-*/dist/"
         assert ".github/scripts/check_dist.py packages/opal-*/dist/*" in runs[check]
-        assert (
-            ".github/scripts/check_dist.py" in workflow[True]["pull_request"]["paths"]
-        )
+        assert ".github/scripts/check_dist.py" in pull_request_paths(workflow)
 
-    def test_only_the_pypi_environment_publishes_to_pypi(self, jobs):
+    def test_only_the_pypi_environment_publishes_to_pypi(self, jobs: dict[str, Job]) -> None:
         publishers = {
             job_id
             for job_id, job in jobs.items()
             if any(
-                step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")
-                for step in steps_of(job)
+                uses_of(step).startswith("pypa/gh-action-pypi-publish@") for step in steps_of(job)
             )
         }
 
         assert publishers == {"publish-packages"}
         assert environment_name(jobs["publish-packages"]) == "pypi"
 
-    def test_publishes_to_pypi_with_trusted_publishing(self, jobs):
+    def test_publishes_to_pypi_with_trusted_publishing(self, jobs: dict[str, Job]) -> None:
         """An OIDC token of the pypi environment, never a stored PyPI token."""
         job = jobs["publish-packages"]
         publish_steps = [
             step
             for step in steps_of(job)
-            if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")
+            if uses_of(step).startswith("pypa/gh-action-pypi-publish@")
         ]
 
-        assert job["permissions"]["id-token"] == "write"
+        assert map_of(job, "permissions")["id-token"] == "write"
         assert publish_steps
         for step in publish_steps:
-            assert "password" not in step.get("with", {})
+            assert "password" not in map_of(step, "with")
         text = (WORKFLOWS / "on_release.yml").read_text()
         assert "PYPI_TOKEN" not in text
         assert "use-trusted-publishing" not in text
 
-    def test_the_pypi_token_job_runs_nothing_but_the_publish_action(self, jobs):
+    def test_the_pypi_token_job_runs_nothing_but_the_publish_action(
+        self, jobs: dict[str, Job]
+    ) -> None:
         """Every step of a job with id-token: write can mint the token PyPI accepts."""
         job = jobs["publish-packages"]
 
         assert job["permissions"] == {"id-token": "write"}
         for step in steps_of(job):
             assert "run" not in step, step
-            assert step["uses"].startswith(
+            assert uses_of(step).startswith(
                 ("actions/download-artifact@", "pypa/gh-action-pypi-publish@")
             ), step
 
-    def test_changes_nothing_on_the_published_release(self, jobs):
-        """The workflow starts once the release is published, and GitHub
-        refuses an asset added to an immutable release after that. The
-        packages are on PyPI, each file with its attestation."""
+    def test_changes_nothing_on_the_published_release(self, jobs: dict[str, Job]) -> None:
+        """No job writes to the release once it is published.
+
+        The workflow starts once the release is published, and GitHub refuses an asset added to
+        an immutable release after that. The packages are on PyPI, each file with its
+        attestation.
+        """
         for job_id, job in jobs.items():
-            assert job["permissions"].get("contents") != "write", job_id
+            assert map_of(job, "permissions").get("contents") != "write", job_id
             assert "upload_url" not in yaml.safe_dump(job), job_id
 
     def test_the_example_stack_fails_the_release_when_opa_lacks_the_data(
-        self, workflow, jobs
-    ):
-        """jq without -e exits 0 when it prints false, and curl without -f
-        on an HTTP error, so a pipe into jq passes whatever OPA holds. The
-        script fails when the data never comes, and a change to it runs the
-        dry run."""
-        runs = [step.get("run", "") for step in steps_of(jobs["test-images"])]
+        self, workflow: Workflow, jobs: dict[str, Job]
+    ) -> None:
+        """The release fails when OPA never gets the example stack's data.
+
+        jq without -e exits 0 when it prints false, and curl without -f on an HTTP error, so a
+        pipe into jq passes whatever OPA holds. The script fails when the data never comes, and a
+        change to it runs the dry run.
+        """
+        runs = [run_of(step) for step in steps_of(jobs["test-images"])]
         (stack_up,) = [
-            index
-            for index, run in enumerate(runs)
-            if "docker compose" in run and "up -d" in run
+            index for index, run in enumerate(runs) if "docker compose" in run and "up -d" in run
         ]
 
         assert EXAMPLE_STACK_CHECK in runs
         assert runs.index(EXAMPLE_STACK_CHECK) > stack_up
         assert not any("jq '.result" in run for run in runs)
-        assert EXAMPLE_STACK_CHECK in workflow[True]["pull_request"]["paths"]
+        assert EXAMPLE_STACK_CHECK in pull_request_paths(workflow)
 
 
-def makefile_recipe_lines() -> list[str]:
-    """The commands the Makefile's targets run: its lines that start with a tab."""
-    lines = (ROOT / "Makefile").read_text().splitlines()
-    return [line.strip() for line in lines if line.startswith("\t")]
+def test_nothing_the_repository_installs_is_an_upload_tool() -> None:
+    """Nothing in the repository runs twine: no package of uv.lock is twine."""
+    assert "twine" not in lock_versions()
 
 
-def test_no_make_target_uploads_to_pypi():
-    """The release's publish-packages job is the one path to PyPI: it
-    publishes what the release tested, with trusted publishing and
-    attestations, which an upload from a workstation has neither of."""
-    uploads = [
-        line for line in makefile_recipe_lines() if "twine" in line or "upload" in line
-    ]
-
-    assert uploads == []
-
-
-def test_the_development_requirements_hold_no_upload_tool():
-    """The unit job installs requirements.txt; nothing in the repository runs twine."""
-    text = (ROOT / "requirements.txt").read_text()
-
-    assert not re.search(r"^\s*twine\b", text, re.MULTILINE | re.IGNORECASE)
-
-
-def test_make_help_lists_only_the_targets_the_makefile_has():
-    completed = subprocess.run(
-        ["make", "--no-print-directory", "-C", str(ROOT), "help"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    listed = re.findall(r"^\s+([a-z][a-z-]*)\s+- ", completed.stdout, re.MULTILINE)
-    defined = re.findall(
-        r"^([a-z][a-z-]*):", (ROOT / "Makefile").read_text(), re.MULTILINE
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    assert listed
-    assert set(listed) <= set(defined), set(listed) - set(defined)
-
-
-def test_no_workflow_reads_a_stored_docker_hub_credential():
-    """Docker Hub tokens come from OIDC only; builds and scans pull
-    anonymously."""
+def test_no_workflow_reads_a_stored_docker_hub_credential() -> None:
+    """Docker Hub tokens come from OIDC only; builds and scans pull anonymously."""
     for path in WORKFLOW_FILES:
         assert "DOCKERHUB_TOKEN" not in path.read_text(), path.name
         assert "DOCKERHUB_USERNAME" not in path.read_text(), path.name
 
 
-def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc():
+def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc() -> None:
     logins = [
-        (path.name, job_id, step)
-        for path, (job_id, job) in (
-            (path, item)
-            for path in WORKFLOW_FILES
-            for item in load(path)["jobs"].items()
-        )
+        (workflow, job_id, step)
+        for workflow, job_id, job in all_jobs()
         for step in steps_of(job)
-        if step.get("uses", "").startswith("docker/login-action@")
+        if uses_of(step).startswith("docker/login-action@")
     ]
 
-    assert {(name, job_id) for name, job_id, _ in logins} == {
+    assert {(workflow, job_id) for workflow, job_id, _ in logins} == {
         ("on_release.yml", "publish-images"),
         ("rebuild_images.yml", "publish"),
     }
     for _, _, login in logins:
-        assert "password" not in login["with"]
-        assert login["with"]["username"] == "${{ vars.DOCKERHUB_ORGANIZATION }}"
-        assert login["env"]["DOCKERHUB_OIDC_CONNECTIONID"] == (
+        inputs = map_of(login, "with")
+        assert "password" not in inputs
+        assert inputs["username"] == "${{ vars.DOCKERHUB_ORGANIZATION }}"
+        assert map_of(login, "env")["DOCKERHUB_OIDC_CONNECTIONID"] == (
             "${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}"
         )
 
 
-# The jobs that post a failure to Slack, per workflow: the condition they run on. Each runs
-# .github/scripts/notify.sh with the webhook of the environment it runs in (NOTIFY_ENVIRONMENTS).
-# !cancelled(), not always(): a job that failed or timed out raises the notice, and a run that
-# someone cancelled does not.
-NOTIFY_CONDITIONS = {
-    "tests.yml": (
-        "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
-        " && needs.ci.result != 'success' }}"
-    ),
-    "pre-commit.yml": (
-        "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
-        " && needs.pre-commit.result != 'success' }}"
-    ),
-    "on_release.yml": (
-        "${{ !cancelled() && github.event_name == 'release'"
-        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}"
-    ),
-    "rebuild_images.yml": (
-        "${{ !cancelled() && !inputs.dry-run"
-        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}"
-    ),
-}
+class Notice(NamedTuple):
+    """A workflow's notify job, which posts the run's result to Slack.
+
+    Attributes:
+        condition: Its if:.
+        environment: The environment that holds its webhook, or None for the repository's secret.
+        permissions: Its permissions.
+        poster: What a step of it runs to post.
+    """
+
+    condition: str
+    environment: str | None
+    permissions: Map
+    poster: str
 
 
-# The environment of each notify job, for the webhook. security-scan admits the branch master only.
-# A release runs on its tag, so its notice runs in release-notify, which holds only the webhook and
+# The notify job of each workflow that has one. always(), not !cancelled(): the job runs after a
+# needed job failed, and in a cancelled run too, which it reports as well. The release's notice
+# runs in release-notify: a release runs on its tag, and release-notify holds only the webhook and
 # admits the release tags.
-NOTIFY_ENVIRONMENTS = {
-    "tests.yml": "security-scan",
-    "pre-commit.yml": "security-scan",
-    "on_release.yml": "release-notify",
-    "rebuild_images.yml": "security-scan",
+NOTICES = {
+    "tests.yml": Notice(
+        condition=(
+            "${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
+            " && needs.ci.result != 'success' }}"
+        ),
+        environment=None,
+        permissions={},
+        poster="curl --fail --silent --show-error --max-time 10",
+    ),
+    "on_release.yml": Notice(
+        condition="${{ always() && github.event_name == 'release' }}",
+        environment="release-notify",
+        permissions={"contents": "read"},
+        poster="node .github/scripts/release-slack.ts",
+    ),
+    "rebuild_images.yml": Notice(
+        condition=(
+            "${{ always() && !inputs.dry-run"
+            " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))"
+            " }}"
+        ),
+        environment=None,
+        permissions={"contents": "read"},
+        poster="node .github/scripts/rebuild-slack.ts",
+    ),
 }
 
 
-@pytest.mark.parametrize(("file_name", "condition"), NOTIFY_CONDITIONS.items())
-def test_a_failed_gate_on_master_or_a_failed_release_reaches_slack(
-    file_name, condition
-):
-    jobs = load(WORKFLOWS / file_name)["jobs"]
+def notify_run(
+    event_name: str, result: str, *, ref: str = "refs/heads/master", dry_run: bool = False
+) -> Map:
+    """The contexts of a notify job's if: a run of an event whose needed jobs ended in result."""
+    return {
+        "github": {"event_name": event_name, "ref": ref},
+        "inputs": {"dry-run": dry_run},
+        "needs": {"ci": {"result": result}, "build": {"result": result}},
+    }
+
+
+def test_finds_every_notify_job() -> None:
+    found = {workflow for workflow, job_id, _ in all_jobs() if job_id == "notify"}
+
+    assert found == set(NOTICES)
+
+
+@pytest.mark.parametrize(("file_name", "notice"), NOTICES.items())
+def test_every_notify_job_posts_with_the_slack_webhook(file_name: str, notice: Notice) -> None:
+    jobs = workflow_jobs(file_name)
     notify = jobs["notify"]
-    runs = [step.get("run", "") for step in steps_of(notify)]
+    runs = [run_of(step) for step in steps_of(notify)]
+    # tests.yml: the required check's job; the release and the rebuild: every job.
+    needs = {"ci"} if file_name == "tests.yml" else set(jobs) - {"notify"}
 
-    assert notify["if"] == condition
-    assert environment_name(notify) == NOTIFY_ENVIRONMENTS[file_name]
-    assert notify["permissions"] == {"contents": "read"}
-    assert any(".github/scripts/notify.sh" in run for run in runs)
-    # tests.yml and pre-commit.yml: the required check's job; on_release.yml: every job.
-    expected = {"tests.yml": {"ci"}, "pre-commit.yml": {"pre-commit"}}
-    assert set(notify["needs"]) == expected.get(file_name, set(jobs) - {"notify"})
+    assert notify["if"] == notice.condition
+    assert environment_name(notify) == notice.environment
+    assert notify["permissions"] == notice.permissions
+    assert any(notice.poster in run for run in runs)
+    assert set(context_reads(notify, "secrets")) == {"PERMITIO_RND_SLACK_WEBHOOK_URL"}
+    assert set(needs_of(notify)) == needs
 
 
-def test_the_release_notice_alone_runs_in_the_release_notify_environment():
-    """Whoever can push a tag can run a workflow in an environment that
-    admits tags, so release-notify holds the webhook only, and only the
-    release's notice uses it. No job of the release, which runs on its tag,
-    asks for security-scan, which admits master only."""
+@pytest.mark.parametrize(
+    ("file_name", "context", "runs"),
+    [
+        pytest.param("tests.yml", notify_run("push", "failure"), True, id="a failed CI on master"),
+        pytest.param(
+            "tests.yml", notify_run("push", "cancelled"), True, id="a cancelled CI on master"
+        ),
+        pytest.param("tests.yml", notify_run("push", "success"), False, id="a passed CI"),
+        pytest.param(
+            "tests.yml",
+            notify_run("push", "failure", ref="refs/heads/release/0.10"),
+            False,
+            id="a failed CI on a release branch",
+        ),
+        pytest.param(
+            "tests.yml", notify_run("pull_request", "failure"), False, id="a failed pull request"
+        ),
+        pytest.param(
+            "on_release.yml", notify_run("release", "failure"), True, id="a failed release"
+        ),
+        pytest.param(
+            "on_release.yml", notify_run("release", "success"), True, id="a published release"
+        ),
+        pytest.param(
+            "on_release.yml",
+            notify_run("pull_request", "failure"),
+            False,
+            id="a failed dry run of the release",
+        ),
+        pytest.param(
+            "rebuild_images.yml", notify_run("schedule", "failure"), True, id="a failed rebuild"
+        ),
+        pytest.param(
+            "rebuild_images.yml",
+            notify_run("schedule", "cancelled"),
+            True,
+            id="a cancelled rebuild",
+        ),
+        pytest.param(
+            "rebuild_images.yml", notify_run("schedule", "success"), False, id="a rebuild"
+        ),
+        pytest.param(
+            "rebuild_images.yml",
+            notify_run("workflow_dispatch", "failure", dry_run=True),
+            False,
+            id="a failed dry run of the rebuild",
+        ),
+    ],
+)
+def test_a_failed_gate_on_master_or_a_failed_release_reaches_slack(
+    file_name: str, context: Map, *, runs: bool
+) -> None:
+    condition = text_of(workflow_jobs(file_name)["notify"], "if")
+
+    assert truthy(evaluate(condition, context)) is runs
+
+
+def test_the_release_notice_alone_runs_in_the_release_notify_environment() -> None:
+    """release-notify holds the webhook only, and only the release's notice uses it.
+
+    Whoever can push a tag can run a workflow in an environment that admits tags. No job of the
+    release, which runs on its tag, asks for security-scan, which admits master only.
+    """
     users = {
         (workflow, job_id)
         for workflow, job_id, job in all_jobs()
         if environment_name(job) == "release-notify"
     }
-    release = load(WORKFLOWS / "on_release.yml")["jobs"]
+    release = workflow_jobs("on_release.yml")
     secrets_read = context_reads(release["notify"], "secrets")
 
     assert users == {("on_release.yml", "notify")}
-    assert set(secrets_read) == {"SECURITY_SLACK_WEBHOOK_URL"}
+    assert set(secrets_read) == {"PERMITIO_RND_SLACK_WEBHOOK_URL"}
     assert [
-        job_id
-        for job_id, job in release.items()
-        if environment_name(job) == "security-scan"
+        job_id for job_id, job in release.items() if environment_name(job) == "security-scan"
     ] == []
 
 
@@ -2027,9 +2311,25 @@ def codeowners_rules() -> list[tuple[str, list[str]]]:
     return rules
 
 
-def test_codeowners_cover_the_repository_and_hold_github_tighter():
-    """The catch-all comes first, since the last matching rule wins; the CI and
-    release automation has a narrower set of owners than the rest."""
+def codeowners_match(pattern: str, path: str) -> bool:
+    """Whether a pattern of .github/CODEOWNERS matches a path from the repository root.
+
+    The forms that the file uses: * for every file, a directory from the root (/name/) for every
+    file under it, and a path from the root whose * matches within one name.
+    """
+    if pattern == "*":
+        return True
+    anchored = pattern.removeprefix("/")
+    if anchored.endswith("/"):
+        return path.startswith(anchored)
+    return PurePosixPath(path).full_match(anchored)
+
+
+def test_codeowners_cover_the_repository_and_hold_github_tighter() -> None:
+    """The catch-all comes first, since the last matching rule wins.
+
+    The CI and release automation has a narrower set of owners than the rest.
+    """
     rules = codeowners_rules()
     owners = dict(rules)
 
@@ -2044,142 +2344,167 @@ def test_codeowners_cover_the_repository_and_hold_github_tighter():
     "path",
     [
         "docker/grype/Dockerfile",
-        "ci/script-tests/requirements.in",
-        "ci/script-tests/requirements.txt",
-        "ci/release-build/requirements.in",
-        "ci/release-build/requirements.txt",
-        "ci/dev/requirements.in",
-        "ci/dev/requirements.txt",
+        "uv.lock",
+        "pyproject.toml",
+        *(f"packages/{name}/pyproject.toml" for name in PACKAGE_NAMES),
     ],
 )
-def test_the_ci_files_kept_out_of_github_have_its_owners(path):
-    """Dependabot cannot update a file under .github/
-    (test_only_the_actions_entry_of_dependabot_reads_under_github), so the
-    Grype pin, the workflow scripts' test lock, the release's build tools' lock
-    and the unit and mutation jobs' lock live outside it, held by the owners of
-    .github all the same. The last matching rule wins."""
+def test_the_ci_files_kept_out_of_github_have_its_owners(path: str) -> None:
+    """The files that decide what CI installs and runs are held by the owners of .github.
+
+    Dependabot cannot update a file under .github/
+    (test_only_the_actions_entry_of_dependabot_reads_under_github), so the Grype pin, uv.lock and
+    the pyproject.toml files it is resolved from, which the images, the test images and every CI
+    job install from, live outside it. The last matching rule wins.
+    """
     rules = codeowners_rules()
     owners = []
     for pattern, found in rules:
-        in_directory = pattern.endswith("/") and path.startswith(pattern.lstrip("/"))
-        if pattern == "*" or in_directory or path == pattern.lstrip("/"):
+        if codeowners_match(pattern, path):
             owners = found
 
     assert (ROOT / path).is_file()
     assert owners == dict(rules)["/.github/"]
 
 
+@pytest.mark.parametrize(
+    ("pattern", "path", "matches"),
+    [
+        ("*", "a/b.py", True),
+        ("/.github/", ".github/workflows/tests.yml", True),
+        ("/.github/", "docs/.github/x", False),
+        ("/uv.lock", "uv.lock", True),
+        ("/uv.lock", "packages/uv.lock", False),
+        ("/packages/*/pyproject.toml", "packages/opal-server/pyproject.toml", True),
+        ("/packages/*/pyproject.toml", "packages/a/b/pyproject.toml", False),
+    ],
+)
+def test_codeowners_match_reads_the_patterns_as_github_does(
+    pattern: str, path: str, *, matches: bool
+) -> None:
+    assert codeowners_match(pattern, path) is matches
+
+
 class TestRebuild:
-    """rebuild_images.yml: the latest GA release's images with their Wolfi
-    packages upgraded, through the release's build, gate, publish and verify
-    path."""
+    """rebuild_images.yml: the latest GA release's images with their Wolfi packages upgraded.
+
+    The rebuild takes the release's build, gate, publish and verify path.
+    """
 
     @pytest.fixture
-    def workflow(self):
+    def workflow(self) -> Workflow:
         return load(WORKFLOWS / "rebuild_images.yml")
 
     @pytest.fixture
-    def jobs(self, workflow):
-        return workflow["jobs"]
+    def jobs(self, workflow: Workflow) -> dict[str, Job]:
+        return jobs_of(workflow)
 
-    def test_runs_weekly_and_by_hand(self, workflow):
-        triggers = workflow[True]
+    def test_runs_weekly_and_by_hand(self, workflow: Workflow) -> None:
+        triggers = triggers_of(workflow)
 
         assert set(triggers) == {"schedule", "workflow_dispatch"}
-        assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag", "dry-run"}
+        assert set(map_of(map_of(triggers, "workflow_dispatch"), "inputs")) == {"tag", "dry-run"}
 
-    def test_builds_an_overlay_of_the_release_image_with_attestations(self, jobs):
+    def test_builds_an_overlay_of_the_release_image_with_attestations(
+        self, jobs: dict[str, Job]
+    ) -> None:
         (build,) = [
-            step
+            map_of(step, "with")
             for step in steps_of(jobs["build"])
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         ]
 
-        assert build["with"]["file"] == ".github/rebuild/Dockerfile"
-        assert build["with"]["target"] == "rebuild"
-        assert build["with"]["no-cache"] is True
-        assert build["with"]["provenance"] == "mode=max,version=v1"
-        assert build["with"]["sbom"].startswith("generator="), build["with"]["sbom"]
-        assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+        assert build["file"] == ".github/rebuild/Dockerfile"
+        assert build["target"] == "rebuild"
+        assert build["no-cache"] is True
+        assert build["provenance"] == "mode=max,version=v1"
+        assert text_of(build, "sbom").startswith("generator="), build["sbom"]
+        assert build["platforms"] == "linux/amd64,linux/arm64"
 
     @pytest.mark.parametrize("job_id", ["build", "publish"])
-    def test_covers_every_image_the_release_publishes(self, jobs, job_id):
-        legs = jobs[job_id]["strategy"]["matrix"]["include"]
+    def test_covers_every_image_the_release_publishes(
+        self, jobs: dict[str, Job], job_id: str
+    ) -> None:
+        legs = matrix_legs(jobs[job_id])
 
-        assert {leg["repository"] for leg in legs} == {
+        assert {text_of(leg, "repository") for leg in legs} == {
             repository for repository, _ in RELEASE_IMAGES
         }
         assert len(legs) == len(RELEASE_IMAGES)
 
     def test_every_image_of_both_platforms_passes_the_gate_before_any_is_published(
-        self, jobs
-    ):
+        self, jobs: dict[str, Job]
+    ) -> None:
         (gate,) = image_gate_runs(jobs["test"])
         names = gate.split()
 
         for repository, _ in RELEASE_IMAGES:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
-        assert "test" in jobs["publish"]["needs"]
+        assert "test" in needs_of(jobs["publish"])
 
-    def test_the_gate_scans_the_cargo_lock_of_the_release_it_rebuilds(self, jobs):
-        """The overlay keeps the release's cedar-agent binary, so the gate reads
-        the cedar-agent source of the release's checkout, not of this
-        workflow's: the Cargo.lock it scans is the one that binary was built
-        from. Every release that is rebuilt (0.10.0 on) has that file."""
+    def test_the_gate_scans_the_cargo_lock_of_the_release_it_rebuilds(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """The gate reads the cedar-agent source of the release's checkout, not of this workflow's.
+
+        The overlay keeps the release's cedar-agent binary, so the Cargo.lock it scans is the one
+        that binary was built from. Every release that is rebuilt (0.10.0 on) has that file.
+        """
         steps = steps_of(jobs["test"])
         (release,) = [
             step
             for step in steps
-            if step.get("uses", "").startswith("actions/checkout@")
-            and step.get("with", {}).get("ref") == "${{ needs.resolve.outputs.tag }}"
+            if uses_of(step).startswith("actions/checkout@")
+            and map_of(step, "with").get("ref") == "${{ needs.resolve.outputs.tag }}"
         ]
-        (gate,) = [step for step in steps if "image_gate.py" in step.get("run", "")]
-        arguments = shlex.split(gate["run"])
+        (gate,) = [step for step in steps if "image_gate.py" in run_of(step)]
+        arguments = shlex.split(run_of(gate))
         source = Path("docker", "cedar-agent", "source.toml")
 
         assert (ROOT / source).is_file()
         assert "working-directory" not in gate
-        assert "--cedar-source" in arguments, gate["run"]
+        assert "--cedar-source" in arguments, run_of(gate)
         assert arguments[arguments.index("--cedar-source") + 1] == str(
-            Path(release["with"]["path"], source)
+            Path(text_of(map_of(release, "with"), "path"), source)
         )
 
-    def test_publishes_like_the_release_never_at_the_same_time(self, jobs):
-        release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish-images"]
+    def test_publishes_like_the_release_never_at_the_same_time(self, jobs: dict[str, Job]) -> None:
+        release = workflow_jobs("on_release.yml")["publish-images"]
         publish = jobs["publish"]
+        runs = "\n".join(run_of(step) for step in steps_of(publish))
 
         assert publish["if"] == "${{ !inputs.dry-run }}"
         assert environment_name(publish) == "docker-hub"
         assert publish["concurrency"] == release["concurrency"]
-        assert publish["concurrency"]["cancel-in-progress"] is False
-        runs = "\n".join(step.get("run", "") for step in steps_of(publish))
+        assert map_of(publish, "concurrency")["cancel-in-progress"] is False
         assert 'for tag in "$TAG-$DATE" "$TAG" latest; do' in runs
         assert "skopeo copy --all --preserve-digests" in runs
 
-    def test_verifies_what_it_published(self, jobs):
-        runs = "\n".join(step.get("run", "") for step in steps_of(jobs["verify"]))
-
-        assert "publish" in jobs["verify"]["needs"]
-        assert 'verify_release.py image "permitio/opal-$name@sha256:$digest"' in runs
-        assert "--target rebuild" in runs
+    def test_verifies_what_it_published(self, jobs: dict[str, Job]) -> None:
+        runs = "\n".join(run_of(step) for step in steps_of(jobs["verify"]))
         (upload,) = [
             step
             for step in steps_of(jobs["publish"])
-            if step.get("uses", "").startswith("actions/upload-artifact@")
+            if uses_of(step).startswith("actions/upload-artifact@")
         ]
-        assert upload["with"]["name"] == "digest-${{ matrix.name }}"
 
-    def test_the_example_stack_fails_the_rebuild_when_opa_lacks_the_data(self, jobs):
-        """As in on_release.yml. The stack runs from the release's checkout,
-        which may predate the script, so the script runs from the
-        workflow's own."""
+        assert "publish" in needs_of(jobs["verify"])
+        assert 'verify_release.py image "permitio/opal-$name@sha256:$digest"' in runs
+        assert "--target rebuild" in runs
+        assert map_of(upload, "with")["name"] == "digest-${{ matrix.name }}"
+
+    def test_the_example_stack_fails_the_rebuild_when_opa_lacks_the_data(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """As in on_release.yml, with the script from the workflow's own checkout.
+
+        The stack runs from the release's checkout, which may predate the script.
+        """
         steps = steps_of(jobs["test"])
-        runs = [step.get("run", "") for step in steps]
+        runs = [run_of(step) for step in steps]
         (stack_up,) = [
-            index
-            for index, run in enumerate(runs)
-            if "docker compose" in run and "up -d" in run
+            index for index, run in enumerate(runs) if "docker compose" in run and "up -d" in run
         ]
 
         assert EXAMPLE_STACK_CHECK in runs
@@ -2189,7 +2514,7 @@ class TestRebuild:
         assert not any("jq '.result" in run for run in runs)
 
 
-def test_the_overlay_keeps_the_release_and_labels_it():
+def test_the_overlay_keeps_the_release_and_labels_it() -> None:
     dockerfile = (WORKFLOWS.parent / "rebuild" / "Dockerfile").read_text()
 
     assert "FROM ${RELEASE_IMAGE} AS rebuild" in dockerfile
@@ -2202,11 +2527,12 @@ def test_the_overlay_keeps_the_release_and_labels_it():
 
 
 @pytest.mark.parametrize("file_name", ["on_release.yml", "rebuild_images.yml"])
-def test_the_release_and_the_rebuild_name_only_the_published_images(file_name):
-    """An image the release no longer publishes is gone from every job: no
-    matrix leg builds, gates or pushes it, and no loop loads, checks or
-    verifies it. The weekly rebuild would otherwise look for a release image
-    that the latest release never pushed."""
+def test_the_release_and_the_rebuild_name_only_the_published_images(file_name: str) -> None:
+    """An image the release no longer publishes is gone from every job.
+
+    No matrix leg builds, gates or pushes it, and no loop loads, checks or verifies it. The weekly
+    rebuild would otherwise look for a release image that the latest release never pushed.
+    """
     text = (WORKFLOWS / file_name).read_text()
     repositories = {repository for repository, _ in RELEASE_IMAGES}
     names = {repository.removeprefix("permitio/opal-") for repository in repositories}
@@ -2218,64 +2544,229 @@ def test_the_release_and_the_rebuild_name_only_the_published_images(file_name):
         assert sorted(loop.split()) == sorted(names)
 
 
-_PROPERTY = re.compile(r"\b[a-z_]+(?:\.(?:[a-z_]+|\*))+")
+# A token of a GitHub Actions expression: a string literal, a number, an operator, a parenthesis
+# or a comma, or a name. A name is a function, true, false or null, or a property of a context,
+# such as github.event_name, needs.*.result or inputs.dry-run.
+_TOKEN = re.compile(
+    r"\s*(?:(?P<string>'(?:[^']|'')*')"
+    r"|(?P<number>\d+(?:\.\d+)?)"
+    r"|(?P<operator>==|!=|&&|\|\||!|\(|\)|,)"
+    r"|(?P<name>[A-Za-z_][\w-]*(?:\.(?:[A-Za-z_][\w-]*|\*))*))"
+)
+_LITERALS: dict[str, Data] = {"true": True, "false": False, "null": None}
 
 
-def _lookup(value, keys: list[str]):
-    """A property of a context, with GitHub's .* filter over a list; a missing
-    property is null."""
+class _Token(NamedTuple):
+    kind: str
+    text: str
+
+
+def _tokens(expression: str) -> list[_Token]:
+    """The tokens of an expression.
+
+    Raises:
+        ValueError: The expression holds a character outside the subset, such as the [ of an
+            index.
+    """
+    tokens = []
+    position = 0
+    end = len(expression.rstrip())
+    while position < end:
+        found = _TOKEN.match(expression, position)
+        if found is None or found.lastgroup is None:
+            msg = f"unsupported syntax at {expression[position:]!r} in {expression!r}"
+            raise ValueError(msg)
+        tokens.append(_Token(found.lastgroup, str(found[found.lastgroup])))
+        position = found.end()
+    return tokens
+
+
+def _lookup(value: Data, keys: list[str]) -> Data:
+    """A property of a context, with GitHub's .* filter; a missing property is null.
+
+    The filter takes the items of a list or the values of a mapping, such as needs.*.result.
+    """
     for index, key in enumerate(keys):
         if key == "*":
-            return [_lookup(item, keys[index + 1 :]) for item in value or []]
+            if isinstance(value, dict):
+                items = list(value.values())
+            elif isinstance(value, list):
+                items = value
+            else:
+                items = []
+            return [_lookup(item, keys[index + 1 :]) for item in items]
         value = value.get(key) if isinstance(value, dict) else None
     return value
 
 
-def evaluate(expression: str, context: dict):
-    """The value of a GitHub Actions expression, for the subset the tested
-    conditions use: properties, string literals, ==, !=, !, &&, ||,
-    parentheses, contains() on a list, and success() and cancelled(), which
-    read job.status from the context. A value that is one ${{ }} is its
-    expression's value, and a value with other text around its ${{ }} parts is
-    a string."""
-    whole = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", expression, flags=re.S)
+def truthy(value: Data) -> bool:
+    """GitHub's truthiness: false, null, 0 and the empty string are false, everything else true."""
+    return value not in (None, False, 0, "")
+
+
+class _Expression:
+    """One GitHub Actions expression, parsed and evaluated on a context as it is read.
+
+    The grammar, loosest first: || and && between comparisons; == and != between unary values;
+    ! before a value; and a parenthesised expression, a literal, a function call or a property.
+    && and || give one of their operands, as GitHub's do.
+    """
+
+    def __init__(self, expression: str, context: Map) -> None:
+        self.expression = expression
+        self.context = context
+        self.tokens = _tokens(expression)
+        self.position = 0
+
+    def value(self) -> Data:
+        result = self._or()
+        if self.position < len(self.tokens):
+            self._fail("an operator or the end")
+        return result
+
+    def _fail(self, expected: str) -> NoReturn:
+        rest = " ".join(token.text for token in self.tokens[self.position :]) or "the end"
+        msg = f"expected {expected} at {rest!r} in {self.expression!r}"
+        raise ValueError(msg)
+
+    def _next_is(self, *texts: str) -> bool:
+        return self.position < len(self.tokens) and self.tokens[self.position].text in texts
+
+    def _take(self) -> _Token:
+        if self.position == len(self.tokens):
+            self._fail("a value")
+        self.position += 1
+        return self.tokens[self.position - 1]
+
+    def _expect(self, text: str) -> None:
+        if not self._next_is(text):
+            self._fail(repr(text))
+        self.position += 1
+
+    def _or(self) -> Data:
+        left = self._and()
+        while self._next_is("||"):
+            self.position += 1
+            right = self._and()
+            left = left if truthy(left) else right
+        return left
+
+    def _and(self) -> Data:
+        left = self._comparison()
+        while self._next_is("&&"):
+            self.position += 1
+            right = self._comparison()
+            left = right if truthy(left) else left
+        return left
+
+    def _comparison(self) -> Data:
+        left = self._unary()
+        while self._next_is("==", "!="):
+            equal = self._take().text == "=="
+            right = self._unary()
+            left = (left == right) is equal
+        return left
+
+    def _unary(self) -> Data:
+        if self._next_is("!"):
+            self.position += 1
+            return not truthy(self._unary())
+        return self._primary()
+
+    def _primary(self) -> Data:
+        token = self._take()
+        if token.text == "(":
+            inner = self._or()
+            self._expect(")")
+            return inner
+        if token.kind == "string":
+            return token.text[1:-1].replace("''", "'")
+        if token.kind == "number":
+            return float(token.text)
+        if token.kind != "name":
+            self.position -= 1
+            self._fail("a value")
+        if self._next_is("("):
+            return self._call(token.text)
+        if token.text in _LITERALS:
+            return _LITERALS[token.text]
+        return _lookup(self.context, token.text.split("."))
+
+    def _call(self, name: str) -> Data:
+        """A call of contains(), always(), success() or cancelled().
+
+        success() and cancelled() read job.status from the context.
+        """
+        self._expect("(")
+        arguments: list[Data] = []
+        while not self._next_is(")"):
+            if arguments:
+                self._expect(",")
+            arguments.append(self._or())
+        self._expect(")")
+        status = _lookup(self.context, ["job", "status"])
+        match name, arguments:
+            case "always", []:
+                return True
+            case "success", []:
+                return status == "success"
+            case "cancelled", []:
+                return status == "cancelled"
+            case "contains", [str() as text, str() as part]:
+                return part in text
+            case "contains", [list() as items, item]:
+                return item in items
+        msg = f"{name}() with {len(arguments)} arguments is outside the subset: {self.expression!r}"
+        raise ValueError(msg)
+
+
+def evaluate(expression: str, context: Map) -> Data:
+    """The value of a GitHub Actions expression, for the subset that the workflows' conditions use.
+
+    Properties, string and number literals, true, false and null, ==, !=, !, &&, ||,
+    parentheses, contains(), always(), success() and cancelled(). A value that is one ${{ }} is
+    its expression's value, and a value with other text around its ${{ }} parts is a string.
+
+    Raises:
+        ValueError: The expression uses syntax or a function outside the subset.
+    """
+    whole = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", expression, flags=re.DOTALL)
     if whole and "${{" not in whole[1]:
-        return evaluate(whole[1], context)
+        return evaluate(str(whole[1]), context)
     if "${{" in expression:
-        parts = re.split(r"\$\{\{(.*?)\}\}", expression, flags=re.S)
+        parts = re.split(r"\$\{\{(.*?)\}\}", expression, flags=re.DOTALL)
         return "".join(
-            str(evaluate(part, context)) if odd else part
-            for odd, part in zip([False, True] * len(parts), parts)
+            str(evaluate(part, context)) if index % 2 else part for index, part in enumerate(parts)
         )
-    python = _PROPERTY.sub(
-        lambda found: f"lookup(context, {found[0].split('.')!r})", expression
-    )
-    python = python.replace("&&", " and ").replace("||", " or ")
-    python = re.sub(r"!(?!=)", " not ", python)
-    status = _lookup(context, ["job", "status"])
-    # Only the workflow's own expressions reach here, in this subset of the syntax.
-    return eval(  # noqa: S307
-        " ".join(python.split()),
-        {
-            "lookup": _lookup,
-            "context": context,
-            "contains": lambda items, item: item in items,
-            "success": lambda: status == "success",
-            "cancelled": lambda: status == "cancelled",
-        },
-    )
+    return _Expression(expression, context).value()
 
 
-def mutation_event(event_name: str, action: str = "", labels=(), label: str = ""):
-    """The github context of a run of mutation.yml: on pull request 7 for a
-    pull_request event."""
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "needs.build.outputs[matrix.name]",
+        "toJSON(needs)",
+        "contains(needs.*.result)",
+        "(github.event_name == 'push'",
+        "github.event_name == 'push' 'release'",
+        "github.event_name ==",
+    ],
+)
+def test_evaluate_refuses_an_expression_outside_its_subset(expression: str) -> None:
+    """A condition it cannot read fails the test that evaluates it, never reads as false."""
+    with pytest.raises(ValueError, match=r"unsupported syntax|expected|outside the subset"):
+        evaluate(expression, {"github": {"event_name": "push"}})
+
+
+def mutation_event(
+    event_name: str, action: str = "", labels: Sequence[str] = (), label: str = ""
+) -> Map:
+    """The github context of a run of mutation.yml: on pull request 7 for a pull_request event."""
     pull_request = event_name == "pull_request"
-    event: dict = {}
+    event: Map = {}
     if pull_request:
-        event = {
-            "action": action,
-            "pull_request": {"labels": [{"name": name} for name in labels]},
-        }
+        names: list[Data] = [{"name": name} for name in labels]
+        event = {"action": action, "pull_request": {"labels": names}}
         if label:
             event["label"] = {"name": label}
     return {
@@ -2290,19 +2781,24 @@ def mutation_event(event_name: str, action: str = "", labels=(), label: str = ""
 
 
 class TestMutation:
-    """mutation.yml: the capped gate on the lines of a pull request that
-    carries the label "mutation", and the weekly full run."""
+    """mutation.yml: the capped gate on a pull request's lines, and the weekly full run.
+
+    The gate runs on a pull request that carries the label "mutation".
+    """
 
     @pytest.fixture
-    def workflow(self):
+    def workflow(self) -> Workflow:
         return load(WORKFLOWS / "mutation.yml")
 
-    def test_runs_on_pull_requests_that_change_package_code_and_weekly(self, workflow):
-        triggers = workflow[True]
+    def test_runs_on_pull_requests_that_change_package_code_and_weekly(
+        self, workflow: Workflow
+    ) -> None:
+        triggers = triggers_of(workflow)
+        pull_request = map_of(triggers, "pull_request")
 
         assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
-        assert triggers["pull_request"]["paths"] == ["packages/**/*.py"]
-        assert set(triggers["pull_request"]["types"]) == {
+        assert pull_request["paths"] == ["packages/**/*.py"]
+        assert set(strs_of(pull_request, "types")) == {
             "opened",
             "synchronize",
             "reopened",
@@ -2360,28 +2856,24 @@ class TestMutation:
                 "Mutation-1234",
                 id="another label added alone",
             ),
-            pytest.param(
-                mutation_event("schedule"), True, "Mutation-1234", id="weekly"
-            ),
-            pytest.param(
-                mutation_event("workflow_dispatch"), True, "Mutation-1234", id="by hand"
-            ),
+            pytest.param(mutation_event("schedule"), True, "Mutation-1234", id="weekly"),
+            pytest.param(mutation_event("workflow_dispatch"), True, "Mutation-1234", id="by hand"),
         ],
     )
     def test_a_pull_request_runs_only_with_the_label_and_another_label_cancels_nothing(
-        self, workflow, context, runs, group
-    ):
-        concurrency = workflow["concurrency"]
-        pull_request = context["github"]["event_name"] == "pull_request"
+        self, workflow: Workflow, context: Map, group: str, *, runs: bool
+    ) -> None:
+        concurrency = map_of(workflow, "concurrency")
+        pull_request = as_map(context["github"])["event_name"] == "pull_request"
 
-        assert bool(evaluate(workflow["jobs"]["mutation"]["if"], context)) is runs
-        assert evaluate(concurrency["group"], context) == group
-        assert evaluate(concurrency["cancel-in-progress"], context) is pull_request
+        assert truthy(evaluate(text_of(jobs_of(workflow)["mutation"], "if"), context)) is runs
+        assert evaluate(text_of(concurrency, "group"), context) == group
+        assert evaluate(text_of(concurrency, "cancel-in-progress"), context) is pull_request
 
-    def test_the_full_run_reports_with_the_scripts_own_exit_code(self, workflow):
+    def test_the_full_run_reports_with_the_scripts_own_exit_code(self, workflow: Workflow) -> None:
         (step,) = [
             step
-            for step in steps_of(workflow["jobs"]["mutation"])
+            for step in steps_of(jobs_of(workflow)["mutation"])
             if step.get("if") == "github.event_name != 'pull_request'"
         ]
 
@@ -2393,14 +2885,16 @@ class TestMutation:
         ("gate_exit", "step_exit"), [(0, 0), (1, 1), (2, 2), (3, 0), (143, 143)]
     )
     def test_a_pull_request_step_passes_an_inconclusive_gate_with_a_warning(
-        self, workflow, throwaway_repo, gate_exit, step_exit
-    ):
-        """The step runs the gate on the pull request's base; exit 3,
-        inconclusive, passes the step with a warning annotation, and every
-        other exit code is the step's own."""
+        self, workflow: Workflow, throwaway_repo: ThrowawayRepo, gate_exit: int, step_exit: int
+    ) -> None:
+        """The step runs the gate on the pull request's base.
+
+        Exit 3, inconclusive, passes the step with a warning annotation, and every other exit code
+        is the step's own.
+        """
         (step,) = [
             step
-            for step in steps_of(workflow["jobs"]["mutation"])
+            for step in steps_of(jobs_of(workflow)["mutation"])
             if step.get("if") == "github.event_name == 'pull_request'"
         ]
         assert step["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
@@ -2409,11 +2903,7 @@ class TestMutation:
             f'#!/usr/bin/env bash\necho "gate: $*"\nexit {gate_exit}\n',
             executable=True,
         )
-        throwaway_repo.write("step.sh", step["run"])
-        shell = workflow["defaults"]["run"]["shell"].replace("{0}", "step.sh")
-        throwaway_repo.write(
-            "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
-        )
+        write_step(throwaway_repo, workflow, step)
 
         result = throwaway_repo.run(
             "run-step.sh", env={"BASE": "abc123", "GITHUB_STEP_SUMMARY": "summary.md"}
@@ -2421,38 +2911,47 @@ class TestMutation:
 
         assert result.returncode == step_exit, result.output
         assert "gate: --base abc123 --summary summary.md" in result.stdout
-        warnings = [
-            line for line in result.stdout.splitlines() if line.startswith("::warning")
-        ]
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         if gate_exit == 3:
             assert warnings == [
-                "::warning title=Mutation testing inconclusive::The budget left more than a "
-                "quarter of the sampled mutants not run, so the score is no verdict. The job "
-                "summary says how many ran."
+                (
+                    "::warning title=Mutation testing inconclusive::The budget left more than a "
+                    "quarter of the sampled mutants not run, so the score is no verdict. The job "
+                    "summary says how many ran."
+                )
             ]
         else:
             assert warnings == []
 
-    def test_installs_the_coverage_tools_the_script_tests_pin(self):
-        """The job installs ci/dev/requirements.txt; mutation_gate.py's tests
-        run with the pytest-cov and coverage of ci/script-tests."""
-        tools = re.compile(r"^(?:pytest-cov|coverage)==[\d.]+", re.MULTILINE)
-        dev = (ROOT / "ci" / "dev" / "requirements.in").read_text()
-        script_tests = (ROOT / "ci" / "script-tests" / "requirements.in").read_text()
+    def test_runs_with_the_coverage_tools_the_script_tests_run_with(self) -> None:
+        """mutation_gate.py's tests run with the pytest-cov and coverage that the job runs.
 
-        assert len(tools.findall(dev)) == 2
-        assert sorted(tools.findall(dev)) == sorted(tools.findall(script_tests))
+        The job installs the workspace with uv sync --locked, whose default group is dev, and the
+        workflow scripts' tests run with uv run --locked in the same group, which pins both.
+        """
+        mutation = workflow_jobs("mutation.yml")["mutation"]
+        (sync,) = [
+            command
+            for step in steps_of(mutation)
+            for command in commands(UV_LOCK_COMMAND, code_of(run_of(step)))
+        ]
+        (script_tests,) = [
+            run_of(step)
+            for step in steps_of(workflow_jobs("tests.yml")["pre-commit"])
+            if text_of(step, "name") == "Test the workflow scripts"
+        ]
 
-    def test_installs_the_opa_the_unit_tests_use(self, workflow):
-        """Without it the inline-OPA tests skip, and their lines look
-        uncovered."""
-        tests = load(WORKFLOWS / "tests.yml")["jobs"]["build"]
-        mutation = workflow["jobs"]["mutation"]
+        assert sync == "uv sync --locked"
+        assert script_tests.startswith("uv run --locked pytest ")
+        assert {"coverage", "pytest-cov"} <= set(group_pins("dev"))
 
-        def opa(job):
-            (step,) = [
-                s for s in steps_of(job) if s.get("name", "").startswith("Install OPA")
-            ]
+    def test_installs_the_opa_the_unit_tests_use(self, workflow: Workflow) -> None:
+        """Without it the inline-OPA tests skip, and their lines look uncovered."""
+        tests = workflow_jobs("tests.yml")["build"]
+        mutation = jobs_of(workflow)["mutation"]
+
+        def opa(job: Job) -> Step:
+            (step,) = [s for s in steps_of(job) if text_of(s, "name").startswith("Install OPA")]
             return step
 
         assert opa(mutation)["run"] == opa(tests)["run"]
@@ -2464,31 +2963,32 @@ def lock_entry(name: str) -> dict[str, str]:
     keys: dict[str, str] = {}
     block = ""
     for line in (ROOT / ".github" / "binaries.lock").read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+        text = line.strip()
+        if not text or text.startswith("#"):
             continue
-        if line.startswith("["):
-            block = line.strip("[]")
+        if text.startswith("["):
+            block = text.strip("[]")
         elif block == name:
-            key, value = line.split("=", 1)
+            key, value = text.split("=", 1)
             keys[key.strip()] = value.strip()
     assert keys, f".github/binaries.lock has no [{name}] entry"
     return keys
 
 
 @pytest.mark.parametrize("file_name", ["tests.yml", "mutation.yml"])
-def test_ci_tests_on_the_opa_the_client_image_ships(file_name):
-    """The OPA the unit tests run OPAL's argv against is the one the
-    client image copies in (docker/Dockerfile's opa_tag): the workflow
-    installs the version .github/binaries.lock pins, with its sha256
-    checked, through fetch-tool.sh."""
+def test_ci_tests_on_the_opa_the_client_image_ships(file_name: str) -> None:
+    """The OPA that the unit tests run OPAL's argv against is the client image's.
+
+    The client image copies in docker/Dockerfile's opa_tag: the workflow installs the version
+    .github/binaries.lock pins, with its sha256 checked, through fetch-tool.sh.
+    """
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
     (shipped,) = re.findall(r"^ARG opa_tag=(\S+)-static$", dockerfile, re.MULTILINE)
     installs = [
-        code_of(step["run"])
-        for job in load(WORKFLOWS / file_name)["jobs"].values()
+        code_of(run_of(step))
+        for job in workflow_jobs(file_name).values()
         for step in steps_of(job)
-        if step.get("name", "").startswith("Install OPA")
+        if text_of(step, "name").startswith("Install OPA")
     ]
 
     assert len(installs) == 1
@@ -2496,9 +2996,8 @@ def test_ci_tests_on_the_opa_the_client_image_ships(file_name):
     assert lock_entry("opa")["version"] == shipped
 
 
-def security_event(schedule: str = "", mode: str = "") -> dict:
-    """The contexts of a run of security.yml: a scheduled run on its cron, or
-    a manual run in its mode."""
+def security_event(schedule: str = "", mode: str = "") -> Map:
+    """The contexts of a run of security.yml: a scheduled run on its cron, or a manual run."""
     if schedule:
         return {"github": {"event_name": "schedule", "event": {"schedule": schedule}}}
     return {
@@ -2507,12 +3006,14 @@ def security_event(schedule: str = "", mode: str = "") -> dict:
     }
 
 
-def step_env(step: dict, context: dict) -> dict[str, str]:
-    """A step's env as the runner sets it for a run: each expression's value,
-    and an empty value for the secrets and the step outputs, which the test
-    does not have."""
-    env = {}
-    for name, value in (step.get("env") or {}).items():
+def step_env(step: Step, context: Map) -> dict[str, str]:
+    """A step's env as the runner sets it for a run.
+
+    Each expression's value, and an empty value for the secrets and the step outputs, which the
+    test does not have.
+    """
+    env: dict[str, str] = {}
+    for name, value in map_of(step, "env").items():
         text = str(value)
         if re.search(r"\b(?:secrets|steps)\.", text):
             env[name] = ""
@@ -2524,11 +3025,10 @@ def step_env(step: dict, context: dict) -> dict[str, str]:
 
 
 class TestSecurityScan:
-    """security.yml's security-scan job: the security scan twice a week and
-    in the security mode."""
+    """security.yml's security-scan job: twice a week and in the security mode."""
 
     @pytest.fixture
-    def workflow(self):
+    def workflow(self) -> Workflow:
         return load(WORKFLOWS / "security.yml")
 
     @pytest.mark.parametrize(
@@ -2539,49 +3039,42 @@ class TestSecurityScan:
         ],
     )
     def test_every_run_has_trufflehog_verify_the_history(
-        self, workflow, throwaway_repo, context
-    ):
-        """The scheduled runs pass --trufflehog run as a manual run does, so
-        the secrets in the history are verified on the schedule."""
-        job = workflow["jobs"]["security-scan"]
-        (step,) = [
-            step for step in steps_of(job) if "security-scan.sh" in step.get("run", "")
-        ]
+        self, workflow: Workflow, throwaway_repo: ThrowawayRepo, context: Map
+    ) -> None:
+        """The scheduled runs pass --trufflehog run as a manual run does.
+
+        So the secrets in the history are verified on the schedule.
+        """
+        job = jobs_of(workflow)["security-scan"]
+        (step,) = [step for step in steps_of(job) if "security-scan.sh" in run_of(step)]
         throwaway_repo.write(
             ".github/scripts/security-scan.sh",
             '#!/usr/bin/env bash\necho "scan: $*"\n',
             executable=True,
         )
-        throwaway_repo.write("step.sh", step["run"])
-        shell = workflow["defaults"]["run"]["shell"].replace("{0}", "step.sh")
-        throwaway_repo.write(
-            "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
-        )
+        write_step(throwaway_repo, workflow, step)
 
         result = throwaway_repo.run("run-step.sh", env=step_env(step, context))
 
-        assert evaluate(job["if"], context)
+        assert truthy(evaluate(text_of(job, "if"), context))
         assert result.returncode == 0, result.output
         assert result.stdout == "scan: --trufflehog run\n"
 
-    def test_the_jobs_own_token_reads_the_dependabot_alerts(self, workflow):
-        """The GITHUB_TOKEN reads the alerts only with vulnerability-alerts:
-        read, which no other job has."""
-        job = workflow["jobs"]["security-scan"]
-        (step,) = [
-            step for step in steps_of(job) if "security-scan.sh" in step.get("run", "")
-        ]
+    def test_the_jobs_own_token_reads_the_dependabot_alerts(self, workflow: Workflow) -> None:
+        """The GITHUB_TOKEN reads the alerts only with vulnerability-alerts: read.
+
+        No other job has it.
+        """
+        job = jobs_of(workflow)["security-scan"]
+        (step,) = [step for step in steps_of(job) if "security-scan.sh" in run_of(step)]
         readers = [
             (file_name, job_id)
             for file_name, job_id, other in all_jobs()
-            if "vulnerability-alerts" in other["permissions"]
+            if "vulnerability-alerts" in map_of(other, "permissions")
         ]
 
-        assert step["env"]["DEPENDABOT_ALERTS_TOKEN"] == "${{ github.token }}"
-        assert job["permissions"] == {
-            "contents": "read",
-            "vulnerability-alerts": "read",
-        }
+        assert map_of(step, "env")["DEPENDABOT_ALERTS_TOKEN"] == "${{ github.token }}"
+        assert job["permissions"] == {"contents": "read", "vulnerability-alerts": "read"}
         assert readers == [("security.yml", "security-scan")]
 
 
@@ -2599,7 +3092,7 @@ PULL_REQUEST_CONCURRENCY = {
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 }
 PULL_REQUEST_WORKFLOWS = [
-    path for path in WORKFLOW_FILES if "pull_request" in load(path)[True]
+    path for path in WORKFLOW_FILES if "pull_request" in triggers_of(load(path))
 ]
 
 # The branches a push runs a workflow on: the default branch and the release branches.
@@ -2612,20 +3105,30 @@ VERSIONED_UBUNTU = re.compile(r"ubuntu-\d+\.\d+")
 class TestEveryWorkflow:
     """Facts true of every workflow and of every job in one."""
 
-    def test_only_the_ci_job_runs_in_a_cancelled_run(self):
-        """always() is true even in a run someone cancelled. The CI job, the
-        required check, needs it: a skipped required check counts as passed.
-        Everything else that must run after a failure uses !cancelled()."""
+    def test_only_the_ci_and_notify_jobs_run_in_a_cancelled_run(self) -> None:
+        """always() is true even in a run someone cancelled.
+
+        The CI job, the required check, needs it: a skipped required check counts as passed. The
+        notify jobs report a cancelled run too, and the release's notice posts that the run failed
+        when its own post did not succeed. Everything else that must run after a failure uses
+        !cancelled().
+        """
         found = [
-            (workflow, job_id, step.get("name"))
+            (workflow, job_id, text_of(step, "name") or None)
             for workflow, job_id, job in all_jobs()
             for step in [{"if": job.get("if")}, *steps_of(job)]
             if "always()" in str(step.get("if"))
         ]
 
-        assert found == [("tests.yml", "ci", None)]
+        assert found == [
+            ("on_release.yml", "notify", None),
+            ("on_release.yml", "notify", "Post that the run failed"),
+            ("rebuild_images.yml", "notify", None),
+            ("tests.yml", "ci", None),
+            ("tests.yml", "notify", None),
+        ]
 
-    def test_the_stacks_logs_print_after_a_failed_check(self):
+    def test_the_stacks_logs_print_after_a_failed_check(self) -> None:
         found = {
             (workflow, job_id): step.get("if")
             for workflow, job_id, job in all_jobs()
@@ -2639,20 +3142,18 @@ class TestEveryWorkflow:
         }
 
     @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-    def test_runs_every_step_in_the_strict_shell(self, path):
+    def test_runs_every_step_in_the_strict_shell(self, path: Path) -> None:
         workflow = load(path)
 
         assert workflow.get("defaults") == {"run": {"shell": STRICT_SHELL}}
-        for job_id, job in workflow["jobs"].items():
-            job_run = (job.get("defaults") or {}).get("run") or {}
+        for job_id, job in jobs_of(workflow).items():
+            job_run = map_of(map_of(job, "defaults"), "run")
             assert "shell" not in job_run, f"{path.name}: {job_id} sets its own shell"
             for step in steps_of(job):
-                assert "shell" not in step, (
-                    f"{path.name}: a step of {job_id} sets a shell"
-                )
+                assert "shell" not in step, f"{path.name}: a step of {job_id} sets a shell"
 
-    def test_the_docs_build_runs_in_the_documentation_directory(self):
-        (job,) = load(WORKFLOWS / "docs-build.yml")["jobs"].values()
+    def test_the_docs_build_runs_in_the_documentation_directory(self) -> None:
+        job = workflow_jobs("tests.yml")["docs-build"]
 
         assert job["defaults"] == {"run": {"working-directory": "documentation"}}
 
@@ -2662,20 +3163,18 @@ class TestEveryWorkflow:
         ids=[f"{name}:{job_id}" for name, job_id, _ in all_jobs()],
     )
     def test_every_job_has_a_timeout_and_a_versioned_ubuntu_runner(
-        self, workflow, job_id, job
-    ):
+        self, workflow: str, job_id: str, job: Job
+    ) -> None:
         assert "timeout-minutes" in job, f"{workflow}: {job_id} has no timeout-minutes"
-        assert VERSIONED_UBUNTU.fullmatch(job["runs-on"]), (
+        assert VERSIONED_UBUNTU.fullmatch(text_of(job, "runs-on")), (
             f"{workflow}: {job_id} runs on {job['runs-on']!r}"
         )
 
-    def test_finds_the_pull_request_workflows(self):
+    def test_finds_the_pull_request_workflows(self) -> None:
         assert {path.name for path in PULL_REQUEST_WORKFLOWS} == {
-            "docs-build.yml",
             "e2e-github.yml",
             "mutation.yml",
             "on_release.yml",
-            "pre-commit.yml",
             "tests.yml",
         }
 
@@ -2684,27 +3183,26 @@ class TestEveryWorkflow:
         [path for path in PULL_REQUEST_WORKFLOWS if path.name != "mutation.yml"],
         ids=lambda path: path.name,
     )
-    def test_a_push_to_a_pull_request_cancels_only_its_older_runs(self, path):
+    def test_a_push_to_a_pull_request_cancels_only_its_older_runs(self, path: Path) -> None:
         assert load(path)["concurrency"] == PULL_REQUEST_CONCURRENCY
 
     @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-    def test_pushes_run_on_the_default_and_release_branches_only(self, path):
-        push = load(path)[True].get("push") or {}
+    def test_pushes_run_on_the_default_and_release_branches_only(self, path: Path) -> None:
+        push = map_of(triggers_of(load(path)), "push")
 
-        assert set(push.get("branches", [])) <= PUSH_BRANCHES
+        assert set(strs_of(push, "branches")) <= PUSH_BRANCHES
 
 
 def e2e_run(
-    event_name: str,
-    changed: str = "",
-    status: str = "success",
-    requirements: str = "success",
-) -> dict:
-    """The contexts of tests.yml's E2E job at its Redis run: the event, the job
-    status so far (failure after a failed gate or a failed Postgres run), the
-    outcome of the step that installs the suite's requirements, and on a pull
-    request what the Redis paths rule said."""
-    steps: dict = {"suite_requirements": {"outcome": requirements}}
+    event_name: str, changed: str = "", status: str = "success", requirements: str = "success"
+) -> Map:
+    """The contexts of tests.yml's E2E job at its Redis run.
+
+    The event, the job status so far (failure after a failed gate or a failed Postgres run), the
+    outcome of the step that installs the suite's requirements, and on a pull request what the
+    Redis paths rule said.
+    """
+    steps: Map = {"suite_requirements": {"outcome": requirements}}
     if event_name == "pull_request":
         steps["redis_paths"] = {"outputs": {"changed": changed}}
     return {
@@ -2715,61 +3213,51 @@ def e2e_run(
 
 
 class TestE2eRedis:
-    """tests.yml: the E2E job runs the suite on Postgres, and again with the
-    servers' broadcast channel on Redis when a pull request changes the Redis
-    code (.github/scripts/redis-paths-changed.sh), on every push and on a
-    manual run: the release runs no E2E of its own. The Redis run uses the
-    images the job built and gated once, and runs whatever the Postgres run
-    did, so each reports."""
+    """tests.yml: the E2E job runs the suite on Postgres, and again on Redis.
 
-    POSTGRES_RUN = "python -m pytest"
-    REDIS_RUN = "python -m pytest --broadcaster=redis"
+    The second run puts the servers' broadcast channel on Redis when a pull request changes the
+    Redis code (.github/scripts/redis-paths-changed.sh), on every push and on a manual run: the
+    release runs no E2E of its own. The Redis run uses the images the job built and gated once,
+    and runs whatever the Postgres run did, so each reports.
+    """
 
     @pytest.fixture
-    def workflow(self):
+    def workflow(self) -> Workflow:
         return load(WORKFLOWS / "tests.yml")
 
     @pytest.fixture
-    def steps(self, workflow):
-        return steps_of(workflow["jobs"]["e2e-tests"])
+    def steps(self, workflow: Workflow) -> list[Step]:
+        return steps_of(jobs_of(workflow)["e2e-tests"])
 
-    def suite(self, steps: list[dict], command: str) -> dict:
-        (step,) = [step for step in steps if step.get("run", "").strip() == command]
+    def suite(self, steps: list[Step], command: str) -> Step:
+        (step,) = [step for step in steps if run_of(step).strip() == command]
         return step
 
-    def test_runs_the_suite_on_postgres_and_on_redis_only(self, steps):
-        runs = [
-            step["run"].strip()
-            for step in steps
-            if step.get("run", "").startswith("python -m pytest")
-        ]
+    def test_runs_the_suite_on_postgres_and_on_redis_only(self, steps: list[Step]) -> None:
+        runs = [run_of(step).strip() for step in steps if run_of(step).startswith(E2E_SUITE)]
 
-        assert runs == [self.POSTGRES_RUN, self.REDIS_RUN]
+        assert runs == [E2E_POSTGRES_RUN, E2E_REDIS_RUN]
 
-    def test_the_redis_run_uses_the_images_the_job_built_and_gated(self, steps):
-        redis = self.suite(steps, self.REDIS_RUN)
+    def test_the_redis_run_uses_the_images_the_job_built_and_gated(self, steps: list[Step]) -> None:
+        redis = self.suite(steps, E2E_REDIS_RUN)
         builds = [
             index
             for index, step in enumerate(steps)
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            if uses_of(step).startswith("docker/build-push-action@")
         ]
-        (gate,) = [
-            index
-            for index, step in enumerate(steps)
-            if "image_gate.py" in step.get("run", "")
-        ]
+        (gate,) = [index for index, step in enumerate(steps) if "image_gate.py" in run_of(step)]
 
         assert redis["working-directory"] == "app-tests"
         assert redis["env"] == {"OPAL_IMAGE_TAG": "test"}
         assert len(builds) == 2
         assert max(builds) < gate < steps.index(redis)
 
-    def test_the_paths_rule_runs_on_pull_requests_before_the_builds(self, steps):
+    def test_the_paths_rule_runs_on_pull_requests_before_the_builds(
+        self, steps: list[Step]
+    ) -> None:
         (paths,) = [step for step in steps if step.get("id") == "redis_paths"]
         first_build = next(
-            step
-            for step in steps
-            if step.get("uses", "").startswith("docker/build-push-action@")
+            step for step in steps if uses_of(step).startswith("docker/build-push-action@")
         )
 
         assert paths["if"] == "github.event_name == 'pull_request'"
@@ -2777,16 +3265,16 @@ class TestE2eRedis:
             "BASE": "${{ github.event.pull_request.base.sha }}",
             "HEAD": "${{ github.event.pull_request.head.sha }}",
         }
-        assert paths["run"].strip() == (
+        assert run_of(paths).strip() == (
             '.github/scripts/redis-paths-changed.sh "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"'
         )
         assert steps.index(paths) < steps.index(first_build)
 
-    def test_the_redis_run_waits_for_the_suites_requirements(self, steps):
+    def test_the_redis_run_waits_for_the_suites_requirements(self, steps: list[Step]) -> None:
         (install,) = [step for step in steps if step.get("id") == "suite_requirements"]
 
-        assert "app-tests/requirements.txt" in install["run"]
-        assert steps.index(install) < steps.index(self.suite(steps, self.REDIS_RUN))
+        assert run_of(install).strip() == "uv sync --locked --group app-tests"
+        assert steps.index(install) < steps.index(self.suite(steps, E2E_REDIS_RUN))
 
     @pytest.mark.parametrize(
         ("context", "runs"),
@@ -2823,33 +3311,34 @@ class TestE2eRedis:
                 False,
                 id="after a failed build",
             ),
-            pytest.param(
-                e2e_run("push", status="cancelled"), False, id="in a cancelled run"
-            ),
+            pytest.param(e2e_run("push", status="cancelled"), False, id="in a cancelled run"),
         ],
     )
     def test_runs_on_a_redis_change_and_on_every_push_and_manual_run(
-        self, steps, context, runs
-    ):
-        condition = self.suite(steps, self.REDIS_RUN)["if"]
+        self, steps: list[Step], context: Map, *, runs: bool
+    ) -> None:
+        condition = text_of(self.suite(steps, E2E_REDIS_RUN), "if")
 
-        assert bool(evaluate(condition, context)) is runs
+        assert truthy(evaluate(condition, context)) is runs
 
-    def test_a_skipped_redis_run_leaves_the_ci_check_to_the_e2e_job(self, workflow):
-        """The Redis run is a step of the E2E job, not a job of its own: when
-        it is skipped the job's result is its other steps', and ci-aggregate.sh
-        never sees a skip. A failure still fails the job."""
-        jobs = workflow["jobs"]
-        redis = self.suite(steps_of(jobs["e2e-tests"]), self.REDIS_RUN)
+    def test_a_skipped_redis_run_leaves_the_ci_check_to_the_e2e_job(
+        self, workflow: Workflow
+    ) -> None:
+        """The Redis run is a step of the E2E job, not a job of its own.
 
-        assert "e2e-tests" in jobs["ci"]["needs"]
+        When it is skipped the job's result is its other steps', and ci-aggregate.sh never sees a
+        skip. A failure still fails the job.
+        """
+        jobs = jobs_of(workflow)
+        redis = self.suite(steps_of(jobs["e2e-tests"]), E2E_REDIS_RUN)
+
+        assert "e2e-tests" in needs_of(jobs["ci"])
         assert "if" not in jobs["e2e-tests"]
         assert "continue-on-error" not in jobs["e2e-tests"]
         assert "continue-on-error" not in redis
 
-    def test_the_suite_takes_the_broadcaster_the_redis_run_names(self):
-        """app-tests/conftest.py adds --broadcaster: postgres by default, and
-        redis for this run."""
+    def test_the_suite_takes_the_broadcaster_the_redis_run_names(self) -> None:
+        """app-tests/conftest.py adds --broadcaster: postgres by default, and redis for this run."""
         tree = ast.parse((ROOT / "app-tests" / "conftest.py").read_text())
         (option,) = [
             node
@@ -2866,33 +3355,35 @@ class TestE2eRedis:
         assert ast.literal_eval(keywords["choices"]) == ("postgres", "redis")
         assert ast.literal_eval(keywords["default"]) == "postgres"
 
-    def test_the_unit_jobs_redis_is_the_redis_runs(self, workflow):
-        """Dependabot moves the image of the Redis run (docker-compose-redis.yml)
-        but not the unit job's Redis service, so its pull request fails here
-        until the service moves with it."""
-        service = workflow["jobs"]["build"]["services"]["redis"]["image"]
-        override = load(ROOT / "app-tests" / "docker-compose-redis.yml")["services"]
+    def test_the_unit_jobs_redis_is_the_redis_runs(self, workflow: Workflow) -> None:
+        """The unit job's Redis service runs the image of the Redis run.
 
-        assert service == override["broadcast_channel"]["image"]
+        Dependabot moves the image of the Redis run (docker-compose-redis.yml) but not the unit
+        job's Redis service, so its pull request fails here until the service moves with it.
+        """
+        services = map_of(jobs_of(workflow)["build"], "services")
+        override = map_of(load(ROOT / "app-tests" / "docker-compose-redis.yml"), "services")
 
-    def test_the_redis_override_puts_the_broadcast_channel_on_redis(self):
-        """app-tests/docker-compose-redis.yml, on top of the E2E stack: the
-        broadcast channel runs Redis and is healthy when Redis answers, and the
-        servers' broadcast URI, which the stack sets to Postgres, points at it."""
-        stack = load(ROOT / "app-tests" / "docker-compose.yml")["services"]
-        override = load(ROOT / "app-tests" / "docker-compose-redis.yml")["services"]
-        channel = override["broadcast_channel"]
+        assert map_of(services, "redis")["image"] == map_of(override, "broadcast_channel")["image"]
+
+    def test_the_redis_override_puts_the_broadcast_channel_on_redis(self) -> None:
+        """app-tests/docker-compose-redis.yml puts the E2E stack's broadcast channel on Redis.
+
+        The broadcast channel runs Redis and is healthy when Redis answers, and the servers'
+        broadcast URI, which the stack sets to Postgres, points at it.
+        """
+        stack = map_of(load(ROOT / "app-tests" / "docker-compose.yml"), "services")
+        override = map_of(load(ROOT / "app-tests" / "docker-compose-redis.yml"), "services")
+        channel = map_of(override, "broadcast_channel")
 
         assert set(override) == {"broadcast_channel", "opal_server"}
-        assert channel["image"].startswith("redis:")
-        assert channel["healthcheck"]["test"] == ["CMD", "redis-cli", "-e", "ping"]
-        assert override["opal_server"]["environment"] == [
+        assert text_of(channel, "image").startswith("redis:")
+        assert map_of(channel, "healthcheck")["test"] == ["CMD", "redis-cli", "-e", "ping"]
+        assert map_of(override, "opal_server")["environment"] == [
             "OPAL_BROADCAST_URI=redis://broadcast_channel:6379"
         ]
         assert [
             variable
-            for variable in stack["opal_server"]["environment"]
+            for variable in strs_of(map_of(stack, "opal_server"), "environment")
             if variable.startswith("OPAL_BROADCAST_URI=")
-        ] == [
-            "OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres"
-        ]
+        ] == ["OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres"]

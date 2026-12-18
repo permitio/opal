@@ -29,7 +29,7 @@ _LOAD = (
 
 
 def _loads_cleanly(worker_class: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # this interpreter, loading a worker class the test names
+    return subprocess.run(
         [sys.executable, "-W", "error::DeprecationWarning", "-c", _LOAD, worker_class],
         check=False,
         capture_output=True,

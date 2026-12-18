@@ -1,4 +1,3 @@
-# pytest imports these modules from their directory, not a package.
 import time
 from collections.abc import Callable
 from typing import Any

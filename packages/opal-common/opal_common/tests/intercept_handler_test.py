@@ -21,6 +21,7 @@ from opal_common.logging_utils.intercept import InterceptHandler
 if TYPE_CHECKING:
     from loguru import Record
 
+
 _PACKAGE = __name__.split(".")[0]
 _PARENT_MODULE = __name__.rpartition(".")[0]
 
@@ -118,7 +119,7 @@ def test_exception_record_keeps_its_caller_and_traceback(
     assert exception.traceback is not None
 
 
-def test_library_record_keeps_the_library_module_name() -> None:
+def test_library_record_keeps_the_module_name_of_the_library() -> None:
     """A real library call site, not one in this file: the case the module lists are written for."""
     with _intercepted("asyncio"), _captured_records() as records:
         asyncio.SelectorEventLoop().close()

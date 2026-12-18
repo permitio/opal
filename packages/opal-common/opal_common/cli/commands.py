@@ -300,7 +300,7 @@ def publish_data_update(
         help="[SINGLE-ENTRY-UPDATE] url of the data-source this update relates to, "
         "which the clients should approach",
     ),
-    topics: list[str] = typer.Option(  # noqa: B008  # typer reads the option from the default
+    topics: list[str] = typer.Option(
         None,
         "--topic",
         "-t",
@@ -331,7 +331,7 @@ def publish_data_update(
     [SINGLE-ENTRY-UPDATE]     Send a single update DataSourceEntry via
     the --src-url, --src-config, --topics, --dst-path, --save-method
     must include --src-url to use this flow. [Multiple entries]     Set
-    DataSourceEntires as JSON (via --entries)     if you include a
+    DataSourceEntries as JSON (via --entries)     if you include a
     single entry as well- it will be merged into the given JSON
 
     A refused update, a server that cannot be reached, or options that

@@ -57,6 +57,7 @@ from starlette.requests import Request
 if TYPE_CHECKING:
     from loguru import Record
 
+
 # Fixtures of scope_policy_fresh_fetch_test, which the tests here take by name:
 # _state is autouse here too.
 _state = fresh_fetch._state
@@ -115,7 +116,7 @@ async def test_the_scopes_own_head_gets_an_empty_diff(
 
 
 @pytest.mark.asyncio
-async def test_another_branch_commit_gets_the_full_bundle(
+async def test_another_branch_s_commit_gets_the_full_bundle(
     git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """Diffed from, it would name that branch's head and its files."""

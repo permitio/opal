@@ -84,6 +84,7 @@ from opal_server.tests.git_clone import ManualClock, TimeWith, git_clone, unpack
 if TYPE_CHECKING:
     from loguru import Record
 
+
 # The timeout of what ends by itself, or ends where a test says its time is up.
 _AN_HOUR = 3600.0
 
@@ -2848,7 +2849,7 @@ async def test_sync_of_one_scope_marks_the_repack_due_and_the_next_pass_runs_it_
     await repo.fetched(_LIMIT - 1)
     tip = str(repo.push())
 
-    now = dt.datetime.now()  # noqa: DTZ005  # naive local, as the fetcher's own times are
+    now = dt.datetime.now(dt.UTC)
     await svc.sync_scope(scope_id="s1", force_fetch=True, req_time=now)
 
     assert spy.calls == []

@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 from collections.abc import Iterable
 from pathlib import Path
 from typing import cast

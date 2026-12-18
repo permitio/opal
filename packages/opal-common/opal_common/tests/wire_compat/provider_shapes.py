@@ -16,6 +16,8 @@ comparable matrix under either pydantic version. ``provider_conformance.py``
 runs it; ``provider_conformance_test.py`` asserts the v2 column in CI.
 """
 
+import warnings
+from collections.abc import Callable
 from typing import Any, cast
 
 import pydantic
@@ -51,13 +53,13 @@ def shape_optional_config_annotated() -> dict[str, Any]:
             fetcher: str = "P"
             config: Cfg | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         empty = Ev(url="u")
         filled = Ev(url="u", config=Cfg(dsn="postgres://h/db"))
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     # Built with a Cfg just above.
     filled_config = cast("Cfg", filled.config)
@@ -79,12 +81,12 @@ def shape_bare_config_default_none() -> dict[str, Any]:
             fetcher: str = "P"
             config: Cfg = None  # ty: ignore[incompatible-attribute-override, invalid-assignment]  # trap 1
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u")
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(config_optional=event.config is None)
 
@@ -102,12 +104,12 @@ def shape_optional_without_default() -> dict[str, Any]:
         class Cfg(FetcherConfig):
             dsn: str | None  # no default - this is the trap
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         built = Cfg()  # ty: ignore[missing-argument]  # trap 1: v1 defaulted dsn to None
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(constructible_with_no_args=True, value=built.dsn)
 
@@ -123,12 +125,12 @@ def shape_inner_class_config() -> dict[str, Any]:
                 allow_population_by_field_name = True
                 use_enum_values = True
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(token="t").token)
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
@@ -141,13 +143,13 @@ def shape_v1_validator() -> dict[str, Any]:
             port: int | None = None
 
             @validator("port")  # ty: ignore[deprecated]  # the v1 shape under test
-            def _check(cls, v: int | None) -> int | None:  # noqa: N805  # v1 validators take cls
+            def _check(cls, v: int | None) -> int | None:
                 if v is not None and v < 0:
                     msg = "port must be >= 0"
                     raise ValueError(msg)  # noqa: TRY301  # the validator's own raise
                 return v
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
@@ -155,9 +157,9 @@ def shape_v1_validator() -> dict[str, Any]:
         try:
             Cfg(port=-1)
             enforced = False
-        except Exception:  # noqa: BLE001  # the validator firing is the point
+        except Exception:
             enforced = True
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=good, validator_enforced=enforced)
 
@@ -172,15 +174,15 @@ def shape_bare_root_validator() -> dict[str, Any]:
             b: str | None = None
 
             @root_validator  # ty: ignore[deprecated, no-matching-overload]  # the v1 shape under test
-            def _both_or_neither(cls, values: dict[str, Any]) -> dict[str, Any]:  # noqa: N805  # v1 validators take cls
+            def _both_or_neither(cls, values: dict[str, Any]) -> dict[str, Any]:
                 return values
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(a="x").a)
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
@@ -193,15 +195,15 @@ def shape_root_validator_pre_true() -> dict[str, Any]:
             a: str | None = None
 
             @root_validator(pre=True)  # ty: ignore[deprecated]  # the v1 shape under test
-            def _normalise(cls, values: dict[str, Any]) -> dict[str, Any]:  # noqa: N805  # v1 validators take cls
+            def _normalise(cls, values: dict[str, Any]) -> dict[str, Any]:
                 return values
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(a="x").a)
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
@@ -219,13 +221,13 @@ def shape_dict_based_parse_event() -> dict[str, Any]:
         def parse_event(event: FetchEvent) -> Ev:
             return Ev(**event.dict(exclude={"config"}), config=event.config)  # ty: ignore[deprecated]  # the v1 shape
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         base = FetchEvent(url="u", fetcher="P", config={"dsn": "d"})
         parsed = parse_event(base)
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=getattr(parsed.config, "dsn", None))
 
@@ -241,12 +243,12 @@ def shape_alias_only_config() -> dict[str, Any]:
             fetcher: str = "P"
             config: Cfg | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u", config=Cfg(apiKey="SECRET"))
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     # Built with a Cfg just above.
     config = cast("Cfg", event.config)
@@ -267,12 +269,12 @@ def shape_subclassed_config_extra_field() -> dict[str, Any]:
             fetcher: str = "P"
             config: Base | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u", config=Extended(dsn="d", extra="keepme"))
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(
         value=getattr(event.config, "extra", None),
@@ -287,12 +289,12 @@ def shape_config_model_where_dict_declared() -> dict[str, Any]:
         class Cfg(FetcherConfig):
             dsn: str | None = None
 
-    except Exception as exc:  # noqa: BLE001  # a class that fails to define is the result
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = FetchEvent(url="u", fetcher="P", config=Cfg(dsn="d"))
-    except Exception as exc:  # noqa: BLE001  # a shape that fails to run is the result
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=(event.config or {}).get("dsn"))
 
@@ -312,12 +314,28 @@ SHAPES = {
 }
 
 
+def _run(shape: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Runs one shape, recording the warnings it raises instead of letting the caller's filters act.
+
+    A v1 shape warns under v2 (PydanticDeprecatedSince20) and still works: under ``-W error`` the
+    warning would raise and read as a break. The record lists each warning under ``warned``.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        record = shape()
+    if caught:
+        record["warned"] = sorted(
+            {f"{w.category.__name__}: {str(w.message).splitlines()[0][:120]}" for w in caught}
+        )
+    return record
+
+
 def run_all() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for name, fn in SHAPES.items():
         try:
-            out[name] = fn()
-        except Exception as exc:  # noqa: BLE001  # a shape must never kill the sweep
+            out[name] = _run(fn)
+        except Exception as exc:
             out[name] = _broken(exc, "harness")
     return out
 

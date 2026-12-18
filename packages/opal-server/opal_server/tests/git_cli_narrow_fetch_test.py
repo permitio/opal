@@ -54,6 +54,7 @@ from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 if TYPE_CHECKING:
     from loguru import Record
 
+
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _WAIT = 30.0
@@ -168,8 +169,8 @@ def _service(tmp_path: Path, scopes: list[Scope]) -> ScopesService:
 
 
 def _now() -> dt.datetime:
-    """The local time, naive, as the server stamps the fetches a ``req_time`` is compared with."""
-    return dt.datetime.now()  # noqa: DTZ005  # naive local time, as git_fetcher's fetch stamps
+    """The time in UTC, as the server stamps the fetches a ``req_time`` is compared with."""
+    return dt.datetime.now(dt.UTC)
 
 
 async def _refresh(service: ScopesService, scope_id: str) -> None:

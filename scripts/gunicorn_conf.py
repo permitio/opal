@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # gunicorn loads this file by its path: it is in no package.
 import importlib
 
 # gunicorn's get_arity runs inspect.signature on each hook, which evaluates its annotations.

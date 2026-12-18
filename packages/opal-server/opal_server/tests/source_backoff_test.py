@@ -715,10 +715,7 @@ def test_reset_caches_keeps_the_backoff() -> None:
     precisely the boot storm this change is meant to collapse.
     """
     GitPolicyFetcher.source_backoff["src"] = SourceBackoff(1, time.monotonic(), "x")
-    # Naive local time, as the fetcher stamps its fetches.
-    GitPolicyFetcher.repos_last_fetched["src"] = (
-        dt.datetime.now(dt.UTC).astimezone().replace(tzinfo=None)
-    )
+    GitPolicyFetcher.repos_last_fetched["src"] = dt.datetime.now(dt.UTC)
 
     GitPolicyFetcher.reset_caches()
 

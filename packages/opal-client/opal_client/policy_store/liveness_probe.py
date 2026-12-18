@@ -123,7 +123,7 @@ class LivenessProbeMixin:
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001  # logged by logger.exception (loguru)
+            except Exception:
                 logger.exception(
                     "Error while stopping {label} liveness probe task",
                     label=self._probe_log_label,

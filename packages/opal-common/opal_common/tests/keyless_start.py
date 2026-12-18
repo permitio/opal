@@ -59,7 +59,7 @@ def run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.Completed
             is killed with every process it started (an engine's workers).
     """
     command = [sys.executable, *argv]
-    with subprocess.Popen(  # noqa: S603  # this interpreter, with the test's arguments
+    with subprocess.Popen(
         command,
         env=env,
         cwd=cwd,
@@ -109,7 +109,7 @@ def first_answer(
     stderr_path = cwd / "stderr.log"
     with (
         stderr_path.open("w") as stderr,
-        subprocess.Popen(  # noqa: S603  # this interpreter, with the test's arguments
+        subprocess.Popen(
             [sys.executable, *argv],
             env=env,
             cwd=cwd,
@@ -133,7 +133,9 @@ def _first_status(process: subprocess.Popen[bytes], url: str) -> int | None:
                 # An http URL opens as an http.client.HTTPResponse.
                 return cast("int", response.status)
         except urllib.error.HTTPError as error:
-            return error.code
+            # The error holds the answer's open body: closing it releases the socket.
+            with error:
+                return error.code
         except OSError:
             # Not listening yet.
             time.sleep(0.1)

@@ -59,6 +59,7 @@ from starlette.testclient import TestClient
 if TYPE_CHECKING:
     from loguru import Record
 
+
 _URL = "https://git.example/policy.git"
 _OTHER = "git@git.example:org/other.git"
 

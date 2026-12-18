@@ -22,6 +22,7 @@ from opal_server.scopes.task import _SyncPassQueue
 if TYPE_CHECKING:
     from loguru import Record
 
+
 _END_LINE = "Scope sync pass for"
 
 

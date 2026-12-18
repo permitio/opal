@@ -131,7 +131,7 @@ def _discover() -> dict[str, tuple[type, set[str]]]:
         for info in pkgutil.walk_packages(package.__path__, f"{package_name}."):
             try:
                 modules.append(importlib.import_module(info.name))
-            except Exception as exc:  # noqa: BLE001  # recorded in IMPORT_FAILURES, asserted empty
+            except Exception as exc:
                 IMPORT_FAILURES.append((info.name, f"{type(exc).__name__}: {exc}"))
                 continue
         for module in modules:

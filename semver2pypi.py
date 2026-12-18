@@ -23,4 +23,4 @@ finalized_version = semver_version.finalize_version()
 prerelease = semver_version.prerelease or ""
 build = semver_version.build or ""
 pypi_version = PyPIVersion(f"{finalized_version}{prerelease}{build}")
-print(pypi_version)  # noqa: T201  # the script's output, which the release workflow reads
+print(pypi_version)

@@ -1,4 +1,3 @@
-# pytest imports these modules from their directory, not a package.
 """Scope clone repack: repeated pushes must not pile up pack files.
 
 Each scope fetch writes a pack file of its own (git runs with
@@ -126,9 +125,7 @@ def test_pushes_keep_pack_count_bounded(
     os.environ[_COMPOSE_LIMIT_ENV] = server_limit
     try:
         up_seconds = _recreate_opal_server(opal)
-        print(  # the gate's measurements
-            f"\n[repack gate] refresh {refresh}, limit {server_limit}: up in {up_seconds:.1f}s"
-        )
+        print(f"\n[repack gate] refresh {refresh}, limit {server_limit}: up in {up_seconds:.1f}s")
 
         gitea_admin.create_repo(_REPO)
         opal.put_scope(_SCOPE, gitea_repo_url(_REPO))
@@ -150,13 +147,13 @@ def test_pushes_keep_pack_count_bounded(
             ), f"push {push} ({sha}) never served after a refresh"
             counts.append(_pack_count_within_the_limit(sid))
         loop_seconds = time.monotonic() - loop_started
-        print(  # the gate's measurements
+        print(
             f"[repack gate] {PUSHES} pushes in {loop_seconds:.1f}s; pack count "
             f"after the clone and after each refresh: {counts} (max {max(counts)})"
         )
         repacks = _repack_log_entries(sid)
         for entry in repacks:
-            print(  # the gate's measurements
+            print(
                 f"[repack gate] repack: {entry['seconds']}s, "
                 f"{entry['packs_before']} packs ({entry['bytes_before']} bytes) -> "
                 f"{entry['packs_after']} ({entry['bytes_after']} bytes)"
@@ -196,8 +193,6 @@ def test_pushes_keep_pack_count_bounded(
                 opal.delete_scope(_SCOPE)
             finally:
                 down_seconds = _recreate_opal_server(opal)
-                print(
-                    f"[repack gate] opal_server restored in {down_seconds:.1f}s"
-                )  # the gate's measurements
+                print(f"[repack gate] opal_server restored in {down_seconds:.1f}s")
         finally:
             gitea_admin.delete_repo(_REPO)

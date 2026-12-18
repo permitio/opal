@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # engine/tests has no __init__.py (outside this change)
 from pathlib import Path
 
 import pytest

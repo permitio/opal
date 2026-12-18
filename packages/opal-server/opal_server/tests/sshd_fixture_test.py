@@ -25,7 +25,9 @@ def no_sshd(monkeypatch: pytest.MonkeyPatch) -> None:
         "which",
         lambda name, *args, **kwargs: None if name == "sshd" else which(name, *args, **kwargs),
     )
-    monkeypatch.setattr(os.path, "exists", lambda path: path != "/usr/sbin/sshd" and exists(path))
+    monkeypatch.setattr(
+        os.path, "exists", lambda path: os.fspath(path) != "/usr/sbin/sshd" and exists(path)
+    )
 
 
 @pytest.fixture

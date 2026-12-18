@@ -14,6 +14,7 @@ from opal_common.tests.redaction_fixtures import capture_logs
 if TYPE_CHECKING:
     from loguru import Record
 
+
 FAKE_KEY = "FAKE-KEY-123"
 
 # loguru keeps its global patcher on the logger's core, which its type stubs leave out.

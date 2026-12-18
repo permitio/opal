@@ -36,6 +36,7 @@ from opal_server.tests.scope_policy_clone_wait_test import until
 if TYPE_CHECKING:
     from loguru import Message, Record
 
+
 V1 = {"policy.rego": "package v1\n", "roles/data.json": '{"v": 1}'}
 V2 = {"policy.rego": "package v2\n", "roles/data.json": '{"v": 2}'}
 V3 = {"policy.rego": "package v3\n", "roles/data.json": '{"v": 3}'}

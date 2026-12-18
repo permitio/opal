@@ -73,6 +73,17 @@ class FetchingEngine(BaseFetchingEngine):
             for _ in range(self._worker_count):
                 self.create_worker()
 
+    def _started_queue(self) -> asyncio.Queue[tuple[FetchEvent, FetchResultCallback]]:
+        """The queue start_workers made.
+
+        Raises:
+            RuntimeError: the workers have not started, or were terminated.
+        """
+        if self._queue is None:
+            msg = "The fetching engine's workers are not running: call start_workers first"
+            raise RuntimeError(msg)
+        return self._queue
+
     @property
     @override
     def register(self) -> FetcherRegister:
@@ -222,6 +233,7 @@ class FetchingEngine(BaseFetchingEngine):
             asyncio.QueueFull: if the queue is full and enqueue_timeout is set as None
             asyncio.TimeoutError: if enqueue_timeout is not None, and the queue is full and
                 hasn't cleared by the timeout time
+            RuntimeError: the workers are not running (see start_workers)
         """
         enqueue_timeout = enqueue_timeout if enqueue_timeout is not None else self._enqueue_timeout
         # Assign a unique identifier for the event
@@ -229,12 +241,11 @@ class FetchingEngine(BaseFetchingEngine):
         # add to the queue for handling
         # if no timeout we return immediately or raise QueueFull
         if enqueue_timeout is None:
-            await self._queue.put_nowait((event, callback))
+            await self._started_queue().put_nowait((event, callback))
         # if timeout
         else:
             await asyncio.wait_for(
-                # start_workers made the queue before events are queued
-                self._queue.put((event, callback)),  # ty: ignore[missing-union-attribute]
+                self._started_queue().put((event, callback)),
                 enqueue_timeout,
             )
         return event
@@ -243,11 +254,11 @@ class FetchingEngine(BaseFetchingEngine):
         """Create an asyncio worker to work the engine's queue.
 
         Engine init starts several workers according to given configuration.
+
+        Raises:
+            RuntimeError: start_workers has not made the queue yet.
         """
-        # start_workers calls this after it made the queue
-        task = asyncio.create_task(
-            fetch_worker(self._queue, self)  # ty: ignore[invalid-argument-type]
-        )
+        task = asyncio.create_task(fetch_worker(self._started_queue(), self))
         self._tasks.append(task)
         return task
 

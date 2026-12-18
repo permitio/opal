@@ -340,7 +340,7 @@ def _run_python(
     }
     if folder_setting is not None:
         env[_FOLDER_SETTING] = str(folder_setting)
-    return subprocess.run(  # this interpreter, running the test's own code
+    return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],
         cwd=cwd,
         env=env,

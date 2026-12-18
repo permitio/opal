@@ -499,8 +499,8 @@ async def _until(predicate: Callable[[], object]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_refresh_all_calls_during_a_pass_share_one_follow_up_pass() -> None:
-    """Refresh-all calls made during a pass share the one pass that follows it.
+async def test_refresh_all_requests_during_a_pass_share_one_follow_up_pass() -> None:
+    """Refresh-all requests made during a pass share the one pass that follows it.
 
     Two POST /scopes/refresh during a pass give two passes in all, not
     three: one leader runs one pass at a time, and a refresh-all made while a

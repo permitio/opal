@@ -1,4 +1,3 @@
-# pytest imports these modules from their directory, not a package.
 """Transition tests: interleavings the end-state gates never drive.
 
 See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
@@ -81,7 +80,7 @@ def test_randomized_churn_holds_invariants(opal: OpalServerClient, repo_count: i
     """
     # A reproducible churn: the seed is no secret.
     seed = int(os.environ.get("CHURN_SEED", "0")) or random.randrange(1, 2**31)  # noqa: S311  # see above
-    print(f"\nCHURN_SEED={seed}")  # the seed that replays a failure
+    print(f"\nCHURN_SEED={seed}")
     rng = random.Random(seed)  # noqa: S311  # see above
     repos = list_seeded_repos(min(repo_count, 6))
     live = {}

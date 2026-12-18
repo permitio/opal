@@ -33,6 +33,7 @@ from opal_server.tests.scope_fakes import RecordingPubSub
 if TYPE_CHECKING:
     from loguru import Record
 
+
 type _Clone = tuple[GitPolicyScopeSource, str, str]
 
 SCOPE_ID = "s1"

@@ -1,4 +1,3 @@
-# pytest imports these modules from their directory, not a package.
 """Remote-side transitions (T16): the tenant rewrites or deletes what we track.
 
 Both are CHARACTERIZATION tests — they pin today's behavior. If one fails,

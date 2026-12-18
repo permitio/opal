@@ -156,7 +156,7 @@ class ThrowawayRepo:
             "TMPDIR": str(self.tmp),
         }
         full_env.update(env or {})
-        completed = subprocess.run(  # noqa: S603  # the script under test, with a fixed argv
+        completed = subprocess.run(  # the script under test, with a fixed argv
             [str(self.root / script), *args],
             cwd=self.root,
             env=full_env,

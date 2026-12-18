@@ -100,7 +100,7 @@ def _start(
     base.pop("OPAL_ENABLE_DATADOG_APM", None)
     for name in unset:
         base.pop(name, None)
-    return subprocess.Popen(  # bash running the repository's start.sh
+    return subprocess.Popen(
         [BASH, str(START_SH)],
         env={
             **base,
@@ -152,16 +152,16 @@ def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path: Path) -> No
 
     gunicorn replaces the shell, so it gets the signal.
     """
-    process = _start(tmp_path, wait=True)
-    try:
-        _wait_for(tmp_path / "args.json")
-        process.send_signal(signal.SIGTERM)
-        process.wait(timeout=WAIT)
-        _wait_for(tmp_path / "sigterm")
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
+    with _start(tmp_path, wait=True) as process:
+        try:
+            _wait_for(tmp_path / "args.json")
+            process.send_signal(signal.SIGTERM)
+            process.wait(timeout=WAIT)
+            _wait_for(tmp_path / "sigterm")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def test_graceful_timeout_defaults_to_twenty_seconds(tmp_path: Path) -> None:

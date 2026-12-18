@@ -10,9 +10,7 @@ and credentials allowed, as before. The answers of the server's 500 handler
 follow the same rule.
 """
 
-from typing import cast
-
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -39,15 +37,10 @@ def _client(monkeypatch: pytest.MonkeyPatch, origins: list[str]) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def _preflight(client: TestClient, origin: str = SITE) -> httpx.Response:
-    # starlette types TestClient against httpx2, which is not installed, so ty cannot see its
-    # methods; at run time it is an httpx.Client.
-    return cast(
-        httpx.Response,
-        client.options(
-            "/ok",
-            headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
-        ),
+def _preflight(client: TestClient, origin: str = SITE) -> httpx2.Response:
+    return client.options(
+        "/ok",
+        headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
     )
 
 

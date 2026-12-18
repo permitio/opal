@@ -157,6 +157,8 @@ classmethod-decorators = [
     "pydantic.v1.validator",
     "pydantic.validator",
 ]
+# The name of fastapi_websocket_rpc's RpcChannel method, which channel test doubles define.
+extend-ignore-names = ["isClosed"]
 
 [tool.ruff.lint.isort]
 # An OPAL package's own imports sort among the third-party ones, as isort sorted them.

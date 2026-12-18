@@ -769,7 +769,7 @@ class DataUpdater:
                 url=redact_url(entry.url),
                 reason=refusal,
             )
-            store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API
+            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                 url=redact_url(entry.url), status=False, error=refusal
             )
             return DataEntryReport(entry=entry, fetched=False, saved=False), True
@@ -780,7 +780,7 @@ class DataUpdater:
             # url is persisted into the transaction log and the OPA-failed error
             # log; redact it (and the exception text) - the functional fetch
             # already used the real entry.url above.
-            store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API
+            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                 url=redact_url(entry.url),
                 status=False,
                 error=describe_error(e, entry.url),
@@ -794,7 +794,7 @@ class DataUpdater:
             # logger.exception already records the traceback; don't bind the raw
             # exception (str(e) can carry a credentialed URL).
             logger.exception("Failed to save data update to policy-store")
-            store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API
+            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                 url=redact_url(entry.url),
                 status=False,
                 error=f"Failed to save data to policy store: {describe_error(e, entry.url)}",
@@ -806,7 +806,7 @@ class DataUpdater:
                 False,
             )
         else:
-            store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API
+            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                 url=redact_url(entry.url), status=True, error=""
             )
             return (

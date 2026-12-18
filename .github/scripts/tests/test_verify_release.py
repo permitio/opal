@@ -1,6 +1,6 @@
-"""Tests of .github/scripts/verify_release.py: the checks of an image index's
-platforms, provenance and SBOM, and of the packages' PyPI attestations, and its
-exit codes.
+"""Tests of .github/scripts/verify_release.py: image index, provenance and SBOM checks.
+
+They also cover the PyPI attestation checks and the exit codes.
 
 Each test runs the script in a throwaway copy of the repository where
 docker and curl are fakes: ``docker buildx imagetools inspect`` prints the
@@ -12,8 +12,11 @@ network.
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/verify_release.py"
 IMAGE = "permitio/opal-server@sha256:" + "a" * 64
@@ -76,38 +79,39 @@ printf '%s' "${format//'%{http_code}'/$status}"
 
 
 def provenance(
-    target="server", commit=COMMIT, source="https://github.com/permitio/opal.git"
-):
-    """One platform's provenance, as imagetools prints it for BuildKit's SLSA
-    v1."""
+    target: str = "server",
+    commit: str | None = COMMIT,
+    source: str = "https://github.com/permitio/opal.git",
+) -> dict[str, Any]:
+    """One platform's provenance, as imagetools prints it for BuildKit's SLSA v1."""
+    vcs = {"revision": commit, "source": source}
     return {
         "SLSA": {
             "buildDefinition": {
                 "externalParameters": {
                     "request": {
-                        "args": {"target": target, "source": "docker/dockerfile"}
-                    }
+                        "args": {"target": target, "source": "docker/dockerfile"},
+                    },
                 }
             },
             "runDetails": {
                 "metadata": {
-                    "buildkit_metadata": {"vcs": {"revision": commit, "source": source}}
-                }
+                    "buildkit_metadata": {"vcs": vcs},
+                },
             },
         }
     }
 
 
-def sbom(*names):
+def sbom(*names: str) -> dict[str, Any]:
     """One platform's SBOM: BuildKit's root entry and the named packages."""
     packages = [{"name": "/", "SPDXID": "SPDXRef-DocumentRoot-Directory-sbom"}]
     packages += [{"name": name, "SPDXID": f"SPDXRef-Package-{name}"} for name in names]
     return {"SPDX": {"packages": packages}}
 
 
-def manifest(*platforms):
-    """An index of the platforms' images, each with its attestation
-    manifest."""
+def manifest(*platforms: str) -> dict[str, Any]:
+    """An index of the platforms' images, each with its attestation manifest."""
     entries = []
     for platform in platforms:
         os_name, architecture = platform.split("/")
@@ -125,10 +129,9 @@ def manifest(*platforms):
 
 
 class Verify:
-    """A throwaway repository with verify_release.py and fakes of docker and
-    curl."""
+    """A throwaway repository with verify_release.py and fakes of docker and curl."""
 
-    def __init__(self, repo, tmp_path: Path) -> None:
+    def __init__(self, repo: ThrowawayRepo, tmp_path: Path) -> None:
         self.repo = repo
         self.dir = tmp_path / "fake"
         (self.dir / "urls").mkdir(parents=True)
@@ -140,7 +143,12 @@ class Verify:
             {p: sbom("opal-common", "pygit2") for p in BOTH},
         )
 
-    def image(self, provenance_json, sbom_json, platforms=BOTH) -> None:
+    def image(
+        self,
+        provenance_json: dict[str, Any],
+        sbom_json: dict[str, Any],
+        platforms: tuple[str, ...] = BOTH,
+    ) -> None:
         self.inspected(
             {
                 "manifest": manifest(*platforms),
@@ -149,20 +157,32 @@ class Verify:
             }
         )
 
-    def inspected(self, content) -> None:
+    def inspected(self, content: str | dict[str, Any]) -> None:
         text = content if isinstance(content, str) else json.dumps(content)
         (self.dir / "inspect.json").write_text(text)
 
-    def answer(self, url: str, status: int, body, suffix: str = "") -> None:
+    def answer(
+        self,
+        url: str,
+        status: int,
+        body: str | dict[str, Any],
+        suffix: str = "",
+    ) -> None:
         key = hashlib.sha256(url.encode()).hexdigest()
         text = body if isinstance(body, str) else json.dumps(body)
         (self.dir / "urls" / f"{key}{suffix}").write_text(f"{status}\n{text}")
 
-    def retried(self, url: str, status: int, body) -> None:
+    def retried(self, url: str, status: int, body: str | dict[str, Any]) -> None:
         """An answer curl retried before the one ``answer`` wrote for the URL."""
         self.answer(url, status, body, suffix=".retried")
 
-    def published(self, project, version, files, publisher=PUBLISHER):
+    def published(
+        self,
+        project: str,
+        version: str,
+        files: list[str],
+        publisher: dict[str, str] = PUBLISHER,
+    ) -> None:
         self.answer(
             f"https://pypi.org/pypi/{project}/{version}/json",
             200,
@@ -175,12 +195,21 @@ class Verify:
                 {"version": 1, "attestation_bundles": [{"publisher": publisher}]},
             )
 
-    def run(self, *args: str, path=None, **env: str):
+    def run(self, *args: str, path: str | None = None, **env: str) -> ScriptRun:
         return self.repo.run(
-            SCRIPT, *args, env={"FAKE_DIR": str(self.dir), **env}, path=path
+            SCRIPT,
+            *args,
+            env={"FAKE_DIR": str(self.dir), **env},
+            path=path,
         )
 
-    def run_image(self, target="server", commit=COMMIT, image=IMAGE, **env):
+    def run_image(
+        self,
+        target: str = "server",
+        commit: str = COMMIT,
+        image: str = IMAGE,
+        **env: str,
+    ) -> ScriptRun:
         return self.run(
             "image",
             image,
@@ -193,7 +222,12 @@ class Verify:
             **env,
         )
 
-    def run_packages(self, *projects, version="0.10.0", **env):
+    def run_packages(
+        self,
+        *projects: str,
+        version: str = "0.10.0",
+        **env: str,
+    ) -> ScriptRun:
         args = ["packages", version]
         for project in projects:
             args += ["--project", project]
@@ -207,11 +241,13 @@ class Verify:
 
 
 @pytest.fixture
-def verify(throwaway_repo, tmp_path):
+def verify(throwaway_repo: ThrowawayRepo, tmp_path: Path) -> Verify:
     return Verify(throwaway_repo, tmp_path)
 
 
-def test_an_index_with_its_provenance_and_sbom_passes_after_one_read(verify):
+def test_an_index_with_its_provenance_and_sbom_passes_after_one_read(
+    verify: Verify,
+) -> None:
     result = verify.run_image()
 
     assert result.returncode == 0, result.output
@@ -227,7 +263,7 @@ def test_an_index_with_its_provenance_and_sbom_passes_after_one_read(verify):
         pytest.param("permitio/opal-server@sha256:abc", id="a short digest"),
     ],
 )
-def test_an_image_not_named_by_digest_is_refused(verify, image):
+def test_an_image_not_named_by_digest_is_refused(verify: Verify, image: str) -> None:
     result = verify.run_image(image=image)
 
     assert result.returncode == 2
@@ -301,7 +337,9 @@ def test_an_image_not_named_by_digest_is_refused(verify, image):
         ),
     ],
 )
-def test_an_index_whose_provenance_names_something_else_fails(verify, arm64, problem):
+def test_an_index_whose_provenance_names_something_else_fails(
+    verify: Verify, arm64: dict[str, Any], problem: str
+) -> None:
     verify.image(
         {"linux/amd64": provenance(), "linux/arm64": arm64},
         {p: sbom("opal-common") for p in BOTH},
@@ -315,7 +353,9 @@ def test_an_index_whose_provenance_names_something_else_fails(verify, arm64, pro
     assert result.stdout.splitlines()[-1] == f"verify-release: {IMAGE}: FAIL"
 
 
-def test_a_client_image_does_not_pass_for_a_client_standalone_target(verify):
+def test_a_client_image_does_not_pass_for_a_client_standalone_target(
+    verify: Verify,
+) -> None:
     verify.image(
         {p: provenance(target="client") for p in BOTH},
         {p: sbom("opal-common") for p in BOTH},
@@ -332,7 +372,9 @@ def test_a_client_image_does_not_pass_for_a_client_standalone_target(verify):
     [
         pytest.param({}, "no SPDX SBOM", id="no SBOM"),
         pytest.param(
-            sbom(), "the SPDX SBOM does not list opal-common", id="the root only"
+            sbom(),
+            "the SPDX SBOM does not list opal-common",
+            id="the root only",
         ),
         pytest.param(
             sbom("pygit2"),
@@ -340,11 +382,15 @@ def test_a_client_image_does_not_pass_for_a_client_standalone_target(verify):
             id="no opal-common",
         ),
         pytest.param(
-            {"SPDX": {"packages": "x"}}, "no SPDX SBOM", id="packages not a list"
+            {"SPDX": {"packages": "x"}},
+            "no SPDX SBOM",
+            id="packages not a list",
         ),
     ],
 )
-def test_an_index_without_an_sbom_of_opal_fails(verify, amd64, problem):
+def test_an_index_without_an_sbom_of_opal_fails(
+    verify: Verify, amd64: dict[str, Any], problem: str
+) -> None:
     verify.image(
         {p: provenance() for p in BOTH},
         {"linux/amd64": amd64, "linux/arm64": sbom("opal-common")},
@@ -360,10 +406,13 @@ def test_an_index_without_an_sbom_of_opal_fails(verify, amd64, problem):
     "platforms",
     [
         pytest.param(("linux/amd64",), id="one platform"),
-        pytest.param(BOTH + ("linux/s390x",), id="an unattested third platform"),
+        pytest.param((*BOTH, "linux/s390x"), id="an unattested third platform"),
     ],
 )
-def test_an_index_of_other_platforms_fails(verify, platforms):
+def test_an_index_of_other_platforms_fails(
+    verify: Verify,
+    platforms: tuple[str, ...],
+) -> None:
     verify.image(
         {p: provenance() for p in BOTH},
         {p: sbom("opal-common") for p in BOTH},
@@ -400,7 +449,12 @@ def test_an_index_of_other_platforms_fails(verify, platforms):
         ),
     ],
 )
-def test_an_index_that_cannot_be_read_did_not_run(verify, env, content, message):
+def test_an_index_that_cannot_be_read_did_not_run(
+    verify: Verify,
+    env: dict[str, str],
+    content: str | dict[str, Any] | None,
+    message: str,
+) -> None:
     if content is not None:
         verify.inspected(content)
 
@@ -411,7 +465,9 @@ def test_an_index_that_cannot_be_read_did_not_run(verify, env, content, message)
     assert message in result.stdout
 
 
-def test_a_missing_tool_did_not_run(verify, throwaway_repo, tmp_path):
+def test_a_missing_tool_did_not_run(
+    verify: Verify, throwaway_repo: ThrowawayRepo, tmp_path: Path
+) -> None:
     (throwaway_repo.stubs / "docker").rename(tmp_path / "docker-moved-away")
 
     result = verify.run(
@@ -430,7 +486,7 @@ def test_a_missing_tool_did_not_run(verify, throwaway_repo, tmp_path):
     assert "docker did not run" in result.stdout
 
 
-def test_a_tool_that_hangs_did_not_run(verify):
+def test_a_tool_that_hangs_did_not_run(verify: Verify) -> None:
     verify.repo.write(
         SCRIPT,
         (verify.repo.root / SCRIPT)
@@ -445,7 +501,7 @@ def test_a_tool_that_hangs_did_not_run(verify):
     assert "docker timed out after 1 s" in result.stdout
 
 
-def test_packages_attested_by_this_workflow_pass(verify):
+def test_packages_attested_by_this_workflow_pass(verify: Verify) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl", "a.tar.gz"])
     verify.published("opal-server", "0.10.0", ["b.whl"])
 
@@ -464,7 +520,9 @@ def test_packages_attested_by_this_workflow_pass(verify):
         pytest.param({**PUBLISHER, "kind": "GitLab"}, id="another kind"),
     ],
 )
-def test_a_package_attested_by_someone_else_fails(verify, publisher):
+def test_a_package_attested_by_someone_else_fails(
+    verify: Verify, publisher: dict[str, str]
+) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"], publisher=publisher)
 
     result = verify.run_packages("opal-common")
@@ -473,7 +531,9 @@ def test_a_package_attested_by_someone_else_fails(verify, publisher):
     assert "a.whl: no attestation from" in result.stdout
 
 
-def test_a_file_with_another_bundle_besides_this_workflows_passes(verify):
+def test_a_file_with_another_bundle_besides_this_workflows_passes(
+    verify: Verify,
+) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"])
     verify.answer(
         "https://pypi.org/integrity/opal-common/0.10.0/a.whl/provenance",
@@ -489,7 +549,7 @@ def test_a_file_with_another_bundle_besides_this_workflows_passes(verify):
     assert verify.run_packages("opal-common").returncode == 0
 
 
-def test_the_second_file_without_provenance_fails(verify):
+def test_the_second_file_without_provenance_fails(verify: Verify) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl", "a.tar.gz"])
     verify.answer(
         "https://pypi.org/integrity/opal-common/0.10.0/a.tar.gz/provenance",
@@ -504,18 +564,17 @@ def test_the_second_file_without_provenance_fails(verify):
     assert "a.whl" not in result.stdout
 
 
-def test_the_second_project_that_is_not_on_pypi_fails(verify):
+def test_the_second_project_that_is_not_on_pypi_fails(verify: Verify) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"])
 
     result = verify.run_packages("opal-common", "opal-client")
 
     assert result.returncode == 1
-    assert (
-        "opal-client 0.10.0: not on PyPI (HTTP 404); is it published?" in result.stdout
-    )
+    message = "opal-client 0.10.0: not on PyPI (HTTP 404); is it published?"
+    assert message in result.stdout
 
 
-def test_a_version_without_files_fails(verify):
+def test_a_version_without_files_fails(verify: Verify) -> None:
     verify.published("opal-common", "0.10.0", [])
 
     result = verify.run_packages("opal-common")
@@ -564,7 +623,9 @@ def test_a_version_without_files_fails(verify):
         ),
     ],
 )
-def test_pypi_answers_that_are_not_pypi_did_not_run(verify, url, status, body, message):
+def test_pypi_answers_that_are_not_pypi_did_not_run(
+    verify: Verify, url: str, status: int, body: str | dict[str, Any], message: str
+) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"])
     verify.answer(url, status, body)
 
@@ -592,8 +653,8 @@ def test_pypi_answers_that_are_not_pypi_did_not_run(verify, url, status, body, m
     ],
 )
 def test_an_answer_that_passes_after_curl_retried_an_error_passes(
-    verify, url, status, body
-):
+    verify: Verify, url: str, status: int, body: str
+) -> None:
     verify.published("opal-common", "0.10.0", ["a.whl"])
     verify.retried(url, status, body)
 
@@ -603,17 +664,15 @@ def test_an_answer_that_passes_after_curl_retried_an_error_passes(
     assert result.stdout.strip() == "verify-release: version 0.10.0: PASS"
 
 
-def test_curl_that_fails_did_not_run_and_names_the_url(verify):
+def test_curl_that_fails_did_not_run_and_names_the_url(verify: Verify) -> None:
     result = verify.run_packages("opal-common", FAKE_CURL_FAILS="1")
 
     assert result.returncode == 2
-    assert (
-        "curl exited 6 on https://pypi.org/pypi/opal-common/0.10.0/json"
-        in result.stdout
-    )
+    message = "curl exited 6 on https://pypi.org/pypi/opal-common/0.10.0/json"
+    assert message in result.stdout
 
 
-def test_curl_without_a_status_did_not_run(verify):
+def test_curl_without_a_status_did_not_run(verify: Verify) -> None:
     result = verify.run_packages("opal-common", FAKE_CURL_NO_STATUS="1")
 
     assert result.returncode == 2
@@ -626,11 +685,12 @@ def test_curl_without_a_status_did_not_run(verify):
         pytest.param((), id="no command"),
         pytest.param(("image", IMAGE), id="image without its options"),
         pytest.param(
-            ("packages", "0.10.0", "--repository", REPOSITORY), id="no project"
+            ("packages", "0.10.0", "--repository", REPOSITORY),
+            id="no project",
         ),
     ],
 )
-def test_wrong_arguments(verify, args):
+def test_wrong_arguments(verify: Verify, args: tuple[str, ...]) -> None:
     assert verify.run(*args).returncode == 2
 
 
@@ -670,9 +730,10 @@ BUILDKIT_SBOM_EXCERPT = {
 }
 
 
-def test_an_sbom_as_buildkit_writes_it_for_an_opal_image_passes(verify):
+def test_an_sbom_as_buildkit_writes_it_for_an_opal_image_passes(verify: Verify) -> None:
     verify.image(
-        {p: provenance() for p in BOTH}, {p: BUILDKIT_SBOM_EXCERPT for p in BOTH}
+        {p: provenance() for p in BOTH},
+        dict.fromkeys(BOTH, BUILDKIT_SBOM_EXCERPT),
     )
 
     result = verify.run_image()

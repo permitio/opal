@@ -68,7 +68,7 @@ def _run_opa(args: Iterable[str]) -> str:
     either way.
     """
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
-    proc = subprocess.Popen(  # the opa binary, with the argv the client builds
+    proc = subprocess.Popen(
         [OPA_BINARY, *list(args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

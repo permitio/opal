@@ -31,6 +31,7 @@ from opal_server.tests.git_clone import git_op_failures as _failures
 if TYPE_CHECKING:
     from loguru import Record
 
+
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 

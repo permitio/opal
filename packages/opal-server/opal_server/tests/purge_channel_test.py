@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import datetime as dt
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Never, cast, override
@@ -23,7 +24,6 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     _mark_git_op_done,
     _mark_git_op_started,
-    local_now,
 )
 from opal_server.pubsub import PubSub
 from opal_server.scopes.purge import (
@@ -73,7 +73,7 @@ def _derived_path(base_dir: Path, sid: str) -> str:
 
 def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks() -> None:
     GitPolicyFetcher.repos["/clones/sid-1"] = cast(pygit2.Repository, object())
-    GitPolicyFetcher.repos_last_fetched["sid-1"] = local_now()
+    GitPolicyFetcher.repos_last_fetched["sid-1"] = dt.datetime.now(dt.UTC)
     lock = asyncio.Lock()
     GitPolicyFetcher.repo_locks["sid-1"] = lock
 
@@ -92,7 +92,7 @@ def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight() -> None:
     risk — the handle must survive; the timestamp pop is still safe.
     """
     GitPolicyFetcher.repos["/clones/sid-1"] = cast(pygit2.Repository, object())
-    GitPolicyFetcher.repos_last_fetched["sid-1"] = local_now()
+    GitPolicyFetcher.repos_last_fetched["sid-1"] = dt.datetime.now(dt.UTC)
     _mark_git_op_started("sid-1")
     try:
         purge_local_memory("sid-1", "/clones/sid-1")
@@ -111,7 +111,7 @@ async def test_handle_purge_message_parses_and_purges(
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[path] = cast(pygit2.Repository, object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
 
     await handle_purge_message(None, _cmd(sid=sid, path=path, confirmed=True).model_dump())
 
@@ -142,7 +142,7 @@ async def test_handle_purge_message_ignores_unconfirmed_requests(
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
     GitPolicyFetcher.repos[path] = cast(pygit2.Repository, object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
 
     # confirmed defaults False -> a raw request; the gate must stop it.
     await handle_purge_message(None, _cmd(sid=sid, path=path).model_dump())

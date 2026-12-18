@@ -33,6 +33,7 @@ from opal_server.tests.scope_branch_not_a_ref_test import _client, _PubSub, _Sco
 if TYPE_CHECKING:
     from loguru import Record
 
+
 _PASSWORD = "pw-never-in-a-reply"
 # A real key: PUT /scopes checks an SSH key before it checks the username.
 _KEY = (

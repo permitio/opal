@@ -198,7 +198,7 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
 
 
 @pytest.mark.asyncio
-async def test_a_publish_during_a_gap_recovery_settle_wait_goes_behind_the_held_ones(
+async def test_a_publish_during_a_gap_recovery_s_settle_wait_goes_behind_the_held_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A broadcast on a topic the freeze lets through fails in a gap.
@@ -489,7 +489,7 @@ async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again
 
 
 @pytest.mark.asyncio
-async def test_a_publish_during_a_rerun_recovery_settle_wait_goes_behind_the_held_ones(
+async def test_a_publish_during_a_rerun_recovery_s_settle_wait_goes_behind_the_held_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A second gap comes while the first gap's recovery resyncs the clients, with a broadcast held.
@@ -540,7 +540,7 @@ async def test_a_publish_during_a_rerun_recovery_settle_wait_goes_behind_the_hel
 
 
 @pytest.mark.asyncio
-async def test_a_gap_during_a_recovery_settle_wait_gets_its_replay_before_the_resync_ends(
+async def test_a_gap_during_a_recovery_s_settle_wait_gets_its_replay_before_the_resync_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A gap during a recovery's settle wait gets its replay before the resync ends.

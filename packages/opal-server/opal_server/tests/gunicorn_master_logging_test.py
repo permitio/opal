@@ -41,6 +41,7 @@ from uvicorn.config import LOGGING_CONFIG
 if TYPE_CHECKING:
     from loguru import Record
 
+
 GUNICORN_CONF = Path(__file__).resolve().parents[4] / "scripts" / "gunicorn_conf.py"
 CREDENTIAL = "s3cret-FAKE-123"
 CREDENTIALED_REMOTE = f"https://user:{CREDENTIAL}@git.example.com/org/policy.git"

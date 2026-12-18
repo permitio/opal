@@ -1,18 +1,15 @@
-# pytest imports these modules from their directory, not a package.
 """HTTP + infra helpers for the git-leak test bed."""
 
+import os
 import re
 import subprocess
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import requests
-
-if TYPE_CHECKING:
-    import os
-    from collections.abc import Callable
 
 OPAL_URL = "http://localhost:7002"
 # reachable from inside the opal_server container (compose network)
@@ -361,13 +358,13 @@ class RepoMutator:
         """
         self._clone.git.checkout(branch)
         # clone_from made a working tree, so the clone has its directory.
-        working_tree = cast("str | os.PathLike[str]", self._clone.working_tree_dir)
+        working_tree = cast(str | os.PathLike[str], self._clone.working_tree_dir)
         (Path(working_tree) / filename).write_text(content)
         self._clone.git.add(filename)
         self._clone.git.commit("-m", f"update {filename}")
         self._clone.git.push("origin", branch)
         # A commit's hexsha is its sha as a str.
-        return cast("str", self._clone.head.commit.hexsha)
+        return cast(str, self._clone.head.commit.hexsha)
 
 
 def gitea_repo_url(name: str) -> str:
@@ -402,7 +399,7 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess[str]
     (subprocess.run kills the process group) instead of blocking indefinitely.
     """
     try:
-        proc = subprocess.run(  # docker compose with the bed's own arguments
+        proc = subprocess.run(
             ["docker", "compose", *args],  # noqa: S607  # docker from PATH
             cwd=_COMPOSE_DIR,
             capture_output=True,

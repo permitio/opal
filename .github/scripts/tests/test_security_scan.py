@@ -1,12 +1,13 @@
 """End-to-end tests for .github/scripts/security-scan.sh.
 
-Each test runs the real scan script, format_security_report.py and notify.sh in a throwaway git
+Each test runs the real scan script, security-slack.ts and notify.sh in a throwaway git
 repository. gitleaks and TruffleHog are the real releases that .github/binaries.lock pins, fetched
 once per test session; a test can swap TruffleHog for a fake one to reach a failure. The
 dependency scans are stubbed: vuln.sh prepares two small trees, trivy.sh writes the findings the
 test gives it, and a fake uv resolves the PyPI release and keeps the arguments it was given. A
-fake curl stands in for the Slack webhook and keeps the message it was sent, and for
-raw.githubusercontent.com, where it keeps the URL and writes a Cargo.lock for cedar-agent. A
+a fake node runs security-slack.ts with a preload that keeps the Slack message it was
+sent instead of posting it, and a fake curl answers raw.githubusercontent.com, where it
+keeps the URL and writes a Cargo.lock for cedar-agent. A
 fake git answers git ls-remote with the commit of cedar-agent's tag, and runs the real git for
 everything else.
 """
@@ -18,24 +19,36 @@ import secrets
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from conftest import ScriptRun, ThrowawayRepo
 
 SCAN = ".github/scripts/security-scan.sh"
 COPIED = (
     SCAN,
-    ".github/scripts/format_security_report.py",
+    ".github/scripts/security-slack.ts",
+    ".github/scripts/slack.ts",
+    ".github/scripts/package.json",
     ".github/scripts/notify.sh",
     ".github/binaries.lock",
     ".gitleaks.toml",
 )
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WEBHOOK = "https://hooks.example.invalid/services/T0/B0/x"
+WEBHOOK = "https://hooks.slack.com/services/T0/B0/x"
+
+
+def real_node() -> str:
+    """The node that runs security-slack.ts, found before the test changes PATH."""
+    found = shutil.which("node")
+    assert found is not None, "security-slack.ts needs node on PATH"
+    return found
+
+
 CEDAR_SOURCE = "docker/cedar-agent/source.toml"
 CEDAR_COMMIT = "0123456789abcdef0123456789abcdef01234567"
-CEDAR_LOCK_URL = (
-    f"https://raw.githubusercontent.com/permitio/cedar-agent/{CEDAR_COMMIT}/Cargo.lock"
-)
+CEDAR_LOCK_URL = f"https://raw.githubusercontent.com/permitio/cedar-agent/{CEDAR_COMMIT}/Cargo.lock"
 
 FETCH_TOOL = """\
 set -euo pipefail
@@ -61,8 +74,8 @@ echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 TRIVY = """\
 set -euo pipefail
 case $2 in
-image:permitio/opal-server:latest) key=image-opal-server ;;
-image:permitio/opal-client:latest) key=image-opal-client ;;
+image*:permitio/opal-server:latest) key=image-opal-server ;;
+image*:permitio/opal-client:latest) key=image-opal-client ;;
 */floor/requirements.txt) key=floor ;;
 */ceiling/requirements.txt) key=ceiling ;;
 cargo-lock:*)
@@ -109,8 +122,16 @@ if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
   done
   exit 0
 fi
-cat >"$CURL_PAYLOAD"
-printf 200
+"""
+
+# node runs the real node with a preload that replaces fetch: the Slack post is kept in
+# POST_PAYLOAD, and nothing leaves the machine.
+RECORD_POST = """\
+import { writeFileSync } from "node:fs";
+globalThis.fetch = async (url, init) => {
+  writeFileSync(process.env.POST_PAYLOAD, init.body);
+  return new Response("ok", { status: 200 });
+};
 """
 
 # git ls-remote of cedar-agent: the tag's line names the commit in cedar-agent-tag (by default
@@ -148,19 +169,18 @@ def lock_version(name: str) -> str:
     section = text.split(f"[{name}]", 1)[1]
     match = re.search(r"^version\s*=\s*(\S+)", section, re.MULTILINE)
     assert match is not None
-    return match.group(1)
+    return str(match.group(1))
 
 
 @pytest.fixture(scope="session")
 def tool_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Gitleaks and TruffleHog as the real fetch-tool.sh installs them, once
-    per session."""
+    """Gitleaks and TruffleHog as the real fetch-tool.sh installs them, once per session."""
     base = tmp_path_factory.mktemp("tools")
     (base / ".github/scripts").mkdir(parents=True)
     for relative in (".github/scripts/fetch-tool.sh", ".github/binaries.lock"):
         shutil.copy(REPO_ROOT / relative, base / relative)
     for tool in ("gitleaks", "trufflehog"):
-        subprocess.run(
+        subprocess.run(  # fetch-tool.sh of this checkout, with a fixed argv
             [str(base / ".github/scripts/fetch-tool.sh"), tool],
             check=True,
             capture_output=True,
@@ -170,11 +190,10 @@ def tool_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def git(root: Path, *args: str) -> str:
-    """Run git in the throwaway repository without the user's or the system's
-    configuration."""
+    """Run git in the throwaway repository without the user's or the system's configuration."""
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    completed = subprocess.run(
-        [
+    completed = subprocess.run(  # git from PATH, with a fixed argv
+        [  # noqa: S607  # git from PATH, with a fixed argv
             "git",
             "-C",
             str(root),
@@ -197,35 +216,40 @@ def git(root: Path, *args: str) -> str:
 
 
 class Scan:
-    """A throwaway repository set up to run the scan, and what the test gives
-    its stubs."""
+    """A throwaway repository set up to run the scan, and what the test gives its stubs."""
 
-    def __init__(self, repo, tool_cache: Path) -> None:
+    def __init__(self, repo: ThrowawayRepo, tool_cache: Path) -> None:
         self.repo = repo
         self.tool_cache = tool_cache
         self.findings = repo.tmp / "stub-findings"
         self.findings.mkdir()
         self.payload = repo.tmp / "payload.json"
+        (self.findings / "record-post.mjs").write_text(RECORD_POST)
         self.summary = repo.tmp / "step-summary.md"
         self.uv_args = repo.tmp / "uv-args"
         repo.copy(*COPIED)
         repo.write(
-            ".github/scripts/fetch-tool.sh", "#!/usr/bin/env bash\n" + FETCH_TOOL, True
+            ".github/scripts/fetch-tool.sh", "#!/usr/bin/env bash\n" + FETCH_TOOL, executable=True
         )
-        repo.write(".github/scripts/vuln.sh", "#!/usr/bin/env bash\n" + VULN, True)
-        repo.write(".github/scripts/trivy.sh", "#!/usr/bin/env bash\n" + TRIVY, True)
+        repo.write(".github/scripts/vuln.sh", "#!/usr/bin/env bash\n" + VULN, executable=True)
+        repo.write(".github/scripts/trivy.sh", "#!/usr/bin/env bash\n" + TRIVY, executable=True)
         repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
         repo.write(".gitignore", "/bin/\n")
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
+        node_script = (
+            f"set -euo pipefail\nexec {real_node()} "
+            '--import "$STUB_FINDINGS/record-post.mjs" "$@"\n'
+        )
+        repo.stub("node", node_script)
         repo.stub("gh", "exit 1\n")
         repo.stub("git", GIT)
         git(repo.root, "init", "--quiet")
         git(repo.root, "add", "-A")
         git(repo.root, "commit", "--quiet", "-m", "initial")
-        repo.write("bin/uv", "#!/usr/bin/env bash\n" + UV, True)
+        repo.write("bin/uv", "#!/usr/bin/env bash\n" + UV, executable=True)
 
-    def give(self, source: str, findings: list[dict]) -> None:
+    def give(self, source: str, findings: list[dict[str, Any]]) -> None:
         """Make trivy.sh report these findings for a source."""
         text = "".join(json.dumps(f) + "\n" for f in findings)
         (self.findings / f"{source}.jsonl").write_text(text)
@@ -235,19 +259,17 @@ class Scan:
         (self.findings / f"{source}.fail").write_text(reason)
 
     def fake_trufflehog(self, body: str) -> Path:
-        """A fake TruffleHog that reports the pinned version and then runs the
-        body."""
+        """A fake TruffleHog that reports the pinned version and then runs the body."""
         path = self.repo.tmp / "fake-trufflehog"
         version = lock_version("trufflehog")
         path.write_text(
             "#!/usr/bin/env bash\n"
-            f'if [[ $1 == --version ]]; then echo "trufflehog {version}"; exit 0; fi\n'
-            + body
+            f'if [[ $1 == --version ]]; then echo "trufflehog {version}"; exit 0; fi\n' + body
         )
         path.chmod(0o755)
         return path
 
-    def run(self, trufflehog: str = "run", fake_trufflehog: Path | None = None):
+    def run(self, trufflehog: str = "run", fake_trufflehog: Path | None = None) -> ScriptRun:
         env = {
             "GITHUB_REPOSITORY": "permitio/opal",
             "GITHUB_SERVER_URL": "https://github.com",
@@ -256,7 +278,7 @@ class Scan:
             "SECURITY_SLACK_WEBHOOK_URL": WEBHOOK,
             "TOOL_CACHE": str(self.tool_cache),
             "STUB_FINDINGS": str(self.findings),
-            "CURL_PAYLOAD": str(self.payload),
+            "POST_PAYLOAD": str(self.payload),
             "UV_ARGS": str(self.uv_args),
         }
         if fake_trufflehog is not None:
@@ -274,16 +296,21 @@ class Scan:
         return path.read_text().splitlines() if path.exists() else []
 
     def posted(self) -> str:
-        """The Slack message the fake curl was sent."""
-        return json.loads(self.payload.read_text())["text"]
+        """The Slack message the recorder kept: its headline, then the text of its blocks."""
+        message = json.loads(self.payload.read_text())
+        headline = str(message["text"])
+        block_texts: list[str] = [
+            block["text"]["text"] for block in message["blocks"] if "text" in block
+        ]
+        return "\n".join([headline, *block_texts])
 
 
 @pytest.fixture
-def scan(throwaway_repo, tool_cache: Path) -> Scan:
+def scan(throwaway_repo: ThrowawayRepo, tool_cache: Path) -> Scan:
     return Scan(throwaway_repo, tool_cache)
 
 
-def pyjwt(severity: str = "critical") -> dict:
+def pyjwt(severity: str = "critical") -> dict[str, object]:
     return {
         "id": "CVE-2026-1",
         "package": "pyjwt",
@@ -309,28 +336,20 @@ def test_a_full_scan_runs_trufflehog_on_the_bare_mirror(scan: Scan) -> None:
     result = scan.run()
     assert result.returncode == 0, result.output
     summary = scan.summary.read_text()
-    assert row(summary, "TruffleHog", "git history, verified only").endswith(
-        "| none verified |"
-    )
+    assert row(summary, "TruffleHog", "git history, verified only").endswith("| none verified |")
     assert "0 findings, 0 accepted, 0 new" in row(summary, "gitleaks", "git history")
     assert row(summary, "Trivy", "opal-server:latest").endswith("| 1 critical |")
     assert row(summary, "Trivy", "oldest allowed versions").endswith(
         "| clean · 1 pinned packages |"
     )
     message = scan.posted()
-    assert message.startswith(
-        ":rotating_light: *permitio/opal: 1 high/critical vulnerability"
-    )
+    assert message.startswith(":rotating_light: permitio/opal: 1 high/critical vulnerability")
     assert "• *critical 9.1* — `pyjwt@2.13.0` — PyJWT accepts a forged token" in message
     assert "_(server image, client image)_" in message
     assert "(`opal-client==0.9.9 opal-server==0.9.9`): clean" in message
     assert "(`all ecosystems`): skipped: no Dependabot alerts token" in message
-    assert message.endswith(
-        "<https://github.com/permitio/opal/actions/runs/42|Workflow run>"
-    )
-    assert result.stdout.rstrip().endswith(
-        "security-scan: 1 high/critical vulnerability found"
-    )
+    assert message.endswith("<https://github.com/permitio/opal/actions/runs/42|Workflow run>")
+    assert result.stdout.rstrip().endswith("security-scan: 1 high/critical vulnerability found")
 
 
 def test_without_trufflehog_the_report_has_no_trufflehog_line(scan: Scan) -> None:
@@ -344,9 +363,11 @@ def test_without_trufflehog_the_report_has_no_trufflehog_line(scan: Scan) -> Non
 def test_pypi_resolves_the_releases_for_the_python_the_packages_require(
     scan: Scan,
 ) -> None:
-    """As an application on the packages' Python resolves them: on an older
-    Python, uv passes over a release that requires a newer one and resolves the
-    release before it."""
+    """As an application, uv resolves the packages' Python, skipping newer releases.
+
+    On an older Python, uv passes over a release that requires a newer one, and resolves the
+    release before it.
+    """
     result = scan.run(trufflehog="skip")
     assert scan.uv_args.exists(), result.output
     (args,) = scan.uv_args.read_text().splitlines()
@@ -356,9 +377,7 @@ def test_pypi_resolves_the_releases_for_the_python_the_packages_require(
 def test_a_source_that_did_not_complete_fails_the_scan_with_its_reason(
     scan: Scan,
 ) -> None:
-    scan.fail(
-        "image-opal-server", "Trivy listed no package in permitio/opal-server:latest"
-    )
+    scan.fail("image-opal-server", "Trivy listed no package in permitio/opal-server:latest")
     result = scan.run(trufflehog="skip")
     assert result.returncode == 2, result.output
     summary = scan.summary.read_text()
@@ -366,7 +385,7 @@ def test_a_source_that_did_not_complete_fails_the_scan_with_its_reason(
         "| did not complete: Trivy listed no package in permitio/opal-server:latest |"
     )
     message = scan.posted()
-    assert message.startswith(":warning: *permitio/opal: security scan incomplete*")
+    assert message.startswith(":warning: permitio/opal: security scan incomplete")
     assert ":warning: did not complete: Trivy listed no package" in message
     assert result.stdout.rstrip().endswith("security-scan: security scan incomplete")
 
@@ -413,9 +432,7 @@ def test_a_verified_secret_fails_the_scan_and_is_listed_in_slack_only(
         "Redacted": "AKIAEXAMPLEREDACTED",
         "Raw": "the-raw-secret-value",
         "SourceMetadata": {
-            "Data": {
-                "Git": {"file": "creds.py", "line": 3, "commit": "abc123def4567890"}
-            }
+            "Data": {"Git": {"file": "creds.py", "line": 3, "commit": "abc123def4567890"}}
         },
     }
     finished = {
@@ -424,14 +441,12 @@ def test_a_verified_secret_fails_the_scan_and_is_listed_in_slack_only(
         "chunks": 5,
         "verified_secrets": 1,
     }
-    fake = scan.fake_trufflehog(
-        f"echo '{json.dumps(secret)}'\necho '{json.dumps(finished)}' >&2\n"
-    )
+    fake = scan.fake_trufflehog(f"echo '{json.dumps(secret)}'\necho '{json.dumps(finished)}' >&2\n")
     result = scan.run(fake_trufflehog=fake)
     assert result.returncode == 1, result.output
     message = scan.posted()
     assert message.startswith(
-        ":rotating_light: *permitio/opal: TruffleHog verified 1 secret that works, revoke now*"
+        ":rotating_light: permitio/opal: TruffleHog verified 1 secret that works, revoke now"
     )
     assert "• *verified* — `creds.py:3` — AWS — commit `abc123def456`" in message
     assert "AKIAEXAMPLEREDACTED" in message
@@ -467,8 +482,10 @@ def test_scans_the_cargo_lock_of_the_cedar_agent_release_the_cedar_image_ships(
     assert " --fail " in f" {fetched} "
     assert " --proto =https " in fetched
     assert scan.listed() == [
-        "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/9.9.9 "
-        "refs/tags/9.9.9^{} unset"
+        (
+            "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/9.9.9 "
+            "refs/tags/9.9.9^{} unset"
+        )
     ], "the tag's commit, read without a token"
     assert (scan.findings / "scanned.lock").read_text().startswith("[[package]]\n")
     summary = scan.summary.read_text()
@@ -543,9 +560,7 @@ def test_takes_the_commit_an_annotated_cedar_agent_tag_points_to(scan: Scan) -> 
             f"names commit {CEDAR_COMMIT}, but cedar-agent's tag 9.9.9 is {OTHER_COMMIT}",
             id="the object of an annotated tag",
         ),
-        pytest.param(
-            {"cedar-agent-tag": ""}, "cedar-agent has no tag 9.9.9", id="no such tag"
-        ),
+        pytest.param({"cedar-agent-tag": ""}, "cedar-agent has no tag 9.9.9", id="no such tag"),
         pytest.param(
             {"cedar-agent-tag.fail": ""},
             "git ls-remote could not read cedar-agent's tag 9.9.9",
@@ -565,13 +580,16 @@ def test_a_cedar_agent_commit_that_is_not_its_tags_fails_the_scan(
 
 
 def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
-    """The scan reads the file with awk: this checks it reads the one in the
-    repository as image_gate.py does with tomllib."""
+    """The scan reads the Cedar agent source of the repository, as image_gate.py does.
+
+    The scan reads the file with awk; this checks that it reads the file in the repository.
+    """
     scan.repo.copy(CEDAR_SOURCE)
     real = (REPO_ROOT / CEDAR_SOURCE).read_text()
-    tag = re.search(r'^tag = "([^"]+)"$', real, re.M)
-    commit = re.search(r'^commit = "([0-9a-f]{40})"$', real, re.M)
-    assert tag is not None and commit is not None
+    tag = re.search(r'^tag = "([^"]+)"$', real, re.MULTILINE)
+    commit = re.search(r'^commit = "([0-9a-f]{40})"$', real, re.MULTILINE)
+    assert tag is not None
+    assert commit is not None
     (scan.findings / "cedar-agent-tag").write_text(commit.group(1))
     result = scan.run(trufflehog="skip")
     assert result.returncode == 0, result.output

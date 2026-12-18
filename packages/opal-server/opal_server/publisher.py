@@ -30,7 +30,7 @@ def password_decodes_to_control_characters(uri: str) -> bool:
 
 
 def warn_on_unescaped_percent_in_uri(uri: str) -> None:
-    """Log a warning, without the password, when the URI's password looks mis-escaped.
+    """Log a warning, without the password, when the URI's password looks wrongly escaped.
 
     Warns when ``uri`` is a Redis URI whose password holds a ``%``, or another URI
     whose password decodes to a control character.

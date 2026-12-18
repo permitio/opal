@@ -1,7 +1,8 @@
-"""Tests of .github/scripts/mutation_gate.py: which lines it mutates and how,
-the sample, its seed and the report, the verdict and its exit code, and whole
-runs on a throwaway repository with a small package whose tests do or do not
-kill its mutants.
+"""Tests of .github/scripts/mutation_gate.py.
+
+Which lines it mutates and how, the sample, its seed and the report, the verdict and its exit
+code, and whole runs on a throwaway repository with a small package whose tests do or do not kill
+its mutants.
 
 The whole runs use real git, pytest and pytest-cov (from the pinned
 requirements of these tests) on the throwaway copy only.
@@ -14,16 +15,21 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
+
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/mutation_gate.py"
 SPEC = importlib.util.spec_from_file_location(
     "mutation_gate", Path(__file__).resolve().parents[1] / "mutation_gate.py"
 )
-assert SPEC is not None and SPEC.loader is not None
+assert SPEC is not None
+assert SPEC.loader is not None
 gate = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = gate
 SPEC.loader.exec_module(gate)
@@ -41,39 +47,37 @@ def labels(source: str, lines: set[int]) -> list[str]:
         ("packages/opal-server/opal_server/x_test.py", False),
         ("packages/opal-server/opal_server/test_x.py", False),
         ("packages/opal-server/conftest.py", False),
-        ("packages/opal-server/setup.py", False),
         ("packages/opal-server/README.md", False),
         ("packages/__packaging__.py", False),
         ("packages/opal-server/opal_server/tests/fixtures/repo.py", False),
         ("scripts/check_trust_store.py", False),
     ],
 )
-def test_mutates_package_source_only(path, source):
+def test_mutates_package_source_only(path: str, *, source: bool) -> None:
     assert gate.is_source(path) is source
 
 
-def test_reads_the_added_lines_of_a_diff():
-    diff = "\n".join(
-        [
-            "diff --git a/packages/a/a/x.py b/packages/a/a/x.py",
-            "--- a/packages/a/a/x.py",
-            "+++ b/packages/a/a/x.py",
-            "@@ -3 +3,2 @@ def f():",
-            "@@ -10,4 +11,0 @@",
-            "@@ -20 +20 @@",
-            "--- a/packages/a/a/gone.py",
-            "+++ /dev/null",
-            "@@ -1,2 +0,0 @@",
-            "--- a/packages/a/a/tests/x_test.py",
-            "+++ b/packages/a/a/tests/x_test.py",
-            "@@ -1 +1,5 @@",
-        ]
-    )
+def test_reads_the_added_lines_of_a_diff() -> None:
+    lines = [
+        "diff --git a/packages/a/a/x.py b/packages/a/a/x.py",
+        "--- a/packages/a/a/x.py",
+        "+++ b/packages/a/a/x.py",
+        "@@ -3 +3,2 @@ def f():",
+        "@@ -10,4 +11,0 @@",
+        "@@ -20 +20 @@",
+        "--- a/packages/a/a/gone.py",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "--- a/packages/a/a/tests/x_test.py",
+        "+++ b/packages/a/a/tests/x_test.py",
+        "@@ -1 +1,5 @@",
+    ]
+    diff = "\n".join(lines)
 
     assert gate.parse_diff(diff) == {"packages/a/a/x.py": {3, 4, 20}}
 
 
-def test_mutates_each_operator_on_the_given_lines_only():
+def test_mutates_each_operator_on_the_given_lines_only() -> None:
     source = (
         "def f(a, b):\n"
         "    if a == b and not a:\n"
@@ -100,7 +104,7 @@ def test_mutates_each_operator_on_the_given_lines_only():
     ]
 
 
-def test_is_not_and_not_in_lose_their_not():
+def test_is_not_and_not_in_lose_their_not() -> None:
     source = "x = a is not None and b not in c\n"
 
     assert labels(source, {1}) == [
@@ -119,35 +123,33 @@ def test_is_not_and_not_in_lose_their_not():
         "def g():\n    return -a\n",
     ],
 )
-def test_a_sign_is_not_a_binary_operator(source):
-    assert all(
-        "-> +" not in label and "-> -" not in label for label in labels(source, {1, 2})
-    )
+def test_a_sign_is_not_a_binary_operator(source: str) -> None:
+    assert all("-> +" not in label and "-> -" not in label for label in labels(source, {1, 2}))
 
 
-def test_strings_and_comments_are_not_mutated():
+def test_strings_and_comments_are_not_mutated() -> None:
     source = 'x = "a == b and 1"  # c == d or True\n'
 
     assert labels(source, {1}) == []
 
 
-def test_a_file_that_does_not_tokenize_has_no_mutants():
+def test_a_file_that_does_not_tokenize_has_no_mutants() -> None:
     assert labels('x = """never closed\n', {1}) == []
 
 
-def test_a_mutant_must_compile():
+def test_a_mutant_must_compile() -> None:
     assert gate.compiles("x = a is not 1\n")
     assert not gate.compiles("x = (\n")
 
 
-def test_applying_a_mutant_that_does_not_match_the_source_fails():
+def test_applying_a_mutant_that_does_not_match_the_source_fails() -> None:
     mutant = gate.Mutant("p.py", 1, 4, "==", "!=")
 
-    with pytest.raises(gate.NotRun, match="does not match"):
+    with pytest.raises(gate.NotRunError, match="does not match"):
         gate.apply("x = a != b\n", mutant)
 
 
-def test_the_sample_is_capped_seeded_and_in_file_order():
+def test_the_sample_is_capped_seeded_and_in_file_order() -> None:
     mutants = [gate.Mutant("p.py", line, 0, "1", "2") for line in range(1, 1001)]
 
     first = gate.sample(mutants, 300, "abc")
@@ -161,20 +163,13 @@ def test_the_sample_is_capped_seeded_and_in_file_order():
     assert gate.sample(mutants, None, "abc") == mutants
 
 
-def test_the_report_lists_survivors_up_to_a_limit():
-    outcomes = {
-        gate.Mutant("p.py", line, 0, "1", "2"): "survived" for line in range(1, 61)
-    }
+def test_the_report_lists_survivors_up_to_a_limit() -> None:
+    outcomes = {gate.Mutant("p.py", line, 0, "1", "2"): "survived" for line in range(1, 61)}
     outcomes[gate.Mutant("p.py", 99, 0, "1", "2")] = "killed"
 
-    report = gate.render(
-        gate.Run(outcomes, [], 1 / 61), "lines changed since main", full=False
-    )
+    report = gate.render(gate.Run(outcomes, [], 1 / 61), "lines changed since main", full=False)
 
-    assert (
-        "Score 2% (gate 80%): 1 killed, 60 survived, 0 not covered, 0 not run, 0 error"
-        in report
-    )
+    assert "Score 2% (gate 80%): 1 killed, 60 survived, 0 not covered, 0 not run, 0 error" in report
     assert "- `p.py:50: 1 -> 2`" in report
     assert "- `p.py:51: 1 -> 2`" not in report
     assert "- and 10 more" in report
@@ -198,10 +193,9 @@ WEAK_TESTS = (
 
 
 class Repository:
-    """A throwaway git repository with the script, a package demo, and a commit
-    to diff against."""
+    """A throwaway git repository with the script, a package demo, and a commit to diff against."""
 
-    def __init__(self, repo) -> None:
+    def __init__(self, repo: ThrowawayRepo) -> None:
         self.repo = repo
         repo.copy(SCRIPT)
         repo.write(
@@ -215,8 +209,7 @@ class Repository:
         repo.write("packages/demo/demo/calc.py", CALC_BASE)
         repo.write(
             "packages/demo/demo/tests/calc_test.py",
-            "from demo.calc import double\n\n\ndef test_double():\n"
-            "    assert double(2) == 4\n",
+            "from demo.calc import double\n\n\ndef test_double():\n    assert double(2) == 4\n",
         )
         self.git("init", "-q", "-b", "main")
         self.commit("base")
@@ -232,7 +225,7 @@ class Repository:
             "GIT_COMMITTER_EMAIL": "t@example.invalid",
         }
         return subprocess.run(
-            ["git", *args],
+            ["git", *args],  # noqa: S607 -- git is found on PATH, as the test environment sets it
             cwd=self.repo.root,
             env=env,
             capture_output=True,
@@ -249,16 +242,16 @@ class Repository:
         self.repo.write("packages/demo/demo/tests/calc_test.py", tests)
         self.commit("change")
 
-    def run(self, *args: str, **env: str):
+    def run(self, *args: str, **env: str) -> ScriptRun:
         return self.repo.run("run-gate.sh", *args, env=env)
 
 
 @pytest.fixture
-def repository(throwaway_repo):
+def repository(throwaway_repo: ThrowawayRepo) -> Repository:
     return Repository(throwaway_repo)
 
 
-def test_a_change_whose_tests_kill_its_mutants_passes(repository):
+def test_a_change_whose_tests_kill_its_mutants_passes(repository: Repository) -> None:
     repository.change(CALC_HEAD, STRONG_TESTS)
 
     result = repository.run("--base", "main~1")
@@ -270,8 +263,8 @@ def test_a_change_whose_tests_kill_its_mutants_passes(repository):
 
 
 def test_a_change_whose_tests_miss_its_mutants_fails_and_names_them(
-    repository, tmp_path
-):
+    repository: Repository, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, WEAK_TESTS)
     summary = tmp_path / "summary.md"
 
@@ -284,7 +277,7 @@ def test_a_change_whose_tests_miss_its_mutants_fails_and_names_them(
     assert result.stdout.splitlines()[-1] == "mutation: FAIL: the score 0% is below 80%"
 
 
-def test_every_mutated_file_is_restored(repository):
+def test_every_mutated_file_is_restored(repository: Repository) -> None:
     repository.change(CALC_HEAD, WEAK_TESTS)
     calc = repository.repo.root / "packages/demo/demo/calc.py"
     mtime = calc.stat().st_mtime_ns
@@ -295,7 +288,9 @@ def test_every_mutated_file_is_restored(repository):
     assert calc.stat().st_mtime_ns == mtime
 
 
-def test_a_run_whose_mutants_no_test_covers_did_not_run(repository, tmp_path):
+def test_a_run_whose_mutants_no_test_covers_did_not_run(
+    repository: Repository, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, "def test_nothing():\n    pass\n")
     summary = tmp_path / "summary.md"
 
@@ -303,14 +298,11 @@ def test_a_run_whose_mutants_no_test_covers_did_not_run(repository, tmp_path):
 
     assert result.returncode == 2, result.output
     assert "0 killed, 0 survived, 2 not covered" in result.stdout
-    assert (
-        "DID NOT RUN: none of the 2 mutants ran against a covering test"
-        in result.stdout
-    )
+    assert "DID NOT RUN: none of the 2 mutants ran against a covering test" in result.stdout
     assert "DID NOT RUN: none of the 2 mutants" in summary.read_text()
 
 
-def test_a_change_to_tests_only_has_no_mutants(repository):
+def test_a_change_to_tests_only_has_no_mutants(repository: Repository) -> None:
     repository.change(
         CALC_BASE,
         STRONG_TESTS.replace(", is_big", "").split("\n\n\ndef test_is_big")[0],
@@ -322,18 +314,13 @@ def test_a_change_to_tests_only_has_no_mutants(repository):
     assert "mutation: 0 mutants in 0 files; running 0" in result.stdout
 
 
-def test_a_suite_that_fails_before_any_mutant_did_not_run(repository):
-    repository.change(
-        CALC_HEAD, WEAK_TESTS + "\n\ndef test_broken():\n    assert False\n"
-    )
+def test_a_suite_that_fails_before_any_mutant_did_not_run(repository: Repository) -> None:
+    repository.change(CALC_HEAD, WEAK_TESTS + "\n\ndef test_broken():\n    assert False\n")
 
     result = repository.run("--base", "main~1")
 
     assert result.returncode == 2
-    assert (
-        "DID NOT RUN: the suite of packages/demo fails before any mutant"
-        in result.stdout
-    )
+    assert "DID NOT RUN: the suite of packages/demo fails before any mutant" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -343,18 +330,20 @@ def test_a_suite_that_fails_before_any_mutant_did_not_run(repository):
         pytest.param(("--base", "main", "--full"), id="both"),
     ],
 )
-def test_wrong_arguments(repository, args):
+def test_wrong_arguments(repository: Repository, args: tuple[str, ...]) -> None:
     assert repository.run(*args).returncode == 2
 
 
-def test_an_unknown_base_did_not_run(repository):
+def test_an_unknown_base_did_not_run(repository: Repository) -> None:
     result = repository.run("--base", "no-such-branch")
 
     assert result.returncode == 2
     assert "DID NOT RUN: git merge-base" in result.stdout
 
 
-def test_mutants_past_the_budget_are_not_run(repository, monkeypatch, tmp_path):
+def test_mutants_past_the_budget_are_not_run(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, WEAK_TESTS)
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.setattr(gate, "BUDGET_SECONDS", 0)
@@ -367,7 +356,9 @@ def test_mutants_past_the_budget_are_not_run(repository, monkeypatch, tmp_path):
     assert gate.verdict(run, full=False)[0] == 3
 
 
-def test_no_more_mutants_than_the_cap_run(repository, monkeypatch, tmp_path):
+def test_no_more_mutants_than_the_cap_run(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, STRONG_TESTS)
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.setattr(gate, "MAX_MUTANTS", 1)
@@ -379,9 +370,8 @@ def test_no_more_mutants_than_the_cap_run(repository, monkeypatch, tmp_path):
     assert run.score == 1
 
 
-def outcomes_of(**counts: int) -> dict:
-    """Outcomes with as many mutants of each as asked, such as killed=3 or
-    not_run=1."""
+def outcomes_of(**counts: int) -> dict[str, Any]:
+    """Outcomes with as many mutants of each as asked, such as killed=3 or not_run=1."""
     outcomes = {}
     for name, count in counts.items():
         for _ in range(count):
@@ -390,14 +380,14 @@ def outcomes_of(**counts: int) -> dict:
     return outcomes
 
 
-def run_of(**counts: int):
+def run_of(**counts: int) -> object:
     """A run with no error whose score follows from its outcomes."""
     outcomes = outcomes_of(**counts)
     ran = counts.get("killed", 0) + counts.get("survived", 0)
     return gate.Run(outcomes, [], counts.get("killed", 0) / ran if ran else None)
 
 
-def test_the_report_says_when_the_budget_was_reached():
+def test_the_report_says_when_the_budget_was_reached() -> None:
     run = run_of(killed=3, not_run=1)
 
     report = gate.render(run, "lines changed since main", full=False)
@@ -410,7 +400,7 @@ def test_the_report_says_when_the_budget_was_reached():
     )
 
 
-def test_the_report_says_when_too_many_were_not_run_for_a_verdict():
+def test_the_report_says_when_too_many_were_not_run_for_a_verdict() -> None:
     run = run_of(killed=110, survived=10, not_covered=30, not_run=150)
 
     report = gate.render(run, "lines changed since main", full=False)
@@ -426,12 +416,14 @@ def test_the_report_says_when_too_many_were_not_run_for_a_verdict():
     assert "Budget reached" not in report
     assert gate.verdict(run, full=False) == (
         3,
-        "mutation: INCONCLUSIVE: 120 of the 300 sampled mutants ran and 150 were not run "
-        "within the budget, more than 25% of the sample; the score is no verdict",
+        (
+            "mutation: INCONCLUSIVE: 120 of the 300 sampled mutants ran and 150 were not run "
+            "within the budget, more than 25% of the sample; the score is no verdict"
+        ),
     )
 
 
-def test_the_full_run_reports_the_budget_and_is_never_inconclusive():
+def test_the_full_run_reports_the_budget_and_is_never_inconclusive() -> None:
     run = run_of(killed=1, survived=1, not_run=8)
 
     report = gate.render(run, "every line", full=True)
@@ -448,13 +440,9 @@ def test_the_full_run_reports_the_budget_and_is_never_inconclusive():
     ("counts", "code"),
     [
         pytest.param({"killed": 75, "not_run": 25}, 0, id="25% not run passes"),
-        pytest.param(
-            {"killed": 74, "not_run": 26}, 3, id="26% not run is inconclusive"
-        ),
+        pytest.param({"killed": 74, "not_run": 26}, 3, id="26% not run is inconclusive"),
         pytest.param({"survived": 75, "not_run": 25}, 1, id="25% not run fails"),
-        pytest.param(
-            {"survived": 74, "not_run": 26}, 3, id="26% not run does not fail"
-        ),
+        pytest.param({"survived": 74, "not_run": 26}, 3, id="26% not run does not fail"),
         pytest.param({"killed": 3, "not_run": 1}, 0, id="1 of 4 not run"),
         pytest.param({"killed": 2, "not_run": 1}, 3, id="1 of 3 not run"),
         pytest.param(
@@ -476,18 +464,18 @@ def test_the_full_run_reports_the_budget_and_is_never_inconclusive():
         pytest.param({"not_covered": 4}, 2, id="none covered"),
     ],
 )
-def test_more_than_a_quarter_of_the_sample_not_run_is_inconclusive(counts, code):
+def test_more_than_a_quarter_of_the_sample_not_run_is_inconclusive(
+    counts: dict[str, int], code: int
+) -> None:
     assert gate.verdict(run_of(**counts), full=False)[0] == code
 
 
-def test_a_mutant_in_error_did_not_run_however_many_were_not_run():
-    run = run_of(killed=1, not_run=3)
+def test_a_mutant_in_error_did_not_run_however_many_were_not_run() -> None:
+    run = cast(gate.Run, run_of(killed=1, not_run=3))
     run.errors.append("p.py:1: 1 -> 2: pytest exited 3: INTERNALERROR")
 
     assert gate.verdict(run, full=False)[0] == 2
-    assert "Inconclusive" not in gate.render(
-        run, "lines changed since main", full=False
-    )
+    assert "Inconclusive" not in gate.render(run, "lines changed since main", full=False)
 
 
 @pytest.mark.parametrize(
@@ -524,19 +512,19 @@ def test_a_mutant_in_error_did_not_run_however_many_were_not_run():
             id="a change below the gate with 20% not run",
         ),
         pytest.param(run_of(killed=1, not_run=1), False, 3, id="a change inconclusive"),
-        pytest.param(
-            run_of(survived=1, not_run=1), True, 0, id="full with half not run"
-        ),
+        pytest.param(run_of(survived=1, not_run=1), True, 0, id="full with half not run"),
     ],
 )
-def test_the_verdict(run, full, code):
-    assert gate.verdict(run, full)[0] == code
+def test_the_verdict(run: object, *, full: bool, code: int) -> None:
+    assert gate.verdict(run, full=full)[0] == code
 
 
 @pytest.fixture
-def sigterm_handler():
-    """The SIGTERM handler of the tests' process, back after a test that runs
-    main(), which sets its own."""
+def sigterm_handler() -> Iterator[None]:
+    """The SIGTERM handler of the tests' process.
+
+    Back after a test that runs main(), which sets its own.
+    """
     previous = signal.getsignal(signal.SIGTERM)
     yield
     signal.signal(signal.SIGTERM, previous)
@@ -544,8 +532,8 @@ def sigterm_handler():
 
 @pytest.mark.usefixtures("sigterm_handler")
 def test_an_inconclusive_run_exits_3_and_says_so_in_the_summary(
-    repository, monkeypatch, tmp_path
-):
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, WEAK_TESTS)
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.setattr(gate, "BUDGET_SECONDS", 0)
@@ -556,17 +544,14 @@ def test_an_inconclusive_run_exits_3_and_says_so_in_the_summary(
 
     assert code == 3
     written = summary.read_text()
-    assert (
-        "**Inconclusive:** the budget left 2 of the 2 sampled mutants not run"
-        in written
-    )
+    assert "**Inconclusive:** the budget left 2 of the 2 sampled mutants not run" in written
     assert written.splitlines()[-1] == (
         "INCONCLUSIVE: 0 of the 2 sampled mutants ran and 2 were not run within the budget, "
         "more than 25% of the sample; the score is no verdict"
     )
 
 
-def test_the_run_order_takes_the_packages_in_turn_and_is_seeded():
+def test_the_run_order_takes_the_packages_in_turn_and_is_seeded() -> None:
     mutants = [
         gate.Mutant(f"packages/{package}/m/x.py", line, 0, "1", "2")
         for package in ("a", "b", "c")
@@ -595,11 +580,16 @@ MANY_MUTANTS = "".join(
 
 
 def test_a_change_samples_and_orders_its_mutants_by_its_base_whatever_head_is(
-    repository, monkeypatch, tmp_path, capsys
-):
-    """Three HEADs with the same changed source lines: the change itself, a
-    later commit that changes no source, and a merge commit of the base and
-    the change, as a pull request's checkout is."""
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Samples the same mutants for three HEADs with the same changed source lines.
+
+    The three HEADs: the change itself, a later commit that changes no source, and a merge commit
+    of the base and the change, as a pull request's checkout is.
+    """
     base = repository.git("rev-parse", "HEAD").strip()
     repository.change(
         CALC_BASE + MANY_MUTANTS,
@@ -611,7 +601,7 @@ def test_a_change_samples_and_orders_its_mutants_by_its_base_whatever_head_is(
     monkeypatch.setattr(gate, "MAX_MUTANTS", 10)
     monkeypatch.chdir(repository.repo.root)
 
-    def chosen(name: str) -> list:
+    def chosen(name: str) -> list[Any]:
         work = tmp_path / name
         work.mkdir()
         run = gate.gate(gate.parse_args(["--base", base]), work)
@@ -629,13 +619,13 @@ def test_a_change_samples_and_orders_its_mutants_by_its_base_whatever_head_is(
     assert first == later == merged
 
 
-def test_a_diff_path_with_a_space_keeps_its_name():
+def test_a_diff_path_with_a_space_keeps_its_name() -> None:
     diff = "+++ b/packages/a/a/my file.py\t\n@@ -1 +1 @@\n"
 
     assert gate.parse_diff(diff) == {"packages/a/a/my file.py": {1}}
 
 
-def test_a_crlf_file_with_a_form_feed_and_a_line_separator_mutates_in_place():
+def test_a_crlf_file_with_a_form_feed_and_a_line_separator_mutates_in_place() -> None:
     source = 'x = "\x0c\u2028"\r\ny = a == b\r\n'
 
     (mutant,) = gate.mutants_of("p.py", source, {2})
@@ -653,11 +643,11 @@ def test_a_crlf_file_with_a_form_feed_and_a_line_separator_mutates_in_place():
         "y = a\n-x\n",
     ],
 )
-def test_more_signs_are_not_binary_operators(source):
+def test_more_signs_are_not_binary_operators(source: str) -> None:
     assert all("-> +" not in label for label in labels(source, {1, 2}))
 
 
-def test_the_node_id_of_a_context_keeps_a_pipe_in_its_parameters():
+def test_the_node_id_of_a_context_keeps_a_pipe_in_its_parameters() -> None:
     assert gate.node_id_of("t_test.py::test_x[a|b]|run") == "t_test.py::test_x[a|b]"
 
 
@@ -672,8 +662,8 @@ CALC_TWO_TESTS = (
 
 
 def test_a_mutant_runs_every_test_on_its_line_even_under_the_monitoring_core(
-    repository,
-):
+    repository: Repository,
+) -> None:
     """The first test only runs the line; only the second kills its mutants.
 
     COVERAGE_CORE=sysmon is the default on Python 3.14, and it records a
@@ -687,7 +677,7 @@ def test_a_mutant_runs_every_test_on_its_line_even_under_the_monitoring_core(
     assert "2 killed, 0 survived" in result.stdout
 
 
-def test_a_line_that_runs_at_import_is_tested_by_its_modules_tests(repository):
+def test_a_line_that_runs_at_import_is_tested_by_its_modules_tests(repository: Repository) -> None:
     calc = "LIMIT = 10\n\n\ndef is_big(n):\n    return n > LIMIT\n"
     tests = (
         "from demo.calc import LIMIT, is_big\n\n\n"
@@ -703,7 +693,9 @@ def test_a_line_that_runs_at_import_is_tested_by_its_modules_tests(repository):
     assert "0 not covered" in result.stdout
 
 
-def test_the_full_run_skips_a_module_outside_a_package_and_reports_only(repository):
+def test_the_full_run_skips_a_module_outside_a_package_and_reports_only(
+    repository: Repository,
+) -> None:
     repository.repo.write("packages/__packaging__.py", "VERSION = (0, 0, 1)\n")
     repository.change(CALC_HEAD, WEAK_TESTS)
 
@@ -716,7 +708,9 @@ def test_the_full_run_skips_a_module_outside_a_package_and_reports_only(reposito
     assert result.stdout.splitlines()[-1] == "mutation: PASS"
 
 
-def test_a_mutant_whose_tests_cannot_run_is_an_error(repository, monkeypatch):
+def test_a_mutant_whose_tests_cannot_run_is_an_error(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repository.change(CALC_HEAD, WEAK_TESTS)
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.chdir(repository.repo.root)
@@ -730,15 +724,13 @@ def test_a_mutant_whose_tests_cannot_run_is_an_error(repository, monkeypatch):
     assert reason.startswith("pytest exited 4")
 
 
-HANGS_WHEN_MUTATED = (
-    "def countdown(n):\n    while n > 0:\n        n = n - 1\n    return n\n"
-)
+HANGS_WHEN_MUTATED = "def countdown(n):\n    while n > 0:\n        n = n - 1\n    return n\n"
 
 
 @pytest.mark.parametrize("unmutated", [0.1, 0.75])
 def test_a_mutant_that_hangs_its_tests_is_killed_after_the_scaled_timeout(
-    repository, monkeypatch, unmutated
-):
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, unmutated: float
+) -> None:
     repository.change(
         HANGS_WHEN_MUTATED,
         "from demo.calc import countdown\n\n\ndef test_countdown():\n"
@@ -761,14 +753,14 @@ def test_a_mutant_that_hangs_its_tests_is_killed_after_the_scaled_timeout(
     assert calc.read_bytes() == before
 
 
-def test_the_timeout_scales_with_the_unmutated_tests():
+def test_the_timeout_scales_with_the_unmutated_tests() -> None:
     assert gate.mutant_timeout(1.0) == gate.MUTANT_TIMEOUT_SECONDS
     assert gate.mutant_timeout(300.0) == 1200.0
 
 
 def test_a_mutant_whose_tests_outlast_the_rest_of_the_budget_is_not_run(
-    repository, monkeypatch, tmp_path
-):
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repository.change(
         CALC_HEAD,
         "import time\n\nfrom demo.calc import is_big\n\n\ndef test_slow():\n"
@@ -786,13 +778,13 @@ def test_a_mutant_whose_tests_outlast_the_rest_of_the_budget_is_not_run(
 IMPORT_TIME_CALC = 'CHOICES = ["a", "b"]\nDEFAULT = CHOICES[1]\n'
 
 
-def test_a_mutant_that_breaks_its_modules_import_is_killed_on_node_ids(repository):
-    """Pytest exits 4 (no collectors) on node ids of a module that no longer
-    imports."""
+def test_a_mutant_that_breaks_its_modules_import_is_killed_on_node_ids(
+    repository: Repository,
+) -> None:
+    """Pytest exits 4 (no collectors) on node ids of a module that no longer imports."""
     repository.change(
         IMPORT_TIME_CALC + "\n\ndef default():\n    return DEFAULT\n",
-        "from demo.calc import default\n\n\ndef test_default():\n"
-        "    assert default() == 'b'\n",
+        "from demo.calc import default\n\n\ndef test_default():\n    assert default() == 'b'\n",
     )
 
     result = repository.run("--base", "main~1")
@@ -802,16 +794,17 @@ def test_a_mutant_that_breaks_its_modules_import_is_killed_on_node_ids(repositor
     assert "0 error" in result.stdout
 
 
-def test_a_mutant_that_breaks_a_conftests_import_is_killed_on_node_ids(repository):
-    """Pytest loads the conftest.py of the tests' directories first, and exits 4
-    without a collection error when one of them no longer imports."""
-    repository.repo.write(
-        "packages/demo/demo/tests/conftest.py", "from demo.calc import DEFAULT\n"
-    )
+def test_a_mutant_that_breaks_a_conftests_import_is_killed_on_node_ids(
+    repository: Repository,
+) -> None:
+    """Pytest loads the conftest.py of the tests' directories first.
+
+    It exits 4 without a collection error when one of them no longer imports.
+    """
+    repository.repo.write("packages/demo/demo/tests/conftest.py", "from demo.calc import DEFAULT\n")
     repository.change(
         IMPORT_TIME_CALC + "\n\ndef default():\n    return DEFAULT\n",
-        "from demo.calc import default\n\n\ndef test_default():\n"
-        "    assert default() == 'b'\n",
+        "from demo.calc import default\n\n\ndef test_default():\n    assert default() == 'b'\n",
     )
 
     result = repository.run("--base", "main~1")
@@ -822,15 +815,15 @@ def test_a_mutant_that_breaks_a_conftests_import_is_killed_on_node_ids(repositor
 
 
 def test_a_mutant_that_breaks_its_modules_import_is_killed_on_the_package_suite(
-    repository,
-):
-    """A module whose every line runs at import is tested by the package's
-    whole suite, and pytest exits 2 (a collection error) when the mutant breaks
-    it."""
+    repository: Repository,
+) -> None:
+    """A module whose every line runs at import is tested by the package's whole suite.
+
+    Pytest exits 2 (a collection error) when the mutant breaks the module.
+    """
     repository.change(
         IMPORT_TIME_CALC,
-        "from demo.calc import DEFAULT\n\n\ndef test_default():\n"
-        "    assert DEFAULT == 'b'\n",
+        "from demo.calc import DEFAULT\n\n\ndef test_default():\n    assert DEFAULT == 'b'\n",
     )
 
     result = repository.run("--base", "main~1")
@@ -840,8 +833,8 @@ def test_a_mutant_that_breaks_its_modules_import_is_killed_on_the_package_suite(
 
 
 def test_more_tests_than_the_limit_run_as_their_files(
-    repository, monkeypatch, tmp_path
-):
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repository.change(CALC_HEAD, CALC_TWO_TESTS)
     monkeypatch.setattr(gate, "ROOT", repository.repo.root)
     monkeypatch.setattr(gate, "MAX_NODE_IDS", 1)
@@ -854,9 +847,8 @@ def test_more_tests_than_the_limit_run_as_their_files(
     assert tests == ["packages/demo/demo/tests/calc_test.py"]
 
 
-def test_sigterm_restores_the_mutated_file(repository):
-    """The test hangs on either mutant, so the file is still mutated when
-    SIGTERM comes."""
+def test_sigterm_restores_the_mutated_file(repository: Repository) -> None:
+    """The test hangs on either mutant, so the file is still mutated when SIGTERM comes."""
     repository.change(
         CALC_HEAD,
         "import time\n\nfrom demo.calc import is_big\n\n\ndef test_is_big():\n"
@@ -893,10 +885,12 @@ def test_sigterm_restores_the_mutated_file(repository):
     assert calc.stat().st_mtime_ns == mtime
 
 
-def test_the_pull_request_timeout_holds_the_budget_and_what_comes_around_it():
-    """What mutation.yml's comment adds up: the install (5 minutes), the
-    coverage runs (15) and the last mutant to start (TIMEOUT_MARGIN times 6),
-    around the budget, within the job's timeout and GitHub's 360."""
+def test_the_pull_request_timeout_holds_the_budget_and_what_comes_around_it() -> None:
+    """What mutation.yml's comment adds up to.
+
+    The install (5 minutes), the coverage runs (15) and the last mutant to start (TIMEOUT_MARGIN
+    times 6), around the budget, within the job's timeout and GitHub's 360.
+    """
     workflow = yaml.safe_load(
         (Path(__file__).resolve().parents[2] / "workflows" / "mutation.yml").read_text()
     )

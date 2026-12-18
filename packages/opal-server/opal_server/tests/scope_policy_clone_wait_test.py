@@ -71,6 +71,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.git_clone import git_clone
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import live_scope as _scope
@@ -254,7 +255,7 @@ def _app(
         init_scope_router(
             scopes,
             cast(JWTAuthenticator, authenticator or FakeAuthenticator()),
-            None,
+            NO_PUBSUB_ENDPOINT,
             service,
         ),
         prefix="/scopes",

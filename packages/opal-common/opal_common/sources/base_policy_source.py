@@ -24,14 +24,15 @@ class BasePolicySource:
     """Base class to support git and api policy source.
 
     Args:
-        remote_source_url(str): the base address to request the policy from
+        remote_source_url(str | None): the base address to request the policy from; None
+            when it is unset
         local_clone_path(str):  path for the local git to manage policies
         polling_interval(int):  how many seconds need to wait between polling
     """
 
     def __init__(
         self,
-        remote_source_url: str,
+        remote_source_url: str | None,
         local_clone_path: str | os.PathLike[str],
         polling_interval: int = 0,
     ) -> None:

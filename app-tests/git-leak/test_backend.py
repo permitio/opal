@@ -1,4 +1,3 @@
-# pytest imports these modules from their directory, not a package.
 """The server clones a scope's repository with git, without a checkout.
 
 The clone's directory holds only its .git directory.

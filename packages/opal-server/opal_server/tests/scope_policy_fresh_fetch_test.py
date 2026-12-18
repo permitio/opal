@@ -64,6 +64,7 @@ from opal_server.tests.scope_policy_clone_wait_test import idle_clock, until
 if TYPE_CHECKING:
     from loguru import Record
 
+
 # Fixtures of other modules, which the tests here take by name.
 on_idle_clock = clone_wait.on_idle_clock
 releases = host_share.releases
@@ -88,8 +89,8 @@ class Emitted(TypedDict):
 
 
 def _now() -> dt.datetime:
-    """The time now as the fetcher records times, naive and local, for a sync's req_time."""
-    return dt.datetime.now()  # noqa: DTZ005  # req_time is compared with the fetcher's naive times
+    """The time now in UTC, as the fetcher records times, for a sync's req_time."""
+    return dt.datetime.now(dt.UTC)
 
 
 class _Leader:

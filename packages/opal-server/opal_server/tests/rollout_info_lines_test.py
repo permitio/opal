@@ -232,7 +232,7 @@ async def test_a_cold_start_fetch_logs_its_source_once(
 
     with capture_records() as logs:
         await svc.sync_scope(scope_id="s-0")
-        asked = dt.datetime.now()  # noqa: DTZ005  # the fetcher compares it with its own naive now()
+        asked = dt.datetime.now(dt.UTC)
         await svc.sync_scope(scope_id="s-0", force_fetch=True)
         await svc.sync_scope(scope_id="s-0", force_fetch=True, req_time=asked, fresh_within=55.0)
         await svc.sync_scope(scope_id="s-0", force_fetch=True, fresh_within=0.01)
