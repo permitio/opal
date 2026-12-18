@@ -13,10 +13,7 @@ class BundleUtils:
     MAX_INDEX = 10000
 
     @staticmethod
-    def sorted_policy_modules_to_load(
-        bundle: PolicyBundle,
-        ignore: object = None,  # noqa: ARG004  # kept in the public signature, unused
-    ) -> list[RegoModule]:
+    def sorted_policy_modules_to_load(bundle: PolicyBundle) -> list[RegoModule]:
         """Policy modules sorted according to manifest."""
         manifest_paths = [Path(path) for path in bundle.manifest]
 
