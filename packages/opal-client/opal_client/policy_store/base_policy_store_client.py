@@ -197,7 +197,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        await self._store.end_transcation(
+        await self._store.end_transaction(
             exc_type,
             exc,
             tb,
@@ -222,7 +222,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
             transaction_type: the type of the transaction (policy or data).
 
         Returns:
-            PolicyStoreTranscationContextManager: a context manager for a transaction to be
+            PolicyStoreTransactionContextManager: a context manager for a transaction to be
             used in a async with statement
         """
         return PolicyStoreTransactionContextManager(
@@ -232,10 +232,10 @@ class BasePolicyStoreClient(AbstractPolicyStore):
     async def start_transaction(self, transaction_id: str | None = None) -> None:
         """Start a series of operations with the policy store.
 
-        PolicyStoreTranscationContextManager calls here on __aenter__.
+        PolicyStoreTransactionContextManager calls here on __aenter__.
         """
 
-    async def end_transcation(
+    async def end_transaction(
         self,
         _exc_type: type[BaseException] | None = None,
         exc: BaseException | None = None,
@@ -249,7 +249,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
     ) -> None:
         """Complete a series of operations with the policy store.
 
-        PolicyStoreTranscationContextManager calls here on __aexit__.
+        PolicyStoreTransactionContextManager calls here on __aexit__.
 
         Args:
             _exc_type: The exception type (if raised). Defaults to None.
