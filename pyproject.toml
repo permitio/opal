@@ -48,6 +48,7 @@ git-leak = [
 ]
 # The release: the version the release computes with semver2pypi.py, and the tools of the build.
 release = [
+    "hatchling==1.33.0",
     "packaging==26.4",
     "semver==3.2.1",
     "setuptools==84.2.1",

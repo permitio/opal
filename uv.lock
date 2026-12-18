@@ -54,6 +54,7 @@ image = [
     { name = "setuptools", specifier = "==84.2.1" },
 ]
 release = [
+    { name = "hatchling", specifier = "==1.33.0" },
     { name = "packaging", specifier = "==26.4" },
     { name = "semver", specifier = "==3.2.1" },
     { name = "setuptools", specifier = "==84.2.1" },
