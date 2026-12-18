@@ -20,7 +20,7 @@ import tomllib
 from collections.abc import Iterator, Sequence
 from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, NoReturn
 
 import pytest
 import yaml
@@ -196,8 +196,11 @@ def text_of(node: Map, key: str) -> str:
 
 def load(path: Path) -> Map:
     """A YAML file of the repository, read as GitHub reads a workflow."""
-    text = path.read_text()
-    data = yaml.load(text, Loader=GithubLoader)  # noqa: S506  # GithubLoader is a SafeLoader
+    loader = GithubLoader(path.read_text())
+    try:
+        data = loader.get_single_data()
+    finally:
+        loader.dispose()
     return as_map(parsed(data, path), str(path))
 
 
@@ -645,7 +648,7 @@ class TestImageGate:
         for step in steps[index + 1 :]:
             # A status function, so the runner adds no success() of its own.
             assert "!cancelled()" in text_of(step, "if"), step
-            assert bool(evaluate(text_of(step, "if"), context)) is runs, step
+            assert truthy(evaluate(text_of(step, "if"), context)) is runs, step
 
 
 @pytest.mark.parametrize("package", PACKAGE_NAMES)
@@ -1858,7 +1861,7 @@ class TestRelease:
         dry_run: Map = {"github": {"event_name": "pull_request"}, "job": {"status": "success"}}
         for job_id, job in jobs.items():
             # A job whose condition is false on a pull request runs on a release only.
-            if "if" in job and not evaluate(text_of(job, "if"), dry_run):
+            if "if" in job and not truthy(evaluate(text_of(job, "if"), dry_run)):
                 continue
             assert context_reads(job, "secrets") == [], job_id
             assert context_reads(job, "vars") == [], job_id
@@ -2273,7 +2276,7 @@ def test_a_failed_gate_on_master_or_a_failed_release_reaches_slack(
 ) -> None:
     condition = text_of(workflow_jobs(file_name)["notify"], "if")
 
-    assert bool(evaluate(condition, context)) is runs
+    assert truthy(evaluate(condition, context)) is runs
 
 
 def test_the_release_notice_alone_runs_in_the_release_notify_environment() -> None:
@@ -2541,9 +2544,41 @@ def test_the_release_and_the_rebuild_name_only_the_published_images(file_name: s
         assert sorted(loop.split()) == sorted(names)
 
 
-# A property of a context in an expression, such as github.event_name, needs.*.result or
-# inputs.dry-run.
-_PROPERTY = re.compile(r"\b[a-z_]+(?:\.(?:[a-z_][\w-]*|\*))+")
+# A token of a GitHub Actions expression: a string literal, a number, an operator, a parenthesis
+# or a comma, or a name. A name is a function, true, false or null, or a property of a context,
+# such as github.event_name, needs.*.result or inputs.dry-run.
+_TOKEN = re.compile(
+    r"\s*(?:(?P<string>'(?:[^']|'')*')"
+    r"|(?P<number>\d+(?:\.\d+)?)"
+    r"|(?P<operator>==|!=|&&|\|\||!|\(|\)|,)"
+    r"|(?P<name>[A-Za-z_][\w-]*(?:\.(?:[A-Za-z_][\w-]*|\*))*))"
+)
+_LITERALS: dict[str, Data] = {"true": True, "false": False, "null": None}
+
+
+class _Token(NamedTuple):
+    kind: str
+    text: str
+
+
+def _tokens(expression: str) -> list[_Token]:
+    """The tokens of an expression.
+
+    Raises:
+        ValueError: The expression holds a character outside the subset, such as the [ of an
+            index.
+    """
+    tokens = []
+    position = 0
+    end = len(expression.rstrip())
+    while position < end:
+        found = _TOKEN.match(expression, position)
+        if found is None or found.lastgroup is None:
+            msg = f"unsupported syntax at {expression[position:]!r} in {expression!r}"
+            raise ValueError(msg)
+        tokens.append(_Token(found.lastgroup, str(found[found.lastgroup])))
+        position = found.end()
+    return tokens
 
 
 def _lookup(value: Data, keys: list[str]) -> Data:
@@ -2564,13 +2599,136 @@ def _lookup(value: Data, keys: list[str]) -> Data:
     return value
 
 
-def evaluate(expression: str, context: Map) -> object:
-    """The value of a GitHub Actions expression, for the subset that the tested conditions use.
+def truthy(value: Data) -> bool:
+    """GitHub's truthiness: false, null, 0 and the empty string are false, everything else true."""
+    return value not in (None, False, 0, "")
 
-    Properties, string literals, ==, !=, !, &&, ||, parentheses, contains() on a list, always(),
-    and success() and cancelled(), which read job.status from the context. A value that is one
-    ${{ }} is its expression's value, and a value with other text around its ${{ }} parts is a
-    string.
+
+class _Expression:
+    """One GitHub Actions expression, parsed and evaluated on a context as it is read.
+
+    The grammar, loosest first: || and && between comparisons; == and != between unary values;
+    ! before a value; and a parenthesised expression, a literal, a function call or a property.
+    && and || give one of their operands, as GitHub's do.
+    """
+
+    def __init__(self, expression: str, context: Map) -> None:
+        self.expression = expression
+        self.context = context
+        self.tokens = _tokens(expression)
+        self.position = 0
+
+    def value(self) -> Data:
+        result = self._or()
+        if self.position < len(self.tokens):
+            self._fail("an operator or the end")
+        return result
+
+    def _fail(self, expected: str) -> NoReturn:
+        rest = " ".join(token.text for token in self.tokens[self.position :]) or "the end"
+        msg = f"expected {expected} at {rest!r} in {self.expression!r}"
+        raise ValueError(msg)
+
+    def _next_is(self, *texts: str) -> bool:
+        return self.position < len(self.tokens) and self.tokens[self.position].text in texts
+
+    def _take(self) -> _Token:
+        if self.position == len(self.tokens):
+            self._fail("a value")
+        self.position += 1
+        return self.tokens[self.position - 1]
+
+    def _expect(self, text: str) -> None:
+        if not self._next_is(text):
+            self._fail(repr(text))
+        self.position += 1
+
+    def _or(self) -> Data:
+        left = self._and()
+        while self._next_is("||"):
+            self.position += 1
+            right = self._and()
+            left = left if truthy(left) else right
+        return left
+
+    def _and(self) -> Data:
+        left = self._comparison()
+        while self._next_is("&&"):
+            self.position += 1
+            right = self._comparison()
+            left = right if truthy(left) else left
+        return left
+
+    def _comparison(self) -> Data:
+        left = self._unary()
+        while self._next_is("==", "!="):
+            equal = self._take().text == "=="
+            right = self._unary()
+            left = (left == right) is equal
+        return left
+
+    def _unary(self) -> Data:
+        if self._next_is("!"):
+            self.position += 1
+            return not truthy(self._unary())
+        return self._primary()
+
+    def _primary(self) -> Data:
+        token = self._take()
+        if token.text == "(":
+            inner = self._or()
+            self._expect(")")
+            return inner
+        if token.kind == "string":
+            return token.text[1:-1].replace("''", "'")
+        if token.kind == "number":
+            return float(token.text)
+        if token.kind != "name":
+            self.position -= 1
+            self._fail("a value")
+        if self._next_is("("):
+            return self._call(token.text)
+        if token.text in _LITERALS:
+            return _LITERALS[token.text]
+        return _lookup(self.context, token.text.split("."))
+
+    def _call(self, name: str) -> Data:
+        """A call of contains(), always(), success() or cancelled().
+
+        success() and cancelled() read job.status from the context.
+        """
+        self._expect("(")
+        arguments: list[Data] = []
+        while not self._next_is(")"):
+            if arguments:
+                self._expect(",")
+            arguments.append(self._or())
+        self._expect(")")
+        status = _lookup(self.context, ["job", "status"])
+        match name, arguments:
+            case "always", []:
+                return True
+            case "success", []:
+                return status == "success"
+            case "cancelled", []:
+                return status == "cancelled"
+            case "contains", [str() as text, str() as part]:
+                return part in text
+            case "contains", [list() as items, item]:
+                return item in items
+        msg = f"{name}() with {len(arguments)} arguments is outside the subset: {self.expression!r}"
+        raise ValueError(msg)
+
+
+def evaluate(expression: str, context: Map) -> Data:
+    """The value of a GitHub Actions expression, for the subset that the workflows' conditions use.
+
+    Properties, string and number literals, true, false and null, ==, !=, !, &&, ||,
+    parentheses, contains(), always(), success() and cancelled(). A value that is one ${{ }} is
+    its expression's value, and a value with other text around its ${{ }} parts is a string.
+
+    Raises:
+        ValueError: The expression uses syntax or a function outside the subset.
     """
     whole = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", expression, flags=re.DOTALL)
     if whole and "${{" not in whole[1]:
@@ -2580,21 +2738,24 @@ def evaluate(expression: str, context: Map) -> object:
         return "".join(
             str(evaluate(part, context)) if index % 2 else part for index, part in enumerate(parts)
         )
-    python = _PROPERTY.sub(lambda found: f"lookup(context, {found[0].split('.')!r})", expression)
-    python = python.replace("&&", " and ").replace("||", " or ")
-    python = re.sub(r"!(?!=)", " not ", python)
-    status = _lookup(context, ["job", "status"])
-    return eval(  # noqa: S307  # only the workflows' own expressions, in the subset above
-        " ".join(python.split()),
-        {
-            "lookup": _lookup,
-            "context": context,
-            "contains": lambda items, item: item in items,
-            "always": lambda: True,
-            "success": lambda: status == "success",
-            "cancelled": lambda: status == "cancelled",
-        },
-    )
+    return _Expression(expression, context).value()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "needs.build.outputs[matrix.name]",
+        "toJSON(needs)",
+        "contains(needs.*.result)",
+        "(github.event_name == 'push'",
+        "github.event_name == 'push' 'release'",
+        "github.event_name ==",
+    ],
+)
+def test_evaluate_refuses_an_expression_outside_its_subset(expression: str) -> None:
+    """A condition it cannot read fails the test that evaluates it, never reads as false."""
+    with pytest.raises(ValueError, match=r"unsupported syntax|expected|outside the subset"):
+        evaluate(expression, {"github": {"event_name": "push"}})
 
 
 def mutation_event(
@@ -2705,7 +2866,7 @@ class TestMutation:
         concurrency = map_of(workflow, "concurrency")
         pull_request = as_map(context["github"])["event_name"] == "pull_request"
 
-        assert bool(evaluate(text_of(jobs_of(workflow)["mutation"], "if"), context)) is runs
+        assert truthy(evaluate(text_of(jobs_of(workflow)["mutation"], "if"), context)) is runs
         assert evaluate(text_of(concurrency, "group"), context) == group
         assert evaluate(text_of(concurrency, "cancel-in-progress"), context) is pull_request
 
@@ -2895,7 +3056,7 @@ class TestSecurityScan:
 
         result = throwaway_repo.run("run-step.sh", env=step_env(step, context))
 
-        assert evaluate(text_of(job, "if"), context)
+        assert truthy(evaluate(text_of(job, "if"), context))
         assert result.returncode == 0, result.output
         assert result.stdout == "scan: --trufflehog run\n"
 
@@ -3158,7 +3319,7 @@ class TestE2eRedis:
     ) -> None:
         condition = text_of(self.suite(steps, E2E_REDIS_RUN), "if")
 
-        assert bool(evaluate(condition, context)) is runs
+        assert truthy(evaluate(condition, context)) is runs
 
     def test_a_skipped_redis_run_leaves_the_ci_check_to_the_e2e_job(
         self, workflow: Workflow
