@@ -74,7 +74,14 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
-from opal_server.tests.git_clone import ManualClock, TimeWith, git_clone, unpack_refs
+from opal_server.tests.git_clone import (
+    ManualClock,
+    TimeWith,
+    git_clone,
+    open_pipes_and_files,
+    out_of_reach,
+    unpack_refs,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -671,6 +678,39 @@ def test_a_sigkill_stop_returns_once_nothing_of_the_group_holds_its_lock(tmp_pat
         assert _free_once_a_stop_returns(lambda: _lock_is_free(lock_dir)), (
             f"stop {i}: the lock is still held"
         )
+
+
+def test_a_stop_that_git_outlives_leaves_no_pipe_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that a member of git's group outlives closes the server's end of git's stderr.
+
+    A member out of the SIGKILL's reach (in the wild, one in uninterruptible
+    I/O; here, one in a session of its own) keeps git's stderr open, and the
+    stop gives up once its wait runs out. Nothing reads that stderr after the
+    stop, so its pipe is closed then.
+
+    Mutation: leaving the pipe to the Popen keeps it open after the stop.
+    """
+    monkeypatch.setattr(git_fetcher, "_REPACK_KILL_WAIT_SECONDS", 0.3)
+    started = tmp_path / "started"
+    release = tmp_path / "release"
+    before = open_pipes_and_files()
+    proc = subprocess.Popen(
+        ["/bin/sh", "-c", f"{out_of_reach(started, release)} & exec /bin/sleep 60"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        assert _wait_for(started.exists), "the member never left the group"
+
+        assert git_fetcher._stop_repack(proc, 0.0) is False
+
+        assert open_pipes_and_files() <= before
+    finally:
+        release.touch()
+        proc.wait()
 
 
 def test_leftovers_of_a_dead_repack_are_removed_before_git_runs(
