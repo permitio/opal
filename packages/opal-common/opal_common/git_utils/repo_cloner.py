@@ -156,26 +156,25 @@ class RepoCloner:
 
     def __init__(
         self,
-        repo_url: str,
+        repo_url: str | None,
         clone_path: str | os.PathLike[str],
         *,
         branch_name: str = "master",
         retry_config: dict[str, Any] | None = None,
         ssh_key: str | None = None,
-        ssh_key_file_path: str | None = None,  # noqa: ARG002  # kept for callers; unused
         clone_timeout: int = 0,
     ) -> None:
         """Inits the repo cloner.
 
         Args:
-            repo_url (str): the url to the remote repo we want to clone
+            repo_url (str | None): the url to the remote repo we want to clone; None is
+                refused with a ValueError
             clone_path (str): the target local path in our file system we want the
                 repo to be cloned to
             branch_name (str): the branch to clone
             retry_config (dict): Tenacity.retry config
                 (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
             ssh_key (str, optional): private ssh key used to gain access to the cloned repo
-            ssh_key_file_path (str, optional): local path to save the private ssh key contents
             clone_timeout (int): when above 0, the seconds after which this cloner
                 stops retrying (it replaces the stop of retry_config); 0 keeps
                 retry_config's stop, which by default retries until the clone succeeds

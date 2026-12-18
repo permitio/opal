@@ -1,5 +1,5 @@
 from functools import partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
@@ -107,8 +107,7 @@ def setup_watcher_task(
                 "POLICY_REPO_URL is unset but repo watcher is enabled! disabling watcher."
             )
         watcher = GitPolicySource(
-            # None when POLICY_REPO_URL is unset: the watcher is made anyway, as before.
-            remote_source_url=cast("str", remote_source_url),
+            remote_source_url=remote_source_url,
             local_clone_path=clone_path,
             branch_name=branch_name,
             ssh_key=ssh_key,
@@ -133,8 +132,7 @@ def setup_watcher_task(
             policy_bundle_aws_region, opal_server_config.POLICY_BUNDLE_SERVER_AWS_REGION
         )
         watcher = ApiPolicySource(
-            # None when POLICY_BUNDLE_URL is unset: the watcher is made anyway, as before.
-            remote_source_url=cast("str", remote_source_url),
+            remote_source_url=remote_source_url,
             local_clone_path=clone_path,
             polling_interval=polling_interval,
             token=policy_bundle_token,

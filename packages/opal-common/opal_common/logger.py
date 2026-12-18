@@ -130,6 +130,6 @@ def configure_logs() -> None:
     _logs_configured = True
 
 
-def get_logger(name: str = "") -> Logger:  # noqa: ARG001  # the old get_logger's argument
+def get_logger(_name: str = "") -> Logger:
     """Backward compatibility to old get_logger."""
     return logger

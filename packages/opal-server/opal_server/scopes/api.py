@@ -33,7 +33,7 @@ from opal_common.authentication.authz import (
     require_peer_type,
     restrict_optional_topics_to_publish,
 )
-from opal_common.authentication.casting import cast_private_key
+from opal_common.authentication.casting import load_private_key_from_text
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
@@ -1454,7 +1454,8 @@ def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> boo
         True when it loads, False when it does not.
     """
     try:
-        key = cast_private_key(private_key, key_format=key_format)
+        # Key text only: a scope's key never names a file on this server.
+        key = load_private_key_from_text(private_key, key_format)
     except Exception:  # noqa: BLE001  # any key the library cannot load is invalid
         return False
     return key is not None
@@ -1473,7 +1474,7 @@ def verify_private_key_or_throw(scope_in: Scope) -> None:
         auth = scope_in.policy.auth
         if "\n" not in auth.private_key:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error": "private key is expected to contain newlines!"},
             )
 
@@ -1481,7 +1482,7 @@ def verify_private_key_or_throw(scope_in: Scope) -> None:
         is_ssh_key = verify_private_key(auth.private_key, key_format=EncryptionKeyFormat.ssh)
         if not (is_pem_key or is_ssh_key):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error": "private key is invalid"},
             )
 

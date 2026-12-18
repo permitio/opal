@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING

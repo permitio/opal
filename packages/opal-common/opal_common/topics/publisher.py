@@ -74,7 +74,7 @@ class PeriodicPublisher:
     def __init__(
         self,
         publisher: TopicPublisher,
-        time_interval: int,
+        time_interval: float,
         topic: Topic,
         message: object = None,
         task_name: str = "periodic publish task",
@@ -83,7 +83,7 @@ class PeriodicPublisher:
 
         Args:
             publisher (TopicPublisher): can publish messages on the pub/sub channel
-            time_interval (int): the time interval between publishing consecutive messages
+            time_interval (float): the seconds between publishing consecutive messages
             topic (Topic): the topic to publish on
             message (Any): the message to publish
             task_name (str): the name of the task in log messages

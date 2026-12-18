@@ -275,7 +275,7 @@ async def _server(pubsub: PubSub) -> AsyncGenerator[tuple[str, asyncio.Queue[obj
     )
     keepalive = PeriodicPublisher(
         publisher,
-        0.1,  # ty: ignore[invalid-argument-type]  # it sleeps any number of seconds; opal-common types it int
+        0.1,
         opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
     )
     keepalives: asyncio.Queue[object] = asyncio.Queue()
