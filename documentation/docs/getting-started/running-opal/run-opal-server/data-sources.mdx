@@ -75,6 +75,29 @@ export OPAL_DATA_CONFIG_SOURCES='{"config": {"entries": [{"url": "https://api.pe
 
 Please be advised, this will not work so great in docker-compose. Docker compose does not know how to deal with env vars that contain spaces, and it treats single quotes (i.e: `''`) as part of the value. But with `docker run` you should be fine.
 
+#### Skipping unchanged data (conditional requests)
+
+An entry with a `periodic_update_interval` is refetched in full at every interval, and so is an entry named again by a data update. If its source returns an `ETag` or `Last-Modified` header, you can let the client skip unchanged data on those fetches by setting `conditional_requests` in the entry's `config`:
+
+```json
+{
+    "url": "https://api.example.com/roles",
+    "topics": ["policy_data"],
+    "dst_path": "/roles",
+    "config": {
+        "conditional_requests": true
+    }
+}
+```
+
+The client then sends the validators of its last fetch (`If-None-Match` / `If-Modified-Since`). On a `304 Not Modified` it keeps the data already in the policy store and writes nothing; the update report marks the entry with `not_modified: true`, and the transaction counts as successful.
+
+- Only `GET` requests are made conditional; the option is ignored for other methods.
+- Validators are kept in memory. The client drops them whenever it reloads all its data sources (initial load, reconnect, inline OPA restart, a manual trigger), so these loads are always full fetches: conditional requests save nothing on a reconnect. They are also dropped when a fetch of the entry fails.
+- Before trusting a `304` from OPA, the client compares OPA's instance id (`labels.id` of `GET /v1/config`, a new random id for each OPA process) with the one it read when it saved the data, and refetches in full if they differ or the id can't be read. This covers an external OPA that restarted with an empty store, without reading any data. Under `--authorization=basic`, the `system.authz` policy must allow `GET /v1/config` for the client's token, or every `304` is followed by a full fetch. An OPA that keeps its data on disk across a restart gets one unneeded full fetch. With Cedar, which has no instance id, the client instead checks that the store still has data at `dst_path`, so a source whose data is legitimately empty is always refetched there.
+- A redirect to another origin drops the conditional headers (as it drops the entry's other headers), so such a source never answers `304`.
+- [OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds) optionally forces a full fetch once the last one is older than the given number of seconds.
+
 #### Delegating the sources config to an API server
 
 For more dynamic cases where you'd need different clients to load different sets of data at different times,

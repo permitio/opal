@@ -1,10 +1,13 @@
 import asyncio
+import collections
 import hashlib
 import json
+import time
 import uuid
 from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import dataclass
 from functools import partial
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 from aiohttp.client import ClientError, ClientSession
@@ -35,6 +38,7 @@ from opal_client.pubsub_connection import (
 )
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.fetch_targets import (
     EntryFetchGuard,
     FetchTargetRefusedError,
@@ -65,6 +69,32 @@ from pydantic_core import to_jsonable_python
 #: waits before it fetches again a one-time entry of the data sources
 #: configuration that was not saved.
 REFETCH_WAIT_SECONDS = 30
+
+
+#: How many data entries the data updater keeps conditional-fetch validators
+#: for. An entry is otherwise dropped only by a full reload, so updates that
+#: each name a new entry (a unique header, say) would grow the map without
+#: bound; past the cap the least recently used entry goes.
+MAX_CONDITIONAL_FETCH_STATES = 1024
+
+_ConditionalFetchKey = Tuple[str, str, str]
+
+
+@dataclass
+class _ConditionalFetchState:
+    """What the updater keeps between conditional fetches of a data entry."""
+
+    validators: CacheValidators
+    # Hash of the data the validators belong to - reported on "not modified"
+    data_hash: str
+    # The policy store's instance id when the data was saved (see
+    # BasePolicyStoreClient.get_instance_id); None for a store without one
+    store_instance_id: Optional[str]
+    # For a store without an instance id: a path that holds this entry's data,
+    # read before trusting a "not modified"
+    store_path: str
+    # time.monotonic() of the last full fetch, for the max age
+    fetched_at: float
 
 
 class DataUpdater:
@@ -219,6 +249,12 @@ class DataUpdater:
         self._unsaved_config_entries: Optional[List[DataSourceEntry]] = None
         self._config_entries_saved = False
 
+        # Validators for conditional fetches, keyed by _conditional_fetch_key().
+        # Kept here since a fetch provider is created per fetch.
+        self._conditional_fetch_states: collections.OrderedDict[
+            _ConditionalFetchKey, _ConditionalFetchState
+        ] = collections.OrderedDict()
+
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
         self._on_disconnect_callbacks = on_disconnect or []
@@ -337,6 +373,10 @@ class DataUpdater:
         logger.info(
             "Performing data configuration, reason: {reason}", reason=data_fetch_reason
         )
+
+        # The policy store may have been reset (initial load, reconnect, inline
+        # engine rehydration, manual trigger) - fetch everything in full
+        self._conditional_fetch_states.clear()
 
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
@@ -766,9 +806,33 @@ class DataUpdater:
             )
             return DataEntryReport(entry=entry, fetched=False, saved=False), True
 
+        key = self._conditional_fetch_key(entry)
+        state = self._get_conditional_fetch_state(key)
         try:
-            result = await self._fetch_data(entry)
+            # Only pass validators when there are some, so subclasses that
+            # override _fetch_data with the old signature keep working
+            result = await (
+                self._fetch_data(entry, validators=state.validators)
+                if state is not None
+                else self._fetch_data(entry)
+            )
+            if isinstance(result, NotModified) and not await self._still_stored(
+                entry, state
+            ):
+                # The source didn't change, but the policy store may no longer
+                # hold the data (e.g. an external OPA restarted) - fetch it in full
+                self._conditional_fetch_states.pop(key, None)
+                state = None
+                result = await self._fetch_data(entry)
+                if isinstance(result, NotModified):
+                    raise Exception(
+                        f"Got 'not modified' for an unconditional fetch of {redact_url(entry.url)}"
+                    )
         except Exception as e:
+            # Keep no validators for an entry whose fetch failed: the next fetch
+            # is a full one, and a DataFetcher with the old handle_url signature
+            # is not passed validators again
+            self._conditional_fetch_states.pop(key, None)
             # url is persisted into the transaction log and the OPA-failed error
             # log; redact it (and the exception text) - the functional fetch
             # already used the real entry.url above.
@@ -779,6 +843,34 @@ class DataUpdater:
             )
             refused = isinstance(e.__cause__, FetchTargetRefusedError)
             return DataEntryReport(entry=entry, fetched=False, saved=False), refused
+
+        if isinstance(result, NotModified):
+            # Only reached with the validators of ``state`` sent and its data
+            # still in the store.
+            logger.info(
+                "Data for url {url} not modified, keeping the data in the policy store",
+                url=redact_url(entry.url),
+            )
+            state.validators = result.validators
+            store_transaction._update_remote_status(
+                url=redact_url(entry.url), status=True, error=""
+            )
+            return (
+                DataEntryReport(
+                    entry=entry,
+                    hash=state.data_hash,
+                    fetched=True,
+                    saved=True,
+                    not_modified=True,
+                ),
+                False,
+            )
+
+        validators = None
+        if isinstance(result, ValidatedData):
+            validators, result = result.validators, result.data
+        # Drop the old validators until the new data is saved
+        self._conditional_fetch_states.pop(key, None)
 
         try:
             await self._store_fetched_data(entry, result, store_transaction)
@@ -802,10 +894,13 @@ class DataUpdater:
             store_transaction._update_remote_status(
                 url=redact_url(entry.url), status=True, error=""
             )
+            data_hash = self.calc_hash(result)
+            if validators is not None and not validators.is_empty():
+                await self._keep_conditional_fetch_state(
+                    key, entry, validators, data_hash, result
+                )
             return (
-                DataEntryReport(
-                    entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
-                ),
+                DataEntryReport(entry=entry, hash=data_hash, fetched=True, saved=True),
                 False,
             )
 
@@ -839,21 +934,172 @@ class DataUpdater:
             )
         return None
 
-    async def _fetch_data(self, entry: DataSourceEntry) -> JsonableValue:
+    @staticmethod
+    def _conditional_fetch_key(entry: DataSourceEntry) -> _ConditionalFetchKey:
+        """Identifies an entry's validators: its url, destination and config.
+
+        The config can hold auth headers, so the key holds a hash of it.
+        """
+        config = json.dumps(entry.config, sort_keys=True, default=to_jsonable_python)
+        return (
+            entry.url or "",
+            entry.dst_path or "",
+            hashlib.sha256(config.encode("utf-8")).hexdigest(),
+        )
+
+    def _get_conditional_fetch_state(
+        self, key: _ConditionalFetchKey
+    ) -> Optional[_ConditionalFetchState]:
+        """Returns the stored validators for a key, dropping them once they are
+        older than DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS."""
+        state = self._conditional_fetch_states.get(key)
+        if state is None:
+            return None
+        max_age = opal_client_config.DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS
+        if max_age is not None and time.monotonic() - state.fetched_at >= max_age:
+            del self._conditional_fetch_states[key]
+            return None
+        self._conditional_fetch_states.move_to_end(key)
+        return state
+
+    async def _keep_conditional_fetch_state(
+        self,
+        key: _ConditionalFetchKey,
+        entry: DataSourceEntry,
+        validators: CacheValidators,
+        data_hash: str,
+        data: JsonableValue,
+    ) -> None:
+        """Keeps the validators of data just saved, with what is needed to
+        trust a later "not modified": the store's instance id, or for a store
+        without one, a path that holds the data. When the store has an instance
+        id but it can't be read, keeps nothing - the next fetch is a full one."""
+        try:
+            instance_id = await self._policy_store.get_instance_id()
+        except NotImplementedError:
+            instance_id = None
+        except Exception as e:
+            logger.warning(
+                "Could not read the policy store's instance id, the next fetch of {url} is a full one: {err}",
+                url=redact_url(entry.url),
+                err=describe_error(e),
+            )
+            return
+        self._conditional_fetch_states[key] = _ConditionalFetchState(
+            validators=validators,
+            data_hash=data_hash,
+            store_instance_id=instance_id,
+            store_path=self._stored_data_path(entry, data),
+            fetched_at=time.monotonic(),
+        )
+        self._conditional_fetch_states.move_to_end(key)
+        while len(self._conditional_fetch_states) > MAX_CONDITIONAL_FETCH_STATES:
+            self._conditional_fetch_states.popitem(last=False)
+
+    async def _still_stored(
+        self, entry: DataSourceEntry, state: Optional[_ConditionalFetchState]
+    ) -> bool:
+        """Whether a "not modified" for ``entry`` can be trusted: the policy
+        store still holds the data saved with ``state``'s validators.
+
+        With a store instance id (OPA's, see OpaClient.get_instance_id), the
+        same id means the same store process, which still holds what it was
+        given; a new id means a restarted, empty store. That catches a restart
+        between two fetches without reading any data, which on OPA would
+        evaluate every policy for a root entry and can't tell this entry's data
+        from another entry's or a policy's. A store without an instance id
+        (Cedar) is asked whether it has data at the entry's path. Anything that
+        can't be confirmed counts as missing.
+        """
+        if state is None:
+            return False
+        if state.store_instance_id is None:
+            stored = await self._has_stored_data(state.store_path)
+            if not stored:
+                logger.info(
+                    "Data for url {url} not modified, but missing from the policy store at '{path}', fetching it again",
+                    url=redact_url(entry.url),
+                    path=state.store_path or "/",
+                )
+            return stored
+        try:
+            instance_id = await self._policy_store.get_instance_id()
+        except Exception as e:
+            logger.warning(
+                "Data for url {url} not modified, but the policy store's instance id could not be read, fetching it again: {err}",
+                url=redact_url(entry.url),
+                err=describe_error(e),
+            )
+            return False
+        if instance_id != state.store_instance_id:
+            logger.info(
+                "Data for url {url} not modified, but the policy store restarted since it was saved, fetching it again",
+                url=redact_url(entry.url),
+            )
+            return False
+        return True
+
+    async def _has_stored_data(self, path: str) -> bool:
+        """Whether the policy store still has data at path (for a store
+        without an instance id).
+
+        Only a positive answer lets a "not modified" skip the write, so
+        an empty document or a store that can't be queried at that path
+        counts as missing.
+        """
+        try:
+            return bool(await self._policy_store.get_data(path))
+        except Exception as e:
+            logger.warning(
+                "Could not read policy store data at '{path}': {err}",
+                path=path or "/",
+                err=describe_error(e),
+            )
+            return False
+
+    @staticmethod
+    def _stored_data_path(entry: DataSourceEntry, result: JsonableValue) -> str:
+        """A policy store path that holds data of this entry once saved (see
+        _store_fetched_data)."""
+        path = normalize_data_path(entry.dst_path or "")
+        if (
+            opal_client_config.SPLIT_ROOT_DATA
+            and path in ("/", "")
+            and isinstance(result, dict)
+            and result
+        ):
+            # the root also holds other entries' data - look at one of ours.
+            # The save normalized the same key, so this doesn't refuse it.
+            try:
+                return normalize_data_path(next(iter(result)))
+            except ValueError:
+                return path
+        return path
+
+    async def _fetch_data(
+        self, entry: DataSourceEntry, validators: Optional[CacheValidators] = None
+    ) -> JsonableValue:
         """Fetches data from a data source using the configured data fetcher.
         Handles fetch errors, HTTP errors, and empty responses.
 
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
+            validators (CacheValidators, optional): Validators from the previous fetch,
+                for a conditional fetch.
 
         Returns:
-            JsonableValue: The fetched data, as a JSON-serializable object.
+            JsonableValue: The fetched data, as a JSON-serializable object - or
+                ``ValidatedData`` / ``NotModified`` for a conditional fetch.
         """
+        # Only pass validators when there are some, so custom DataFetchers that
+        # predate them keep working
+        extra_kwargs = {"validators": validators} if validators is not None else {}
         try:
             result = await self._data_fetcher.handle_url(
                 url=entry.url,
                 config=entry.config,
                 data=entry.data,
+                **extra_kwargs,
             )
         except Exception as e:
             # A refusal was logged by the fetch provider, as one WARNING.
@@ -871,7 +1117,11 @@ class DataUpdater:
                 f"{describe_error(e, entry.url)}"
             ) from e
 
-        if result is None:
+        # Look inside ValidatedData too: aiohttp decodes an empty JSON body to
+        # None, which must be refused like an unconditional fetch's is, not
+        # saved as null
+        data = result.data if isinstance(result, ValidatedData) else result
+        if data is None:
             raise Exception(f"Fetched data is empty for entry {redact_url(entry.url)}")
 
         if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(

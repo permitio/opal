@@ -107,6 +107,21 @@ vs `Z`) whose entry records the measurement showing a v1 peer parses both to the
 same instant. Every other JSON-form assertion passes, so the wire is otherwise
 unchanged.
 
+## New opt-in fields: absent while default
+
+`ACCEPTED_DELTAS` can't take an *added* field (`Accepted.matches` only takes
+`changed` deltas, and `test_exemption_suppresses_only_its_documented_transition`
+keeps it that way). A field added after the v1 contract instead stays off the
+wire while it holds its default: list it in the model's
+`_omit_when_default_fields` and base the model on
+`opal_common.schemas.wire_defaults.OmitNewFieldsWhenDefaultMixin`. Its dumps are
+then byte-identical to v1 while the feature is off, so the goldens don't change;
+a v1 reader that doesn't find the field gets its default. Only an opt-in field
+whose default means "off" belongs there: a peer that predates the field can't
+honor it once set. `coerce_config_model_to_dict` (the `dict(model)` path for
+config models) applies the same rule. `wire_defaults_test.py` covers the mixin
+and the field set to a non-default value.
+
 ## Scope persistence (`run_redis_roundtrip.sh`)
 
 `Scope` is the only OPAL model that is **persisted** rather than sent — it lives

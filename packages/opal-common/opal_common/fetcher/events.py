@@ -1,6 +1,8 @@
 from typing import Any, ClassVar, Optional, Set, get_args
 
+from opal_common.fetcher.conditional import CacheValidators
 from opal_common.logging_utils.redaction import RedactedReprMixin
+from opal_common.schemas.wire_defaults import OmitNewFieldsWhenDefaultMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -45,7 +47,19 @@ def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> 
 
     # Shallow, matching v1's ``dict(model)`` exactly: nested models stay models
     # and enums stay enums.
-    return dict(value)
+    data = dict(value)
+    # ``dict(model)`` bypasses the serializer, so leave out the fields an
+    # OmitNewFieldsWhenDefaultMixin model keeps off the wire while they hold
+    # their default (a v1 reader would not know them).
+    omit_when_default = getattr(type(value), "_all_omit_when_default_fields", None)
+    if omit_when_default is not None:
+        for name in omit_when_default():
+            default = (
+                type(value).model_fields[name].get_default(call_default_factory=True)
+            )
+            if name in data and data[name] == default:
+                del data[name]
+    return data
 
 
 class FetcherConfig(RedactedReprMixin, BaseModel):
@@ -69,7 +83,7 @@ class FetcherConfig(RedactedReprMixin, BaseModel):
     )
 
 
-class FetchEvent(RedactedReprMixin, BaseModel):
+class FetchEvent(RedactedReprMixin, OmitNewFieldsWhenDefaultMixin):
     """Event used to describe an queue fetching tasks Design note -
 
     By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled by other network nodes (perhaps via RPC)
@@ -80,6 +94,7 @@ class FetchEvent(RedactedReprMixin, BaseModel):
     # ``url`` can embed credentials (``user:token@host`` / ``?token=``); strip
     # them via redact_url while keeping host/path visible for debugging.
     _redacted_url_fields: ClassVar[Set[str]] = {"url"}
+    _omit_when_default_fields: ClassVar[Set[str]] = {"validators"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # Event id to be filled by the engine
@@ -94,6 +109,9 @@ class FetchEvent(RedactedReprMixin, BaseModel):
     config: Optional[dict] = None
     # Tenacity.retry - Override default retry configuration for this event
     retry: Optional[dict] = None
+    # Validators from the previous fetch of this resource, for providers that
+    # support conditional fetching (ignored by the others)
+    validators: Optional[CacheValidators] = None
 
     @field_validator("config", mode="before")
     @classmethod
