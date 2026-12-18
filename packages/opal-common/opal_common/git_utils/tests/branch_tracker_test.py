@@ -15,11 +15,15 @@ root_dir = os.path.abspath(
 sys.path.append(root_dir)
 
 from pathlib import Path
+from typing import List, Optional, Tuple
 
-from git import Repo
+from git import GitCommandError, Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.monitoring import metrics
+from opal_common.tests.log_capture import capture_records
+from tenacity import stop_after_attempt
 
 
 def test_pull_with_no_changes(local_repo_clone: Repo):
@@ -84,3 +88,160 @@ def test_tracked_remote_does_not_exist(local_repo_clone: Repo):
         remote = tracker.tracked_remote
     with pytest.raises(GitFailed):
         tracker.pull()
+
+
+_NO_RETRY = {"stop": stop_after_attempt(1), "reraise": True}
+
+
+@pytest.fixture
+def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+    """The metrics the test increments."""
+    calls: List[Tuple[str, Optional[dict]]] = []
+    monkeypatch.setattr(
+        metrics, "increment", lambda name, tags=None: calls.append((name, tags))
+    )
+    return calls
+
+
+def _rewritten_lines(captured) -> List[str]:
+    return [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING" and "rewritten" in r["message"]
+    ]
+
+
+@pytest.mark.parametrize("new_commit", [True, False], ids=["replaced", "dropped"])
+def test_pull_follows_a_branch_whose_history_was_rewritten(
+    local_repo: Repo, local_repo_clone: Repo, helpers, counted, new_commit
+):
+    """A force push that replaces the branch's last commit, or drops it: the
+    clone takes the remote's history, the change is reported, one WARNING names
+    the old and the new head, and the rewrite is counted."""
+    remote_repo: Repo = local_repo
+    repo: Repo = local_repo_clone
+    tracker = BranchTracker(repo=repo, retry_config=_NO_RETRY)
+    before: Commit = repo.head.commit
+    remote_repo.git.reset("--hard", "HEAD~1")
+    if new_commit:
+        helpers.create_new_file_commit(
+            remote_repo, Path(remote_repo.working_tree_dir) / "replaced.txt"
+        )
+    rewritten: Commit = remote_repo.head.commit
+
+    with capture_records() as captured:
+        has_changes, prev, latest = tracker.pull()
+
+    assert has_changes is True
+    assert prev == before
+    assert latest == rewritten == repo.head.commit == tracker.latest_commit
+    assert not repo.is_dirty(untracked_files=False)
+    lines = _rewritten_lines(captured)
+    assert len(lines) == 1, lines
+    assert before.hexsha in lines[0] and rewritten.hexsha in lines[0]
+    assert counted == [("opal_server.policy_repo.history_rewritten", None)]
+
+    assert tracker.pull() == (False, rewritten, rewritten)
+    assert len(counted) == 1
+
+
+def test_pull_of_new_commits_logs_no_rewrite(
+    local_repo: Repo, local_repo_clone: Repo, helpers, counted
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit == local_repo_clone.head.commit
+    assert _rewritten_lines(captured) == []
+    assert counted == []
+
+
+def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
+    local_repo: Repo, local_repo_clone: Repo
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    before = local_repo_clone.head.commit
+    local_repo.git.branch("-m", "master", "renamed")
+
+    with pytest.raises(GitCommandError):
+        tracker.pull()
+
+    assert local_repo_clone.head.commit == before == tracker.latest_commit
+
+
+_ONCE = {"stop": stop_after_attempt(1), "reraise": True}
+
+
+@pytest.mark.parametrize(
+    "branch", ["--orphan=x", "-b", "-", "x~1", "x..y", "@{-1}", "HEAD", ""]
+)
+def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
+    local_repo_clone: Repo, branch
+):
+    """An option (git checkout would take ``--orphan=x`` for one, and make an.
+
+    orphan branch), a revision expression or another name git check-ref-format
+    --branch refuses: the tracker refuses it, and the clone is left as it
+    was.
+    """
+    repo = local_repo_clone
+    head, branches = repo.head.commit, sorted(h.name for h in repo.heads)
+
+    with pytest.raises(GitFailed) as info:
+        BranchTracker(repo, branch_name=branch, retry_config=_ONCE)
+
+    assert "not a branch name" in str(info.value.__cause__)
+
+    assert repo.head.commit == head
+    assert sorted(h.name for h in repo.heads) == branches
+    assert not repo.head.is_detached and repo.active_branch.name == "master"
+
+
+def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Repo):
+    """``git checkout rbac.rego`` alone could restore the file rbac.rego; the
+    branch of that name is checked out instead."""
+    local_repo.create_head("rbac.rego")
+    clone = local_repo.clone(Path(local_repo.working_tree_dir).parent / "c2")
+    clone.create_head("rbac.rego", clone.remotes.origin.refs["rbac.rego"])
+
+    tracker = BranchTracker(clone, branch_name="rbac.rego", retry_config=_ONCE)
+
+    assert clone.active_branch.name == "rbac.rego"
+    assert tracker.latest_commit == clone.heads["rbac.rego"].commit
+
+
+def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
+    local_repo_clone: Repo, tmp_path, monkeypatch
+):
+    """The setting went bad after the clone (the file was removed): the pull
+    fails as any git failure, with an ERROR that names the setting, and git is
+    not run."""
+    from opal_common.config import opal_common_config
+
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key")
+    )
+    tracker = BranchTracker(repo=local_repo_clone, ssh_key="fake key a")
+    local_repo_clone.remotes.origin.set_url("git@git.example.test:org/policy.git")
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
+    )
+    fetched = []
+    monkeypatch.setattr(
+        type(local_repo_clone.remotes.origin),
+        "fetch",
+        lambda *a, **k: fetched.append(a),
+    )
+
+    with capture_records() as captured, pytest.raises(GitFailed):
+        tracker.pull()
+
+    errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
+    assert any("GIT_SSH_KNOWN_HOSTS" in e for e in errors), errors
+    assert fetched == []

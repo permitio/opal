@@ -62,8 +62,8 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
         # 3.13 leg: opal-common and opal-client only. Their python_requires
-        # admits 3.13; opal-server's does not, because its pinned pygit2<1.15
-        # ships no cp313 wheel and the sdist needs libgit2 1.7 headers. So this
+        # admits 3.13; opal-server's does not: its tests run on 3.11 and 3.12
+        # only (its pygit2 pin had no cp313 wheel before pygit2 1.21). So this
         # leg cannot install requirements.txt (which pulls in all three) and
         # instead pip-installs the two relaxed packages - with pip, deliberately:
         # uv does not enforce Requires-Python for local path sources, so a uv
@@ -178,43 +178,57 @@ jobs:
           tags: |
             permitio/opal-server:test
 
-      - name: Check that no test certificate fixture is in the images
-        # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out. This fails if
-        # one slips back in. These builds read .dockerignore, so they can't show that --exclude
-        # works alone; pin it, since a build that skips .dockerignore (docker build <git-url>)
-        # has only --exclude.
+      - name: Check that no test module or certificate fixture is in the images
+        # .dockerignore and docker/Dockerfile's COPY --exclude both keep the packages' tests out.
+        # This fails if one slips back in. These builds read .dockerignore, so they can't show
+        # that --exclude works alone; pin it, since a build that skips .dockerignore
+        # (docker build <git-url>) has only --exclude.
         run: |
-          if [ "$(grep -cF -- 'COPY --exclude=**/tests/*.pem ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
-            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests/*.pem in both stages, for builds that skip .dockerignore"
+          if [ "$(grep -cF -- 'COPY --exclude=**/tests ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
+            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests in both stages, for builds that skip .dockerignore"
             exit 1
           fi
           for image in permitio/opal-client:test permitio/opal-server:test; do
-            tests=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -path "*/tests/*" -name "*.py" | wc -l')
-            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.pem"')
-            if [ "$tests" -eq 0 ]; then
-              echo "::error::$image: no test modules under /opal/packages, so this check saw nothing"
+            modules=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.py" | wc -l')
+            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages \( -path "*/tests/*" -o -name "*.pem" \)')
+            if [ "$modules" -eq 0 ]; then
+              echo "::error::$image: no modules under /opal/packages, so this check saw nothing"
               exit 1
             fi
             if [ -n "$found" ]; then
-              echo "::error::$image carries certificate fixtures:"
+              echo "::error::$image carries tests or certificate fixtures:"
               echo "$found"
               exit 1
             fi
-            echo "$image: no .pem among $tests test files"
+            echo "$image: no tests or .pem among $modules modules"
           done
 
+      - name: Gate the images on Trivy and Grype
+        # .github/scripts/image_gate.py scans both images with Trivy and with Grype and fails on a
+        # fixable HIGH or CRITICAL vulnerability that no waiver in force in
+        # .github/image-waivers.toml covers. The job summary lists what blocked and what is waived.
+        # The steps after it still run when the gate failed (they publish nothing), so a finding
+        # the pull request did not cause does not hide what its E2E does; never after a cancel.
+        id: gate
+        run: >-
+          .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
+          permitio/opal-client:test permitio/opal-server:test
+
       - name: Set up Python
+        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Install opal packages
+        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         run: |
           python -m pip install -e ./packages/opal-common
           python -m pip install -e ./packages/opal-client
           python -m pip install -e ./packages/opal-server
 
       - name: App Tests
+        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         working-directory: ./app-tests
         env:
           OPAL_IMAGE_TAG: test
@@ -279,29 +293,29 @@ jobs:
           tags: |
             permitio/opal-server:test-alpine
 
-      - name: Check that no test certificate fixture is in the images
-        # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out. This fails if
-        # one slips back in. These builds read .dockerignore, so they can't show that --exclude
-        # works alone; pin it, since a build that skips .dockerignore (docker build <git-url>)
-        # has only --exclude.
+      - name: Check that no test module or certificate fixture is in the images
+        # .dockerignore and docker/Dockerfile's COPY --exclude both keep the packages' tests out.
+        # This fails if one slips back in. These builds read .dockerignore, so they can't show
+        # that --exclude works alone; pin it, since a build that skips .dockerignore
+        # (docker build <git-url>) has only --exclude.
         run: |
-          if [ "$(grep -cF -- 'COPY --exclude=**/tests/*.pem ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
-            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests/*.pem in both stages, for builds that skip .dockerignore"
+          if [ "$(grep -cF -- 'COPY --exclude=**/tests ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
+            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests in both stages, for builds that skip .dockerignore"
             exit 1
           fi
           for image in permitio/opal-client:test-alpine permitio/opal-server:test-alpine; do
-            tests=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -path "*/tests/*" -name "*.py" | wc -l')
-            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.pem"')
-            if [ "$tests" -eq 0 ]; then
-              echo "::error::$image: no test modules under /opal/packages, so this check saw nothing"
+            modules=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.py" | wc -l')
+            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages \( -path "*/tests/*" -o -name "*.pem" \)')
+            if [ "$modules" -eq 0 ]; then
+              echo "::error::$image: no modules under /opal/packages, so this check saw nothing"
               exit 1
             fi
             if [ -n "$found" ]; then
-              echo "::error::$image carries certificate fixtures:"
+              echo "::error::$image carries tests or certificate fixtures:"
               echo "$found"
               exit 1
             fi
-            echo "$image: no .pem among $tests test files"
+            echo "$image: no tests or .pem among $modules modules"
           done
 
       - name: Create alpine docker compose file
@@ -385,8 +399,8 @@ jobs:
   # comments the summary on the pull request, which needs pull-requests: write. A fork's token is
   # read-only: the action then warns that it cannot comment, and the result is still the review's.
   # It reads no configuration file from the checkout, and checks out nothing. The graph reads
-  # requirements.txt, the docs site's pnpm lockfile and the workflows' actions; it does not read
-  # packages/*/requires.txt.
+  # the requirements.txt files (the root one and the packages' ranges), the docs site's pnpm
+  # lockfile and the workflows' actions.
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -400,6 +414,26 @@ jobs:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
 
+  # On a pull request only: .github/scripts/vuln.sh resolves the ranges the published packages
+  # declare (packages/requirements.txt and packages/*/requirements.txt) at their floor and at
+  # their ceiling, for Python 3.11 and 3.12, and fails when either tree has a vulnerability of
+  # high or critical severity that has a fixed version: raise the floor past it. It downloads uv
+  # and Trivy with fetch-tool.sh and runs them without a token. The scheduled security scan
+  # resolves and scans the same trees on the default branch.
+  vuln:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the floor and the ceiling of the published ranges
+        run: .github/scripts/vuln.sh
+
   ci:
     # The branch ruleset requires only this check, so the jobs above and their
     # matrix legs can be renamed without editing the ruleset. always(): GitHub
@@ -407,7 +441,7 @@ jobs:
     # fail, when a needed job fails or is cancelled.
     name: CI
     if: always()
-    needs: [build, e2e-tests, e2e-tests-alpine, binary-stages, secrets, dependency-review]
+    needs: [build, e2e-tests, e2e-tests-alpine, binary-stages, secrets, dependency-review, vuln]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -440,6 +474,6 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          EXPECTED_JOBS: 6
-          PULL_REQUEST_JOBS: dependency-review
+          EXPECTED_JOBS: 7
+          PULL_REQUEST_JOBS: dependency-review vuln
         run: .github/scripts/ci-aggregate.sh

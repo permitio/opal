@@ -5,9 +5,14 @@ observe the cache growth that the memory-leak fix (PR2) eliminates.
 """
 import os
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict
 
-from fastapi import FastAPI, params
+from fastapi import Depends, FastAPI
+from opal_common.authentication.authz import require_unscoped_datasource
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.verifier import Unauthorized
+from opal_common.logger import logger
 from opal_server.git_fetcher import GitPolicyFetcher
 
 
@@ -50,18 +55,27 @@ def git_fetcher_cache_stats() -> Dict:
 def register_internal_stats_route(
     app: FastAPI,
     enabled: bool,
-    dependencies: Optional[List[params.Depends]] = None,
+    authenticator: JWTAuthenticator,
 ) -> None:
     """Mount GET /internal/git-fetcher-cache-stats only when enabled.
 
-    ``dependencies`` are applied to the route (e.g. the server's
-    ``JWTAuthenticator``) so the endpoint is protected when JWT verification
-    is enabled. When verification is disabled — as in the test bed, which
-    leaves ``OPAL_AUTH_PUBLIC_KEY`` unset — the authenticator is a no-op and
-    the route stays reachable without a token.
+    The cache keys it reports are the source ids of the repositories the
+    server serves, hashes of their URLs, so a caller could confirm a
+    guessed URL. With authentication on, only a ``datasource`` token
+    without an ``allowed_scopes`` claim may read it, as only it may list
+    every scope; any other token gets 401. With
+    authentication off (as in the test bed, which leaves
+    ``OPAL_AUTH_PUBLIC_KEY`` unset) it answers any request.
     """
     if not enabled:
         return
+
+    def require_datasource(claims: JWTClaims = Depends(authenticator)) -> None:
+        try:
+            require_unscoped_datasource(authenticator, claims)
+        except Unauthorized as ex:
+            logger.error(f"Unauthorized to get the git fetcher cache stats: {repr(ex)}")
+            raise
 
     # Deliberately a sync def: Starlette runs it in its own threadpool, which is
     # independent of the default loop executor opal uses for git fetches
@@ -71,7 +85,7 @@ def register_internal_stats_route(
     @app.get(
         "/internal/git-fetcher-cache-stats",
         include_in_schema=False,
-        dependencies=dependencies or [],
+        dependencies=[Depends(require_datasource)],
     )
     def _git_fetcher_cache_stats() -> Dict:
         return git_fetcher_cache_stats()

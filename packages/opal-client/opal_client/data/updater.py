@@ -13,6 +13,8 @@ from fastapi_websocket_rpc.rpc_channel import OnDisconnectCallback, RpcChannel
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
+from opal_client.data.dst_path import normalize_data_path
+from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.logger import logger
@@ -24,9 +26,21 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
+from opal_client.pubsub_connection import (
+    OpalPubSubClient,
+    pubsub_connect_kwargs,
+    pubsub_retry_config,
+    wait_before_reconnect_reload,
+)
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
-from opal_common.http_utils import is_http_error_response, redact_url
+from opal_common.fetcher.fetch_targets import refused_host, refused_method
+from opal_common.http_utils import (
+    FetchedResponseTooLargeError,
+    is_http_error_response,
+    read_limited_json,
+    redact_url,
+)
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import (
     DataEntryReport,
@@ -162,10 +176,16 @@ class DataUpdater:
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks = []
+        # Full reloads (get_base_policy_data) run one at a time
+        self._base_data_lock = asyncio.Lock()
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
         self._on_disconnect_callbacks = on_disconnect or []
+        # Whether this run has been connected before (a connect is then a reconnect)
+        self._has_connected = False
+        # Set by stop(): ends a wait before a reconnect reload at once
+        self._stop_requested = asyncio.Event()
 
     async def __aenter__(self):
         await self.start()
@@ -233,18 +253,22 @@ class DataUpdater:
             source=redact_url(url),
         )
 
+        limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
         try:
             async with ClientSession(
                 headers=self._extra_headers, trust_env=True
             ) as session:
                 response = await session.get(url, **self._ssl_context_kwargs)
+                body = await read_limited_json(response, url, limit)
                 if response.status == 200:
-                    return DataSourceConfig.model_validate(await response.json())
+                    return DataSourceConfig.model_validate(body)
                 else:
-                    error_details = await response.json()
                     raise ClientError(
-                        f"Fetch data sources failed with status code {response.status}, error: {error_details}"
+                        f"Fetch data sources failed with status code {response.status}, error: {body}"
                     )
+        except FetchedResponseTooLargeError as e:
+            logger.warning("{error}", error=str(e))
+            raise
         except:
             logger.exception("Failed to load data sources config")
             raise
@@ -256,7 +280,9 @@ class DataUpdater:
         and stores it in the policy store.
 
         This method also sets up any periodic data polling tasks for entries
-        that specify a 'periodic_update_interval'.
+        that specify a 'periodic_update_interval'. The polling tasks already
+        running are replaced only once the configuration was fetched: when
+        the fetch fails, they keep running. Calls run one at a time.
 
         Args:
             config_url (str, optional): A specific config URL to fetch from. If not given,
@@ -264,15 +290,19 @@ class DataUpdater:
             data_fetch_reason (str, optional): Reason for logging this fetch. Defaults to
                                                "Initial load".
         """
+        async with self._base_data_lock:
+            await self._load_base_policy_data(config_url, data_fetch_reason)
+
+    async def _load_base_policy_data(self, config_url: str, data_fetch_reason: str):
         logger.info(
             "Performing data configuration, reason: {reason}", reason=data_fetch_reason
         )
 
-        # If we're reconnecting, stop any old periodic tasks before fetching anew
-        await self._stop_polling_update_tasks()
-
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
+
+        # Only now that the config is in hand, stop the old periodic tasks
+        await self._stop_polling_update_tasks()
 
         init_entries, periodic_entries = [], []
         for entry in sources_config.entries:
@@ -303,11 +333,18 @@ class DataUpdater:
         """Invoked when the Pub/Sub client establishes a connection to the
         server.
 
-        By default, this re-fetches base policy data. Also publishes a
-        statistic event if statistics are enabled.
+        By default, this re-fetches base policy data, after a random
+        wait when it is a reconnect (see wait_before_reconnect_reload).
+        Also publishes a statistic event if statistics are enabled.
         """
         logger.info("Connected to server")
+        reconnected = self._has_connected
+        self._has_connected = True
         if self._fetch_on_connect:
+            if reconnected and not await wait_before_reconnect_reload(
+                self._stop_requested
+            ):
+                return
             await self.get_base_policy_data()
         if opal_common_config.STATISTICS_ENABLED:
             # Publish stats about the newly connected client
@@ -329,6 +366,8 @@ class DataUpdater:
         """Resets internal state so the updater can be started again after
         being stopped."""
         self._stopping = False
+        self._has_connected = False
+        self._stop_requested.clear()
         self._tasks.restart()
 
     async def start(self):
@@ -353,7 +392,7 @@ class DataUpdater:
         callback.
         """
         logger.info("Subscribing to topics: {topics}", topics=self._data_topics)
-        self._client = PubSubClient(
+        self._client = OpalPubSubClient(
             self._data_topics,
             self._update_policy_data_callback,
             methods_class=TenantAwareRpcEventClientMethods,
@@ -361,7 +400,9 @@ class DataUpdater:
             on_disconnect=[self.on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
+            retry_config=pubsub_retry_config(self._server_url),
             server_uri=self._server_url,
+            **pubsub_connect_kwargs(),
             **self._ssl_context_kwargs,
         )
         async with self._client:
@@ -388,6 +429,7 @@ class DataUpdater:
           - Stops the data fetcher and callback reporter.
         """
         self._stopping = True
+        self._stop_requested.set()
         logger.info("Stopping data updater")
 
         if self._client is not None:
@@ -520,7 +562,7 @@ class DataUpdater:
         if self._should_send_reports:
             # Merge into a single DataUpdateReport
             whole_report = DataUpdateReport(update_id=update.id, reports=reports)
-            extra_callbacks = self._callbacks_register.normalize_callbacks(
+            extra_callbacks = self._callbacks_register.normalize_message_callbacks(
                 update.callback.callbacks
             )
             # Asynchronously send the report to any configured callbacks
@@ -552,6 +594,18 @@ class DataUpdater:
             DataEntryReport: Includes information about whether data was fetched,
                 saved, and the computed hash for the data if successfully saved.
         """
+        refusal = self._refusal_reason(entry)
+        if refusal is not None:
+            logger.warning(
+                "Refused data entry for url {url}: {reason}",
+                url=redact_url(entry.url),
+                reason=refusal,
+            )
+            store_transaction._update_remote_status(
+                url=redact_url(entry.url), status=False, error=refusal
+            )
+            return DataEntryReport(entry=entry, fetched=False, saved=False)
+
         try:
             result = await self._fetch_data(entry)
         except Exception as e:
@@ -587,6 +641,30 @@ class DataUpdater:
             return DataEntryReport(
                 entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
             )
+
+    @staticmethod
+    def _refusal_reason(entry: DataSourceEntry) -> Optional[str]:
+        """Why the client will not apply a data entry, or None.
+
+        Its dst_path must stay under the policy store's data API, and an
+        entry to fetch must use a provider, host and method that
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS, OPAL_DATA_UPDATE_ALLOWED_HOSTS
+        and OPAL_DATA_UPDATE_ALLOWED_METHODS allow.
+        """
+        try:
+            normalize_data_path(entry.dst_path)
+        except ValueError as e:
+            return str(e)
+        if entry.data is None:
+            provider = refused_fetch_provider(entry.config)
+            if provider is not None:
+                return (
+                    f"fetch provider {provider!r} is not in "
+                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+                )
+            method = (entry.config or {}).get("method")
+            return refused_host(entry.url) or refused_method(method)
+        return None
 
     async def _fetch_data(self, entry: DataSourceEntry) -> JsonableValue:
         """Fetches data from a data source using the configured data fetcher.
@@ -655,9 +733,7 @@ class DataUpdater:
         Raises:
             Exception: If storing data fails for any reason.
         """
-        policy_store_path = entry.dst_path or ""
-        if policy_store_path and not policy_store_path.startswith("/"):
-            policy_store_path = f"/{policy_store_path}"
+        policy_store_path = normalize_data_path(entry.dst_path)
 
         # If splitting root-level data is enabled and the path is "/", each top-level key
         # is stored individually to avoid overwriting the entire data root.
@@ -703,10 +779,21 @@ class DataUpdater:
         logger.info("Splitting root data to {n} keys", n=len(data))
 
         for prefix, obj in data.items():
+            try:
+                path = normalize_data_path(f"/{prefix}")
+                if path == "/":
+                    raise ValueError(f"key {prefix!r} names the data root")
+            except ValueError as e:
+                logger.warning(
+                    "Refused data key from url {url}: {reason}",
+                    url=redact_url(url),
+                    reason=str(e),
+                )
+                continue
             await self._set_policy_data(
                 tx,
                 url=url,
-                path=f"/{prefix}",
+                path=path,
                 save_method=save_method,
                 data=obj,
             )

@@ -1,0 +1,36 @@
+---
+sidebar_position: 5
+title: Security
+---
+
+## Reporting a security issue
+
+Report security issues in OPAL privately, through GitHub's private reporting: open
+[a private report](https://github.com/permitio/opal/security/advisories/new) (the **Security**
+tab of the repository, then **Report**). Please don't open a public issue, pull request or
+discussion for it. The repository's [SECURITY.md](https://github.com/permitio/opal/blob/master/SECURITY.md)
+says what to include.
+
+## Supported versions
+
+Fixes are released for the latest minor version only.
+
+| Version | Supported |
+| ------- | --------- |
+| 0.10.x  | Yes       |
+| < 0.10  | No        |
+
+## Running OPAL securely
+
+- **Serve OPAL over TLS.** Put the server behind HTTPS (terminating TLS at a load balancer is
+  fine), and point clients at its `https://` and `wss://` addresses. The server hands clients
+  the data sources' configuration, which can hold credentials.
+- **Run the server with JWT keys and a master token.** Without `OPAL_AUTH_PUBLIC_KEY` the
+  server does not check tokens. See
+  [security parameters](/getting-started/running-opal/run-opal-server/security-parameters)
+  and [obtaining client tokens](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
+- **Give each caller the token type it needs.** Clients get `client` tokens; services that
+  publish data updates get `datasource` tokens.
+- **Keep secrets in a secret store** (the master token, the private key, policy repository and
+  data source credentials), not in your source code or images.
+- **Keep OPAL up to date** with the supported version above.

@@ -2099,10 +2099,12 @@ async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
 async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
     tmp_path,
 ):
-    """``-a -d`` without ``-k`` drops what nothing references, and a PDP's diff
-    base may be a commit a force-push took off the branch.
+    """``-a -d`` without ``-k`` drops what nothing references, and a PDP's last
+    commit may be one a force-push took off the branch.
 
-    The reflogs keep it, and ``-k`` would keep it without them.
+    The reflogs keep it, and ``-k`` would keep it without them. A bundle
+    asked for from it is the full bundle: it is no longer in the branch's
+    history (scope_policy_base_hash_test).
     """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 2)
@@ -2127,8 +2129,8 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
         assert fresh.get(old_tip) is not None
     finally:
         fresh.free()
-    diff = await run_sync(scope.fetcher.make_bundle, old_tip)
-    assert (diff.old_hash, diff.hash) == (old_tip, new_tip)
+    bundle = await run_sync(scope.fetcher.make_bundle, old_tip)
+    assert (bundle.old_hash, bundle.hash) == (None, new_tip)
 
 
 # --- run at the end of the sync pass: ScopesService.sync_scopes ----------------
@@ -3093,7 +3095,8 @@ async def test_no_repack_starts_while_a_sync_pass_runs(tmp_path, monkeypatch, em
     repack running beside it would fill every slot with waiters for that clone
     and stall the whole pass.
 
-    The mark stays; the pass that ends last repacks it.
+    The mark stays, and each deferral is counted; the pass repacks it at
+    its end.
     """
     spy = _RepackSpy()
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
@@ -3109,6 +3112,7 @@ async def test_no_repack_starts_while_a_sync_pass_runs(tmp_path, monkeypatch, em
     assert spy.calls == []
     assert scope.source_id in git_fetcher._repacks_due
     assert git_fetcher._sync_passes_in_flight == 0
+    assert _skips(emitted) == [{"reason": "pass_in_flight"}] * 2
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
     assert spy.calls == [str(scope.clone_path)]
@@ -3240,40 +3244,6 @@ async def test_remove_clone_dir_exclusive_where_flock_fails(tmp_path, monkeypatc
         assert await git_fetcher.remove_clone_dir_exclusive(str(clone)) is True
         assert not clone.exists()
     assert git_fetcher._repack_lock_fds == set()
-
-
-@pytest.mark.asyncio
-async def test_passes_that_never_stop_defer_a_repack_for_half_an_hour_at_most(
-    tmp_path, monkeypatch, emitted
-):
-    """Each deferral is counted; once the mark is _PASS_DEFER_MAX_SECONDS old
-    the repack runs beside the pass instead of waiting for a gap that never
-    comes."""
-    spy = _RepackSpy()
-    monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
-    scope = _ScopeRepo(tmp_path, "s1")
-    await scope.fetched(_LIMIT - 1)
-    scope.push()
-    await scope.sync()
-    due = git_fetcher._repacks_due[scope.source_id]
-    assert due.marked_at is not None
-
-    with GitPolicyFetcher.sync_pass():
-        await GitPolicyFetcher.run_due_repacks({scope.source_id})
-        assert spy.calls == []
-        assert _skips(emitted) == [{"reason": "pass_in_flight"}]
-
-        # A later fetch's mark keeps the first mark's time.
-        scope.push()
-        await scope.sync()
-        assert git_fetcher._repacks_due[scope.source_id].marked_at == due.marked_at
-
-        git_fetcher._repacks_due[scope.source_id] = git_fetcher._repacks_due[
-            scope.source_id
-        ]._replace(marked_at=due.marked_at - git_fetcher._PASS_DEFER_MAX_SECONDS)
-        await GitPolicyFetcher.run_due_repacks({scope.source_id})
-    assert spy.calls == [str(scope.clone_path)]
-    assert _count_pack_files(scope.clone_path) == 1
 
 
 @pytest.mark.asyncio
@@ -3889,6 +3859,14 @@ async def test_libgit2_and_git_fetch_a_housekept_clone(tmp_path, monkeypatch):
     _git(clone, "fsck", "--no-progress")
 
 
+def _clone_with_reflogs(url: str, clone: Path) -> None:
+    """A clone made before scope clones had reflogs off: by libgit2 with its
+    defaults, and with the marker of a clone made with per-credential ids
+    (with that setting off, a clone with no marker is used as well)."""
+    pygit2.clone_repository(url, str(clone)).free()
+    git_cli.write_clone_id_marker(clone / ".git", clone.name)
+
+
 @pytest.mark.asyncio
 async def test_a_clone_made_with_reflogs_is_cleaned_by_its_next_pass(tmp_path, emitted):
     """A clone made before scope clones had reflogs off, its refs loose and a
@@ -3896,7 +3874,7 @@ async def test_a_clone_made_with_reflogs_is_cleaned_by_its_next_pass(tmp_path, e
     pass after a fetch of it, well below the pack limit, and writes no reflog
     after it."""
     scope = _ScopeRepo(tmp_path, "s1")
-    pygit2.clone_repository(scope.fetcher._source.url, str(scope.clone_path)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
     await scope.sync()
     assert _reflogs_setting(scope.clone_path) == "true"  # the premise
     assert "refs/heads/scopes/s1" in _reflogs(scope.clone_path)
@@ -4096,7 +4074,7 @@ async def test_with_libgit2_pruning_the_ref_steps_alone_remove_the_reflogs(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
     scope = _ScopeRepo(tmp_path, "s1")
     clone = scope.clone_path
-    pygit2.clone_repository(scope.fetcher._source.url, str(clone)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, clone)
     await scope.sync()
     assert "refs/heads/scopes/s1" in _reflogs(clone)  # the premise
     assert set(git_fetcher._repacks_due) == {scope.source_id}
@@ -4148,7 +4126,7 @@ async def test_with_libgit2_pruning_a_failed_config_alone_waits_out_the_cooldown
         refs_steps=True,
     )
     scope = _ScopeRepo(tmp_path, "s1")
-    pygit2.clone_repository(scope.fetcher._source.url, str(scope.clone_path)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
     await scope.sync()
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})

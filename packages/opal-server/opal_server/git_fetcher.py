@@ -1,10 +1,15 @@
 import asyncio
+import base64
+import binascii
 import datetime
 import errno
 import fcntl
 import hashlib
+import hmac
 import inspect
+import ipaddress
 import itertools
+import json
 import math
 import os
 import re
@@ -12,6 +17,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -28,19 +34,29 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterable,
     List,
     NamedTuple,
     Optional,
+    Sequence,
+    Set,
     Tuple,
+    Union,
     cast,
 )
+from urllib.parse import urlsplit
 
 import pygit2
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from ddtrace import tracer
+from git import Commit as GitCommit
 from git import Repo
+from git.exc import GitCommandError
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import redact_sensitive_text, redact_url
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyBundle
@@ -48,16 +64,46 @@ from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     SSHAuthData,
+    UserPassAuthData,
 )
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    CLONE_ID_MARKER,
     GitCliBusyError,
     GitCliError,
+    GitCliHostKeyError,
     GitCliLocalError,
     GitCliRefusedSourceError,
+    LowDiskSpaceError,
     cli_clone,
     cli_fetch,
+    clone_id_problem,
+    clones_total,
+    host_key_record,
+    known_hosts_file,
+    known_hosts_problem,
+    low_disk_problem,
+    max_total_clone_bytes,
+    note_clone_size,
+    refuse_low_disk,
+    routes_through_git,
+    source_auth_problem,
+    ssh_host_port,
+    stored_remote_url,
+    total_problem,
+    write_clone_id_marker,
+)
+from opal_server.scopes.source_url import (
+    HOST_PATTERN_PROBLEM,
+    ResolvedHosts,
+    ScopeSourceRefusedError,
+    check_stored_source,
+    checks_redirects,
+    follow_no_redirects,
+    holds_host_pattern,
+    is_policy_repo_url,
+    source_host,
 )
 from pygit2 import (
     KeypairFromMemory,
@@ -69,7 +115,8 @@ from pygit2 import (
     discover_repository,
     reference_is_valid_name,
 )
-from pygit2.enums import FetchPrune
+from pygit2.enums import CredentialType, FetchPrune
+from pygit2.ffi import C as libgit2
 
 # Source ids whose scope git op (clone/fetch) is still running on a pool thread
 # — including one that already exceeded its timeout but whose blocking pygit2
@@ -84,6 +131,64 @@ _git_busy_lock = threading.Lock()
 class GitConcurrencyLimitExceeded(RuntimeError):
     """Raised when in-flight (live + zombie) git ops reach
     SCOPES_GIT_MAX_ZOMBIES."""
+
+
+class GitHostShareExceeded(GitConcurrencyLimitExceeded):
+    """Raised for a clone or fetch of a source whose host has taken its
+    SCOPES_GIT_HOST_SHARE of timed-out ops while another of its ops is in
+    flight."""
+
+
+class GitScopeOpInFlight(GitConcurrencyLimitExceeded):
+    """Raised for a clone or fetch of a scope that has one alive already, past
+    its timeout or not, whatever its source: a scope never has more than
+    one."""
+
+
+class SourceLookupTimeoutError(TimeoutError):
+    """The check of a source's URL before its clone or fetch, the lookup of its
+    host name included, ran past SCOPES_GIT_FETCH_TIMEOUT; nothing ran.
+
+    A TimeoutError, so the op counts, logs and backs off as one.
+    """
+
+
+class CredentialsNotGivenError(pygit2.GitError):
+    """libgit2 asked GitCallback for credentials it does not give: for a URL
+    that is not the source's own server, or of a kind the source has none
+    of.
+
+    Raised from the callback, kept by pygit2 and raised again from the
+    clone or fetch, where it counts as a git error.
+    """
+
+
+class CloneTooLargeError(pygit2.GitError):
+    """A scope clone's download, or the clone once a clone or fetch ended, is
+    past SCOPES_GIT_MAX_CLONE_BYTES.
+
+    Raised from GitCallback.transfer_progress (libgit2 stops the op), or
+    by the fetcher once an op ended.
+    """
+
+
+def max_clone_bytes() -> int:
+    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
+    otherwise."""
+    try:
+        limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
+    except (TypeError, ValueError):
+        return 0
+    return max(limit, 0)
+
+
+class HostKeyRefusedError(pygit2.GitError):
+    """The git host's SSH key, refused by libgit2: not the one recorded for the
+    host, or, with SCOPES_GIT_SSH_KNOWN_HOSTS set, not in that file.
+
+    Raised from GitCallback.certificate_check, kept by pygit2 and raised
+    again from the clone or fetch.
+    """
 
 
 class CloneNotPopulatedError(ValueError):
@@ -121,6 +226,38 @@ class CloneNotPopulatedError(ValueError):
 
     waited_seconds: float = 0.0
     client_disconnected: bool = False
+
+
+class _InvalidClone(Exception):
+    """The clone is not a repository, or is corrupt beyond use: delete it and
+    clone again.
+
+    ``reason`` tags opal_server.scopes.clone_deletions.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _check_object_dirs_readable(git_dir: Path, oid: str) -> None:
+    """Raise PermissionError when this process cannot list a directory libgit2
+    reads ``oid`` from: objects/, its loose fan-out directory, objects/pack.
+
+    libgit2 reads an object in a directory it cannot list as not found, which
+    says nothing about the clone. A fan-out or pack directory that is not
+    there is no fault: the object lives elsewhere.
+    """
+    objects = git_dir / "objects"
+    for directory in (objects, objects / oid[:2], objects / "pack"):
+        try:
+            is_dir = stat.S_ISDIR(os.stat(directory).st_mode)
+        except FileNotFoundError:
+            continue
+        if is_dir and not os.access(directory, os.R_OK | os.X_OK):
+            raise PermissionError(
+                errno.EACCES, os.strerror(errno.EACCES), str(directory)
+            )
 
 
 class BranchHeadNotFoundError(ValueError):
@@ -314,6 +451,7 @@ def _reset_git_executor_after_fork() -> None:
     place FIRST (dropping it without a matching acquire — re-acquiring would
     deadlock), then mutate _git_busy directly (child is single-threaded here)."""
     global _git_busy_lock, _repack_lock, _sync_passes_in_flight
+    global _host_ops_generation, _source_lookups
     reinit = getattr(_git_busy_lock, "_at_fork_reinit", None)
     if callable(reinit):
         reinit()
@@ -321,6 +459,14 @@ def _reset_git_executor_after_fork() -> None:
         _git_busy_lock = threading.Lock()
     _live_ops_semaphores.clear()
     _git_busy.clear()
+    _source_lookups = None
+    _host_ops_generation += 1
+    for host, ops in list(_host_ops.items()):
+        ops.in_flight = ops.timed_out = 0
+        ops.logged = False
+        if not ops.unanswered:
+            del _host_ops[host]
+    _scope_ops.clear()
     # A repack running in the parent has no thread here to release it.
     _repack_lock = threading.Lock()
     # Nor does a pass the parent was running continue here.
@@ -411,6 +557,13 @@ def drain_git_ops(timeout: float) -> bool:
             with _git_busy_lock:
                 return not _git_busy and not git_cli.background_ops()
         time.sleep(0.05)
+
+
+def source_busy(source_id: str) -> bool:
+    """Whether a task of this process holds or waits for the source's
+    lock_source, or a git op of it is still running on a pool thread."""
+    lock = GitPolicyFetcher.repo_locks.get(source_id)
+    return git_op_in_flight(source_id) or (lock is not None and _lock_is_busy(lock))
 
 
 def git_busy_count() -> int:
@@ -604,6 +757,9 @@ emit_sources_in_backoff = _emit_sources_in_backoff
 # Unicode and also matches e.g. Arabic-Indic digits. Shared with
 # scopes/purge.py, which validates the ids a purge names.
 SOURCE_ID_RE = re.compile(r"\A[0-9a-f]{64}-[0-9]+\Z")
+# A full commit hash, as a bundle's ``hash`` gives it, and the only form of a
+# client's base_hash a policy bundle is diffed from (see diff_base_commit).
+_COMMIT_HASH_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _HUNG_MARKER_SUFFIX = ".hung"
 # Part of a marker's name, with the pid, a per-process sequence and a random
 # part. The random part is what keeps names apart across a container restarted
@@ -948,6 +1104,8 @@ async def run_in_git_executor(
     busy_key=None,
     marker_dir: Optional[Path] = None,
     mark_when_hung: bool = False,
+    hosts: Sequence[str] = (),
+    scope: Optional[str] = None,
     **kwargs,
 ):
     """Run a blocking git call on its own daemon thread with a hard timeout.
@@ -979,8 +1137,19 @@ async def run_in_git_executor(
     writes a marker file of its own in it and removes only that file once it
     actually returns, so a marker that survives the process (a container
     restart) says the op never finished. See reclone_hung_scope_clones.
+
+    ``hosts`` are what a clone or fetch counts for in SCOPES_GIT_HOST_SHARE
+    (its source's host name and the addresses it was checked at), and
+    ``scope`` the scope it runs for, which has no other op alive; neither for
+    an op that reaches no remote.
+
+    Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling,
+    GitHostShareExceeded once one of ``hosts`` has taken its share, and
+    GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
+    host_op = _HostOp(hosts, scope)
+    host_op.admit()
 
     loop = asyncio.get_running_loop()
     hung = _HungOpMarker(marker_dir, mark_when_hung)
@@ -992,12 +1161,17 @@ async def run_in_git_executor(
             succeeded = True
             return result
         finally:
+            host_op.gone()
             if busy_key is not None:
                 _mark_git_op_done(busy_key)
             hung.returned(succeeded)
 
     sem = _get_live_ops_semaphore()
-    await sem.acquire()
+    try:
+        await sem.acquire()
+    except BaseException:
+        host_op.gone()
+        raise
     released = False
 
     def _release_once():
@@ -1007,6 +1181,7 @@ async def run_in_git_executor(
             sem.release()
 
     try:
+        host_op.start()
         # Single-use executor: the op gets a private daemon thread, so a zombie
         # never blocks the next op the way a fixed shared pool does. shutdown
         # with wait=False just drops bookkeeping; the daemon thread dies with
@@ -1019,6 +1194,7 @@ async def run_in_git_executor(
         try:
             fut = loop.run_in_executor(executor, _runner)
         except BaseException:
+            host_op.gone()
             if busy_key is not None:
                 _mark_git_op_done(busy_key)
             executor.shutdown(wait=False)
@@ -1026,7 +1202,11 @@ async def run_in_git_executor(
         fut.add_done_callback(lambda f: executor.shutdown(wait=False))
 
         if not (timeout and timeout > 0):
-            return await fut
+            try:
+                return await fut
+            finally:
+                if fut.done() and not fut.cancelled():
+                    host_op.answered()
 
         # asyncio.wait (not wait_for) so a timeout does NOT cancel the future:
         # the thread runs to completion and clears busy_key; the done-callback
@@ -1038,7 +1218,9 @@ async def run_in_git_executor(
             # until the OS gives up, tracked only by busy_key.
             _release_once()
             hung.timed_out()
+            host_op.timed_out()
             raise TimeoutError(f"git operation exceeded {timeout}s")
+        host_op.answered()
         return fut.result()
     finally:
         _release_once()
@@ -1072,6 +1254,297 @@ def _refuse_at_zombie_cap() -> None:
             f"in-flight git ops ({git_busy_count()}) reached "
             f"SCOPES_GIT_MAX_ZOMBIES ({max_zombies})"
         )
+
+
+@dataclass
+class _HostOps:
+    """One source host's clones and fetches, for SCOPES_GIT_HOST_SHARE.
+
+    ``in_flight``: ops admitted and not gone (waiting for a slot, running,
+    or past their timeout and still running); ``timed_out``: those past
+    their timeout; ``unanswered``: timeouts since an op of the host last
+    finished within its timeout. ``logged``: the refusal of this episode
+    was logged.
+    """
+
+    in_flight: int = 0
+    timed_out: int = 0
+    unanswered: int = 0
+    logged: bool = False
+
+    def limited(self, share: int) -> bool:
+        return self.timed_out >= share or self.unanswered >= share
+
+
+# Guarded by _git_busy_lock: an op's end is counted on its own thread. Kept
+# across a fork, as the source backoff is, with no op in flight: the master's
+# threads are not the child's. An op admitted before a fork is of an older
+# generation, and counts no more.
+_host_ops: Dict[str, _HostOps] = {}
+_host_ops_generation = 0
+# Per scope id, its clones and fetches alive (admitted and not gone, a
+# timed-out one included): never more than one. Guarded by _git_busy_lock.
+_scope_ops: Dict[str, int] = {}
+
+
+def _host_share() -> Optional[int]:
+    """How many timed-out ops one host may take (SCOPES_GIT_HOST_SHARE of
+    SCOPES_GIT_MAX_ZOMBIES, rounded up); None for no limit per host."""
+    share = opal_server_config.SCOPES_GIT_HOST_SHARE
+    ceiling = opal_server_config.SCOPES_GIT_MAX_ZOMBIES
+    if ceiling <= 0 or not 0 < share < 1:
+        return None
+    return math.ceil(share * ceiling)
+
+
+def _settle_host(host: str, ops: _HostOps, share: Optional[int]) -> None:
+    """Under _git_busy_lock: end the episode of a host no longer limited, and
+    drop the record of one with nothing left to count."""
+    if share is None or not ops.limited(share):
+        ops.logged = False
+    if not (ops.in_flight or ops.timed_out or ops.unanswered):
+        _host_ops.pop(host, None)
+
+
+def refuse_if_limited(hosts: Sequence[str], scope: Optional[str]) -> None:
+    """Raise what _HostOp.admit raises for a new op of ``hosts`` and ``scope``,
+    counting nothing: so that such an op does no work, a name lookup
+    included, before its executor refuses it."""
+    _HostOp(hosts, scope).admit(count=False)
+
+
+class _HostOp:
+    """One clone or fetch's place in the _HostOps of its hosts (the host name
+    of its source, and the addresses that name was checked at) and in its
+    scope's count of ops alive.
+
+    ``admit`` before the op waits for a git slot, ``start`` once it has
+    one, ``timed_out`` when it passes its timeout, ``answered`` when it
+    finishes within it, and ``gone`` once nothing of it is left or it
+    never ran: exactly once, from any thread. With no hosts and no scope it
+    counts nowhere.
+    """
+
+    def __init__(self, hosts: Sequence[str], scope: Optional[str] = None) -> None:
+        self._hosts = tuple(dict.fromkeys(hosts))
+        self._scope = scope
+        self._generation: Optional[int] = None
+        self._timed_out = False
+        self._gone = False
+
+    def _counted(self) -> bool:
+        """Under _git_busy_lock: whether this op counts (admitted, and not
+        before a fork)."""
+        return self._generation == _host_ops_generation
+
+    def _refusal(
+        self, share: Optional[int], others: int
+    ) -> Optional[Tuple[str, bool, int, int]]:
+        """Under _git_busy_lock: for an op to refuse, one of its hosts limited
+        with more than ``others`` of its ops in flight: that host, whether
+        this is the first refusal of its episode and its two counts; None
+        otherwise."""
+        if share is None:
+            return None
+        for host in self._hosts:
+            ops = _host_ops.get(host)
+            if ops is None or not ops.limited(share) or ops.in_flight <= others:
+                continue
+            first = not ops.logged
+            ops.logged = True
+            return host, first, ops.timed_out, ops.unanswered
+        return None
+
+    def admit(self, *, count: bool = True) -> None:
+        """Count the op for its hosts and its scope (only check, without
+        ``count``).
+
+        Raises:
+            GitScopeOpInFlight: another op of the scope is alive.
+            GitHostShareExceeded: one of its hosts is limited and another of
+                that host's ops is in flight.
+        """
+        if not self._hosts and self._scope is None:
+            return
+        share = _host_share()
+        with _git_busy_lock:
+            busy = self._scope is not None and _scope_ops.get(self._scope, 0) > 0
+            refusal = None if busy else self._refusal(share, 0)
+            if not busy and refusal is None and count:
+                for host in self._hosts:
+                    _host_ops.setdefault(host, _HostOps()).in_flight += 1
+                if self._scope is not None:
+                    _scope_ops[self._scope] = _scope_ops.get(self._scope, 0) + 1
+                self._generation = _host_ops_generation
+        if busy:
+            self._refuse_scope()
+        if refusal is not None:
+            self._refuse(cast(int, share), *refusal)
+
+    def start(self) -> None:
+        """Once the op has its git slot: refuse it if one of its hosts was
+        limited while it waited and another of that host's ops is in flight.
+
+        Raises:
+            GitHostShareExceeded: as for admit; the op is gone.
+        """
+        share = _host_share()
+        with _git_busy_lock:
+            refusal = self._refusal(share, 1) if self._counted() else None
+        if refusal is not None:
+            self.gone()
+            self._refuse(cast(int, share), *refusal)
+
+    def timed_out(self) -> None:
+        with _git_busy_lock:
+            if not self._counted() or self._timed_out:
+                return
+            self._timed_out = True
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is None:
+                    continue
+                ops.unanswered += 1
+                if not self._gone:
+                    ops.timed_out += 1
+
+    def answered(self) -> None:
+        share = _host_share()
+        with _git_busy_lock:
+            if not self._counted() or self._timed_out:
+                return
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is not None:
+                    ops.unanswered = 0
+                    _settle_host(host, ops, share)
+
+    def gone(self) -> None:
+        share = _host_share()
+        with _git_busy_lock:
+            if not self._counted() or self._gone:
+                return
+            self._gone = True
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is None:
+                    continue
+                ops.in_flight -= 1
+                if self._timed_out:
+                    ops.timed_out -= 1
+                _settle_host(host, ops, share)
+            if self._scope is not None:
+                left = _scope_ops.get(self._scope, 1) - 1
+                if left > 0:
+                    _scope_ops[self._scope] = left
+                else:
+                    _scope_ops.pop(self._scope, None)
+
+    def _refuse_scope(self) -> None:
+        metrics.increment(
+            "opal_server.scopes.git_ops_refused",
+            tags={"pid": str(os.getpid()), "reason": "scope_busy"},
+        )
+        raise GitScopeOpInFlight(
+            f"scope {self._scope} has a git op still running, past its timeout "
+            "or not; it is tried again once that op is gone"
+        )
+
+    def _refuse(
+        self, share: int, host: str, first: bool, timed_out: int, unanswered: int
+    ) -> None:
+        if first:
+            logger.error(
+                "Refusing new scope git ops of host {host} while one is in "
+                "flight: {timed_out} of its ops are past their timeout and "
+                "{unanswered} timed out since one last finished within it, "
+                "against its share of {share} (SCOPES_GIT_HOST_SHARE of "
+                "SCOPES_GIT_MAX_ZOMBIES). The first that finishes within its "
+                "timeout ends this.",
+                host=host,
+                timed_out=timed_out,
+                unanswered=unanswered,
+                share=share,
+            )
+        metrics.increment(
+            "opal_server.scopes.git_ops_refused",
+            tags={"pid": str(os.getpid()), "reason": "host_share"},
+        )
+        raise GitHostShareExceeded(
+            f"host {host} has taken its share ({share}) of timed-out git ops "
+            "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
+        )
+
+
+# The threads that check a source's URL before each clone and fetch, the
+# lookup of its host name included (see check_source_off_loop). Made on first
+# use, and again in a forked child, whose copy of the parent's has no threads.
+_source_lookups: Optional[ThreadPoolExecutor] = None
+
+
+def _source_lookup_threads() -> ThreadPoolExecutor:
+    """As many threads as SCOPES_GIT_MAX_WORKERS, so that the lookups of a sync
+    pass's ops wait for none but each other's hung ones; not the event loop's
+    default executor, whose threads build policy bundles.
+
+    They are daemon threads, so that a lookup that never returns does
+    not hold up the process's exit.
+    """
+    global _source_lookups
+    if _source_lookups is None:
+        _source_lookups = _DaemonThreadPoolExecutor(
+            max_workers=max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS),
+            thread_name_prefix="opal-git-lookup",
+        )
+    return _source_lookups
+
+
+def _check_before_op(
+    url: str, libgit2_clone: bool, clones_dir: Optional[Path]
+) -> ResolvedHosts:
+    if clones_dir is not None:
+        refuse_low_disk(clones_dir)
+    return check_stored_source(url, libgit2_clone=libgit2_clone)
+
+
+async def check_source_off_loop(
+    url: str,
+    *,
+    libgit2_clone: bool,
+    timeout: float,
+    clones_dir: Optional[Path] = None,
+) -> Tuple[ResolvedHosts, float]:
+    """On the lookup threads, within ``timeout`` (none when it is 0 or less, or
+    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source.
+    What it resolved, and what is left of ``timeout`` for the op itself.
+
+    Raises:
+        LowDiskSpaceError: the clones' filesystem is below
+            SCOPES_GIT_MIN_FREE_BYTES.
+        ScopeSourceRefusedError: the source's URL is refused.
+        SourceLookupTimeoutError: the check ran past ``timeout``; a check
+            still queued for a thread never runs.
+    """
+    started = time.monotonic()
+    check = asyncio.get_running_loop().run_in_executor(
+        _source_lookup_threads(),
+        partial(_check_before_op, url, libgit2_clone, clones_dir),
+    )
+    if not (timeout > 0 and math.isfinite(timeout)):
+        return await check, timeout
+    ran_out = SourceLookupTimeoutError(
+        "checking the source's URL, resolving its host name included, took "
+        f"longer than SCOPES_GIT_FETCH_TIMEOUT ({timeout}s), so nothing was "
+        "fetched; check the server's DNS resolver"
+    )
+    try:
+        resolved = await asyncio.wait_for(check, timeout)
+    except TimeoutError:
+        raise ran_out from None
+    left = timeout - (time.monotonic() - started)
+    if left <= 0:
+        raise ran_out
+    return resolved, left
 
 
 class _HungOpMarker:
@@ -1164,6 +1637,8 @@ async def run_git_cli_op(
     busy_key: str,
     marker_dir: Optional[Path] = None,
     mark_when_hung: bool = False,
+    hosts: Sequence[str] = (),
+    scope: Optional[str] = None,
 ) -> None:
     """Run a git command-line op (``git_cli.cli_fetch`` or ``cli_clone``, given
     every argument but ``on_gone``) under the bookkeeping
@@ -1180,19 +1655,35 @@ async def run_git_cli_op(
     marker in ``marker_dir``. An op the end of the event loop cut short
     (on_gone told None: SIGKILLed, its clean-up left to the next op on the
     clone) leaves flight but keeps its marker, as a libgit2 op still
-    running when its process ended does.
+    running when its process ended does. ``hosts`` and ``scope`` count the op
+    as run_in_git_executor's do, past its timeout until its on_gone; a local
+    failure (GitCliLocalError) is no answer of the host's.
 
-    Raises what the op raises, and GitConcurrencyLimitExceeded at the cap.
+    Raises what the op raises, GitConcurrencyLimitExceeded at the cap,
+    GitHostShareExceeded once one of ``hosts`` has taken its share, and
+    GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
+    host_op = _HostOp(hosts, scope)
+    host_op.admit()
     hung = _HungOpMarker(marker_dir, mark_when_hung)
     loop = asyncio.get_running_loop()
     sem = _get_live_ops_semaphore()
-    await sem.acquire()
     try:
+        await sem.acquire()
+    except BaseException:
+        host_op.gone()
+        raise
+    try:
+        host_op.start()
         _mark_git_op_started(busy_key)
+
+        def _timed_out() -> None:
+            host_op.timed_out()
+            hung.timed_out()
+
         timer = (
-            loop.call_later(timeout, hung.timed_out)
+            loop.call_later(timeout, _timed_out)
             if timeout and math.isfinite(timeout) and timeout > 0
             else None
         )
@@ -1200,11 +1691,22 @@ async def run_git_cli_op(
         def _gone(how: Optional[bool]) -> None:
             if timer is not None:
                 timer.cancel()
+            host_op.gone()
             _mark_git_op_done(busy_key)
             if how is not None:
                 hung.returned(how)
 
-        await op(on_gone=_gone)
+        try:
+            await op(on_gone=_gone)
+        except TimeoutError:
+            host_op.timed_out()
+            raise
+        except GitCliLocalError:
+            raise
+        except Exception:
+            host_op.answered()
+            raise
+        host_op.answered()
     finally:
         sem.release()
 
@@ -1219,6 +1721,9 @@ async def run_git_cli_op(
 
 # How long git gets to exit on SIGTERM before SIGKILL. On TERM, repack removes
 # its own ``.tmp-<pid>-pack-*`` files; pack-objects just dies (see the sweep).
+# How often libgit2's progress callback reads the free space of the clones'
+# filesystem (SCOPES_GIT_MIN_FREE_BYTES), as the git command line's watcher does.
+_DISK_READ_SECONDS = 0.5
 _REPACK_TERM_GRACE_SECONDS = 10.0
 # How long to wait for the group to be reaped after SIGKILL. Only a process
 # stuck in uninterruptible I/O outlives it. The worst case for one call is
@@ -1614,6 +2119,36 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
     # Shielded: cancelled while still queued for an executor thread, the
     # work item would be dropped and the lock fd never closed.
     return await asyncio.shield(run_sync(_rmtree_then_drop_lock, path, fd))
+
+
+def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
+    """Remove the scope clone at ``path`` unless a git op holds it: True when
+    it was removed, False while a repack holds the repack lock or a git op the
+    clone's own lock (nothing removed), None when it was gone already. Never
+    waits for either lock. Where the locks cannot be taken at all, removes it
+    only as _removes_without_lock allows. Blocking.
+
+    Raises:
+        OSError: the removal failed, or a lock could not be taken.
+    """
+    try:
+        fd = _take_repack_lock(_repack_lock_dir(path))
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        if not _removes_without_lock(path, e):
+            raise
+        try:
+            _remove_clone_tree(path)
+        except FileNotFoundError:
+            return None
+        return True
+    if fd is None:
+        return False
+    try:
+        return _rmtree_then_drop_lock(path, fd)
+    except FileNotFoundError:
+        return None
 
 
 def _rmtree_then_drop_lock(path: str, fd: int) -> bool:
@@ -2394,9 +2929,11 @@ def _remove_reflogs_set_aside(git_dir: Path) -> None:
 
 def _init_scope_clone(path: str | bytes, bare: bool) -> Repository:
     """``clone_repository``'s repository callback: the new clone's repository,
-    with reflogs off before its fetch writes the first ref.
+    with reflogs off before its fetch writes the first ref, and its
+    CLONE_ID_MARKER.
 
-    Raises what writing the clone's config raises (pygit2.GitError), which
+    Raises what writing the clone's config raises (pygit2.GitError, also
+    for a marker that cannot be written), which
     fails the clone as any clone failure does: the clone writes its remote
     into that same config next, so it could not go ahead anyway. The
     repository is removed first. libgit2 removes a failed clone's directory
@@ -2407,6 +2944,11 @@ def _init_scope_clone(path: str | bytes, bare: bool) -> Repository:
     repo = pygit2.init_repository(path, bare)
     try:
         repo.config[_REFLOGS_SETTING] = False
+        clone = Path(os.fsdecode(path))
+        try:
+            write_clone_id_marker(clone / ".git", clone.name)
+        except OSError as e:
+            raise pygit2.GitError(f"cannot write the clone's {CLONE_ID_MARKER}: {e}")
     except pygit2.GitError:
         repo.free()
         try:
@@ -2542,13 +3084,13 @@ _repack_failed_at: Dict[str, float] = {}
 _repack_git_missing = False
 
 # Sync passes running in this process right now (phases 1 and 2; a pass leaves
-# the count before it repacks). A repack does not start while one runs: the
-# pass's syncs of a clone being repacked would wait for the repack under that
-# clone's lock_source, and phase 2 starts only once phase 1 has synced every
-# clone, so a repack during phase 1 would hold up the whole pass, every other
-# clone's scopes included, until it ended. The mark stays, and the pass that
-# ends last repacks it. Mutated only on the event loop; a forked child starts
-# from 0.
+# the count before it repacks). The leader runs one at a time (the watcher's
+# pass queue). A repack does not start while one runs: the pass's syncs of a
+# clone being repacked would wait for the repack under that clone's
+# lock_source, and phase 2 starts only once phase 1 has synced every clone, so
+# a repack during phase 1 would hold up the whole pass, every other clone's
+# scopes included, until it ended. The mark stays, and the pass repacks it at
+# its end. Mutated only on the event loop; a forked child starts from 0.
 _sync_passes_in_flight = 0
 
 
@@ -2579,9 +3121,8 @@ class _SyncPass:
 
 # Per task, not per process: asyncio copies the context into every task it
 # starts, so the syncs a pass runs see that pass, while a sync a bundle request
-# asked for, running beside the pass in a task of its own, sees none, and two
-# passes side by side (the boot sync next to the first periodic one) each see
-# their own.
+# or a refresh asked for, running beside the pass in a task of its own, sees
+# none.
 _current_sync_pass: ContextVar[Optional[_SyncPass]] = ContextVar(
     "_current_sync_pass", default=None
 )
@@ -2595,10 +3136,6 @@ def _running_sync_pass() -> Optional[_SyncPass]:
         return None
     return sync_pass
 
-
-# How long sync passes may keep deferring a due repack (see _pass_defers_repack)
-# before it runs beside one anyway.
-_PASS_DEFER_MAX_SECONDS = 1800.0
 
 # source_id -> time.monotonic() when _log_cooldown_once last logged it.
 _repack_cooldown_logged_at: Dict[str, float] = {}
@@ -2698,9 +3235,6 @@ class _DueRepack(NamedTuple):
     repo_path: str
     scope_id: str  # of the sync whose fetch marked it: the span's resource
     url: str  # redacted
-    # time.monotonic() of the first mark since the clone's last repack: a
-    # later fetch's mark keeps it. None: unknown, never counted as overdue.
-    marked_at: Optional[float] = None
 
 
 # source_id -> its clone, marked due by a fetch and repacked at the end of the
@@ -2868,6 +3402,25 @@ class PolicyFetcher:
         raise NotImplementedError()
 
 
+def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.Commit:
+    """The commit ``branch`` of ``remote`` is at in the clone: what
+    refs/remotes/<remote>/<branch> names, exactly.
+
+    Not ``<remote>/<branch>`` as git reads a name, which takes a tag of
+    that name (refs/tags/<remote>/<branch>) first, and a branch written as
+    a revision expression (``x~1``) as the commit it names.
+
+    Raises:
+        KeyError: there is no such ref, or the branch cannot name one.
+        pygit2.GitError: the ref's object cannot be read.
+    """
+    try:
+        ref = repo.lookup_reference(f"refs/remotes/{remote}/{branch}")
+    except pygit2.InvalidSpecError:
+        raise KeyError(f"{branch!r} names no ref") from None
+    return ref.peel(pygit2.Commit)
+
+
 class RepoInterface:
     """Manages a git repo with pygit2."""
 
@@ -2879,15 +3432,14 @@ class RepoInterface:
         base_branch: str,
     ) -> pygit2.Reference:
         if branch_name not in repo.branches.local:
-            base_remote_branch = f"{remote_name}/{base_branch}"
-            if repo.branches.remote.get(base_remote_branch) is not None:
-                (commit, _) = repo.resolve_refish(base_remote_branch)
-            else:
-                raise RuntimeError("Base branch was not found on remote")
+            try:
+                commit = remote_branch_commit(repo, remote_name, base_branch)
+            except KeyError:
+                raise RuntimeError("Base branch was not found on remote") from None
             logger.debug(
-                f"Created local branch '{branch_name}', pointing to: {commit.hex}"
+                f"Created local branch '{branch_name}', pointing to: {commit.id}"
             )
-            return repo.create_reference(f"refs/heads/{branch_name}", commit.hex)
+            return repo.create_reference(f"refs/heads/{branch_name}", commit.id)
         else:
             logger.debug(
                 f"No need to create local branch '{branch_name}': already exists!"
@@ -2914,10 +3466,8 @@ class RepoInterface:
     @staticmethod
     def get_commit_hash(repo: Repository, branch: str, remote: str) -> Optional[str]:
         try:
-            (commit, _) = repo.resolve_refish(f"{remote}/{branch}")
-            return commit.hex
-        except (pygit2.GitError, KeyError, pygit2.InvalidSpecError):
-            # InvalidSpecError: an empty branch, as for has_remote_branch.
+            return str(remote_branch_commit(repo, remote, branch).id)
+        except (pygit2.GitError, KeyError):
             return None
 
     @staticmethod
@@ -2926,9 +3476,11 @@ class RepoInterface:
         expected_remote_url: str,
     ) -> Repository:
         """Verifies that the repo we found in the directory matches the repo we
-        are wishing to clone."""
+        are wishing to clone: a remote's URL is the source's, or the source's
+        without its credentials (stored_remote_url)."""
+        expected = {expected_remote_url, stored_remote_url(expected_remote_url)}
         for remote in repo.remotes:
-            if remote.url == expected_remote_url:
+            if remote.url in expected:
                 logger.debug(
                     f"found target repo url is referred by remote: {remote.name}, url={redact_url(remote.url)}"
                 )
@@ -2936,6 +3488,207 @@ class RepoInterface:
         error: str = f"Repo mismatch! No remote matches target url: {redact_url(expected_remote_url)}, found urls: {[redact_url(remote.url) for remote in repo.remotes]}"
         logger.error(error)
         raise ValueError(error)
+
+
+def diff_base_commit(
+    repo: Repo, base_hash: Optional[str], head: GitCommit
+) -> Optional[GitCommit]:
+    """The commit a client's ``base_hash`` names, when a policy bundle may be
+    diffed from it to ``head``; else None, for the full bundle.
+
+    A clone holds every branch of its repository (a scope's clone is shared
+    by every scope of the repository), so a diff is made only from the full
+    hash of a commit in the history of ``head``, the head of the bundle's
+    branch: a diff from any other commit would name that commit and the files
+    of its tree. A short hash, a branch or tag name, a revision
+    expression, a tag object or a commit of another branch is never looked
+    up. opal-client sends the ``hash`` of the last bundle it loaded, the full
+    hash of that head then; after a force-push took that commit off the
+    branch, it gets the full bundle once.
+    """
+    if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+        return None
+    try:
+        base_commit = repo.commit(base_hash)
+        in_history = base_commit.hexsha == base_hash and repo.is_ancestor(
+            base_commit, head
+        )
+    except (ValueError, GitCommandError):
+        return None
+    return base_commit if in_history else None
+
+
+# PBKDF2 rounds for a userpass source's password in its clone id: the id is
+# in directory names, purge messages and logs, and a guessable password hashed
+# once could be found from it by trying candidates. Salted with the URL, so
+# that no table of hashes serves two URLs. A token or a private key, which
+# nobody picks by hand, is hashed once.
+_PASSWORD_HASH_ROUNDS = 100_000
+
+
+# (password, URL) -> _stretched_password's hash, per process.
+_stretched_passwords: Dict[Tuple[str, str], str] = {}
+# How many threads compute clone ids at once (compute_clone_ids): they are the
+# default executor's, which serves the policy route's bundles too.
+_CLONE_ID_THREADS = 4
+
+
+def _stretched_password(password: str, url: str) -> str:
+    """Once per password and URL in a process (7 to 50 ms each), whatever the
+    number of scopes, syncs and requests that read the id; compute_clone_ids
+    computes it off the event loop."""
+    key = (password, url)
+    stretched = _stretched_passwords.get(key)
+    if stretched is None:
+        stretched = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            f"opal-scope-clone:{url}".encode("utf-8"),
+            _PASSWORD_HASH_ROUNDS,
+        ).hex()
+        _stretched_passwords[key] = stretched
+    return stretched
+
+
+async def compute_clone_ids(sources: Iterable[object]) -> None:
+    """Compute, on threads, the slow part of the clone ids of the scope
+    ``sources`` this process has not computed yet (a userpass password's
+    PBKDF2, an SSH key's parse), so that GitPolicyFetcher.source_id, which runs
+    on the event loop, finds it cached. Nothing with
+    SCOPES_GIT_CLONE_PER_CREDENTIALS off. Never raises: what fails here is
+    computed by source_id when it is read.
+
+    pbkdf2_hmac lets go of the GIL, so a few run at once.
+    """
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return
+    work: Dict[object, Callable[[], str]] = {}
+    for source in sources:
+        if not isinstance(source, GitPolicyScopeSource):
+            continue
+        auth = source.auth
+        if isinstance(auth, UserPassAuthData):
+            key = (auth.password, source.url)
+            if key not in _stretched_passwords:
+                work[key] = partial(_stretched_password, *key)
+        elif isinstance(auth, SSHAuthData):
+            if auth.private_key not in _ssh_key_fingerprints:
+                work[auth.private_key] = partial(_ssh_key_fingerprint, auth.private_key)
+    if not work:
+        return
+    limit = asyncio.Semaphore(_CLONE_ID_THREADS)
+
+    async def _one(compute: Callable[[], str]) -> None:
+        async with limit:
+            await run_sync(compute)
+
+    try:
+        await asyncio.gather(*(_one(compute) for compute in work.values()))
+    except Exception as e:
+        logger.warning(
+            "Could not compute {count} clone ids off the event loop; they are "
+            "computed when read: {err!r}",
+            count=len(work),
+            err=e,
+        )
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _private_numbers(text: str) -> Optional[list]:
+    """The numbers that make the private key ``text`` parses to (OpenSSH or PEM
+    form, not encrypted), the same however the key is written: an RSA key's
+    exponent and primes, in order, an EC key's curve and private value, an
+    EdDSA key's seed, a DSA key's parameters and private value; None for text
+    that is no such key.
+
+    An RSA key is not checked for consistency (that takes tens of
+    milliseconds): a key whose modulus is another key's, with primes of
+    its own, gives its own primes.
+    """
+    data = (text + "\n").encode("utf-8")
+    try:
+        if b"-----BEGIN OPENSSH PRIVATE KEY-----" in data:
+            key = serialization.load_ssh_private_key(
+                data, password=None, unsafe_skip_rsa_key_validation=True
+            )
+        else:
+            key = serialization.load_pem_private_key(
+                data, password=None, unsafe_skip_rsa_key_validation=True
+            )
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return None
+    if isinstance(key, rsa.RSAPrivateKey):
+        rsa_numbers = key.private_numbers()
+        primes = sorted((rsa_numbers.p, rsa_numbers.q))
+        return ["rsa", rsa_numbers.public_numbers.e, *primes]
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return ["ec", key.curve.name, key.private_numbers().private_value]
+    if isinstance(key, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey)):
+        seed = key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+        return [type(key).__name__, seed.hex()]
+    if isinstance(key, dsa.DSAPrivateKey):
+        dsa_numbers = key.private_numbers()
+        group = dsa_numbers.public_numbers.parameter_numbers
+        return ["dsa", group.p, group.q, group.g, dsa_numbers.x]
+    return None
+
+
+# private key text -> _ssh_key_fingerprint's hash of it, per process.
+_ssh_key_fingerprints: Dict[str, str] = {}
+
+
+def _ssh_key_fingerprint(private_key: str) -> str:
+    """A hash of the SSH private key ``private_key`` holds, the same for every
+    spelling of one key: with or without a final newline, with CRLF line ends
+    or spaces at their ends, in OpenSSH or PEM form (_private_numbers). Text
+    that is no key is hashed with its lines stripped, tagged apart, so that it
+    never gets a key's hash.
+
+    Of the private numbers, not the public key: a key may hold another
+    key's public half beside private numbers of its own, and must not
+    share that key's clone. Cached per process: a parse takes up to a
+    millisecond.
+    """
+    fingerprint = _ssh_key_fingerprints.get(private_key)
+    if fingerprint is not None:
+        return fingerprint
+    text = "\n".join(line.strip() for line in private_key.strip().splitlines())
+    numbers = _private_numbers(text)
+    if numbers is None:
+        fingerprint = f"text:{_sha256(text)}"
+    else:
+        fingerprint = f"key:{_sha256(json.dumps(numbers))}"
+    _ssh_key_fingerprints[private_key] = fingerprint
+    return fingerprint
+
+
+def _credentials_fingerprint(url: str, auth: object) -> Optional[str]:
+    """What sets apart the clones of ``url`` fetched with ``auth``: its type,
+    its user and a hash of its secret; None for no credentials, and with
+    SCOPES_GIT_CLONE_PER_CREDENTIALS off.
+
+    An SSH key is hashed as the key it parses to (_ssh_key_fingerprint),
+    so one key written two ways is one clone; its public key is left
+    out: the private key decides what the server may read.
+    """
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return None
+    if isinstance(auth, GitHubTokenAuthData):
+        parts = ["github_token", _sha256(auth.token)]
+    elif isinstance(auth, UserPassAuthData):
+        parts = ["userpass", auth.username, _stretched_password(auth.password, url)]
+    elif isinstance(auth, SSHAuthData):
+        parts = ["ssh", auth.username, _ssh_key_fingerprint(auth.private_key)]
+    else:
+        return None
+    return json.dumps(parts)
 
 
 class GitPolicyFetcher(PolicyFetcher):
@@ -2966,7 +3719,7 @@ class GitPolicyFetcher(PolicyFetcher):
         self._base_dir = GitPolicyFetcher.base_dir(base_dir)
         self._source = source
         self._source_id = GitPolicyFetcher.source_id(self._source)
-        self._auth_callbacks = GitCallback(self._source)
+        self._auth_callbacks = GitCallback(self._source, self._base_dir)
         self._repo_path = self._base_dir / self._source_id
         self._remote = remote_name
         self._scope_id = scope_id
@@ -3237,11 +3990,10 @@ class GitPolicyFetcher(PolicyFetcher):
         async with GitPolicyFetcher.lock_source(self._source_id):
             # Re-checked under the lock: N syncs of one source that honour the
             # backoff and arrive together — phase 2 syncs a few of a clone's
-            # scopes at once, two passes can run side by side, and bundle
-            # requests ask for syncs — all pass the cheap pre-lock check
-            # before the first has failed and recorded, then serialise here;
-            # without this second look each would perform its own full clone
-            # attempt against the dead remote.
+            # scopes at once, and bundle requests ask for syncs — all pass the
+            # cheap pre-lock check before the first has failed and recorded,
+            # then serialise here; without this second look each would perform
+            # its own full clone attempt against the dead remote.
             if honor_backoff:
                 entry = self._backoff_entry()
                 if entry is not None:
@@ -3278,7 +4030,25 @@ class GitPolicyFetcher(PolicyFetcher):
                     # The probe opens/parses a fresh Repository handle from
                     # disk — off the event loop so a slow disk can't stall
                     # every other request being served on this worker.
-                    repo = await run_sync(self._get_valid_repo)
+                    invalid_reason: Optional[str] = None
+                    try:
+                        repo = await run_sync(self._get_valid_repo)
+                    except _InvalidClone as invalid:
+                        repo, invalid_reason = None, invalid.reason
+                    except OSError as e:
+                        # The server's side, not the clone's: a re-clone
+                        # would cost minutes and fix none of it.
+                        metrics.increment(
+                            "opal_server.scopes.git_op_skipped",
+                            tags={"reason": "clone_unreadable"},
+                        )
+                        logger.warning(
+                            "Could not open scope clone {path}, keeping it for "
+                            "the next sync: {err}",
+                            path=self._repo_path,
+                            err=repr(e),
+                        )
+                        return
                     if repo is not None:
                         pass_started = GitPolicyFetcher.current_pass_started()
                         should_fetch = await self._should_fetch(
@@ -3304,12 +4074,20 @@ class GitPolicyFetcher(PolicyFetcher):
                             fetch_started = datetime.datetime.now()
                             try:
                                 await self._fetch(repo)
+                            except ScopeSourceRefusedError as exc:
+                                self._count_refused_source("fetch", exc)
                             except GitCliBusyError as exc:
                                 # Not this sync's to fetch; the change check
                                 # below still reads what the clone holds.
                                 self._skip_busy(exc)
                             except GitCliLocalError as exc:
                                 self._count_local_failure("fetch", exc)
+                            except (GitCliHostKeyError, HostKeyRefusedError) as exc:
+                                self._count_host_key_refusal("fetch", exc)
+                                return
+                            except CloneTooLargeError as exc:
+                                await self._refuse_too_large("fetch", exc)
+                                return
                             except TimeoutError as exc:
                                 # Expected when a repo is unreachable: log cleanly
                                 # (no traceback) and skip, matching the clone path.
@@ -3345,6 +4123,11 @@ class GitPolicyFetcher(PolicyFetcher):
                                 # today, and that is left exactly as it was.
                                 raise
                             else:
+                                too_large = await self._past_size_limit()
+                                if too_large is not None:
+                                    await self._refuse_too_large("fetch", too_large)
+                                    return
+                                await run_sync(self._forget_url_credentials)
                                 fetched = True
                                 GitPolicyFetcher.repos_last_fetched[
                                     self._source_id
@@ -3400,6 +4183,11 @@ class GitPolicyFetcher(PolicyFetcher):
                             removed = await run_sync(
                                 _rmtree_unless_locked, str(self._repo_path)
                             )
+                            if removed:
+                                metrics.increment(
+                                    "opal_server.scopes.clone_deletions",
+                                    tags={"reason": invalid_reason},
+                                )
                         except FileNotFoundError:
                             removed = True  # already gone — the intended end state
                         except OSError as e:
@@ -3492,17 +4280,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # all the same: the due repack reads the marker, names the clone once
         # per cooldown and tells a dead repack from one still running.
         if packs >= limit or await run_sync(_ref_steps_due, path):
-            previous = _repacks_due.get(self._source_id)
             _repacks_due[self._source_id] = _DueRepack(
                 source_id=self._source_id,
                 repo_path=path,
                 scope_id=self._scope_id,
                 url=redact_url(self._source.url),
-                marked_at=(
-                    previous.marked_at
-                    if previous is not None and previous.marked_at is not None
-                    else time.monotonic()
-                ),
             )
 
     @staticmethod
@@ -3563,12 +4345,11 @@ class GitPolicyFetcher(PolicyFetcher):
         repack delays no notification, only the next syncs of its own
         clone: each repack runs under that clone's lock_source, which
         keeps every other git op of this process off the clone while git
-        rewrites its packs. None starts while another pass runs (the boot
-        sync next to the first periodic pass, a refresh of every scope):
-        its marks stay, and whichever pass ends last repacks them (see
-        _sync_passes_in_flight). A pass that starts while a repack runs
-        still waits for that one. One at a time, because repacks are
-        single-flight: run side by side, all but one would be skipped.
+        rewrites its packs. None starts while a pass runs (see
+        _sync_passes_in_flight): a refresh that marks a clone during a pass
+        leaves the repack to the end of that pass. One at a time, because
+        repacks are single-flight: run side by side, all but one would be
+        skipped.
 
         A mark whose source no scope uses any more (``live_source_ids``:
         every scope's, read at the start of the pass) is dropped. The rest
@@ -3662,35 +4443,20 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @staticmethod
     def _pass_defers_repack(source_id: str) -> bool:
-        """Whether a sync pass in flight keeps this repack from starting (see
-        _sync_passes_in_flight); the mark stays for the pass that ends last.
+        """Whether a sync pass in flight keeps this repack from starting.
 
-        Not once the mark is _PASS_DEFER_MAX_SECONDS old: passes that
-        overlap without end (POST /scopes/refresh called more often than a
-        pass takes) would otherwise leave the clone to grow forever. Every
-        deferral is counted as git_op_skipped with reason pass_in_flight.
+        The mark stays for the pass to repack at its end (see
+        _sync_passes_in_flight). Every deferral is counted as
+        git_op_skipped with reason pass_in_flight.
         """
         if not _sync_passes_in_flight:
-            return False
-        due = _repacks_due.get(source_id)
-        if (
-            due is not None
-            and due.marked_at is not None
-            and time.monotonic() - due.marked_at >= _PASS_DEFER_MAX_SECONDS
-        ):
-            logger.info(
-                "Repacking scope clone {source_id} while a sync pass runs: sync "
-                "passes have deferred its repack for {seconds:.0f}s",
-                source_id=source_id,
-                seconds=time.monotonic() - due.marked_at,
-            )
             return False
         metrics.increment(
             "opal_server.scopes.git_op_skipped", tags={"reason": "pass_in_flight"}
         )
         logger.debug(
             "Not repacking scope clone {source_id} while a sync pass runs: the "
-            "pass that ends last repacks it",
+            "pass repacks it at its end",
             source_id=source_id,
         )
         return True
@@ -3974,40 +4740,127 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.forget_repo(due.repo_path)
         return False
 
+    async def _check_source_allowed(
+        self, *, libgit2_clone: bool = False
+    ) -> Tuple[ResolvedHosts, float]:
+        """Before a clone or fetch, with either backend: refuse a source whose
+        host has taken its SCOPES_GIT_HOST_SHARE, then one whose URL this
+        server's settings refuse (scopes.source_url's check_stored_source,
+        which resolves its host name; a libgit2 clone's looks at the disk too),
+        within SCOPES_GIT_FETCH_TIMEOUT (check_source_off_loop). What it
+        resolved, for the op to connect to, and what is left of the timeout,
+        for the op itself.
+
+        Raises:
+            GitHostShareExceeded: the source's host has taken its share.
+            LowDiskSpaceError: the clones' filesystem has less free space
+                than SCOPES_GIT_MIN_FREE_BYTES.
+            ScopeSourceRefusedError: the source's URL is refused.
+            SourceLookupTimeoutError: the check ran past the timeout.
+        """
+        name = self._network_host()
+        refuse_if_limited((name,) if name is not None else (), self._scope_id)
+        return await check_source_off_loop(
+            self._source.url,
+            libgit2_clone=libgit2_clone,
+            timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
+            clones_dir=self._repo_path.parent,
+        )
+
+    def _network_host(self) -> Optional[str]:
+        """The host name SCOPES_GIT_HOST_SHARE counts this source's clones and
+        fetches for; None for POLICY_REPO_URL, which the operator sets."""
+        url = self._source.url
+        return None if is_policy_repo_url(url) else source_host(url)
+
+    def _network_hosts(self, resolved: ResolvedHosts) -> Tuple[str, ...]:
+        """What SCOPES_GIT_HOST_SHARE counts an op of this source for: its host
+        name and the addresses its check found (``resolved``), so that many
+        names of one address share that address's share."""
+        name = self._network_host()
+        if name is None:
+            return ()
+        found = {
+            a for addresses in resolved.addresses.values() for a in addresses or ()
+        }
+        return (name, *sorted(found))
+
+    def _count_refused_source(self, op: str, err: ScopeSourceRefusedError) -> None:
+        """The source's URL is one this server's settings refuse: counted with
+        reason source_refused, backed off (only a PUT of another URL, or a
+        change of the settings and a restart, makes it work), and logged at
+        ERROR with the setting that decides it."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures",
+            tags={"op": op, "reason": "source_refused"},
+        )
+        self._record_source_failure(err)
+        logger.error(
+            "Could not {op} {url} for scope {scope}: {err}",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            err=str(err),
+        )
+
     def _discover_repository(self, path: Path) -> bool:
         git_path: Path = path / ".git"
         return discover_repository(str(path)) and git_path.exists()
 
     async def _fetch(self, repo: Repository) -> None:
         """Fetch the clone's remote, with git (SCOPES_GIT_FETCH_WITH_CLI) or
-        libgit2.
+        libgit2, then measure the clone (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
 
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
         head.
+
+        Raises:
+            ScopeSourceRefusedError: the source's URL is one this server's
+                settings refuse (_check_source_allowed); nothing ran.
         """
-        timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
-        if git_cli_enabled():
-            await run_git_cli_op(
-                partial(
-                    cli_fetch,
-                    self._repo_path,
-                    self._remote,
-                    self._source,
-                    prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
+        try:
+            await self._fetch_unmeasured(repo)
+        finally:
+            await self._measure_clone()
+
+    async def _measure_clone(self) -> None:
+        """After an op on the clone: what it takes on disk now, for
+        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (git_cli.note_clone_size)."""
+        if max_total_clone_bytes():
+            await run_sync(note_clone_size, self._repo_path)
+
+    async def _fetch_unmeasured(self, repo: Repository) -> None:
+        """_fetch's clone or fetch itself."""
+        resolved, timeout = await self._check_source_allowed()
+        if self._uses_git_cli():
+            async with self._noting_a_recorded_host_key():
+                await run_git_cli_op(
+                    partial(
+                        cli_fetch,
+                        self._repo_path,
+                        self._remote,
+                        self._source,
+                        prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
+                        timeout=timeout,
+                        resolved=resolved,
+                        check_hop=partial(check_source_off_loop, libgit2_clone=False),
+                    ),
                     timeout=timeout,
-                ),
-                timeout=timeout,
-                busy_key=self._source_id,
-                marker_dir=hung_marker_dir(self._repo_path),
-                mark_when_hung=reclone_hung_enabled(),
-            )
+                    busy_key=self._source_id,
+                    marker_dir=hung_marker_dir(self._repo_path),
+                    mark_when_hung=reclone_hung_enabled(),
+                    hosts=self._network_hosts(resolved),
+                    scope=self._scope_id,
+                )
             return
+        self._refuse_auth_it_cannot_use()
         # What a git op whose process died left in the clone (a repack's
         # pack-refs killed with its container, say), as a git command-line
         # fetch removes it first: a stale packed-refs.lock or ref lock fails
         # every libgit2 fetch that has to update or prune that ref.
         await run_sync(git_cli.clean_up_unfinished_op, self._repo_path)
+        await self._prepare_libgit2_ssh()
         await run_in_git_executor(
             repo.remotes[self._remote].fetch,
             callbacks=self._auth_callbacks,
@@ -4020,33 +4873,58 @@ class GitPolicyFetcher(PolicyFetcher):
             busy_key=self._source_id,
             marker_dir=hung_marker_dir(self._repo_path),
             mark_when_hung=reclone_hung_enabled(),
+            hosts=self._network_hosts(resolved),
+            scope=self._scope_id,
         )
 
     async def _clone_repository(self) -> Repository:
         """Clone the source to the clone path, with git
-        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2; a handle on the clone."""
-        timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
-        if git_cli_enabled():
-            await run_git_cli_op(
-                partial(
-                    cli_clone,
-                    self._source.url,
-                    self._repo_path,
-                    self._source,
-                    remote=self._remote,
+        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2, then measure it
+        (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES); a handle on the clone.
+
+        Raises:
+            ScopeSourceRefusedError: the source's URL is one this server's
+                settings refuse (_check_source_allowed); nothing ran.
+        """
+        try:
+            return await self._clone_unmeasured()
+        finally:
+            await self._measure_clone()
+
+    async def _clone_unmeasured(self) -> Repository:
+        """_clone_repository's clone itself."""
+        uses_git_cli = self._uses_git_cli()
+        resolved, timeout = await self._check_source_allowed(
+            libgit2_clone=not uses_git_cli
+        )
+        if uses_git_cli:
+            async with self._noting_a_recorded_host_key():
+                await run_git_cli_op(
+                    partial(
+                        cli_clone,
+                        self._source.url,
+                        self._repo_path,
+                        self._source,
+                        remote=self._remote,
+                        timeout=timeout,
+                        resolved=resolved,
+                        check_hop=partial(check_source_off_loop, libgit2_clone=False),
+                    ),
                     timeout=timeout,
-                ),
-                timeout=timeout,
-                busy_key=self._source_id,
-                marker_dir=hung_marker_dir(self._repo_path),
-                mark_when_hung=reclone_hung_enabled(),
-            )
+                    busy_key=self._source_id,
+                    marker_dir=hung_marker_dir(self._repo_path),
+                    mark_when_hung=reclone_hung_enabled(),
+                    hosts=self._network_hosts(resolved),
+                    scope=self._scope_id,
+                )
             try:
                 return await run_sync(Repository, str(self._repo_path))
             except pygit2.GitError as e:
                 raise GitCliLocalError(
                     128, f"fatal: cannot open the new clone: {e}"
                 ) from None
+        self._refuse_auth_it_cannot_use()
+        await self._prepare_libgit2_ssh()
         return await run_in_git_executor(
             clone_repository,
             self._source.url,
@@ -4057,7 +4935,221 @@ class GitPolicyFetcher(PolicyFetcher):
             busy_key=self._source_id,
             marker_dir=hung_marker_dir(self._repo_path),
             mark_when_hung=reclone_hung_enabled(),
+            hosts=self._network_hosts(resolved),
+            scope=self._scope_id,
         )
+
+    def _refuse_auth_it_cannot_use(self) -> None:
+        """Before a libgit2 op: refuse auth the source cannot use for its URL
+        (git_cli.source_auth_problem), as the git command line refuses it
+        before git runs. libgit2 asks for no credentials for a file:// or
+        git:// URL, so its callback alone would let such a source sync.
+
+        Raises:
+            GitCliRefusedSourceError: the auth cannot be used.
+        """
+        problem = source_auth_problem(self._source.url, self._source.auth)
+        if problem is not None:
+            raise GitCliRefusedSourceError(128, f"fatal: {problem}")
+
+    def _uses_git_cli(self) -> bool:
+        """Whether this source's clones and fetches run git rather than
+        libgit2: with SCOPES_GIT_FETCH_WITH_CLI on, and, whatever the setting,
+        for an http(s) source with a token, a user and password, or a user or
+        password in its URL, and for one git is to connect to the addresses
+        its host name was checked at (git_cli.routes_through_git).
+
+        git's credential helper answers only for the source's own
+        protocol, host and port, after a redirect too.
+        """
+        return (
+            git_cli_enabled()
+            or _gives_credentials_over_http(self._source)
+            or routes_through_git(self._source.url)
+        )
+
+    def _host_key_file(self) -> Path:
+        """Where the host keys this source's SSH ops check are."""
+        strict = known_hosts_file()
+        if strict is not None:
+            return Path(strict)
+        host_port = ssh_host_port(self._source.url)
+        if self._uses_git_cli() and host_port is not None:
+            return host_key_record(self._repo_path.parent, *host_port)
+        return libgit2_host_key_record(self._repo_path.parent)
+
+    def _log_recorded_host_key(self, name: str) -> None:
+        logger.info(
+            "Recorded the SSH host key of {host} for {source_id} in {path}",
+            host=name,
+            source_id=self._source_id,
+            path=self._host_key_file(),
+        )
+
+    @asynccontextmanager
+    async def _noting_a_recorded_host_key(self):
+        """Around a git command-line op: log a host key ssh recorded for the
+        clone (trust on first use) during it, whatever its outcome."""
+        host_port = ssh_host_port(self._source.url)
+        if host_port is None or known_hosts_file() is not None:
+            yield
+            return
+        record = host_key_record(self._repo_path.parent, *host_port)
+
+        def _recorded() -> bool:
+            try:
+                return record.stat().st_size > 0
+            except FileNotFoundError:
+                return False
+
+        before = await run_sync(_recorded)
+        try:
+            yield
+        finally:
+            if not before and await run_sync(_recorded):
+                self._log_recorded_host_key(_known_hosts_name(*host_port))
+
+    async def _prepare_libgit2_ssh(self) -> None:
+        """Before a libgit2 op: its SSH host keys (see prepare_libgit2_ssh)."""
+        recorded = await run_sync(
+            prepare_libgit2_ssh, self._repo_path.parent, self._source.url
+        )
+        if recorded is not None:
+            self._log_recorded_host_key(recorded)
+
+    def _count_host_key_refusal(self, op: str, err: Exception) -> None:
+        """The git host's SSH key was refused: counted, backed off (only a
+        change on the host's side, or a reset of its record, fixes it), and
+        logged with the file to reset."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "host_key"}
+        )
+        self._record_source_failure(err)
+        path = self._host_key_file()
+        refresh = (
+            f"then refresh scope {self._scope_id} (POST "
+            f"/scopes/{self._scope_id}/refresh), whose fetch records the new key"
+        )
+        host_port = ssh_host_port(self._source.url)
+        try:
+            trusted = _read_trusted_known_hosts() if host_port is not None else None
+        except GitCliLocalError:
+            trusted = None
+        name = _known_hosts_name(*host_port).lower() if host_port is not None else ""
+        listed = trusted is not None and bool(trusted.keys(name))
+        if known_hosts_file() is not None:
+            how = f"it is not in SCOPES_GIT_SSH_KNOWN_HOSTS ({path})"
+        elif listed:
+            how = (
+                f"it is not one {trusted.path} lists for the host; if the host's key "
+                "did change, update that file"
+            )
+        elif self._uses_git_cli():
+            how = (
+                f"it is not the one recorded in {path} for the host; if the "
+                f"host's key did change, delete that file on each server, {refresh}"
+            )
+        else:
+            how = (
+                f"it is not one recorded in {path}; if the host's key did change, "
+                f"delete the host's lines there on each server, {refresh}"
+            )
+        if not listed and trusted is not None and trusted.revoked(name):
+            how += (
+                f"; {trusted.path} marks keys of the host @revoked, which are refused"
+            )
+        logger.error(
+            "Could not {op} {url} for scope {scope}: the git host's SSH key was "
+            "refused, as {how}: {err}",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            how=how,
+            err=repr(err),
+        )
+
+    def _forget_url_credentials(self) -> None:
+        """Once a clone or fetch of a source with credentials in its URL
+        succeeded: the clone's remote keeps the URL without them
+        (stored_remote_url), a clone libgit2 made, or one made before this,
+        included. A config that cannot be written is logged and left; the
+        next fetch tries again.
+
+        Where the URL changes, the clone's reflogs go too, and are turned
+        off, as a clone made now has them: libgit2 wrote ``clone: from
+        <the URL>`` into them. OPAL reads none.
+        """
+        stored = stored_remote_url(self._source.url)
+        if stored == self._source.url:
+            return
+        try:
+            repo = Repository(str(self._repo_path))
+            try:
+                if repo.remotes[self._remote].url == stored:
+                    return
+                repo.remotes.set_url(self._remote, stored)
+                repo.config[_REFLOGS_SETTING] = False
+            finally:
+                repo.free()
+        except (KeyError, pygit2.GitError, OSError) as e:
+            logger.warning(
+                "Could not take the credentials out of {path}'s remote URL: " "{err!r}",
+                path=self._repo_path,
+                err=e,
+            )
+            return
+        git_dir = self._repo_path / ".git"
+        _set_reflogs_aside(git_dir)
+        _remove_reflogs_set_aside(git_dir)
+
+    async def _past_size_limit(self) -> Optional[CloneTooLargeError]:
+        """Once a clone or fetch ended: the error for a clone past
+        SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk), or
+        None (within it, or no limit)."""
+        limit = max_clone_bytes()
+        if not limit:
+            return None
+        size = await run_sync(_tree_disk_bytes, self._repo_path / ".git")
+        if size <= limit:
+            return None
+        return CloneTooLargeError(
+            f"the clone takes {size} bytes, past SCOPES_GIT_MAX_CLONE_BYTES "
+            f"({limit} bytes)"
+        )
+
+    async def _refuse_too_large(self, op: str, err: CloneTooLargeError) -> None:
+        """A clone or fetch past SCOPES_GIT_MAX_CLONE_BYTES: counted with reason
+        too_large, backed off, logged at ERROR naming the setting, and what is
+        on disk of the clone removed when it is past the limit (a fetch libgit2
+        stopped left the clone as it was)."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "too_large"}
+        )
+        self._record_source_failure(err)
+        logger.error(
+            "Could not {op} {url} for scope {scope}: {err}; raise "
+            "OPAL_SCOPES_GIT_MAX_CLONE_BYTES to take it",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            err=str(err),
+        )
+        if await self._past_size_limit() is None:
+            return
+        GitPolicyFetcher.forget_repo(str(self._repo_path))
+        try:
+            removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            logger.warning(
+                "Failed to remove clone dir {path}: {err!r}",
+                path=self._repo_path,
+                err=e,
+            )
+            return
+        if not removed:
+            self._skip_locked_delete()
 
     def _skip_locked_delete(self) -> None:
         metrics.increment(
@@ -4088,6 +5180,19 @@ class GitPolicyFetcher(PolicyFetcher):
             if not removed:
                 self._skip_locked_delete()
                 return
+            if self._repo_path.exists():
+                # Part of it is left (a directory this server cannot read):
+                # a clone into it would fail, and back the source off for a
+                # fault of this server's.
+                logger.error(
+                    "Not cloning {url} for scope {scope}: {path} is still there "
+                    "after a delete that failed; remove it, or make it removable "
+                    "by this server",
+                    url=redact_url(self._source.url),
+                    scope=self._scope_id,
+                    path=self._repo_path,
+                )
+                return
         logger.info(
             "Cloning repo at '{url}' to '{path}'",
             url=redact_url(self._source.url),
@@ -4099,10 +5204,16 @@ class GitPolicyFetcher(PolicyFetcher):
         clone_started = datetime.datetime.now()
         try:
             repo = await self._clone_repository()
+        except ScopeSourceRefusedError as exc:
+            self._count_refused_source("clone", exc)
         except GitCliBusyError as exc:
             self._skip_busy(exc)
         except GitCliLocalError as exc:
             self._count_local_failure("clone", exc)
+        except (GitCliHostKeyError, HostKeyRefusedError) as exc:
+            self._count_host_key_refusal("clone", exc)
+        except CloneTooLargeError as exc:
+            await self._refuse_too_large("clone", exc)
         except (pygit2.GitError, GitCliError, TimeoutError) as exc:
             metrics.increment(
                 "opal_server.scopes.git_op_failures",
@@ -4123,6 +5234,12 @@ class GitPolicyFetcher(PolicyFetcher):
                 err=repr(exc),
             )
         else:
+            too_large = await self._past_size_limit()
+            if too_large is not None:
+                repo.free()
+                await self._refuse_too_large("clone", too_large)
+                return
+            await run_sync(self._forget_url_credentials)
             logger.info(f"Clone completed: {redact_url(self._source.url)}")
             # Cleared on the awaited SUCCESS of the git op itself, before the
             # local bookkeeping below: the remote is demonstrably reachable, so
@@ -4149,7 +5266,26 @@ class GitPolicyFetcher(PolicyFetcher):
             GitPolicyFetcher.repos[path] = Repository(path)
         return GitPolicyFetcher.repos[path]
 
-    def _get_valid_repo(self) -> Optional[Repository]:
+    def _get_valid_repo(self) -> Repository:
+        """The clone's repository, once it is known to be usable.
+
+        Raises:
+            _InvalidClone: pygit2 says the clone is not a repository or is
+                corrupt (a pygit2.GitError), the object the branch names
+                is gone, or the clone may hold what another scope's
+                credentials fetched (clone_id_problem).
+            OSError: the server could not read the clone (too many open
+                files, a permission): pygit2 raises OSError for libgit2's
+                OS errors, which say nothing about the clone.
+        """
+        problem = clone_id_problem(self._repo_path)
+        if problem is not None:
+            logger.warning(
+                "Not using the scope clone {path}, which is cloned again: {problem}",
+                path=self._repo_path,
+                problem=problem,
+            )
+            raise _InvalidClone("unknown_id")
         try:
             repo = self._get_repo()
             RepoInterface.verify_found_repo_matches_remote(repo, self._source.url)
@@ -4178,18 +5314,23 @@ class GitPolicyFetcher(PolicyFetcher):
                     # scope's siblings on it wait for in a sync pass.
                     return repo
                 if probe.get(ref.target) is None:
+                    _check_object_dirs_readable(
+                        self._repo_path / ".git", str(ref.target)
+                    )
                     logger.warning(
                         "Repo at {path} has refs but an unreadable object "
                         "store (missing head object) — treating as invalid",
                         path=self._repo_path,
                     )
-                    return None
+                    raise _InvalidClone("missing_object")
                 return repo
             finally:
                 probe.free()
-        except pygit2.GitError:
-            logger.warning("Invalid repo at: {path}", path=self._repo_path)
-            return None
+        except pygit2.GitError as e:
+            logger.warning(
+                "Invalid repo at {path}: {err}", path=self._repo_path, err=repr(e)
+            )
+            raise _InvalidClone("invalid") from None
 
     async def _should_fetch(
         self,
@@ -4253,13 +5394,14 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @property
     def local_branch_name(self) -> str:
-        # Use the scope id as local branch name, so different scopes could track the same remote branch separately
+        """The branch in the clone that holds the head this scope was last
+        given: scopes/<scope id>, so that scopes on one branch keep theirs
+        apart, or, for a scope id that cannot be in a ref name, scopes-hex/
+        and the id's hex, which no scope id's own form can be."""
         branch_name_unescaped = f"scopes/{self._scope_id}"
         if reference_is_valid_name(branch_name_unescaped):
             return branch_name_unescaped
-
-        # if scope id can't be used as a gitref (e.g invalid chars), use its hex representation
-        return f"scopes/{self._scope_id.encode().hex()}"
+        return f"scopes-hex/{self._scope_id.encode().hex()}"
 
     async def _notify_on_changes(self, repo: Repository):
         # Get the latest commit hash of the target branch
@@ -4279,7 +5421,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 repo, self.local_branch_name, self._remote, self._source.branch
             )
         else:
-            old_revision = local_branch.target.hex
+            old_revision = str(local_branch.target)
 
         await self.callbacks.on_update(old_revision, new_revision)
 
@@ -4336,6 +5478,13 @@ class GitPolicyFetcher(PolicyFetcher):
         # asyncio locks don't exclude executor threads — sharing the handle
         # here is a use-after-free. Same fresh-probe pattern as
         # _get_valid_repo's disk-truth check.
+        problem = clone_id_problem(self._repo_path)
+        if problem is not None:
+            # Taken for a clone not made yet: the sync a held bundle request
+            # asks for clones it again.
+            raise CloneNotPopulatedError(
+                f"The clone at {self._repo_path} is not served: {problem}"
+            )
         repo = Repository(str(self._repo_path))
         try:
             # Resolve the branch ref inline rather than via
@@ -4353,8 +5502,8 @@ class GitPolicyFetcher(PolicyFetcher):
             #     retryable 503, instead of telling the client "not retryable"
             #     for a scope that will recover on its own.
             try:
-                commit, _ = repo.resolve_refish(f"{self._remote}/{self._source.branch}")
-                head_commit_hash = commit.hex
+                commit = remote_branch_commit(repo, self._remote, self._source.branch)
+                head_commit_hash = str(commit.id)
             except KeyError:
                 # Split the KeyError by DISK STATE, not by the in-flight marker:
                 # an empty remote-tracking namespace means the clone has not been
@@ -4435,7 +5584,12 @@ class GitPolicyFetcher(PolicyFetcher):
         (branch_can_be_a_ref): the lookup raises InvalidSpecError otherwise.
 
         A fresh handle, for the reason _get_current_branch_head gives.
+        False for a clone that may hold what another scope's credentials
+        fetched too (clone_id_problem), which the next sync clones
+        again.
         """
+        if clone_id_problem(self._repo_path) is not None:
+            return False
         try:
             repo = Repository(str(self._repo_path))
         except pygit2.GitError:
@@ -4463,21 +5617,34 @@ class GitPolicyFetcher(PolicyFetcher):
                 bundle_ignore=self._source.bundle_ignore,
             )
             current_head_commit = repo.commit(self._get_current_branch_head())
-
-            if not base_hash:
-                return bundle_maker.make_bundle(current_head_commit)
-            else:
-                try:
-                    base_commit = repo.commit(base_hash)
-                    return bundle_maker.make_diff_bundle(
-                        base_commit, current_head_commit
+            base_commit = diff_base_commit(repo, base_hash, current_head_commit)
+            if base_commit is None:
+                if base_hash:
+                    logger.info(
+                        "Scope {scope_id}: base_hash is not the full hash of a "
+                        "commit in the history of the scope's branch; serving "
+                        "the full policy bundle",
+                        scope_id=self._scope_id,
                     )
-                except ValueError:
-                    return bundle_maker.make_bundle(current_head_commit)
+                return bundle_maker.make_bundle(current_head_commit)
+            return bundle_maker.make_diff_bundle(base_commit, current_head_commit)
 
     @staticmethod
     def source_id(source: GitPolicyScopeSource) -> str:
-        base = hashlib.sha256(source.url.encode("utf-8")).hexdigest()
+        """The id of the clone ``source`` is fetched into: its directory's name
+        in git_sources, and the key of its fetch state and backoff.
+
+        Sources on one URL share a clone only when their credentials are
+        the same, or when they have none (_credentials_fingerprint), so
+        no scope is served or fetches into a clone another scope's
+        credentials made. An id of a source without credentials, or of
+        any source with SCOPES_GIT_CLONE_PER_CREDENTIALS off, is the
+        URL's alone, as in earlier releases. The branch picks one of
+        SCOPES_REPO_CLONES_SHARDS clones.
+        """
+        fingerprint = _credentials_fingerprint(source.url, source.auth)
+        key = source.url if fingerprint is None else f"{source.url}\n{fingerprint}"
+        base = hashlib.sha256(key.encode("utf-8")).hexdigest()
         index = (
             hashlib.sha256(source.branch.encode("utf-8")).digest()[0]
             % opal_server_config.SCOPES_REPO_CLONES_SHARDS
@@ -4564,25 +5731,647 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.repo_locks.clear()
 
 
+# --- SSH host keys of the libgit2 fetch ----------------------------------------
+#
+# libgit2 checks an SSH host's key against <its home>/.ssh/known_hosts, its home
+# being one for the whole process. With SCOPES_GIT_SSH_KNOWN_HOSTS unset (trust
+# on first use) the home is this directory of the clones' directory. Its record
+# (libgit2_host_key_record) holds, per host and port, every key ssh-keyscan read
+# from the host the first time, and its known_hosts is made again before each op
+# from that record and the server user's known_hosts as it is then. With the
+# setting set, the home is the "strict" directory in it, whose known_hosts is a
+# link to the configured file.
+LIBGIT2_HOME = ".libgit2-home"
+_LIBGIT2_STRICT_HOME = "strict"
+_LIBGIT2_RECORD = "recorded_known_hosts"
+_KEYSCAN_TYPES = "ed25519,ecdsa,rsa"
+_KEYSCAN_CONNECT_SECONDS = 10
+_KEYSCAN_TIMEOUT_SECONDS = 60
+_KEYSCAN_STDERR_TAIL_CHARS = 300
+# libgit2's home is one for the whole process: set by one thread at a time.
+_libgit2_home_lock = threading.Lock()
+# The known_hosts libgit2 reads is made by one thread of the process at a time;
+# the file lock beside it orders the processes.
+_libgit2_known_hosts_lock = threading.Lock()
+# One ssh-keyscan at a time per host and port in this process; the file lock
+# beside the known_hosts orders the writes of processes.
+_keyscan_locks: Dict[Tuple[str, int], threading.Lock] = {}
+_keyscan_locks_lock = threading.Lock()
+
+
+def libgit2_known_hosts(clones_dir: Path) -> Path:
+    """The known_hosts file libgit2 checks SSH host keys against for the clones
+    in ``clones_dir``; absolute, as libgit2's home must be."""
+    home = Path(os.path.abspath(clones_dir)) / LIBGIT2_HOME
+    if known_hosts_file() is not None:
+        home = home / _LIBGIT2_STRICT_HOME
+    return home / ".ssh" / "known_hosts"
+
+
+def libgit2_host_key_record(clones_dir: Path) -> Path:
+    """The SSH host keys libgit2's ops on the clones in ``clones_dir`` trusted
+    on first use: one file for all of them, with, per host and port, each key
+    ssh-keyscan read from the host the first time. libgit2 reads it through
+    libgit2_known_hosts, made from it before each op."""
+    return Path(os.path.abspath(clones_dir)) / LIBGIT2_HOME / ".ssh" / _LIBGIT2_RECORD
+
+
+def _known_hosts_name(host: str, port: int) -> str:
+    """How known_hosts (and ssh-keyscan) names ``host`` on ``port``."""
+    return host if port == 22 else f"[{host}]:{port}"
+
+
+@dataclass(frozen=True)
+class _KnownHostsLine:
+    """One line of a known_hosts file: its marker (``@revoked``,
+    ``@cert-authority`` or none), its host field and its key (type and
+    data)."""
+
+    marker: str
+    hosts: str
+    key: str
+
+
+def _known_hosts_lines(data: bytes) -> List[_KnownHostsLine]:
+    """The lines of a known_hosts file, whatever bytes it holds (names and keys
+    are ASCII; a comment need not be); comments and lines with no key left
+    out."""
+    lines = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        marker = ""
+        if fields[0].startswith("@"):
+            marker, fields = fields[0], fields[1:]
+        if len(fields) < 3:
+            continue
+        lines.append(_KnownHostsLine(marker, fields[0], f"{fields[1]} {fields[2]}"))
+    return lines
+
+
+def _host_pattern_matches(pattern: str, name: str) -> bool:
+    regex = "".join(
+        ".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern
+    )
+    return re.fullmatch(regex, name, re.DOTALL) is not None
+
+
+def _field_names(field: str, name: str) -> bool:
+    """Whether a known_hosts host field names ``name`` (a known_hosts name, in
+    lower case), as ssh reads the field: a hashed name (``|1|salt|hash``), or
+    comma-separated patterns in which ``*`` and ``?`` match, and a matching
+    ``!pattern`` means no match."""
+    if field.startswith("|"):
+        parts = field.split("|")
+        if len(parts) != 4 or parts[1] != "1":
+            return False
+        try:
+            salt = base64.b64decode(parts[2], validate=True)
+            digest = base64.b64decode(parts[3], validate=True)
+        except (binascii.Error, ValueError):
+            return False
+        mine = hmac.new(salt, name.encode("utf-8"), hashlib.sha1).digest()
+        return hmac.compare_digest(mine, digest)
+    named = False
+    for pattern in field.lower().split(","):
+        negated = pattern.startswith("!")
+        if _host_pattern_matches(pattern[1:] if negated else pattern, name):
+            if negated:
+                return False
+            named = True
+    return named
+
+
+@dataclass(frozen=True)
+class _TrustedKnownHosts:
+    """The server user's known_hosts (git_cli.trusted_known_hosts) as it is
+    now."""
+
+    path: str
+    lines: List[_KnownHostsLine]
+
+    def revoked(self, name: str) -> Set[str]:
+        """The keys it marks @revoked for ``name`` (a known_hosts name, in
+        lower case)."""
+        return {
+            line.key
+            for line in self.lines
+            if line.marker == "@revoked" and _field_names(line.hosts, name)
+        }
+
+    def keys(self, name: str) -> List[str]:
+        """The keys it lists for ``name`` (a known_hosts name, in lower case),
+        less those it revokes for it; @cert-authority lines are not used
+        (libgit2 checks no certificate)."""
+        revoked = self.revoked(name)
+        return [
+            line.key
+            for line in self.lines
+            if not line.marker
+            and _field_names(line.hosts, name)
+            and line.key not in revoked
+        ]
+
+
+def _read_trusted_known_hosts() -> Optional[_TrustedKnownHosts]:
+    """The server user's known_hosts as it is now; None when there is none to
+    read (git_cli.trusted_known_hosts).
+
+    Raises:
+        GitCliLocalError: the file is there but cannot be read: it may name
+            the host, so no scan stands in for it.
+    """
+    path = git_cli.trusted_known_hosts()
+    if path is None:
+        return None
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise GitCliLocalError(
+            128,
+            f"fatal: cannot read {path}, which lists the SSH host keys trusted for "
+            f"the hosts it names: {e}",
+        ) from None
+    return _TrustedKnownHosts(path, _known_hosts_lines(data))
+
+
+def _recorded_keys(record: Path) -> List[Tuple[str, str]]:
+    """The (name, key) of each line of libgit2's record that names one host."""
+    try:
+        data = record.read_bytes()
+    except FileNotFoundError:
+        return []
+    return [
+        (line.hosts, line.key)
+        for line in _known_hosts_lines(data)
+        if not line.marker and "," not in line.hosts and not line.hosts.startswith("|")
+    ]
+
+
+def _names_host(record: Path, name: str) -> bool:
+    return any(recorded == name for recorded, _ in _recorded_keys(record))
+
+
+def _write_libgit2_known_hosts(
+    known_hosts: Path,
+    record: Path,
+    trusted: Optional[_TrustedKnownHosts],
+    name: str,
+) -> None:
+    """Make the known_hosts libgit2 reads: for each host it names by now, the
+    record names, or ``name``, the keys the server user's known_hosts lists for
+    the host if it lists any, else those recorded for it, either less those
+    that file revokes. Each host as libgit2 looks it up, one per line. Replaced
+    in one step, and only when it changes, so that an op of another thread or
+    process reading it meanwhile finds its own host's lines either way.
+
+    Raises:
+        OSError: it could not be written.
+    """
+    lock_path = known_hosts.with_name(f"{known_hosts.name}.lock")
+    with _libgit2_known_hosts_lock, open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            current = known_hosts.read_bytes().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            current = ""
+        recorded = _recorded_keys(record)
+        names = [line.hosts for line in _known_hosts_lines(current.encode())]
+        names += [recorded_name for recorded_name, _ in recorded] + [name]
+        text = ""
+        for host in dict.fromkeys(names):
+            keys = trusted.keys(host.lower()) if trusted is not None else []
+            if not keys:
+                revoked = trusted.revoked(host.lower()) if trusted is not None else ()
+                keys = [k for n, k in recorded if n == host and k not in revoked]
+            text += "".join(f"{host} {key}\n" for key in dict.fromkeys(keys))
+        if text == current:
+            return
+        new = known_hosts.with_name(f"{known_hosts.name}.{secrets.token_hex(4)}")
+        new.write_text(text)
+        os.replace(new, known_hosts)
+
+
+def _point_libgit2_home_at(known_hosts: Path) -> None:
+    """Make ``known_hosts``'s directory (0700) and its home libgit2's."""
+    known_hosts.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home = str(known_hosts.parent.parent)
+    if pygit2.settings.homedir != home:
+        pygit2.settings.homedir = home
+
+
+def _link_strict_known_hosts(link: Path, target: str) -> None:
+    """``link`` a link to ``target``, replaced in one step when it points
+    elsewhere, so libgit2 reads the configured file as it is on each op."""
+    if os.path.islink(link) and os.readlink(link) == target:
+        return
+    new = link.with_name(f"{link.name}.{secrets.token_hex(4)}")
+    os.symlink(target, new)
+    os.replace(new, link)
+
+
+def _keyscan_lock(host: str, port: int) -> threading.Lock:
+    with _keyscan_locks_lock:
+        return _keyscan_locks.setdefault((host.lower(), port), threading.Lock())
+
+
+def _keyscan(host: str, port: int) -> List[str]:
+    """The host's key lines, as ssh-keyscan reads them, named as libgit2 looks
+    the host up: as the URL writes it (ssh-keyscan writes it in lower case).
+
+    Raises:
+        GitCliLocalError: there is no ssh-keyscan, or it cannot run.
+        TimeoutError: it ran past _KEYSCAN_TIMEOUT_SECONDS.
+        pygit2.GitError: it read no key from the host.
+    """
+    keyscan = shutil.which("ssh-keyscan")
+    if keyscan is None:
+        raise GitCliLocalError(
+            127,
+            "fatal: there is no ssh-keyscan on PATH, which records an SSH host's "
+            "key for libgit2 the first time",
+        )
+    name = _known_hosts_name(host, port)
+    argv = [
+        keyscan,
+        "-T",
+        str(_KEYSCAN_CONNECT_SECONDS),
+        "-p",
+        str(port),
+        "-t",
+        _KEYSCAN_TYPES,
+        "--",
+        host,
+    ]
+    try:
+        done = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=_KEYSCAN_TIMEOUT_SECONDS,
+            env={"PATH": os.environ.get("PATH", "")},
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(
+            f"ssh-keyscan of {name} ran past {_KEYSCAN_TIMEOUT_SECONDS} seconds"
+        ) from None
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GitCliLocalError(127, f"fatal: ssh-keyscan failed: {e}") from None
+    scanned = _known_hosts_name(host.lower(), port)
+    keys = []
+    for line in done.stdout.splitlines():
+        fields = line.split(maxsplit=1)
+        # The one host asked for, alone: a line that names others too would
+        # record its keys for them.
+        if len(fields) == 2 and "," not in fields[0] and fields[0].lower() == scanned:
+            keys.append(f"{name} {fields[1]}")
+    if not keys:
+        said = redact_sensitive_text(done.stderr.strip())[-_KEYSCAN_STDERR_TAIL_CHARS:]
+        raise pygit2.GitError(
+            f"ssh-keyscan read no SSH host key from {name}"
+            + (f": {said}" if said else "")
+        )
+    return keys
+
+
+def _append_unless_named(record: Path, name: str, keys: List[str]) -> bool:
+    """Append ``keys`` to libgit2's ``record`` unless it names ``name`` by now
+    (an op of another process recorded it), under the file lock beside it, each
+    on a line of its own; whether it did."""
+    lock_path = record.with_name(f"{record.name}.lock")
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if _names_host(record, name):
+            return False
+        with open(record, "a+") as f:
+            end = f.seek(0, os.SEEK_END)
+            newline = ""
+            if end > 0:
+                f.seek(end - 1)
+                newline = "" if f.read(1) == "\n" else "\n"
+            f.write(newline + "".join(f"{key}\n" for key in keys))
+    return True
+
+
+def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
+    """Before a libgit2 op on ``url``, an SSH source's: point libgit2's home at
+    the known_hosts of ``clones_dir`` and, with host keys trusted on first use,
+    record the host's keys (libgit2_host_key_record) if they are not yet, then
+    make that known_hosts again (_write_libgit2_known_hosts). Nothing for
+    another source.
+
+    A host the server user's known_hosts names (git_cli.trusted_known_hosts)
+    is checked against the keys that file lists as it is now: it is neither
+    scanned nor recorded. Only one ssh-keyscan of a host and port runs at a
+    time in the process; an op on another host, or on one recorded already,
+    does not wait for it.
+
+    Returns:
+        The host's known_hosts name, when its keys were recorded now.
+
+    Raises:
+        ScopeSourceRefusedError: the host holds a character known_hosts
+            reads as a list of hosts or a pattern (POLICY_REPO_URL's too,
+            which check_stored_source does not check).
+        GitCliLocalError: SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, nor
+            can the server user's known_hosts (_read_trusted_known_hosts), the home
+            cannot be set up, or there is no ssh-keyscan.
+        TimeoutError: ssh-keyscan ran past its bound.
+        pygit2.GitError: ssh-keyscan read no key from the host.
+    """
+    host_port = ssh_host_port(url)
+    if host_port is None:
+        return None
+    if holds_host_pattern(host_port[0]):
+        raise ScopeSourceRefusedError(f"the source's URL {HOST_PATTERN_PROBLEM}")
+    known_hosts = libgit2_known_hosts(clones_dir)
+    strict = known_hosts_file()
+    name = _known_hosts_name(*host_port)
+    try:
+        with _libgit2_home_lock:
+            _point_libgit2_home_at(known_hosts)
+            if strict is not None:
+                problem = known_hosts_problem()
+                if problem is not None:
+                    raise GitCliLocalError(128, f"fatal: {problem}")
+                _link_strict_known_hosts(known_hosts, strict)
+        if strict is not None:
+            return None
+        record = libgit2_host_key_record(clones_dir)
+        trusted = _read_trusted_known_hosts()
+        recorded_now = None
+        # A host the server user's known_hosts lists keys for is not scanned,
+        # nor recorded: the file is read again before each op.
+        if (trusted is None or not trusted.keys(name.lower())) and not _names_host(
+            record, name
+        ):
+            with _keyscan_lock(*host_port):
+                if not _names_host(record, name):
+                    keys = _keyscan(*host_port)
+                    if _append_unless_named(record, name, keys):
+                        recorded_now = name
+        _write_libgit2_known_hosts(known_hosts, record, trusted, name)
+        return recorded_now
+    except TimeoutError:
+        raise
+    except OSError as e:
+        raise GitCliLocalError(
+            128, f"fatal: cannot set up libgit2's SSH host keys: {e}"
+        ) from None
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _authority(url: str) -> Tuple[str, str]:
+    """The scheme and the host[:port] of ``url``, both lowercased and without
+    any user or password, as written: an IPv6 host may come with or without its
+    brackets."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return "", ""
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rpartition("@")[2]
+    return scheme.lower(), authority.lower()
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        return isinstance(ipaddress.ip_address(text), ipaddress.IPv6Address)
+    except ValueError:
+        return False
+
+
+def _bracketed(authority: str) -> Optional[str]:
+    """``authority`` with an IPv6 host in brackets, as libgit2 leaves them out
+    of the URL it asks credentials for; None when that cannot be told: the
+    address with a port (``2001:db8::1`` on 8080) and an address on the
+    scheme's port (``2001:db8::1:8080``) read the same."""
+    if authority.startswith("[") or authority.count(":") < 2:
+        return authority
+    head, _, tail = authority.rpartition(":")
+    with_port = tail.isdigit() and int(tail) <= 65535 and _is_ipv6(head)
+    whole = _is_ipv6(authority)
+    if with_port and whole:
+        return None
+    if with_port:
+        return f"[{head}]:{tail}"
+    return f"[{authority}]" if whole else None
+
+
+def _authority_form(host: str, port: Optional[int]) -> str:
+    """How a URL writes ``host`` and ``port`` (None: none written)."""
+    written = f"[{host}]" if ":" in host else host
+    return written if port is None else f"{written}:{port}"
+
+
+def _gives_credentials_over_http(source: GitPolicyScopeSource) -> bool:
+    """Whether ``source`` is an http(s) one with credentials: a token, a user
+    and password, or a user or password in its URL."""
+    scheme, _ = _authority(source.url)
+    if scheme not in _DEFAULT_PORTS:
+        return False
+    if isinstance(source.auth, (GitHubTokenAuthData, UserPassAuthData)):
+        return True
+    return stored_remote_url(source.url) != source.url
+
+
+def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
+    """Whether libgit2 asks credentials for ``asked_url`` on the source's own
+    server.
+
+    As the git command line's credential helper answers: the source's
+    host (any case) and port, a port its scheme implies counting as
+    written, over the source's scheme or, for an http source, https
+    (where a redirect to https on its host takes libgit2). libgit2 1.9.5
+    and later ask with the URL that asks, after a redirect, and leave a
+    default port and an IPv6 host's brackets out of it: an IPv6 host
+    whose port cannot be told from its address that way is no source's.
+    Users and passwords in either URL do not count.
+    """
+    try:
+        source = urlsplit(source_url)
+        source_port = source.port
+    except ValueError:
+        return False
+    source_scheme = source.scheme.lower()
+    asked_scheme, asked = _authority(asked_url)
+    if asked_scheme != source_scheme and (source_scheme, asked_scheme) != (
+        "http",
+        "https",
+    ):
+        return False
+    host = source.hostname or ""
+    if source_port == _DEFAULT_PORTS.get(source_scheme):
+        source_port = None
+    forms = {_authority_form(host, source_port)}
+    if source_port is None:
+        forms.add(_authority_form(host, _DEFAULT_PORTS.get(asked_scheme)))
+    return bool(host) and _bracketed(asked) in forms
+
+
 class GitCallback(RemoteCallbacks):
-    def __init__(self, source: GitPolicyScopeSource):
+    def __init__(self, source: GitPolicyScopeSource, clones_dir: Optional[Path] = None):
         super().__init__()
         self._source = source
+        self._fetch_options = None
+        # For SCOPES_GIT_MIN_FREE_BYTES: where the clone goes, and when its
+        # filesystem's free space was last read (time.monotonic()).
+        self._clones_dir = clones_dir
+        self._disk_read_at: Optional[float] = None
+        # For SCOPES_GIT_MAX_TOTAL_CLONE_BYTES: what the clones took as the
+        # op's download began.
+        self._clones_at_start: Optional[int] = None
 
-    def credentials(self, url, username_from_url, allowed_types):
+    @property
+    def fetch_options(self):
+        return self._fetch_options
+
+    def transfer_progress(self, stats) -> None:
+        """Stop a clone or fetch whose download passes
+        SCOPES_GIT_MAX_CLONE_BYTES, or that leaves the clones' filesystem with
+        less free space than SCOPES_GIT_MIN_FREE_BYTES, read at most every
+        _DISK_READ_SECONDS (libgit2 aborts the op on the raise).
+
+        Raises:
+            CloneTooLargeError: it passed the size.
+            LowDiskSpaceError: it took the disk below the floor.
+        """
+        limit = max_clone_bytes()
+        if limit and stats.received_bytes > limit:
+            raise CloneTooLargeError(
+                f"the download passed SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
+            )
+        if self._clones_dir is None:
+            return
+        budget = max_total_clone_bytes()
+        if budget:
+            if self._clones_at_start is None:
+                self._clones_at_start = clones_total(self._clones_dir)
+            if self._clones_at_start + stats.received_bytes >= budget:
+                problem = total_problem(self._clones_dir, stats.received_bytes)
+                if problem is not None:
+                    raise LowDiskSpaceError(problem)
+        now = time.monotonic()
+        if self._disk_read_at is not None and now - self._disk_read_at < (
+            _DISK_READ_SECONDS
+        ):
+            return
+        self._disk_read_at = now
+        problem = low_disk_problem(self._clones_dir)
+        if problem is not None:
+            raise LowDiskSpaceError(problem)
+
+    def certificate_check(self, certificate: None, valid: bool, host: bytes) -> bool:
+        """The verdict of libgit2: for an SSH source, on the host's key against the
+        known_hosts prepare_libgit2_ssh points it at; for another source, on
+        its TLS certificate (or on an SSH key no record names).
+
+        Raises:
+            HostKeyRefusedError: the host's SSH key is not in that file.
+        """
+        if ssh_host_port(self._source.url) is None:
+            # libgit2's verdict: for TLS what pygit2 does without this
+            # callback; for an SSH connection of a URL that names no host
+            # here, a refusal (nothing recorded it).
+            return bool(valid)
+        if not valid:
+            raise HostKeyRefusedError(
+                f"the SSH host key of {host.decode(errors='replace')} is not the "
+                "one known for it"
+            )
+        return True
+
+    @fetch_options.setter
+    def fetch_options(self, options) -> None:
+        """Pygit2 sets this to the libgit2 fetch options of the clone or fetch
+        these callbacks are for, before it runs it.
+
+        They follow no HTTP redirect to another host
+        (GIT_REMOTE_REDIRECT_NONE), where libgit2 follows one on the
+        first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, for
+        an http(s) source whose redirects OPAL would check
+        (checks_redirects), which libgit2 fetches only where git cannot
+        be pinned, and for an http(s) source with a token or a user and
+        password, which the fetcher clones and fetches with git anyway
+        (GitPolicyFetcher._uses_git_cli).
+        """
+        self._clones_at_start = None
+        if (
+            follow_no_redirects(self._source.url)
+            or checks_redirects(self._source.url)
+            or _gives_credentials_over_http(self._source)
+        ):
+            options.follow_redirects = libgit2.GIT_REMOTE_REDIRECT_NONE
+        self._fetch_options = options
+
+    def credentials(
+        self,
+        url: str,
+        username_from_url: Optional[str],
+        allowed_types: CredentialType,
+    ) -> Union[KeypairFromMemory, UserPass, Username]:
+        """The source's credentials for libgit2's request for ``url``.
+
+        An SSH key goes to any SSH request, for the URL's user, else the
+        source's username (which libgit2 first asks for alone, when the URL
+        names no user). For an http(s) source, or an http(s) request, the
+        source's token (as user ``git``) or its user and password go only to
+        its own server (see _asks_for_the_source), and only as a user and
+        password: libgit2 names the URL that asks here, after a redirect
+        too.
+
+        Raises:
+            CredentialsNotGivenError: such a request for another server, or
+                one the source has no token or user and password for; or
+                auth the source cannot use for its URL
+                (git_cli.source_auth_problem, which the fetcher checks before
+                libgit2 starts too).
+        """
+        problem = source_auth_problem(self._source.url, self._source.auth)
+        if problem is not None:
+            raise CredentialsNotGivenError(problem)
         if isinstance(self._source.auth, SSHAuthData):
             auth = cast(SSHAuthData, self._source.auth)
-
+            username = username_from_url or auth.username
+            if allowed_types == CredentialType.USERNAME:
+                return Username(username)
             ssh_key = dict(
-                username=username_from_url,
+                username=username,
                 pubkey=auth.public_key or "",
                 privkey=auth.private_key,
                 passphrase="",
             )
             return KeypairFromMemory(**ssh_key)
+        asked_scheme, asked = _authority(url)
+        source_scheme, _ = _authority(self._source.url)
+        if _DEFAULT_PORTS.keys() & {asked_scheme, source_scheme}:
+            if _bracketed(asked) is None:
+                raise CredentialsNotGivenError(
+                    f"no credentials for {asked_scheme}://{asked}: libgit2 names "
+                    "this IPv6 host and its port in a way that reads as another "
+                    "address too; use the git command line for this source"
+                )
+            if not _asks_for_the_source(self._source.url, url):
+                raise CredentialsNotGivenError(
+                    f"no credentials for {asked_scheme}://{asked}: it is not the "
+                    "source's own server"
+                )
+            if not isinstance(
+                self._source.auth, (GitHubTokenAuthData, UserPassAuthData)
+            ) or not (allowed_types & CredentialType.USERPASS_PLAINTEXT):
+                raise CredentialsNotGivenError(
+                    f"{asked_scheme}://{asked} asks for credentials the source "
+                    "has none of"
+                )
         if isinstance(self._source.auth, GitHubTokenAuthData):
             auth = cast(GitHubTokenAuthData, self._source.auth)
 
             return UserPass(username="git", password=auth.token)
+        if isinstance(self._source.auth, UserPassAuthData):
+            return UserPass(
+                username=self._source.auth.username,
+                password=self._source.auth.password,
+            )
 
         return Username(username_from_url)

@@ -1,0 +1,477 @@
+# The weekly rebuild: the latest GA release's images, with their OS packages upgraded, so OS fixes
+# published after a release reach its tags. A rebuild republishes new bytes under a release tag,
+# so it is built once into an OCI archive per image, gated and tested, and that archive is what
+# is copied to Docker Hub.
+#
+# Each image is an overlay (.github/rebuild/Dockerfile): FROM the release's own image, by digest,
+# apt-get upgrade (Debian) or apk upgrade (Alpine), and the trust-store check. The Python
+# packages, OPAL's code and known_hosts stay as released. Each rebuild starts from the release
+# image, never from an earlier rebuild: the label ac.opal.rebuilt-from names it. The tags:
+# <version><suffix> and latest<suffix> move to the rebuild, and <version><suffix>-<YYYYMMDD> keeps
+# it (the suffix is -alpine for the Alpine images).
+#
+# Only releases from 0.10.0 on are rebuilt (their images run as opal, and the Debian ones are on
+# trixie); for an older latest release the run ends with a notice and rebuilds nothing. A manual
+# run can rebuild another release's tag with dry-run only, and a dry run publishes nothing.
+name: Rebuild images
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to rebuild (default the latest GA release; another only with dry-run)
+        type: string
+        default: ""
+      dry-run:
+        description: Build, gate and test only; publish nothing
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One rebuild at a time; a running one is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+env:
+  # No build provenance in the printed metadata file, and no build record uploaded as an artifact.
+  BUILDX_METADATA_PROVENANCE: disabled
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
+jobs:
+  # The release to rebuild, its PyPI version, and whether it is one this rebuilds.
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read  # the latest release
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      date: ${{ steps.release.outputs.date }}
+      rebuild: ${{ steps.release.outputs.rebuild }}
+    steps:
+      - name: Choose the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run || false }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          tag=${INPUT_TAG:-$latest}
+          if ! [[ $tag =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$tag' is not a GA release tag; only GA releases are rebuilt"
+            exit 1
+          fi
+          if [ "$tag" != "$latest" ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::only the latest GA release ($latest) is republished; rebuild $tag with dry-run"
+            exit 1
+          fi
+          version=${tag#v}
+          rebuild=true
+          if [ "$(printf '%s\n' 0.10.0 "$version" | sort -V | head -n 1)" != 0.10.0 ]; then
+            echo "::notice title=Rebuild::$tag predates 0.10.0, the first release this rebuilds; nothing is rebuilt"
+            rebuild=false
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "date=$(date -u +%Y%m%d)"
+            echo "rebuild=$rebuild"
+          } >>"$GITHUB_OUTPUT"
+          echo "Rebuilding $tag (latest GA: $latest): $rebuild"
+
+  # Each image's overlay, for linux/amd64 and linux/arm64, into an OCI archive.
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.rebuild == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+            suffix: ""
+            os: debian
+          - name: client-alpine
+            repository: permitio/opal-client
+            suffix: "-alpine"
+            os: alpine
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+            suffix: ""
+            os: debian
+          - name: client-standalone-alpine
+            repository: permitio/opal-client-standalone
+            suffix: "-alpine"
+            os: alpine
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+            suffix: ""
+            os: debian
+          - name: client-cedar-alpine
+            repository: permitio/opal-client-cedar
+            suffix: "-alpine"
+            os: alpine
+          - name: client-eopa
+            repository: permitio/opal-client-eopa
+            suffix: ""
+            os: debian
+          - name: client-eopa-alpine
+            repository: permitio/opal-client-eopa
+            suffix: "-alpine"
+            os: alpine
+          - name: server
+            repository: permitio/opal-server
+            suffix: ""
+            os: debian
+          - name: server-alpine
+            repository: permitio/opal-server
+            suffix: "-alpine"
+            os: alpine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the release image
+        id: release
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          TAG: ${{ needs.resolve.outputs.version }}${{ matrix.suffix }}
+        run: |
+          current=$(docker buildx imagetools inspect "$REPOSITORY:$TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          from=$(docker buildx imagetools inspect "$REPOSITORY:$TAG" --format '{{json .Image}}' |
+            jq -r '."linux/amd64".config.Labels["ac.opal.rebuilt-from"] // empty')
+          image=${from:-$REPOSITORY@$current}
+          if ! [[ $image =~ ^$REPOSITORY@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$REPOSITORY:$TAG names '$image' as its release image, not $REPOSITORY@sha256:<digest>"
+            exit 1
+          fi
+          echo "image=$image" >>"$GITHUB_OUTPUT"
+          echo "$REPOSITORY:$TAG is $current; its release image is $image"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build the overlay of ${{ matrix.name }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .github/rebuild
+          file: .github/rebuild/Dockerfile
+          target: rebuild-${{ matrix.os }}
+          platforms: linux/amd64,linux/arm64
+          build-args: RELEASE_IMAGE=${{ steps.release.outputs.image }}
+          pull: true
+          no-cache: true
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          provenance: false
+          sbom: false
+
+      - name: Keep the archive for the jobs that test and publish it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  # Each overlay, both platforms, passes the image gate (the eOPA images are reported only), and
+  # still installs the release version.
+  test:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+            suffix: ""
+            os: debian
+          - name: client-alpine
+            repository: permitio/opal-client
+            suffix: "-alpine"
+            os: alpine
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+            suffix: ""
+            os: debian
+          - name: client-standalone-alpine
+            repository: permitio/opal-client-standalone
+            suffix: "-alpine"
+            os: alpine
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+            suffix: ""
+            os: debian
+          - name: client-cedar-alpine
+            repository: permitio/opal-client-cedar
+            suffix: "-alpine"
+            os: alpine
+          - name: client-eopa
+            repository: permitio/opal-client-eopa
+            suffix: ""
+            os: debian
+          - name: client-eopa-alpine
+            repository: permitio/opal-client-eopa
+            suffix: "-alpine"
+            os: alpine
+          - name: server
+            repository: permitio/opal-server
+            suffix: ""
+            os: debian
+          - name: server-alpine
+            repository: permitio/opal-server
+            suffix: "-alpine"
+            os: alpine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the image archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/image
+
+      - name: Load the amd64 and the arm64 image
+        env:
+          ARCHIVE: ${{ runner.temp }}/image/image.tar
+          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
+        run: |
+          skopeo copy --override-os linux --override-arch amd64 \
+            "oci-archive:$ARCHIVE" "docker-daemon:$IMAGE"
+          # Docker keeps an image of another platform; it is saved and scanned, never run.
+          skopeo copy --override-os linux --override-arch arm64 \
+            "oci-archive:$ARCHIVE" "docker-daemon:$IMAGE-arm64"
+
+      # Every platform that is published passes the gate.
+      - name: Gate the image on Trivy and Grype
+        env:
+          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
+          REPORT_ONLY: ${{ matrix.repository == 'permitio/opal-client-eopa' }}
+        run: |
+          if [ "$REPORT_ONLY" = true ]; then
+            images=(--report-only "$IMAGE" --report-only "$IMAGE-arm64")
+          else
+            images=("$IMAGE" "$IMAGE-arm64")
+          fi
+          .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY" "${images[@]}"
+
+      - name: Check that the image still installs the release version
+        env:
+          EXPECTED: ${{ needs.resolve.outputs.version }}
+          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
+        run: |
+          actual=$(docker run --rm --entrypoint pip "$IMAGE" show opal-common | sed -n 's/^Version: //p')
+          echo "$IMAGE installs opal-common $actual"
+          if [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::$IMAGE installs opal-common '$actual', expected '$EXPECTED'"
+            exit 1
+          fi
+
+  # The rebuilt Debian client and server run the release's example stack.
+  stack:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+
+      - name: Fetch the client archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: image-client
+          path: ${{ runner.temp }}/images/image-client
+
+      - name: Fetch the server archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: image-server
+          path: ${{ runner.temp }}/images/image-server
+
+      - name: Load the amd64 images
+        env:
+          IMAGES: ${{ runner.temp }}/images
+        run: |
+          for name in client server; do
+            skopeo copy --override-os linux --override-arch amd64 \
+              "oci-archive:$IMAGES/image-$name/image.tar" "docker-daemon:permitio/opal-$name:test"
+          done
+
+      - name: Bring up the release's example stack
+        run: |
+          sed 's/:latest/:test/g' docker/docker-compose-example.yml > docker/docker-compose-test.yml
+          docker compose -f docker/docker-compose-test.yml up -d
+
+      - name: Check if OPA is healthy
+        run: ./scripts/wait-for.sh -t 60 http://localhost:8181/v1/data/users -- sleep 10 && curl -s "http://localhost:8181/v1/data/users" | jq '.result.bob.location.country == "US"'
+
+      - name: Output container logs
+        if: always()
+        run: docker compose -f docker/docker-compose-test.yml logs
+
+  # Not on a dry run: each tested archive is copied to its tags, never at the same time as a
+  # release's push of the same repository and suffix (on_release.yml shares the concurrency group).
+  # As on_release.yml's publish_docker_images, in the same docker-hub environment and through the
+  # same OIDC login.
+  publish:
+    needs: [resolve, test, stack]
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: docker-hub
+    permissions:
+      contents: read  # the latest release, checked again before the copy
+      id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
+    concurrency:
+      group: docker-hub-${{ matrix.repository }}${{ matrix.suffix }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+            suffix: ""
+            os: debian
+          - name: client-alpine
+            repository: permitio/opal-client
+            suffix: "-alpine"
+            os: alpine
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+            suffix: ""
+            os: debian
+          - name: client-standalone-alpine
+            repository: permitio/opal-client-standalone
+            suffix: "-alpine"
+            os: alpine
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+            suffix: ""
+            os: debian
+          - name: client-cedar-alpine
+            repository: permitio/opal-client-cedar
+            suffix: "-alpine"
+            os: alpine
+          - name: client-eopa
+            repository: permitio/opal-client-eopa
+            suffix: ""
+            os: debian
+          - name: client-eopa-alpine
+            repository: permitio/opal-client-eopa
+            suffix: "-alpine"
+            os: alpine
+          - name: server
+            repository: permitio/opal-server
+            suffix: ""
+            os: debian
+          - name: server-alpine
+            repository: permitio/opal-server
+            suffix: "-alpine"
+            os: alpine
+    steps:
+      - name: Check that the release is still the latest GA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" != "$TAG" ]; then
+            echo "::error::the latest GA release is now $latest, not $TAG; nothing was published"
+            exit 1
+          fi
+
+      - name: Fetch the image archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/image
+
+      - name: Login to Docker Hub (OIDC)
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: '600'
+        with:
+          username: ${{ vars.DOCKERHUB_ORGANIZATION }}
+
+      - name: Publish ${{ matrix.name }}
+        env:
+          ARCHIVE: ${{ runner.temp }}/image/image.tar
+          REPOSITORY: ${{ matrix.repository }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SUFFIX: ${{ matrix.suffix }}
+          DATE: ${{ needs.resolve.outputs.date }}
+        run: |
+          if ! skopeo login --get-login docker.io >/dev/null; then
+            echo "::error::the Docker Hub login left no credential skopeo can read; nothing was published"
+            exit 1
+          fi
+          built=$(skopeo inspect --raw "oci-archive:$ARCHIVE" | sha256sum | cut -d' ' -f1)
+          for tag in "$VERSION$SUFFIX-$DATE" "$VERSION$SUFFIX" "latest$SUFFIX"; do
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              "oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"
+            pushed=$(skopeo inspect --raw "docker://$REPOSITORY:$tag" | sha256sum | cut -d' ' -f1)
+            if [ "$pushed" != "$built" ]; then
+              echo "::error::$REPOSITORY:$tag is sha256:$pushed, not the tested sha256:$built"
+              exit 1
+            fi
+            echo "$REPOSITORY:$tag is sha256:$built, the image that was tested"
+          done
+
+  # A scheduled or manual rebuild that failed, other than a dry run: a notice to the security
+  # Slack channel that names the failed jobs.
+  notify:
+    needs: [resolve, build, test, stack, publish]
+    if: always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: security-scan
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Post to Slack
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+        run: |
+          body=$RUNNER_TEMP/failed-jobs.txt
+          jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
+            | "• \(.key): \(.value.result)"' <<<"$NEEDS" >"$body"
+          .github/scripts/notify.sh "image rebuild ${TAG:-of the latest release}" "failed" "$body"

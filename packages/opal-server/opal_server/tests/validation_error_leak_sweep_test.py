@@ -34,6 +34,14 @@ SECRET_SHAPED = {
     "api_key": CANARY,
 }
 
+# POST /token answers 503 before it reads its body when the server has no
+# master token, and 401 to a request without it: the sweep gives the server
+# one and sends it, so that /token's body is validated like every other
+# route's. The routes that check a JWT do not verify it here (the server has
+# no keys), so the header changes nothing for them.
+MASTER_TOKEN = "sweep-master-token"
+HEADERS = {"Authorization": f"Bearer {MASTER_TOKEN}"}
+
 
 def _server_app():
     # scopes routes are gated on this; enable so the sweep sees the full surface
@@ -46,6 +54,7 @@ def _server_app():
             init_policy_watcher=False,
             broadcaster_uri=None,
             enable_jwks_endpoint=False,
+            master_token=MASTER_TOKEN,
         ).app
     finally:
         opal_server_config.SCOPES = saved
@@ -107,6 +116,9 @@ MALFORMED_BODIES = {
     "entries_missing_url": {
         "entries": [{"config": {"headers": dict(SECRET_SHAPED)}}],
         "reason": CANARY,
+        # Every field of POST /token's body has a default; a ttl that is not
+        # a duration is what makes it invalid.
+        "ttl": CANARY,
     },
     "bad_auth_discriminator": {
         "policy": {"auth": dict(SECRET_SHAPED, auth_type="not-a-real-type")}
@@ -120,7 +132,7 @@ MALFORMED_BODIES = {
 @pytest.mark.parametrize("shape", sorted(MALFORMED_BODIES))
 def test_route_never_echoes_the_rejected_body(app_name, method, path, shape):
     response = CLIENTS[app_name].request(
-        method, _concrete(path), json=MALFORMED_BODIES[shape]
+        method, _concrete(path), json=MALFORMED_BODIES[shape], headers=HEADERS
     )
 
     body = response.text
@@ -138,7 +150,10 @@ def test_route_never_echoes_the_rejected_body(app_name, method, path, shape):
 def test_route_still_reports_useful_validation_errors(app_name, method, path):
     """Stripping `input` must not strip the diagnostics with it."""
     response = CLIENTS[app_name].request(
-        method, _concrete(path), json=MALFORMED_BODIES["entries_missing_url"]
+        method,
+        _concrete(path),
+        json=MALFORMED_BODIES["entries_missing_url"],
+        headers=HEADERS,
     )
 
     if response.status_code != 422:
@@ -152,6 +167,16 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path):
         assert {"loc", "msg", "type"} <= set(error), f"lost diagnostics: {error}"
         for unsafe in ("input", "ctx", "url"):
             assert unsafe not in error, f"{unsafe!r} survived in: {error}"
+
+
+def test_the_token_route_reaches_body_validation():
+    """POST /token, whose body names the claims of a token, is swept through
+    body validation like every other route, not skipped."""
+    assert ("server", "POST", "/token") in BODY_ROUTES
+    response = CLIENTS["server"].post(
+        "/token", json=MALFORMED_BODIES["entries_missing_url"], headers=HEADERS
+    )
+    assert response.status_code == 422
 
 
 def test_sweep_found_routes():

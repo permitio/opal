@@ -85,3 +85,10 @@
     </tr>
   </tbody>
 </table>
+
+From 0.10.0 on, the latest release's images are rebuilt every week with the OS packages published
+since (Debian for the default tags, Alpine for the `-alpine` tags), so OS fixes reach its tags:
+`<version>` and `latest` (and their `-alpine` tags) move to the rebuild, and
+`<version>-<YYYYMMDD>` (`<version>-alpine-<YYYYMMDD>`) keeps each one. Only the OS packages
+change; the Python packages and OPAL's code stay as released. Images of releases before 0.10.0
+are not rebuilt.

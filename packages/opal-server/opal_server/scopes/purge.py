@@ -66,8 +66,9 @@ What that leaves on disk, stated plainly because nothing else will reclaim it:
 - a dir whose source_id is unknowable because the prior record would not parse
   (see ``scopes/api.py``).
 
-All three are PER-15612. The memory purge is unaffected by them: it is
-authorized by the leader's confirmation and is self-healing in both directions.
+The orphan sweep (``scopes/orphans.py``) removes all three once no stored
+scope uses them. The memory purge is unaffected by them: it is authorized by
+the leader's confirmation and is self-healing in both directions.
 """
 import asyncio
 from pathlib import Path

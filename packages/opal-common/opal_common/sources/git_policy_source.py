@@ -13,10 +13,11 @@ class GitPolicySource(BasePolicySource):
     """Watches a git repository for changes and can trigger callbacks when
     detecting new commits on the tracked branch.
 
-    Checking for changes is done following a git pull from a tracked
-    remote. The pull can be either triggered by a method (i.e: you can
-    call it from a webhook) or can be triggered periodically by a polling
-    task.
+    Checking for changes is done following a fetch of the tracked branch,
+    which the clone then follows, a rewritten history included
+    (BranchTracker.pull). The pull can be either triggered by a method
+    (i.e: you can call it from a webhook) or can be triggered periodically
+    by a polling task.
 
     Args:
         remote_source_url(str): the base address to request the policy from
@@ -83,12 +84,18 @@ class GitPolicySource(BasePolicySource):
             await self._on_git_failed(e)
             return
 
-        self._tracker = BranchTracker(
-            repo=repo, branch_name=self._branch_name, ssh_key=self._ssh_key
-        )
+        try:
+            self._tracker = BranchTracker(
+                repo=repo, branch_name=self._branch_name, ssh_key=self._ssh_key
+            )
+        except GitFailed as e:
+            # The tracked branch cannot be checked out (logged by the
+            # tracker): the watcher's failure path, as for a failed clone.
+            await self._on_git_failed(e)
 
     async def check_for_changes(self):
-        """Calling this method will trigger a git pull from the tracked remote.
+        """Calling this method will bring the tracked branch to the remote's
+        (BranchTracker.pull).
 
         If after the pull the watcher detects new commits, it will call
         the callbacks registered with _on_new_policy().

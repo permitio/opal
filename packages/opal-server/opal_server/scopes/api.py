@@ -2,9 +2,22 @@ import asyncio
 import math
 import os
 import pathlib
+import time
 from collections import OrderedDict
 from functools import partial
-from typing import Awaitable, Callable, List, Optional, Set, Tuple, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    NoReturn,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 
 import pygit2
 from fastapi import (
@@ -18,7 +31,6 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import RedirectResponse
 from fastapi_websocket_pubsub import PubSubEndpoint
 from git import InvalidGitRepositoryError, NoSuchPathError
 from opal_common.async_utils import run_sync
@@ -30,7 +42,7 @@ from opal_common.authentication.casting import cast_private_key
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
-from opal_common.http_utils import redact_url_in_text
+from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import (
@@ -42,29 +54,86 @@ from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotifica
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.schemas.security import PeerType
-from opal_common.topics.publisher import (
-    ScopedServerSideTopicPublisher,
-    ServerSideTopicPublisher,
-)
-from opal_common.urls import set_url_query_param
+from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import DataUpdatePublisher
-from opal_server.git_cli import clone_under_way, drop_clone_lock, take_clone_lock
+from opal_server.data.data_update_publisher import (
+    DataUpdatePublisher,
+    broadcast_too_big,
+    refuse_oversized_data_update,
+)
+from opal_server.data.external_source import external_source_answer
+from opal_server.git_cli import (
+    clone_under_way,
+    drop_clone_lock,
+    source_auth_problem,
+    take_clone_lock,
+)
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
     GitPolicyFetcher,
 )
+from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 
-# Retry-After hints, in seconds. Two constants rather than one escalating
+# Retry-After hints, in seconds. Constants rather than one escalating
 # value: escalation would need per-client retry state on a stateless endpoint,
 # and the expected wait genuinely differs between "a sync will re-create this
-# on its next tick" and "a clone is running right now".
+# on its next tick", "a clone is running right now" and "an operator has to
+# change a setting or the scope's source".
 _RETRY_AFTER_CLONE_UNAVAILABLE = "5"
 _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
+_RETRY_AFTER_SOURCE_REFUSED = "60"
+
+# How often, at most, a worker logs one scope's refused policy requests at
+# ERROR (its source refused, its branch missing): clients poll the route, and
+# a line per request would flood the log. Each line counts the requests it
+# stands for.
+_REFUSAL_LOG_INTERVAL_SECONDS = 600.0
+
+
+class _RefusalLog:
+    """Which refused policy requests to log: per key, the first, then at most
+    one per interval, each with the count of refusals since the line before,
+    itself included.
+
+    Event-loop only. A key names a stored scope, or is one key for a kind of
+    refusal of any requested id, never a requested id: any caller can send
+    endless ids. One whose last line is older than the interval, with no
+    refusal since, is dropped when another line is due.
+    """
+
+    def __init__(self, interval: float) -> None:
+        self._interval = interval
+        # key -> (when its last line was logged, refusals since that line)
+        self._keys: Dict[Hashable, Tuple[float, int]] = {}
+
+    def due(self, key: Hashable) -> Optional[int]:
+        """Count a refusal of ``key``: the refusals since its last line, this
+        one included, when a line is due now; None when it is not."""
+        now = time.monotonic()
+        logged_at, since = self._keys.get(key, (None, 0))
+        if logged_at is not None and now - logged_at < self._interval:
+            self._keys[key] = (logged_at, since + 1)
+            return None
+        self._keys = {
+            other: entry
+            for other, entry in self._keys.items()
+            if entry[1] or now - entry[0] < self._interval
+        }
+        self._keys[key] = (now, 0)
+        return since + 1
+
+    def counted(self, refused: int) -> str:
+        """The note a line carries of the requests it stands for."""
+        return (
+            f"refused requests since the last such line: {refused}; logged at "
+            f"most every {self._interval:.0f}s"
+        )
+
 
 # How often the clone wait re-checks the clone. A module constant rather than a
 # second config key: the operator-visible quantity is the total hold
@@ -86,6 +155,14 @@ _CLONE_WAIT_MAX_SECONDS = 55.0
 # it is read and written only from the event loop thread, between awaits, so
 # the increment and the cap check cannot interleave with another request's.
 _clone_wait_inflight = 0
+# Who holds requests in the wait (_wait_holder): what it is told by, and
+# its value.
+_WaitHolder = Tuple[str, Hashable]
+# The same count per holder (_wait_holder: a token, or a scope while
+# authentication is off -> requests held), so that one token's requests cannot
+# take every slot of the cap (_share_of_wait_cap). A holder is in it only
+# while it holds a request.
+_clone_wait_inflight_by_holder: Dict[_WaitHolder, int] = {}
 
 # The clamp warning latches: on a misconfigured fleet it would otherwise be one
 # identical line per request.
@@ -156,6 +233,38 @@ def _bounded_clone_wait() -> float:
             )
         return _CLONE_WAIT_MAX_SECONDS
     return wait
+
+
+def _share_of_wait_cap(cap: int) -> int:
+    """How many requests one holder (_wait_holder) may hold at once under a
+    SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT of ``cap`` (positive): a quarter of
+    it, rounded up.
+
+    A client can send requests that each hold a slot for the whole wait;
+    with one count for every client they would take all of the worker's
+    slots, and every other client's requests would get the immediate
+    answer while they are held.
+    """
+    return max(1, math.ceil(cap / 4))
+
+
+def _wait_holder(claims: JWTClaims, scope_id: str) -> _WaitHolder:
+    """Whose share of the wait's cap a request for ``scope_id`` counts
+    against: its token's.
+
+    A token is told by its ``sub`` claim, which every token POST /token
+    makes has, or, without one, by the scopes its ``allowed_scopes``
+    claim lists: a token listing many scopes holds one share, not one per
+    scope. With authentication off there is no token, and the request
+    counts against its scope's share.
+    """
+    subject = claims.get("sub")
+    if isinstance(subject, str) and subject:
+        return ("sub", subject)
+    allowed_scopes = claims.get("allowed_scopes")
+    if isinstance(allowed_scopes, list):
+        return ("allowed_scopes", tuple(sorted({str(s) for s in allowed_scopes})))
+    return ("scope", scope_id)
 
 
 def _publish_clone_wait_inflight() -> None:
@@ -444,6 +553,8 @@ async def _make_bundle_waiting_for_clone(
     scope_id: str,
     request: Optional[Request] = None,
     request_refresh: Optional[Callable[[], Awaitable[None]]] = None,
+    *,
+    holder: Optional[_WaitHolder] = None,
 ) -> PolicyBundle:
     """Build the bundle, holding the request while the clone is populated.
 
@@ -464,7 +575,8 @@ async def _make_bundle_waiting_for_clone(
     queued behind other builds is outside the deadline; that queue is what
     SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT bounds, by capping how many requests
     can be released into it at once. Excess requests are shed with the answer
-    they would have got before the wait existed.
+    they would have got before the wait existed, and so are a ``holder``'s
+    (_wait_holder; the scope's when not given) beyond its share of the cap.
 
     The hold takes no lock, touches no cache and occupies no thread between
     polls, so it is cancellation-safe: a client that hangs up mid-wait unwinds
@@ -540,13 +652,22 @@ async def _make_bundle_waiting_for_clone(
     # What a shed request is answered.
     status_now = "409" if isinstance(pending, BranchHeadNotFoundError) else "503"
     cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
-    if 0 < cap <= _clone_wait_inflight:
+    if holder is None:
+        holder = ("scope", scope_id)
+    held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
+    share = _share_of_wait_cap(cap) if cap > 0 else 0
+    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
         logger.info(
-            "Scope {scope_id} {waiting_for} wait is at its {cap}-request cap; "
-            "answering {status} without waiting",
+            "Scope {scope_id} {waiting_for} wait is at {limit}; answering "
+            "{status} without waiting",
             scope_id=scope_id,
             waiting_for=waiting_for,
-            cap=cap,
+            limit=(
+                f"its {cap}-request cap"
+                if cap <= _clone_wait_inflight
+                else f"the {share}-request share of its {cap}-request cap that "
+                f"one {'scope' if holder[0] == 'scope' else 'token'} may hold"
+            ),
             status=status_now,
         )
         metrics.increment(
@@ -566,6 +687,7 @@ async def _make_bundle_waiting_for_clone(
     # Taken before the publish below, with no await since the cap check: a slow
     # publish holds its request as long as any poll does, so it must count.
     _clone_wait_inflight += 1
+    _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
     try:
         # Inside the try, not before it: this call ends in a metrics sink, and
         # a sink that raises between the increment and the try would leak the
@@ -722,6 +844,9 @@ async def _make_bundle_waiting_for_clone(
         raise
     finally:
         _clone_wait_inflight -= 1
+        held_for_holder = _clone_wait_inflight_by_holder.pop(holder, 1) - 1
+        if held_for_holder > 0:
+            _clone_wait_inflight_by_holder[holder] = held_for_holder
         _publish_clone_wait_inflight()
         if outcome is not None:
             metrics.increment(
@@ -745,6 +870,90 @@ def _note_wait(
     """
     exc.waited_seconds = waited_seconds  # type: ignore[attr-defined]
     exc.client_disconnected = client_disconnected  # type: ignore[attr-defined]
+
+
+def _scoped_data_topics(scope_id: str, topics: List[str]) -> List[str]:
+    """Each topic as a client of the scope subscribes to it.
+
+    That is ``{scope_id}:data:{topic}``; a topic already in that form is
+    kept as it is.
+    """
+    prefix = f"{scope_id}:data:"
+    return [
+        topic if topic.startswith(prefix) else f"{prefix}{topic}" for topic in topics
+    ]
+
+
+def _scoped_data_config(scope_id: str, config: DataSourceConfig) -> DataSourceConfig:
+    """A copy of a scope's data config whose entries' topics are the ones its
+    clients subscribe to (``_scoped_data_topics``).
+
+    A client of the scope drops an entry none of whose topics is one of
+    its own. The stored scope keeps the topics as they were written.
+    """
+    scoped = config.model_copy(deep=True)
+    for entry in scoped.entries:
+        entry.topics = _scoped_data_topics(scope_id, entry.topics)
+    return scoped
+
+
+_MASK = "***"
+
+
+def _masked_strings(value: Any) -> Any:
+    """``value`` with every string in it, at any depth, replaced by the mask.
+
+    Dict keys, list order and non-string values are kept.
+    """
+    if isinstance(value, str):
+        return _MASK
+    if isinstance(value, dict):
+        return {key: _masked_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_masked_strings(item) for item in value]
+    return value
+
+
+def _masked_entry_config(config: Optional[dict]) -> Optional[dict]:
+    """A data entry's fetcher ``config`` with every string value masked.
+
+    Any of them can be a credential (a header, a connection string, a nested
+    token). The top-level ``fetcher``, the fetch provider's name, is kept.
+    """
+    if config is None:
+        return None
+    masked = _masked_strings(config)
+    if "fetcher" in config:
+        masked["fetcher"] = config["fetcher"]
+    return masked
+
+
+def _scope_for_response(scope: Scope) -> Scope:
+    """A copy of ``scope`` for GET /scopes and GET /scopes/{scope_id}.
+
+    The policy URL and each data entry's URL go through ``redact_url``, and
+    the string values of each entry's fetcher config are masked.
+    ``policy.auth`` is left to the routes' ``response_model_exclude``. The
+    stored scope, and the data config scoped clients fetch from
+    GET /scopes/{scope_id}/data, keep the real values.
+    """
+    entries = [
+        entry.model_copy(
+            update={
+                "url": redact_url(entry.url),
+                "config": _masked_entry_config(entry.config),
+            }
+        )
+        for entry in scope.data.entries
+    ]
+    return scope.model_copy(
+        update={
+            "policy": scope.policy.model_copy(
+                update={"url": redact_url(scope.policy.url)}
+            ),
+            "data": scope.data.model_copy(update={"entries": entries}),
+        }
+    )
 
 
 def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> bool:
@@ -777,28 +986,126 @@ def verify_private_key_or_throw(scope_in: Scope):
             )
 
 
-def verify_branch_or_throw(scope_in: Scope):
-    """Refuse a git branch that cannot name a ref: an empty name, or ``x~1``,
-    say.
+def verify_source_auth_or_throw(scope_in: Scope):
+    """Refuse auth the source cannot use for its URL (git_cli.
+    source_auth_problem): a user and password (userpass) for a URL that is not
+    http(s), or, for an SSH URL that names no user, an SSH username ssh would
+    read as something else. Such a scope could never fetch.
 
-    Such a name is not a branch name git can fetch, so the scope could not
-    follow a branch. ``x~1`` still resolves, as a revision expression (the
-    parent of ``origin/x``), and a scope stored with one before this check
-    is served that commit; a PUT of such a scope, new or an update, gets
-    the 422.
+    A PUT of such a scope, new or an update, gets the 422. A scope
+    stored with one before this check fails its syncs, with either fetch
+    backend, saying the same.
+    """
+    problem = source_auth_problem(scope_in.policy.url, scope_in.policy.auth)
+    if problem is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": problem},
+        )
+
+
+def _git_takes_as_a_branch_name(branch: str) -> bool:
+    """Whether ``git check-ref-format --branch`` takes ``branch``: it names a
+    valid ref under refs/heads/, does not start with ``-`` and is not ``HEAD``.
+
+    A revision expression (``x~1``, ``x^``, ``x@{1}``, ``a..b``, ``x:y``)
+    is not a branch name, nor is a name with a control character, a
+    space, ``*``, ``?``, ``[``, a backslash, ``//``, a ``.lock`` or a
+    leading or trailing ``/`` or ``.`` in it.
+    """
+    if branch.startswith("-") or branch == "HEAD":
+        return False
+    return pygit2.reference_is_valid_name(f"refs/heads/{branch}")
+
+
+def verify_branch_or_throw(scope_in: Scope):
+    """Refuse a git branch name git would not take for a branch: an empty
+    name, a revision expression such as ``x~1``, a name starting with ``-``,
+    or ``HEAD`` (see _git_takes_as_a_branch_name).
+
+    Such a name is not a branch git can fetch, so the scope could not follow
+    a branch. A PUT of such a scope, new or an update, gets the 422 and
+    nothing is stored. A scope stored with such a name before this check
+    is still read and synced; one whose name cannot be a ref at all (an
+    empty name, ``x~1``) is taken for a scope whose branch is missing, so
+    GET /scopes/{scope_id}/policy answers it 409 until it is changed.
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
-    fetcher = GitPolicyFetcher(
-        pathlib.Path(opal_server_config.BASE_DIR), scope_in.scope_id, scope_in.policy
-    )
-    if not fetcher.branch_can_be_a_ref():
+    if not _git_takes_as_a_branch_name(scope_in.policy.branch):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": f"policy.branch {scope_in.policy.branch!r} "
                 "cannot be a git branch name"
             },
+        )
+
+
+def _refuse_a_refused_source(
+    scope_id: str, scope: Scope, refusals: _RefusalLog
+) -> None:
+    """Refuse to serve ``scope``'s policy, asked for as scope ``scope_id``,
+    when this server's settings refuse its source now (source_url_refusal), as
+    every sync of it is refused (check_stored_source): its clone, which an
+    earlier release can have made, is not served either. POLICY_REPO_URL is not
+    checked, as a sync does not check it.
+
+    From the URL alone, as a request may: no host name is resolved (a name
+    whose DNS points at the server now is the sync's to refuse), and nothing
+    on disk is read.
+
+    Raises:
+        HTTPException: 503, the reason logged at ERROR, naming the setting (as
+            ``refusals`` lets: at most once per interval per scope).
+    """
+    url = scope.policy.url
+    if is_policy_repo_url(url):
+        return
+    reason = source_url_refusal(url)
+    if reason is None:
+        return
+    refused = refusals.due(("source", scope.scope_id))
+    if refused is not None:
+        logger.error(
+            "The policy of scope {scope_id} is not served: the source's URL of "
+            "scope {source_scope_id} {reason} ({counted})",
+            scope_id=scope_id,
+            source_scope_id=scope.scope_id,
+            reason=reason,
+            counted=refusals.counted(refused),
+        )
+    metrics.event(
+        "ScopePolicyUnavailable",
+        message=f"Scope {scope_id} policy 503 (source refused)",
+        tags={"scope_id": scope_id, "status": "503", "retryable": "false"},
+    )
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            f"The policy source of scope {scope_id} is refused by this server's "
+            "settings; the server's log says why"
+        ),
+        headers={"Retry-After": _RETRY_AFTER_SOURCE_REFUSED},
+    )
+
+
+def verify_source_url_or_throw(scope_in: Scope):
+    """Refuse a policy source URL this server's settings refuse (see
+    scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
+    a host not in SCOPES_GIT_ALLOWED_HOSTS when that is set, or a URL git would
+    not fetch as a remote.
+
+    The 422 names the setting, never the URL, which can carry a
+    credential.
+    """
+    if not isinstance(scope_in.policy, GitPolicyScopeSource):
+        return
+    reason = source_url_refusal(scope_in.policy.url)
+    if reason is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": f"policy.url {reason}"},
         )
 
 
@@ -809,17 +1116,132 @@ def init_scope_router(
     scopes_service: ScopesService,
 ):
     router = APIRouter()
+    # This router's, so that each app (a worker's, a test's) counts its own.
+    refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
+
+    def _token_allowed_scopes(
+        claims: JWTClaims, *, level: str = "WARNING"
+    ) -> Optional[List[Any]]:
+        """The scopes the caller's token is confined to: its ``allowed_scopes``
+        claim.
+
+        None when the token has no such claim, or when authentication is off
+        (the server has no public key, and every caller has empty claims).
+        A refusal is logged at ``level``.
+
+        Raises:
+            HTTPException: 403 when the claim is not a list.
+        """
+        if not authenticator.enabled or "allowed_scopes" not in claims:
+            return None
+        allowed_scopes = claims["allowed_scopes"]
+        if not isinstance(allowed_scopes, list):
+            logger.log(
+                level,
+                "Refused a scopes request: the token's allowed_scopes claim is "
+                "not a list: {allowed_scopes!r}",
+                allowed_scopes=allowed_scopes,
+            )
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="The token's 'allowed_scopes' claim is not a list",
+            )
+        return allowed_scopes
+
+    def _refuse_scope(
+        scope_id: str, action: str, reason: str, *, level: str = "WARNING"
+    ) -> NoReturn:
+        logger.log(
+            level,
+            "Refused to {action} scope {scope_id}: {reason}",
+            action=action,
+            scope_id=scope_id,
+            reason=reason,
+        )
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"Refused to {action} scope {scope_id}: {reason}",
+        )
+
+    def _require_allowed_scope(
+        claims: JWTClaims, scope_id: str, action: str, *, level: str = "WARNING"
+    ) -> None:
+        """Answer 403 for a scope that the token's ``allowed_scopes`` claim
+        leaves out.
+
+        A token without the claim may name any scope, as may every caller
+        while authentication is off. Routes call this before they read or
+        change anything, so a refused scope gets the same answer whether or
+        not it is stored.
+
+        Args:
+            claims: The caller's token claims.
+            scope_id: The scope the request names, compared whole with each
+                listed scope.
+            action: What the route does to the scope, for the log line.
+            level: The level the refusal is logged at.
+        """
+        allowed_scopes = _token_allowed_scopes(claims, level=level)
+        if allowed_scopes is not None and scope_id not in allowed_scopes:
+            _refuse_scope(
+                scope_id, action, "it is not in the token's allowed_scopes", level=level
+            )
+
+    def _require_topics_of_allowed_scopes(
+        claims: JWTClaims, scope_id: str, topics: List[str], action: str
+    ) -> None:
+        """Answer 403 when a topic a scope's data entries are published on also
+        belongs to a scope that the token's ``allowed_scopes`` claim leaves
+        out.
+
+        A topic written with ``:data:`` or ``:policy:`` in it makes
+        ``<scope_id>:data:<other>:data:<topic>``, which is also a topic of
+        scope ``<scope_id>:data:<other>``. The text before every such marker
+        must be one of the token's scopes, as on ``/ws`` and
+        ``POST /data/config``. A token without the claim, and every caller
+        while authentication is off, are not limited here.
+
+        Args:
+            claims: The caller's token claims.
+            scope_id: The scope the entries are published to.
+            topics: The topics they are published on
+                (``<scope_id>:data:<topic>``).
+            action: What the route does to the scope, for the log line.
+        """
+        allowed_scopes = _token_allowed_scopes(claims)
+        if allowed_scopes is None:
+            return
+        foreign_topics = foreign_topics_for_log(topics, allowed_scopes)
+        if foreign_topics is not None:
+            _refuse_scope(
+                scope_id,
+                action,
+                f"its topics {foreign_topics} also belong to a scope the token's "
+                "allowed_scopes does not list",
+            )
 
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
-    ):
+    ) -> JWTClaims:
+        """GET /scopes/{scope_id}/policy and /data: with authentication on,
+        only a token whose allowed_scopes claim lists the scope is served.
+
+        Clients poll these routes, so a refusal is logged at DEBUG: a
+        misconfigured client would otherwise log a WARNING on every
+        retry. Returns the caller's claims (none with authentication
+        off).
+        """
         if not authenticator.enabled:
-            return
-
-        allowed_scopes = claims.get("allowed_scopes")
-
-        if not allowed_scopes or scope_id not in allowed_scopes:
-            raise HTTPException(status.HTTP_403_FORBIDDEN)
+            return {}
+        if "allowed_scopes" not in claims:
+            _refuse_scope(
+                scope_id,
+                "serve",
+                "the token has no allowed_scopes claim",
+                level="DEBUG",
+            )
+        _require_allowed_scope(claims, scope_id, "serve", level="DEBUG")
+        return claims
 
     @router.put("", status_code=status.HTTP_201_CREATED)
     async def put_scope(
@@ -836,12 +1258,24 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to PUT scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_in.scope_id, "store")
+        scoped_data = _scoped_data_config(scope_in.scope_id, scope_in.data)
+        _require_topics_of_allowed_scopes(
+            claims,
+            scope_in.scope_id,
+            [topic for entry in scoped_data.entries for topic in entry.topics],
+            "store",
+        )
 
         old_source_id = None
         old_clone_path = None
         old_branch = None
+        # Unknown until the stored record is read: an unreadable one counts as
+        # changed.
+        data_changed = True
         try:
             old_scope = await scopes.get(scope_in.scope_id)
+            data_changed = old_scope.data != scope_in.data
             if isinstance(old_scope.policy, GitPolicyScopeSource):
                 old_branch = old_scope.policy.branch
                 old_source_id = GitPolicyFetcher.source_id(old_scope.policy)
@@ -865,7 +1299,9 @@ def init_scope_router(
             )
 
         verify_private_key_or_throw(scope_in)
+        verify_source_auth_or_throw(scope_in)
         verify_branch_or_throw(scope_in)
+        verify_source_url_or_throw(scope_in)
 
         new_source_id = (
             GitPolicyFetcher.source_id(scope_in.policy)
@@ -879,6 +1315,29 @@ def init_scope_router(
             and old_branch is not None
             and old_branch != scope_in.policy.branch
         )
+        publish_data = data_changed and bool(scoped_data.entries)
+        data_update = DataUpdate(
+            entries=scoped_data.entries,
+            reason=f"Scope '{scope_in.scope_id}' data source configuration updated",
+        )
+        if publish_data:
+            # Before anything is stored: a refused update must leave no state
+            # behind, or a retry would find the data stored and publish nothing.
+            refuse_oversized_data_update(data_update)
+            # The scope is stored and synced without it: its clients get its
+            # data entries when they connect.
+            broadcast_bytes = broadcast_too_big(data_update)
+            if broadcast_bytes:
+                logger.error(
+                    "The data update of scope {scope_id} is {size} bytes as a "
+                    "broadcast, too big for Postgres's NOTIFY, the broadcaster "
+                    "backbone: not published. The scope is stored and synced; its "
+                    "clients get its data entries when they next connect",
+                    scope_id=scope_in.scope_id,
+                    size=broadcast_bytes,
+                )
+                publish_data = False
+        data_published = False
         try:
             try:
                 await scopes.put(scope_in)
@@ -901,6 +1360,17 @@ def init_scope_router(
                             reason="repoint",
                         ).model_dump(),
                     )
+
+            # A client fetches its scope's data entries only when it connects:
+            # one connected before the scope was stored, or before its data
+            # changed, gets them from this update. Published as soon as the
+            # record is stored, because a retry of a request that fails after
+            # this point finds the data stored and publishes nothing.
+            if publish_data:
+                await DataUpdatePublisher(
+                    ServerSideTopicPublisher(pubsub_endpoint)
+                ).publish_data_updates(data_update)
+                data_published = True
 
             force_fetch_str = " (force fetch)" if force_fetch else ""
             logger.info(f"Sync scope: {scope_in.scope_id}{force_fetch_str}")
@@ -942,6 +1412,15 @@ def init_scope_router(
                     "the notify: clients whose head did not move are not told",
                     scope_id=scope_in.scope_id,
                 )
+            if publish_data and not data_published:
+                logger.warning(
+                    "The data update of scope {scope_id} was not published: the "
+                    "request failed before or while publishing it. If the record "
+                    "was stored, a retry will not publish it either: the scope's "
+                    "connected clients get its new data entries when they next "
+                    "connect",
+                    scope_id=scope_in.scope_id,
+                )
             raise
 
         return Response(status_code=status.HTTP_201_CREATED)
@@ -959,8 +1438,13 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get scopes: {repr(ex)}")
             raise
+        allowed_scopes = _token_allowed_scopes(claims)
 
-        return await scopes.all()
+        return [
+            _scope_for_response(scope)
+            for scope in await scopes.all()
+            if allowed_scopes is None or scope.scope_id in allowed_scopes
+        ]
 
     @router.get(
         "/{scope_id}",
@@ -973,14 +1457,15 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "read")
 
         try:
             scope = await scopes.get(scope_id)
-            return scope
         except ScopeNotFoundError:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
             )
+        return _scope_for_response(scope)
 
     @router.delete(
         "/{scope_id}",
@@ -994,6 +1479,7 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to delete scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "delete")
 
         try:
             # Deletes the record and broadcasts a ScopePurgeCommand; every worker
@@ -1021,8 +1507,9 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to delete scope: {repr(ex)}")
+            logger.error(f"Unauthorized to refresh scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "refresh")
 
         try:
             _ = await scopes.get(scope_id)
@@ -1058,6 +1545,20 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to refresh all scopes: {repr(ex)}")
             raise
+        # A pass syncs every scope, so a token confined to some scopes refreshes
+        # each of its own with POST /scopes/{scope_id}/refresh instead.
+        if _token_allowed_scopes(claims) is not None:
+            logger.warning(
+                "Refused to refresh all scopes: the token's allowed_scopes claim "
+                "confines it to some scopes"
+            )
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim cannot refresh all "
+                    "scopes: refresh each with POST /scopes/{scope_id}/refresh"
+                ),
+            )
 
         # All server replicas (leaders) should sync all scopes.
         await pubsub_endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
@@ -1068,7 +1569,6 @@ def init_scope_router(
         "/{scope_id}/policy",
         response_model=PolicyBundle,
         status_code=status.HTTP_200_OK,
-        dependencies=[Depends(_allowed_scoped_authenticator)],
     )
     async def get_scope_policy(
         *,
@@ -1078,7 +1578,9 @@ def init_scope_router(
             None,
             description="hash of previous bundle already downloaded, server will return a diff bundle.",
         ),
+        claims: JWTClaims = Depends(_allowed_scoped_authenticator),
     ):
+        holder = _wait_holder(claims, scope_id)
         try:
             scope = await scopes.get(scope_id)
         except ScopeNotFoundError:
@@ -1086,13 +1588,14 @@ def init_scope_router(
                 "Requested scope {scope_id} not found, returning default scope",
                 scope_id=scope_id,
             )
-            return await _generate_default_scope_bundle(scope_id, request)
+            return await _generate_default_scope_bundle(scope_id, request, holder)
 
         if not isinstance(scope.policy, GitPolicyScopeSource):
             raise HTTPException(
                 status.HTTP_501_NOT_IMPLEMENTED,
                 detail=f"policy source is not yet implemented: {scope_id}",
             )
+        _refuse_a_refused_source(scope_id, scope, refusals)
 
         fetcher = GitPolicyFetcher(
             pathlib.Path(opal_server_config.BASE_DIR),
@@ -1113,18 +1616,23 @@ def init_scope_router(
             )
 
         try:
+            if not fetcher.branch_can_be_a_ref():
+                # A name no fetch can bring (``x~1``, stored before PUT refused
+                # it): the request gets its answer at once, clone or no clone,
+                # and no server is asked to sync it.
+                raise BranchHeadNotFoundError(
+                    f"branch {scope.policy.branch!r} of scope {scope_id} names "
+                    "no ref"
+                )
             return await _make_bundle_waiting_for_clone(
                 fetcher,
                 base_hash,
                 scope_id,
                 request,
-                # No branch wait for a name no fetch can bring: the request
-                # gets its answer at once, and no server is asked to sync it.
                 request_refresh=(
-                    _request_refresh
-                    if pubsub_endpoint is not None and fetcher.branch_can_be_a_ref()
-                    else None
+                    _request_refresh if pubsub_endpoint is not None else None
                 ),
+                holder=holder,
             )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
@@ -1176,13 +1684,16 @@ def init_scope_router(
             # Skipped for a caller that hung up during the branch wait, as the
             # 503 arm does: the answer goes nowhere.
             if not exc.client_disconnected:
-                logger.error(
-                    "Scope {scope_id} bundle unavailable after waiting "
-                    "{waited:.1f}s: {exc} (non-retryable)",
-                    scope_id=scope_id,
-                    waited=exc.waited_seconds,
-                    exc=redact_url_in_text(repr(exc)),
-                )
+                refused = refusals.due(("branch", scope_id))
+                if refused is not None:
+                    logger.error(
+                        "Scope {scope_id} bundle unavailable after waiting "
+                        "{waited:.1f}s: {exc} (non-retryable; {counted})",
+                        scope_id=scope_id,
+                        waited=exc.waited_seconds,
+                        exc=redact_url_in_text(repr(exc)),
+                        counted=refusals.counted(refused),
+                    )
                 metrics.event(
                     "ScopePolicyUnavailable",
                     message=f"Scope {scope_id} policy 409 (branch unresolved)",
@@ -1237,7 +1748,9 @@ def init_scope_router(
             )
 
     async def _generate_default_scope_bundle(
-        scope_id: str, request: Optional[Request] = None
+        scope_id: str,
+        request: Optional[Request] = None,
+        holder: Optional[_WaitHolder] = None,
     ) -> PolicyBundle:
         metrics.event(
             "ScopeNotFound",
@@ -1247,6 +1760,7 @@ def init_scope_router(
 
         try:
             scope = await scopes.get("default")
+            _refuse_a_refused_source(scope_id, scope, refusals)
             fetcher = GitPolicyFetcher(
                 pathlib.Path(opal_server_config.BASE_DIR),
                 scope.scope_id,
@@ -1267,7 +1781,7 @@ def init_scope_router(
             # CloneNotPopulatedError lands in the broad tuple below, so this
             # path keeps ITS contract (Retry-After 5), not the primary path's.
             return await _make_bundle_waiting_for_clone(
-                fetcher, None, scope.scope_id, request
+                fetcher, None, scope.scope_id, request, holder=holder
             )
         except ScopeNotFoundError:
             # 404, not a bare ScopeNotFoundError. Nothing registers an exception
@@ -1307,12 +1821,16 @@ def init_scope_router(
             # Ahead of the broad tuple (it subclasses ValueError), for the
             # level: a default scope's wrong branch is not a temporary
             # condition, whatever this path answers. Same 503 as the tuple.
-            logger.error(
-                "Default-scope bundle for {scope_id} is unavailable: {exc}, "
-                "returning 503",
-                scope_id=scope_id,
-                exc=redact_url_in_text(repr(exc)),
-            )
+            # One key for every requested id: any caller can send endless ids.
+            refused = refusals.due(("default-branch",))
+            if refused is not None:
+                logger.error(
+                    "Default-scope bundle for {scope_id} is unavailable: {exc}, "
+                    "returning 503 ({counted}, for any requested scope id)",
+                    scope_id=scope_id,
+                    exc=redact_url_in_text(repr(exc)),
+                    counted=refusals.counted(refused),
+                )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
@@ -1366,22 +1884,44 @@ def init_scope_router(
         )
         try:
             scope = await scopes.get(scope_id)
-            return scope.data
+            return _scoped_data_config(scope_id, scope.data)
         except ScopeNotFoundError as ex:
-            logger.warning(
-                "Requested scope {scope_id} not found, returning OPAL_DATA_CONFIG_SOURCES",
-                scope_id=scope_id,
-            )
+            if opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND:
+                logger.warning(
+                    "Requested scope {scope_id} not found, answering 404 "
+                    "(SCOPES_MISSING_SCOPE_DATA_NOT_FOUND)",
+                    scope_id=scope_id,
+                )
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND,
+                    detail=f"Scope {scope_id} not found",
+                )
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
 
                 if config.external_source_url:
-                    url = str(config.external_source_url)
-                    token = get_token_from_header(authorization)
-                    redirect_url = set_url_query_param(url, "token", token)
-                    return RedirectResponse(url=redirect_url)
+                    logger.warning(
+                        "Requested scope {scope_id} not found, answering with the "
+                        "external_source_url of OPAL_DATA_CONFIG_SOURCES",
+                        scope_id=scope_id,
+                    )
+                    # As GET /data/config answers: a redirect with the token in
+                    # the URL, or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH,
+                    # the config the server fetched with it in a header. With
+                    # authentication off a request can carry no token.
+                    return await external_source_answer(
+                        str(config.external_source_url),
+                        get_token_from_header(authorization),
+                    )
                 else:
-                    return config.config
+                    # The server's own entries are not the scope's, and their
+                    # topics are none its clients take.
+                    logger.warning(
+                        "Requested scope {scope_id} not found, serving an empty "
+                        "data-source config",
+                        scope_id=scope_id,
+                    )
+                    return DataSourceConfig(entries=[])
             except ScopeNotFoundError:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(ex))
 
@@ -1393,14 +1933,21 @@ def init_scope_router(
     ):
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
+            _require_allowed_scope(claims, scope_id, "publish a data update to")
 
             restrict_optional_topics_to_publish(authenticator, claims, update)
 
             for entry in update.entries:
-                entry.topics = [f"data:{topic}" for topic in entry.topics]
+                entry.topics = _scoped_data_topics(scope_id, entry.topics)
+            _require_topics_of_allowed_scopes(
+                claims,
+                scope_id,
+                [topic for entry in update.entries for topic in entry.topics],
+                "publish a data update to",
+            )
 
             await DataUpdatePublisher(
-                ScopedServerSideTopicPublisher(pubsub_endpoint, scope_id)
+                ServerSideTopicPublisher(pubsub_endpoint)
             ).publish_data_updates(update)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to publish update: {repr(ex)}")

@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from typing import Coroutine, Dict, List, Union
+from typing import Coroutine, Dict, List, Optional, Union
 
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine
 from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
@@ -65,6 +65,12 @@ class FetchingEngine(BaseFetchingEngine):
     @property
     def register(self) -> FetcherRegister:
         return self._fetcher_register
+
+    @property
+    def fetch_timeout(self) -> Optional[float]:
+        """A worker stops a fetch after the callback timeout: by then
+        handle_url has given up on it."""
+        return self._callback_timeout
 
     async def __aenter__(self):
         """Async Context manager to cancel tasks on exit."""

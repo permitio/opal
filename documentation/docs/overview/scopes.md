@@ -27,7 +27,11 @@ API (`/scopes`)
 > [`OPAL_BASE_DIR`](/getting-started/configuration#opal_base_dir), which two
 > running servers must not share: at each start, the pre-fork scope preload
 > removes the lock files and partial packs in every clone there, whichever
-> server's git op left them.
+> server's git op left them, and the lock files (`.<clone>.lock`) beside
+> clones that are no longer there, and logs `Removed <n> lock files of clones
+> no longer in <path>`. The size of a clone is not limited by default: set
+> [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
+> to cap what one clone may take on disk.
 
 ### Use a REST API call to create or change a scope
 
@@ -101,13 +105,359 @@ curl --request PUT 'http://opal_server/scopes'
 }'
 ```
 
-`PUT /scopes` refuses, with 422, a branch name git can't fetch (such as `x~1`
-or an empty name), since such a scope can't follow a branch. A scope stored
-with such a name before this release keeps being served as it was until it is
+`PUT /scopes` refuses, with 422, and stores nothing for, a `scope_id` that
+holds `:data:` or `:policy:`, or ends in `:data` or `:policy`. A scope's topics
+are `<scope_id>:policy:...` and `<scope_id>:data:...`, and the server takes the
+text before each `:policy:` and `:data:` in a topic for a scope the topic
+belongs to, so such an id's topics would also be another scope's, and a client
+whose token lists only that scope could not subscribe to them. The `Scope`
+model of `opal_common` (`opal_common.schemas.scopes`) refuses such an id too,
+so code that builds a scope with one gets a `ValidationError`. A scope stored
+with such an id earlier is still read and served, and can be deleted, but not
+changed with a `PUT`.
+
+`PUT /scopes` refuses, with 422, and stores nothing for, a branch name that
+`git check-ref-format --branch` refuses, since such a scope can't follow a
+branch: an empty name, a revision expression (`x~1`, `x^`, `x@{1}`, `a..b`,
+`x:y`), a name starting with `-`, `HEAD`, or a name with a space, a control
+character, `*`, `?`, `[`, a backslash, `//`, `.lock`, or a leading or trailing
+`/` or `.` in it. A scope stored with a name that cannot be a ref (`x~1`)
+before this release gets 409 from `GET /scopes/<scope_id>/policy` at once,
+clone or no clone, and is read as a scope whose branch is missing until it is
 changed. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
+
+The server reads a scope's branch from the clone's remote-tracking branch of
+that name and nothing else: a tag named like it (`origin/<branch>`, fetched
+with the repository or not) is never served in its place.
+
+`GET /scopes` and `GET /scopes/<scope_id>` return scopes without their git
+`auth`, with any credentials in the policy URL and in each data entry's URL
+masked (`https://***@git.example.com/...`, `?token=***`), and every string value
+in an entry's `config`, at any depth, replaced by `***` (headers, a connection
+string, a nested token). The keys and the structure of `config` stay, and so do
+its non-string values and its top-level `fetcher`, the fetch provider's name. A
+scope read from them and sent back with `PUT /scopes` stores those masked
+values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
+its clients, keep the real ones.
+
+### A scope's data sources
+
+A client of a scope fetches the scope's `data.entries` from
+`GET /scopes/<scope_id>/data` when it connects. Each entry is served with its
+topics as `<scope_id>:data:<topic>`, the topics the client subscribes to (its
+`OPAL_DATA_TOPICS`, each prefixed with its scope id); the client drops an
+entry none of whose topics is one of those. A topic already written
+`<scope_id>:data:<topic>` is served as it is, and the stored scope keeps its
+topics as they were written.
+
+A `PUT /scopes` that creates a scope with data entries, or changes a scope's
+`data`, also publishes those entries, with the same topics, as a data update
+to the scope's connected clients, as soon as it has stored the scope. So a
+client that connected before its scope existed gets the scope's data without
+reconnecting. A `PUT` that leaves `data` as it was publishes no data update.
+A `PUT` that fails before the data update was published logs a WARNING: when
+the store kept the record anyway, a retry finds the data stored and publishes
+nothing, and the scope's connected clients get the new entries when they next
+connect.
+
+`POST /scopes/<scope_id>/data/update` publishes its entries with the same
+topics, on those topics.
+
+For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
+empty configuration, or redirects to the `external_source_url` of
+[`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
+when that is set. The redirect passes the request's bearer token on as the
+`token` query parameter; a request without one (possible with authentication
+off) is redirected to the URL as configured. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
+the server fetches that config itself, with the token in an
+`Authorization: Bearer` header, and serves it, as `GET /data/config` does. With
+[`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
+it answers 404 instead, with no redirect: the server's own data sources, and
+the client's token, then never reach a client of a scope that is not stored.
+
+### A scope's source URL
+
+A scope's `policy.url` is the URL of a remote git repository:
+
+- `https://` or `http://`, such as `https://github.com/company/policy`;
+- `ssh://`, such as `ssh://git@github.com/company/policy.git`;
+- `git://`;
+- git's scp-like `[user@]host:path`, such as `git@github.com:company/policy.git`.
+
+A `file://` URL or a path on the server's disk is a local source, which
+`PUT /scopes` refuses with 422 unless the server sets
+[`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources)`=true`.
+Turn that on only where whoever can write scopes may read every repository the
+server can read, such as a development setup. The server tells a path from
+scp-like syntax as git does: a URL with no scheme and no colon, or with a slash
+before its first colon (`/srv/policy.git`, `./policy`, `./a:b`), is a path, and
+any other URL with no scheme is scp-like (on Linux and macOS, `C:/policy` is
+host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
+git would not fetch from a remote: another scheme, a remote helper's
+`transport::address`, no host, or a host or user starting with `-` (as any
+of the parsers involved reads it, percent-decoded or not), which ssh would
+take for an option. It refuses a host that holds a comma, whitespace or one of
+`*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
+ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
+host keys recorded for it would be taken for other hosts' keys. Such a host
+is refused before each clone and fetch of a stored scope as well, and libgit2
+does not scan or record it for `OPAL_POLICY_REPO_URL` either.
+
+A remote source on the server itself or its link is refused with 422 too,
+unless the server sets
+[`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)`=true`:
+a loopback address (`127.0.0.0/8`, `::1`), a link-local one
+(`169.254.0.0/16`, the cloud metadata address `169.254.169.254` among them,
+`fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), a cloud metadata
+address outside those (`100.100.100.200`, `fd00:ec2::254`), or the name
+`localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
+address counts in every form a resolver takes (`127.1`, `2130706433`,
+`0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
+resolves no name; before each clone and fetch the server resolves the source's
+host name once, within
+[`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout),
+and refuses one that resolves to such an address then, or to none. git then
+connects to the addresses checked, so a name whose DNS changes in between is
+not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
+later; an older git resolves the name again, and the server logs a WARNING
+saying so), an `ssh` source through ssh's `HostName`, its host key still
+checked under its name, and a `git://` source through the address in the URL
+git is given. With the libgit2 backend, such sources are fetched with git all
+the same, unless the list below names their host; where git cannot be made to
+connect to the addresses checked (no git, an older one, no ssh, a uid with no
+user database entry), libgit2 fetches them and resolves the name again, and
+the server logs a WARNING at start saying so. With the list below empty, the
+server follows an `http(s)` source's redirects itself before git runs, at most
+5, each checked as a stored source's URL is (a fresh lookup included); a
+redirect to such an address fails the op, and git then fetches from where the
+redirects led, following none. Keep the server's pod from these addresses with
+an egress policy (a Kubernetes NetworkPolicy, say) to cover what this cannot.
+The list below limits the names.
+
+[`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
+limits the hosts a source may be on. Empty, the default, any host. Set,
+`PUT /scopes` refuses with 422 a source on a host that is not in it. A host
+matches an entry that is the same name, case aside, or the same IP address; the
+port and the user are not looked at. The host is the one git connects to: for
+`git@github.com:company/policy.git`, `github.com`. While the list is set, a URL
+whose host could be read two ways is refused: one with a percent sign, a
+backslash, a second `@`, or a `?` or `#` before its path, or a host that is not
+a plain name or IP address.
+
+The list holds names, not addresses: the server resolves no name, so it does
+not see where a listed name's DNS points. git and libgit2 can follow HTTP
+redirects to another host. With the list set, the git command line follows no
+redirect, so with it a URL that its server redirects (the old URL of a renamed
+repository) fails: use the URL it redirects to. libgit2 follows a redirect
+within the source's host, and none to another host. Without the list, both
+follow redirects as before, but for the case below.
+
+An `http(s)` source with a token (`auth_type` `github_token`), a user and
+password (`userpass`), or a user or password in its URL is cloned and fetched
+with the git command line,
+whatever [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)
+says: git gives the credentials only to the source's own host and port, after
+a redirect too. Such a source needs git 2.32 or later on `PATH` (the server's image has it);
+in scopes mode the server logs an ERROR at start without it, and those
+sources' syncs fail. A clone libgit2 made of such a source is kept and fetched
+by git. With the list above set, git follows no redirect for them.
+
+The server checks a stored scope's URL again before each clone and fetch, with
+either fetch backend, so a scope stored by an earlier release, or before a
+setting changed, is not fetched from a refused URL. Its sync fails: the server
+logs an ERROR that names the setting, counts reason `source_refused` in
+`opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
+it has one, is left as it is, but its policy is not served from it:
+`GET /scopes/<scope_id>/policy` answers 503 (`Retry-After: 60`), and the server
+logs an ERROR that names the setting: on each worker, at most once per scope
+every 10 minutes, with the count of the requests refused since the line before
+(clients poll the route). So does the default
+scope's bundle, served for an unknown scope id, when the default scope's source
+is refused. The check reads the URL alone, and resolves no name: a host name
+whose DNS points at the server is refused at the next clone or fetch, not on
+the request. A `PUT` of an accepted URL fixes the scope. A clone or fetch of
+`OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
+checked, nor is its policy refused.
+
+### Git credentials
+
+A scope's `policy.auth` says how the server signs in to its repository. Both
+backends use it the same way:
+
+| `auth_type` | Fields | URLs it applies to | What the server sends |
+|---|---|---|---|
+| `none` | | any | nothing beyond what the URL holds |
+| `github_token` | `token` | `http://`, `https://` | user `git`, the token as its password |
+| `userpass` | `username`, `password` | `http://`, `https://` only | that user and password |
+| `ssh` | `username`, `private_key`, `public_key` (optional) | `ssh://`, `git+ssh://`, `ssh+git://`, scp-like `[user@]host:path` | the key, for the URL's user, else for `username` |
+
+- A user and password written in an `http(s)` URL
+  (`https://user:password@host/repo.git`) take precedence over a token or a
+  `userpass` auth. A token or a user and password go only to the URL's own
+  host and port (after a redirect to `https` on that host too), never to
+  another server a redirect points at. A clone's `.git/config` keeps the
+  source's URL without its password, and an `http(s)` URL without its user
+  either: the credentials reach git from the stored scope. A clone made by an
+  earlier release loses them from its config at its next fetch, and its
+  reflogs (`.git/logs`, where libgit2 wrote the URL it cloned) go then too.
+- For SSH, the URL's user wins: `ssh://git@host/repo.git` and
+  `git@host:repo.git` connect as `git`, whatever `username` says;
+  `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
+  `username` cannot start with `-` or hold `:`, `/`, whitespace or a control
+  character, which ssh would read as something else: write the user in the
+  URL instead.
+- `PUT /scopes` refuses auth the source cannot use with 422:
+  `{"error": "userpass auth needs an http(s) URL"}` for `userpass` on a URL
+  that is not `http(s)`, and `{"error": "the source's SSH username cannot be
+  given to ssh as it is; name the user in the URL instead"}` for such a
+  `username`. A scope stored that way by an earlier release fails each sync
+  with the same reason, with either backend, until a `PUT` fixes it.
+- Scopes whose sources have the same URL share one clone (per branch shard,
+  see `OPAL_SCOPES_REPO_CLONES_SHARDS`) only when they have the same
+  credentials (the same `auth_type`, user and token, password or private
+  key), or none. A private key is compared as the key it parses to: the
+  same key with or without a final newline, with CRLF line ends, or in PEM
+  or OpenSSH form, is one key and one clone. A scope never reads, or fetches into, a clone another
+  scope's credentials made: a scope stored with another scope's URL and
+  other credentials, or none, gets a clone of its own, which only its own
+  credentials can fetch. The fetch backoff is kept per clone too. A clone's
+  directory name in `git_sources` is a hash of the URL and, when the source
+  has credentials, of a hash of them (a password's stretched with PBKDF2; the
+  credentials are never written out). [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)`=false`
+  names every clone by its URL alone, as earlier releases did, and shares it
+  whatever the credentials.
+- Each clone holds `.git/opal-clone-id.json`, which names the clone and says
+  how its directory's name was derived. With
+  `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS` on, a clone without it, or with one
+  written while the setting was off, may hold what another scope's
+  credentials fetched: it is neither served nor fetched into. The policy
+  route answers 503 for it, as for a clone not made yet, and the next sync of
+  its source removes it and clones the source again (a clone a git op of
+  another process holds is left for a later sync).
+- A scope whose credentials stop working (a token or key revoked, a password
+  changed on the git host) is still served from its clone as its last fetch
+  left it: each sync's fetch fails (an ERROR, reason `git_error` in
+  `opal_server.scopes.git_op_failures`) and backs the source off, but
+  `GET /scopes/<scope_id>/policy` keeps serving the policy the clone holds,
+  without updates. Revoking the credentials stops new fetches, not what the
+  server already has: delete the scope to stop serving its clone; a `PUT`
+  with working credentials brings it up to date again.
+
+### SSH host keys
+
+An SSH source's host key is trusted on first use, with either fetch backend:
+the first fetch or clone records it, and a later op refuses a different key.
+The fetch fails with reason `host_key` in `opal_server.scopes.git_op_failures`,
+the source is backed off, and the server logs an ERROR that names the record:
+
+- the git command line keeps one record per host and port, for every clone
+  of a source there, in `OPAL_BASE_DIR`'s `git_sources` directory
+  (`.host-<hash of the host's name>.known_hosts`, named in the log line that
+  records it), with the key of the type ssh negotiated;
+- libgit2 keeps one for all clones,
+  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, with each key
+  `ssh-keyscan` reads from the host the first time (it needs `ssh-keyscan` on
+  `PATH`), under the host's name as the source's URL writes it. What libgit2
+  reads, `git_sources/.libgit2-home/.ssh/known_hosts`, is made again before
+  each op from that record and the server user's `~/.ssh/known_hosts`.
+
+A host the server user's `~/.ssh/known_hosts` names (the server's image lists
+GitHub's keys there) must have a key that file lists instead, with either
+backend, and is not recorded; the file is read when it can be, as it is
+before each op, and never written, so a key changed there applies at the next
+op. Its hashed names, patterns (`*`, `?`, `!`) and `@revoked` keys count as
+ssh reads them; libgit2 uses no `@cert-authority` line. A refusal for such a
+host names that file.
+
+A clone made again keeps its record, and so does a new clone of a source on
+the host, such as the one a changed token or key makes. When a host the
+server user's `~/.ssh/known_hosts` does not name does change its key, delete
+its record (with libgit2, the host's lines in it) on each server, then refresh
+the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
+source stays backed off until then, and that fetch records the new key. On
+Kubernetes with the clones on an `emptyDir`, a new pod starts with no record,
+so a rollout records every host again.
+
+[`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts)
+replaces trust on first use, with either backend: only the hosts and keys in
+that file are accepted, and nothing is recorded.
+
+### Clones no scope uses
+
+A clone stops being used when its scopes are deleted while the purge
+broadcast is lost, when a scope's source moves to another URL, branch shard
+or credentials (a changed token, password or key makes a new clone), and at
+the upgrade to OPAL 0.10, whose clones of sources with credentials are named
+anew. Every
+[`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
+seconds (600 by default; 0 turns it off), the scopes leader looks for the
+clones in `git_sources` that no stored scope uses, and removes each one that
+two looks that far apart found unused, at most 16 a look. Right
+before it removes one it reads the scope store again, under the clone's lock,
+and keeps the clone if a scope stored since uses it, or if a branch of the
+clone names a stored scope that uses it; it keeps one a sync, a repack or
+another git op holds for a later look. It removes nothing while the store
+lists no scope, or while more than
+[`OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE`](/getting-started/configuration#opal_scopes_orphan_sweep_max_share)
+of the clones (half, by default) are unused: a store that lost its scopes, or
+a server pointed at another store, looks like that. Each look logs one INFO
+line, counts `opal_server.scopes.orphan_sweep` by outcome and sets
+`opal_server.scopes.orphan_clone_dirs` to the clones it found unused; each
+removal counts `opal_server.scopes.orphan_clone_removed`.
+
+### Tokens limited to some scopes
+
+With authentication on, a token can carry an `allowed_scopes` claim: a list of
+scope ids. `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data`
+serve a token only the scopes its claim lists, and refuse a token without the
+claim. Clients poll these two routes, so the server logs their refusals at
+DEBUG.
+
+The routes that manage scopes hold a `datasource` token that carries the
+claim to the same list:
+
+- `PUT /scopes` (for the `scope_id` in its body), `GET /scopes/<scope_id>`,
+  `DELETE /scopes/<scope_id>`, `POST /scopes/<scope_id>/refresh` and
+  `POST /scopes/<scope_id>/data/update` answer 403 for a scope the claim does
+  not list, stored or not, before they read or change anything. The server
+  logs a WARNING that names the scope.
+- `POST /scopes/<scope_id>/data/update` publishes on `<scope_id>:data:<topic>`
+  for each of the update's topics. It also answers 403 when such a topic
+  belongs to another scope too, one the claim does not list: a topic that
+  holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
+  `PUT /scopes` answers 403 for a data entry with such a topic, and stores
+  nothing.
+- `GET /scopes` lists only the stored scopes the claim lists.
+- `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
+  of the token's scopes with `POST /scopes/<scope_id>/refresh`.
+- `POST /data/config` publishes the token's update only when every topic of
+  every entry is one of its scopes' topics (`<scope_id>:data:...` or
+  `<scope_id>:policy:...`), and otherwise answers 403 before it publishes
+  anything; the server logs a WARNING that names the topics. Publish a scope's
+  data update with `POST /scopes/<scope_id>/data/update`, which adds the
+  scope's prefix to each topic.
+- On `/ws` the token may publish only on its scopes' topics and on
+  `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, as any token with the claim may (see
+  [Launch OPAL Client with a scope](#launch-opal-client-with-a-scope)): not
+  on `webhook`, which asks the server to sync scopes, nor on a topic that
+  belongs to no scope. Its publishes may hold at most
+  [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](/getting-started/configuration#opal_pubsub_client_max_publish_bytes)
+  of data, as any such token's. It may not subscribe to the topics
+  opal-server uses itself either (see
+  [Launch OPAL Client with a scope](#launch-opal-client-with-a-scope)).
+- `GET /pubsub_client_info`, `GET /statistics`, `GET /stats` and
+  `GET /internal/git-fetcher-cache-stats`, which show every scope's clients or
+  the server's own state, answer the token 401, as they answer any token that
+  is not a `datasource` token.
+
+Scope ids are compared whole: a claim that lists `acme` does not allow
+`acme:prod`. A claim that is not a list is refused with 403 on every scope
+route. A token without the claim may manage every scope, and with
+authentication off (no `OPAL_AUTH_PUBLIC_KEY`) no route reads the claim.
 
 ### Launch OPAL Client with a scope
 
@@ -121,3 +471,173 @@ docker run -it \
   -p 8181:8181 \
   permitio/opal-client
 ```
+
+With authentication on, a scoped client's token names the scopes it may read
+in its `allowed_scopes` claim (a list of scope ids), which
+`GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` check. The
+same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
+or publish on, only those scopes' policy and data topics
+(`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
+another scope's topic is refused whole, with a warning in the server's log that
+names the topics. Unless it is a `datasource` token, a token with no
+`allowed_scopes` claim may not subscribe to any scope's topics, as it may not
+fetch any scope's policy or data either; such a subscribe is refused the same
+way.
+
+A token with an `allowed_scopes` claim may not get the server-wide policy and
+data either: it may not subscribe to topics that belong to no scope (such as
+`policy_data` and `policy:.`), where the server publishes them, and
+`GET /data/config` (the `OPAL_DATA_CONFIG_SOURCES` entries, fetcher headers
+included, or the redirect to their external source) and `GET /policy` (the
+bundle of the server's own policy repo, `OPAL_POLICY_REPO_URL`) answer it 403.
+A subscribe that names such a topic is refused whole: the server logs a warning
+that names the topics and closes the connection. A scoped client never does
+any of these: it prefixes every topic it subscribes to with its scope id, and
+gets its bundle from `GET /scopes/<scope_id>/policy` and its data config from
+`GET /scopes/<scope_id>/data`. Tokens without the claim may subscribe to topics
+that belong to no scope.
+
+Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
+token without an `allowed_scopes` claim may publish on any topic, as it may
+call `POST /data/config`. Any other token, such as a `client` or `listener`
+token, or a `datasource` token with an `allowed_scopes` claim, may publish only
+on `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
+connection, and on its own scopes' topics when it has an `allowed_scopes`
+claim. The server refuses any other publish whole: it logs a warning that names
+the topics and closes the connection.
+
+Only a `datasource` token without an `allowed_scopes` claim may subscribe to
+the topics opal-server uses itself:
+`webhook` (the git webhook trigger and scope refreshes),
+`OPAL_BROADCAST_KEEPALIVE_TOPIC`, and the statistics channels
+`OPAL_STATISTICS_WAKEUP_CHANNEL`, `OPAL_STATISTICS_STATE_SYNC_CHANNEL`,
+`OPAL_STATISTICS_SERVER_KEEPALIVE_CHANNEL`,
+`OPAL_STATISTICS_ADD_CLIENT_CHANNEL` and `OPAL_STATISTICS_REMOVE_CLIENT_CHANNEL`.
+The server refuses any other token's subscribe that names one of them the same
+way. opal-client publishes its statistics on
+`OPAL_STATISTICS_ADD_CLIENT_CHANNEL` but never subscribes to these topics.
+
+A refusal's warning names at most the first 10 of the topics it refuses, and
+how many there are, and cuts a topic longer than 100 characters to its first
+100. With authentication off (no `OPAL_AUTH_PUBLIC_KEY`), none of these limits
+apply.
+
+:::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
+Earlier releases let any token publish on any topic over `/ws`. A client token
+without `allowed_scopes` can now publish only its statistics, and a refused
+publish closes the connection, with a warning in the server's log. Publish
+data updates with `POST /data/config` (or `POST /scopes/<scope_id>/data/update`)
+and a `datasource` token. opal-client publishes only its statistics, so it
+needs no change.
+:::
+
+:::warning Change in OPAL 0.10: `allowed_scopes` limits `datasource` tokens
+A `datasource` token that carries an `allowed_scopes` claim manages only the
+scopes it lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):
+the other scopes' routes answer 403, `GET /scopes` lists only its scopes, and
+`POST /scopes/refresh` answers 403. `POST /data/config` answers it 403 for a
+topic that is not one of its scopes' topics, and on `/ws` it may publish only
+on its scopes' topics and `OPAL_STATISTICS_ADD_CLIENT_CHANNEL` (not on
+`webhook`), with at most `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES` of data. It
+may not subscribe to the topics opal-server uses itself, and
+`GET /pubsub_client_info`, `GET /statistics`, `GET /stats` and
+`GET /internal/git-fetcher-cache-stats` answer it 401. An `allowed_scopes`
+claim that is not a list is refused on every scope route, the policy and data
+routes included, and on `POST /data/config`, and scope ids are compared whole.
+Tokens without the claim are not affected.
+:::
+
+:::warning Change in OPAL 0.10: a scope's source must be a remote repository
+A scope's source can no longer be a `file://` URL or a path on the server's
+disk unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true`: `PUT /scopes` refuses
+it with 422, and a scope stored with one is neither cloned nor fetched (its
+sync logs an ERROR and counts reason `source_refused`), nor is its policy
+served from the clone an earlier release made of it (503). Nor can it be a URL git
+would not fetch from a remote (another scheme, `transport::address`, no host,
+a host that is a list of hosts or a pattern such as `a.example,github.com`),
+whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
+[A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: SSH host keys are trusted on first use
+Earlier releases accepted any SSH host key unless
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` was set with the git command line. A scope
+source's SSH host key is now recorded on its first fetch or clone, with either
+fetch backend, and a later op refuses a different key, or, for a host the
+server user's `~/.ssh/known_hosts` names, a key that file does not list (see
+[SSH host keys](#ssh-host-keys)). A host behind a load balancer whose nodes
+have different keys fails on the nodes whose key was not recorded. With
+libgit2, SSH sources need `ssh-keyscan` on `PATH` unless
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` is set; the server logs an ERROR at start
+without it. `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` now applies to libgit2 too, and
+in scopes mode a file that cannot be read stops the server with either backend,
+where it was logged and ignored with libgit2. A server in scopes mode does not
+start when `OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a
+quote or a backslash (the git command line, without
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`), or `:` or `$` (libgit2).
+:::
+
+:::warning Change in OPAL 0.10: a scope's data entries reach its clients
+A scope's data entries are served and published with their topics as
+`<scope_id>:data:<topic>` (see [A scope's data sources](#a-scopes-data-sources)):
+- An entry whose topics were written otherwise, such as the default
+  `policy_data`, was dropped by the scope's clients and now loads.
+- `POST /scopes/<scope_id>/data/update` writes its entries' topics as
+  `<scope_id>:data:<topic>`, which the scope's clients take, where earlier
+  releases wrote `data:<topic>`, which they dropped; a topic already starting
+  with `<scope_id>:data:` is kept as it is.
+- A `PUT /scopes` that creates a scope with data entries or changes its `data`
+  now makes the scope's connected clients fetch those entries.
+- `GET /scopes/<scope_id>/data` for a scope that is not stored answers an
+  empty configuration, where earlier releases served
+  `OPAL_DATA_CONFIG_SOURCES`'s entries (the redirect to its
+  `external_source_url` is unchanged).
+:::
+
+:::warning Change in OPAL 0.10: scope clones are kept per credentials
+A scope source with credentials (`github_token`, `userpass` or `ssh`) is
+cloned into a directory named by a hash of its URL and its credentials, where
+earlier releases named it by the URL alone (see
+[Git credentials](#git-credentials)). At upgrade such a source is cloned again
+on its first sync, and its old clone directory in `git_sources` is no longer
+used: it is gone with the pod when `OPAL_BASE_DIR` is on an `emptyDir`, and
+otherwise the orphan sweep removes it (see
+[Clones no scope uses](#clones-no-scope-uses)). A changed token, password or
+key now makes a new clone as well: the scope's policy route answers 503 until
+that clone is made, and the orphan sweep removes the old one. A source
+without credentials keeps its
+clone's directory name, but on a persistent `OPAL_BASE_DIR` it is cloned
+again once too: an earlier release's clone holds no `.git/opal-clone-id.json`,
+and may hold what another scope's credentials fetched, so it is not served
+(503) until its first sync has replaced it. A probe that checks a clone's last fetch by its directory should find
+the clone by the remote URL in its `.git/config`, for example
+`grep -l 'url = git@git.example.com:org/policy.git' git_sources/*/.git/config`,
+or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until
+it does (the server then logs a WARNING at start). A probe or script that names a clone directory by the hash of its URL
+alone (`sha256(url)-<shard>`) finds the clone of a source with credentials no
+longer.
+:::
+
+:::warning Change in OPAL 0.10: sources with credentials over http(s) are fetched with git
+An `http(s)` scope source with a token or a user and password is cloned and
+fetched with the git command line even with
+`OPAL_SCOPES_GIT_FETCH_WITH_CLI` off, so the server needs git 2.32 or later on
+`PATH` for them (the image has it). Existing clones are kept. See
+[A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: a scope's source may not be on the server or its link
+`PUT /scopes` refuses a source on a loopback, link-local, unspecified or
+cloud metadata address, or on `localhost`, with 422, and a scope stored with one is neither
+cloned nor fetched (its sync logs an ERROR and counts reason
+`source_refused`) nor served (503), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
+`OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
+[A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: scope ids that name another scope's topics
+`PUT /scopes` answers 422 for a `scope_id` that holds `:data:` or `:policy:`,
+or ends in `:data` or `:policy` (see [Use a REST API call to create or change a scope](#use-a-rest-api-call-to-create-or-change-a-scope)).
+The `Scope` model of `opal_common` refuses such an id as well. A scope stored
+with such an id earlier is served as before.
+:::

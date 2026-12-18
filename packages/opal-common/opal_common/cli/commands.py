@@ -31,11 +31,37 @@ def generate_secret(
     typer.echo(res)
 
 
+def _secret_or_positional(
+    positional: Optional[str], secret: Optional[str], option: str, envvar: str
+) -> Optional[str]:
+    """The secret given as a (deprecated) positional argument, else ``secret``.
+
+    A positional secret is still used, with a warning on stderr: it ends
+    up in the shell history and the process list, where an option read
+    from the environment or a prompt does not.
+    """
+    if positional is None:
+        return secret
+    typer.secho(
+        "Warning: passing the token as a positional argument is deprecated and will "
+        f"be removed in a later release. Set {envvar} or pass {option} instead.",
+        fg="yellow",
+        err=True,
+    )
+    return positional
+
+
 def obtain_token(
-    master_token: str = typer.Argument(
-        ...,
-        help="The master token secret the OPAL-server was initialized with",
+    master_token_positional: Optional[str] = typer.Argument(
+        None, metavar="MASTER_TOKEN (deprecated)", hidden=True, show_default=False
+    ),
+    master_token: Optional[str] = typer.Option(
+        None,
+        "--master-token",
+        help="The master token the OPAL-server was started with "
+        "(OPAL_AUTH_MASTER_TOKEN); prompted for, without echo, when not set",
         envvar="OPAL_MASTER_TOKEN",
+        show_default=False,
     ),
     server_url: str = typer.Option(
         "http://localhost:7002", help="url of the OPAL-server to obtain the token from"
@@ -61,6 +87,12 @@ def obtain_token(
 
     from aiohttp import ClientSession
 
+    master_token = _secret_or_positional(
+        master_token_positional, master_token, "--master-token", "OPAL_MASTER_TOKEN"
+    )
+    if master_token is None:
+        # On stderr, so that `$(opal-client obtain-token)` captures only the JWT.
+        master_token = typer.prompt("Master token", hide_input=True, err=True)
     server_url = f"{server_url}/token"
     ttl_number, ttl_unit = ttl
     ttl = timedelta(**{ttl_unit: ttl_number})
@@ -87,10 +119,16 @@ def obtain_token(
 
 
 def publish_data_update(
-    token: Optional[str] = typer.Argument(
+    token_positional: Optional[str] = typer.Argument(
+        None, metavar="TOKEN (deprecated)", hidden=True, show_default=False
+    ),
+    token: Optional[str] = typer.Option(
         None,
-        help="the JWT obtained from the server for authentication (see obtain-token command)",
+        "--token",
+        help="the JWT obtained from the server for authentication (see obtain-token "
+        "command); not needed when the server runs without authentication",
         envvar="OPAL_CLIENT_TOKEN",
+        show_default=False,
     ),
     server_url: str = typer.Option(
         "http://localhost:7002",
@@ -145,6 +183,9 @@ def publish_data_update(
     """
     from aiohttp import ClientResponse, ClientSession
 
+    token = _secret_or_positional(
+        token_positional, token, "--token", "OPAL_CLIENT_TOKEN"
+    )
     if not entries and not src_url:
         typer.secho(
             "You must provide either multiple entries (-e / --entries) or a single entry update (--src_url)",

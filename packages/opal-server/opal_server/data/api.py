@@ -1,7 +1,6 @@
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from fastapi.responses import RedirectResponse
 from opal_common.authentication.authz import (
     require_peer_type,
     restrict_optional_topics_to_publish,
@@ -18,24 +17,79 @@ from opal_common.schemas.data import (
     ServerDataSourceConfig,
 )
 from opal_common.schemas.security import PeerType
-from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.data.external_source import external_source_answer
+from opal_server.pubsub import foreign_topics_for_log
 
 
 def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
     """Render a client's update report for logging.
 
     Drops each entry's ``config`` (fetcher auth headers) and ``data``
-    (inline payload) and passes each entry's ``url`` through ``redact_url``.
+    (inline payload), passes each entry's ``url`` through ``redact_url``,
+    and names only the keys of the report's ``user_data`` (as
+    ``user_data_keys``): a client puts what it likes there.
     """
     rendered = report.model_dump(
-        exclude={"reports": {"__all__": {"entry": {"config", "data"}}}}
+        exclude={
+            "reports": {"__all__": {"entry": {"config", "data"}}},
+            "user_data": True,
+        }
     )
     for entry_report in rendered["reports"]:
         entry = entry_report["entry"]
         entry["url"] = redact_url(entry["url"])
+    rendered["user_data_keys"] = sorted(report.user_data)
     return rendered
+
+
+def _restrict_topics_to_allowed_scopes(
+    authenticator: JWTAuthenticator, claims: JWTClaims, update: DataUpdate
+) -> None:
+    """Hold a token with an ``allowed_scopes`` claim to its scopes' topics.
+
+    With authentication on, such a token's update is published only when
+    every topic of every entry is a topic of a scope the claim lists
+    (``<scope_id>:data:...`` or ``<scope_id>:policy:...``), as ``/ws`` holds
+    the token and ``POST /scopes/{scope_id}/data/update`` holds it to the
+    scope it names. A token without the claim is not limited here.
+
+    Raises:
+        HTTPException: 403, before anything is published, when the claim is
+            not a list or a topic is not one of the token's scopes' topics.
+    """
+    if not authenticator.enabled or "allowed_scopes" not in claims:
+        return
+    allowed_scopes = claims["allowed_scopes"]
+    if not isinstance(allowed_scopes, list):
+        logger.warning(
+            "Refused a data update: the token's allowed_scopes claim is not a "
+            "list: {allowed_scopes!r}",
+            allowed_scopes=allowed_scopes,
+        )
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="The token's 'allowed_scopes' claim is not a list",
+        )
+    topics = [topic for entry in update.entries for topic in entry.topics]
+    foreign_topics = foreign_topics_for_log(topics, allowed_scopes)
+    if foreign_topics is None:
+        return
+    logger.warning(
+        "Refused a data update on topics {topics}: a token with allowed_scopes "
+        "{allowed_scopes!r} may publish only on its own scopes' topics",
+        topics=foreign_topics,
+        allowed_scopes=allowed_scopes,
+    )
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        detail=(
+            "This token may publish only on its own scopes' topics, not on "
+            f"{foreign_topics}: publish a scope's data update with "
+            "POST /scopes/{scope_id}/data/update"
+        ),
+    )
 
 
 def init_data_updates_router(
@@ -82,9 +136,11 @@ def init_data_updates_router(
                 "description": "The data source configuration is available at another location (redirect)"
             },
         },
-        dependencies=[Depends(authenticator)],
     )
-    async def get_data_sources_config(authorization: Optional[str] = Header(None)):
+    async def get_data_sources_config(
+        authorization: Optional[str] = Header(None),
+        claims: JWTClaims = Depends(authenticator),
+    ):
         """Provides OPAL clients with their base data config, meaning from
         where they should fetch a *complete* picture of the policy data they
         need.
@@ -93,21 +149,55 @@ def init_data_updates_router(
         initially load and when they are reconnected to server after a
         period of disconnection (in which they cannot receive
         incremental updates).
+
+        This is the server-wide config, fetcher headers included. A token
+        with an ``allowed_scopes`` claim is held to its scopes, so it is
+        refused (403): a scoped client gets its data config from
+        ``GET /scopes/{scope_id}/data``. A listener token is for calling an
+        opal-client's own API, and is refused too, as ``/ws`` refuses it.
+        With authentication off the claims are empty, and nothing is
+        refused.
         """
-        token = get_token_from_header(authorization)
+        if claims.get("peer_type") == PeerType.listener:
+            logger.warning(
+                "Refused GET {route} to a listener token: a listener token is for "
+                "an opal-client's own API; use a client or datasource token",
+                route=opal_server_config.DATA_CONFIG_ROUTE,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A listener token may not get the server-wide data config: use "
+                    "a client or datasource token"
+                ),
+            )
+        if "allowed_scopes" in claims:
+            logger.warning(
+                "Refused GET {route} to a token with allowed_scopes {allowed_scopes!r}: "
+                "it serves the server-wide data config",
+                route=opal_server_config.DATA_CONFIG_ROUTE,
+                allowed_scopes=claims["allowed_scopes"],
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim may not get the "
+                    "server-wide data config: get a scope's data config with "
+                    "GET /scopes/{scope_id}/data"
+                ),
+            )
         if data_sources_config.config is not None:
             logger.info("Serving source configuration")
             return data_sources_config.config
         elif data_sources_config.external_source_url is not None:
-            url = str(data_sources_config.external_source_url)
-            short_token = token[:5] + "..." + token[-5:]
-            logger.info(
-                "Source configuration is available at '{url}', redirecting with token={token} (abbrv.)",
-                url=redact_url(url),
-                token=short_token,
+            # The external source gets the client's token: in the redirect's
+            # URL, or in a header when the server fetches the config itself.
+            # With authentication on, the authenticator has already refused a
+            # request without one; with it off, the client may send none.
+            return await external_source_answer(
+                str(data_sources_config.external_source_url),
+                get_token_from_header(authorization),
             )
-            redirect_url = set_url_query_param(url, "token", token)
-            return RedirectResponse(url=redirect_url)
         else:
             logger.error(
                 "data source configuration is invalid: neither an inline config "
@@ -141,6 +231,7 @@ def init_data_updates_router(
         except Unauthorized as e:
             logger.error(f"Unauthorized to publish update: {repr(e)}")
             raise
+        _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 
         await data_update_publisher.publish_data_updates(update)
         return {"status": "ok"}

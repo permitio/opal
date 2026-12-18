@@ -1,6 +1,8 @@
 from typing import List
 
-from opal_common.schemas.scopes import Scope
+from opal_common.async_utils import run_sync
+from opal_common.schemas.scopes import STORED_SCOPE_CONTEXT, Scope
+from opal_server.git_fetcher import compute_clone_ids
 from opal_server.redis_utils import RedisDB
 
 
@@ -10,6 +12,15 @@ class ScopeNotFoundError(Exception):
 
     def __str__(self) -> str:
         return f"Scope {self._id} not found"
+
+
+def _parse_scopes(values: List[bytes]) -> List[Scope]:
+    """Every record parsed, as a stored one; a record that does not parse
+    raises."""
+    return [
+        Scope.model_validate_json(value, context=STORED_SCOPE_CONTEXT)
+        for value in values
+    ]
 
 
 class ScopeRepository:
@@ -22,7 +33,7 @@ class ScopeRepository:
         return self._redis_db
 
     async def all(self) -> List[Scope]:
-        scopes = []
+        values = []
 
         async for value in self._redis_db.scan(f"{self._prefix}:*"):
             if not value:
@@ -39,9 +50,13 @@ class ScopeRepository:
                 # parse still raises, because that is corruption and should not
                 # be silently skipped.
                 continue
-            scope = Scope.model_validate_json(value)
-            scopes.append(scope)
-
+            values.append(value)
+        # On a thread: a sync pass starts here, and parsing thousands of
+        # records on the loop holds it for as long.
+        scopes = await run_sync(_parse_scopes, values)
+        # Every reader computes the scopes' clone ids next (the sync pass, a
+        # purge, the preload): their slow part is computed here, off the loop.
+        await compute_clone_ids(scope.policy for scope in scopes)
         return scopes
 
     async def get(self, scope_id: str) -> Scope:
@@ -49,7 +64,10 @@ class ScopeRepository:
         value = await self._redis_db.get(key)
 
         if value:
-            return Scope.model_validate_json(value)
+            scope = Scope.model_validate_json(value, context=STORED_SCOPE_CONTEXT)
+            # The policy route and a sync compute its clone id next.
+            await compute_clone_ids([scope.policy])
+            return scope
         else:
             raise ScopeNotFoundError(scope_id)
 

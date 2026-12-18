@@ -9,32 +9,48 @@ the call site itself emits; the data-router route tests also run with it on. The
 helpers and the RPC inverse test read fewer sinks, or none.
 """
 
+import asyncio
 import json
 import logging
 import re
+import socket
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Tuple
 
+import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
 from loguru import logger
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.signer import JWTSigner
+from opal_common.authentication.types import JWTAlgorithm
 from opal_common.logger import _scrub_record_message
 from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.schemas.data import DataUpdateReport, ServerDataSourceConfig
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import starting_with
 from opal_common.tests.redaction_fixtures import (
     CapturedLogs,
     capture_logs,
+    response_error,
     without_log_patcher,
 )
 from opal_common.urls import set_url_query_param
+from opal_server import git_fetcher as git_fetcher_module
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
+from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.redis_utils import RedisDB
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    AUDIENCE,
+    ISSUER,
+    PRIVATE_KEY,
+    _token,
+)
 
 FAKE_USER = "fakeuser"
 FAKE_KEY = "FAKE-KEY-123"
@@ -191,16 +207,109 @@ def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
         external_url, "token", CLIENT_JWT
     )
     redirected = _single_record(logs, "Source configuration is available at")
-    assert (
-        redirected["extra"]["url"]
-        == "https://***@config.example.com/sources?api_key=***"
-    )
+    assert redirected["extra"] == {
+        "url": "https://***@config.example.com/sources?api_key=***"
+    }
     _assert_absent(
-        [FAKE_USER, FAKE_PASSWORD, FAKE_KEY, CLIENT_JWT, CLIENT_JWT[5:-5]],
+        [
+            FAKE_USER,
+            FAKE_PASSWORD,
+            FAKE_KEY,
+            CLIENT_JWT,
+            CLIENT_JWT[:5],
+            CLIENT_JWT[5:-5],
+            CLIENT_JWT[-5:],
+        ],
         logs.text,
         logs.serialized,
     )
     _assert_sinks_healthy(capfd, logs.sink_ids)
+
+
+WITHOUT_A_BEARER_TOKEN = pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic ZmFrZTpmYWtl"}, {"Authorization": "Bearer"}],
+    ids=["no-header", "not-bearer", "no-token"],
+)
+EXTERNAL_SOURCE_URL = "https://config.example.com/sources?region=eu"
+
+
+def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient:
+    signer = JWTSigner(
+        private_key=PRIVATE_KEY,
+        public_key=PRIVATE_KEY.public_key(),
+        algorithm=JWTAlgorithm.RS256,
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+    router = data_api.init_data_updates_router(
+        None, data_sources_config, JWTAuthenticator(signer)
+    )
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app)
+
+
+@WITHOUT_A_BEARER_TOKEN
+def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
+    """With authentication off a request without a bearer token is redirected
+    to the external source as configured, with no token added."""
+    client = _client(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
+
+    with capture_logs() as logs:
+        response = client.get(
+            opal_server_config.DATA_CONFIG_ROUTE,
+            headers=headers,
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == EXTERNAL_SOURCE_URL
+    redirected = _single_record(logs, "Source configuration is available at")
+    assert redirected["extra"] == {"url": EXTERNAL_SOURCE_URL}
+
+
+@WITHOUT_A_BEARER_TOKEN
+def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
+    client = _client_with_auth(
+        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
+    )
+
+    response = client.get(
+        opal_server_config.DATA_CONFIG_ROUTE, headers=headers, follow_redirects=False
+    )
+
+    assert response.status_code == 401
+    assert "location" not in response.headers
+
+
+def test_data_config_redirect_with_auth_passes_the_clients_token():
+    client = _client_with_auth(
+        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
+    )
+    token = _token(peer_type="client")
+
+    with capture_logs() as logs:
+        response = client.get(
+            opal_server_config.DATA_CONFIG_ROUTE,
+            headers={"Authorization": f"Bearer {token}"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == set_url_query_param(
+        EXTERNAL_SOURCE_URL, "token", token
+    )
+    _assert_absent([token, token[:5], token[-5:]], logs.text, logs.serialized)
+
+
+def test_inline_data_config_needs_no_bearer_token():
+    client = _client(ServerDataSourceConfig(config={"entries": []}))
+
+    response = client.get(opal_server_config.DATA_CONFIG_ROUTE)
+
+    assert response.status_code == 200
+    assert response.json() == {"entries": []}
 
 
 # --- default update-callback report log (L3) --------------------------------
@@ -224,9 +333,10 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
     assert "config" not in entry and "data" not in entry
     assert report["update_id"] == "fake-update"
     assert report["policy_hash"] == "fake-policy-hash"
-    assert report["user_data"] == {"tenant": "t-1"}
+    assert "user_data" not in report
+    assert report["user_data_keys"] == ["tenant"]
     _assert_absent(
-        [FAKE_USER, FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER, FAKE_DATA],
+        [FAKE_USER, FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER, FAKE_DATA, "t-1"],
         logs.text,
         logs.serialized,
     )
@@ -331,7 +441,7 @@ def test_report_for_log_empty_reports():
         "update_id": "u",
         "reports": [],
         "policy_hash": None,
-        "user_data": {},
+        "user_data_keys": [],
     }
 
 
@@ -348,8 +458,31 @@ def test_report_for_log_drops_config_and_data_keeps_the_rest():
     assert entry_report["hash"] == "fake-entry-hash"
     assert rendered["update_id"] == "fake-update"
     assert rendered["policy_hash"] == "fake-policy-hash"
-    assert rendered["user_data"] == {"tenant": "t-1"}
+    assert "user_data" not in rendered
+    assert rendered["user_data_keys"] == ["tenant"]
     assert report == snapshot
+
+
+@pytest.mark.parametrize(
+    "user_data,keys",
+    [
+        ({}, []),
+        (
+            {"pdp_instance_id": "i-1", "api_key": "api_key_x"},
+            ["api_key", "pdp_instance_id"],
+        ),
+        ({"nested": {"secret": "s"}}, ["nested"]),
+    ],
+    ids=["empty", "two keys", "nested"],
+)
+def test_report_for_log_names_only_user_data_keys(user_data, keys):
+    payload = _report_payload(REPORT_URL)
+    payload["user_data"] = user_data
+    rendered = data_api._report_for_log(DataUpdateReport.model_validate(payload))
+    assert rendered["user_data_keys"] == keys
+    assert "user_data" not in rendered
+    for value in ("i-1", "api_key_x", "secret"):
+        assert value not in repr(rendered)
 
 
 def test_report_for_log_drops_config_and_data_from_every_entry():
@@ -365,20 +498,123 @@ def test_report_for_log_drops_config_and_data_from_every_entry():
 # --- policy watcher failure log (L8) ----------------------------------------
 
 
+POLICY_REPO = "git.example.com/org/policy.git"
+
+# Each: an exception a policy source can fail with, and the part of it the
+# log line must keep.
+WATCHER_ERRORS = pytest.mark.parametrize(
+    "make_error,kept",
+    [
+        (
+            lambda: RuntimeError(
+                f"fetch failed for https://fakeuser:{FAKE_PASSWORD}@{POLICY_REPO}"
+            ),
+            f"RuntimeError: fetch failed for https://***@{POLICY_REPO}",
+        ),
+        (
+            lambda: RuntimeError(
+                f"fetch failed for https://{POLICY_REPO}?token={FAKE_KEY}&ref=main"
+            ),
+            f"RuntimeError: fetch failed for https://{POLICY_REPO}?token=***&ref=main",
+        ),
+        (
+            lambda: response_error(
+                {"Authorization": FAKE_HEADER}, url=f"https://{POLICY_REPO}"
+            ),
+            f"ClientResponseError: 502, message='Bad Gateway', url='https://{POLICY_REPO}'",
+        ),
+        (
+            lambda: RuntimeError(f"bundle fetch failed: Authorization: {FAKE_HEADER}"),
+            "RuntimeError: bundle fetch failed: Authorization: ***",
+        ),
+    ],
+    ids=["url-userinfo", "url-query-param", "request-headers", "auth-header-text"],
+)
+WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.split()[-1]]
+
+
+@WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch):
+async def test_policy_watcher_failure_log_masks_remote_auth(
+    monkeypatch, make_error, kept
+):
     monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
     watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
-    error = RuntimeError(
-        f"fetch failed for https://fakeuser:{FAKE_PASSWORD}@git.example.com/org/policy.git"
-    )
 
     with _captured_logs() as (text, serialized):
-        await watcher._fail(error)
+        await watcher._fail(make_error())
 
-    failed = [line for line in serialized if "policy watcher failed" in line]
-    assert failed and "git.example.com/org/policy.git" in failed[0], serialized
-    _assert_absent([FAKE_PASSWORD], text, serialized)
+    (failed,) = _records(serialized, "policy watcher failed")
+    assert failed["extra"] == {"err": kept}
+    _assert_absent(WATCHER_SECRETS, text, serialized)
+
+
+class _FailingTriggerWatcher(watcher_task_module.BasePolicyWatcherTask):
+    def __init__(self, make_error):
+        super().__init__(pubsub_endpoint=None)
+        self._make_error = make_error
+
+    async def trigger(self, topic, data):
+        raise self._make_error()
+
+
+@WATCHER_ERRORS
+@pytest.mark.asyncio
+async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept):
+    """A failed trigger is logged on the next webhook notification."""
+    watcher = _FailingTriggerWatcher(make_error)
+    await watcher._on_webhook("webhook", {})
+    await asyncio.wait(watcher._webhook_tasks)
+
+    with _captured_logs() as (text, serialized):
+        await watcher._on_webhook("webhook", {})
+    await watcher.stop()
+
+    (failed,) = _records(serialized, "Webhook trigger task failed")
+    assert failed["message"] == f"Webhook trigger task failed: {kept}"
+    _assert_absent(WATCHER_SECRETS, text, serialized)
+
+
+# --- scope clone failure logs ------------------------------------------------
+
+
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _refused(*args, **kwargs):
+    raise pygit2.GitError("failed to connect to the remote: Connection refused")
+
+
+@pytest.mark.fetch_backend("both")
+@pytest.mark.parametrize("form", ["private_token", "scp-like"])
+@pytest.mark.asyncio
+async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
+    form, fetch_backend, tmp_path, monkeypatch
+):
+    """A source whose URL carries GitLab's private_token, or a password in
+    git's scp-like form, fails to clone: neither reaches the log, with either
+    fetch backend (the git command line refuses both URLs before git runs)."""
+    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
+        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    if form == "private_token":
+        url = f"http://127.0.0.1:{_closed_port()}/o/r.git?private_token={FAKE_KEY}"
+    else:
+        url = f"deploy:p@ss-{FAKE_KEY}@127.0.0.1:org/r.git"
+        # libgit2 would go to port 22 of this machine.
+        monkeypatch.setattr(git_fetcher_module, "clone_repository", _refused)
+    source = GitPolicyScopeSource(
+        source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
+    )
+    fetcher = GitPolicyFetcher(tmp_path, "scope-1", source)
+
+    with _captured_logs() as (text, serialized):
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert any("Could not clone" in line for line in text), text
+    _assert_absent([FAKE_KEY], text, serialized)
 
 
 # --- RPC library DEBUG logs (M1) --------------------------------------------

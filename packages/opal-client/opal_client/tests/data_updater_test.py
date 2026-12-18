@@ -3,6 +3,7 @@ import json
 import logging
 import multiprocessing
 import os
+import socket
 import sys
 from multiprocessing import Event, Process
 
@@ -38,7 +39,20 @@ from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 
-PORT = int(os.environ.get("PORT") or "9123")
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        return sock.getsockname()[1]
+
+
+# A port of its own, so that another run's server cannot answer this one's.
+# Kept in the environment so that the server process, which imports this module
+# again (multiprocessing may spawn), uses the same one.
+PORT = int(
+    os.environ.get("PORT")
+    or os.environ.setdefault("OPAL_DATA_UPDATER_TEST_PORT", str(_free_port()))
+)
 UPDATES_URL = f"ws://localhost:{PORT}/ws"
 DATA_ROUTE = "/fetchable_data"
 DATA_URL = f"http://localhost:{PORT}{DATA_ROUTE}"
@@ -109,9 +123,42 @@ def server():
     proc = Process(target=setup_server, args=(event,), daemon=True)
     proc.start()
     assert event.wait(5)
+    # the startup event fires before uvicorn binds: wait for the port itself
     wait_for_server(PORT)
     yield event
     proc.kill()  # Cleanup after test
+
+
+async def _wait_until_subscribed(updater: DataUpdater):
+    """Waits until the updater's pub/sub client has subscribed, so that an
+    update published next reaches it."""
+    while updater._client is None:
+        await asyncio.sleep(0.05)
+    await asyncio.wait_for(updater._client.wait_until_ready(), 10)
+
+
+async def _wait_for_data(policy_store, timeout: float):
+    """Waits for the next write to the mock store, then clears its event so
+    that the following wait waits for the following write."""
+    await asyncio.wait_for(policy_store.wait_for_data(), timeout)
+    policy_store.has_data_event.clear()
+
+
+async def _callback_count() -> int:
+    async with ClientSession() as session:
+        res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
+        return await res.json()
+
+
+async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
+    """Polls the server's callback count until it reaches ``expected`` or the
+    timeout passes, and returns the last count."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    count = await _callback_count()
+    while count < expected and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+        count = await _callback_count()
+    return count
 
 
 def trigger_update():
@@ -164,7 +211,6 @@ def trigger_update_patch():
     asyncio.run(run())
 
 
-@pytest.mark.flaky(reruns=1)
 @pytest.mark.asyncio
 async def test_data_updater(server):
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
@@ -180,24 +226,20 @@ async def test_data_updater(server):
     )
     # start the updater (terminate on exit)
     await updater.start()
+    procs = []
     try:
-        proc = multiprocessing.Process(target=trigger_update, daemon=True)
-        proc.start()
-        # wait until new data arrives into the store via the updater
-        await asyncio.wait_for(policy_store.wait_for_data(), 60)
+        await _wait_until_subscribed(updater)
+        for trigger in (trigger_update, trigger_update_patch):
+            proc = multiprocessing.Process(target=trigger, daemon=True)
+            procs.append(proc)
+            proc.start()
+            # wait until new data arrives into the store via the updater
+            await _wait_for_data(policy_store, 60)
     # cleanup
     finally:
         await updater.stop()
-        proc.terminate()
-    try:
-        proc = multiprocessing.Process(target=trigger_update_patch, daemon=True)
-        proc.start()
-        # wait until new data arrives into the store via the updater
-        await asyncio.wait_for(policy_store.wait_for_data(), 60)
-    # cleanup
-    finally:
-        await updater.stop()
-        proc.terminate()
+        for proc in procs:
+            proc.terminate()
 
     # test PATCH update event via API
     update = DataUpdate(
@@ -260,50 +302,23 @@ async def test_data_updater_with_report_callback(server):
     )
     # start the updater (terminate on exit)
     await updater.start()
-
-    current_callback_count = 0
-    async with ClientSession() as session:
-        res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
-        current_callback_count = await res.json()
-
-    proc2 = None
+    procs = []
     try:
-        proc = multiprocessing.Process(target=trigger_update, daemon=True)
-        proc.start()
-        # wait until new data arrives into the store via the updater
-        await asyncio.wait_for(policy_store.wait_for_data(), 15)
-        # give the callback a chance to arrive
-        await asyncio.sleep(1)
-
-        async with ClientSession() as session:
-            res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
-            count = await res.json()
-            # we got one callback in the interim
-            assert count == current_callback_count + 1
-
-        async with ClientSession() as session:
-            res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
-            current_callback_count = await res.json()
-
-        proc2 = multiprocessing.Process(target=trigger_update_patch, daemon=True)
-        proc2.start()
-        # wait until new data arrives into the store via the updater
-        await asyncio.wait_for(policy_store.wait_for_data(), 15)
-        # give the callback a chance to arrive
-        await asyncio.sleep(1)
-
-        async with ClientSession() as session:
-            res = await session.get(CHECK_DATA_UPDATE_CALLBACK_URL)
-            count = await res.json()
-            # we got one callback in the interim
-            assert count == current_callback_count + 1
-
+        await _wait_until_subscribed(updater)
+        for trigger in (trigger_update, trigger_update_patch):
+            count_before = await _callback_count()
+            proc = multiprocessing.Process(target=trigger, daemon=True)
+            procs.append(proc)
+            proc.start()
+            # wait until new data arrives into the store via the updater
+            await _wait_for_data(policy_store, 15)
+            # we get one callback per update
+            assert await _wait_for_callback_count(count_before + 1) == count_before + 1
     # cleanup
     finally:
         await updater.stop()
-        proc.terminate()
-        if proc2:
-            proc2.terminate()
+        for proc in procs:
+            proc.terminate()
 
 
 @pytest.mark.asyncio

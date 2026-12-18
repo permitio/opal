@@ -1,3 +1,4 @@
+from contextlib import aclosing
 from pathlib import Path
 
 import pytest
@@ -130,14 +131,9 @@ async def test_bundle_repository_lookup_uses_selected_source_path(
         ),
     )
 
-    repo = await get_repo(
-        base_clone_path=str(tmp_path),
-        clone_subdirectory_prefix="source",
-        use_fixed_path=False,
-        source_id="team-a",
-    )
-
-    assert Path(repo.working_tree_dir) == source_path
+    async with aclosing(get_repo(source_id="team-a")) as repo_iterator:
+        repo = await anext(repo_iterator)
+        assert Path(repo.working_tree_dir) == source_path
 
 
 @pytest.mark.asyncio
@@ -156,12 +152,8 @@ async def test_bundle_repository_lookup_requires_source_for_multiple_sources(
     )
 
     with pytest.raises(HTTPException) as error:
-        await get_repo(
-            base_clone_path=str(tmp_path),
-            clone_subdirectory_prefix="source",
-            use_fixed_path=False,
-            source_id=None,
-        )
+        async with aclosing(get_repo(source_id=None)) as repo_iterator:
+            await anext(repo_iterator)
 
     assert error.value.status_code == 400
 
@@ -191,14 +183,9 @@ async def test_bundle_repository_lookup_uses_live_manifest_registry(
         "https://example.test/manifest.json",
     )
 
-    repo = await get_repo(
-        base_clone_path=str(tmp_path),
-        clone_subdirectory_prefix="source",
-        use_fixed_path=False,
-        source_id="team-a",
-    )
-
-    assert Path(repo.working_tree_dir) == source_path
+    async with aclosing(get_repo(source_id="team-a")) as repo_iterator:
+        repo = await anext(repo_iterator)
+        assert Path(repo.working_tree_dir) == source_path
 
 
 @pytest.mark.asyncio

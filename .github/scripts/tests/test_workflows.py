@@ -27,13 +27,17 @@ CI_NEEDS = {
     "binary-stages",
     "secrets",
     "dependency-review",
+    "vuln",
 }
-CI_PULL_REQUEST_JOBS = {"dependency-review"}
+CI_PULL_REQUEST_JOBS = {"dependency-review", "vuln"}
 
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
     ("on_release.yml", "publish_python_packages", "contents"),
+    ("on_release.yml", "publish_python_packages", "id-token"),
+    ("on_release.yml", "publish_docker_images", "id-token"),
+    ("rebuild_images.yml", "publish", "id-token"),
 }
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -71,6 +75,13 @@ def setup_python_versions(job: dict) -> list:
         step.get("with", {}).get("python-version")
         for step in steps_of(job)
         if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+
+
+def image_gate_runs(job: dict) -> list[str]:
+    """The run: of each step of a job that runs .github/scripts/image_gate.py."""
+    return [
+        step["run"] for step in steps_of(job) if "image_gate.py" in step.get("run", "")
     ]
 
 
@@ -227,6 +238,46 @@ class TestCiJob:
             conditional == pull_request_jobs
         ), "ci-aggregate.sh fails a skipped job that is not in PULL_REQUEST_JOBS"
 
+    def test_the_vuln_job_scans_the_published_ranges_with_vuln_sh(self, jobs):
+        """vuln.sh resolves the packages' requirements at their floor and
+        ceiling and fails on a fixable HIGH or CRITICAL vulnerability; the job
+        only runs it."""
+        runs = [step["run"] for step in steps_of(jobs["vuln"]) if "run" in step]
+
+        assert runs == [".github/scripts/vuln.sh"]
+        assert jobs["vuln"]["permissions"] == {"contents": "read"}
+
+
+class TestImageGate:
+    """tests.yml's E2E job gates the images it builds on Trivy and Grype."""
+
+    @pytest.fixture
+    def jobs(self):
+        return load(WORKFLOWS / "tests.yml")["jobs"]
+
+    def test_the_e2e_job_gates_the_images_it_builds(self, jobs):
+        (gate,) = image_gate_runs(jobs["e2e-tests"])
+
+        assert "permitio/opal-client:test" in gate
+        assert "permitio/opal-server:test" in gate
+
+    def test_the_e2e_checks_after_the_gate_still_run_when_only_the_gate_failed(
+        self, jobs
+    ):
+        """A blocking finding fails the job, but the E2E still reports."""
+        steps = steps_of(jobs["e2e-tests"])
+        (index,) = [
+            i for i, step in enumerate(steps) if "image_gate.py" in step.get("run", "")
+        ]
+
+        assert steps[index]["id"] == "gate"
+        assert steps[index + 1 :]
+        for step in steps[index + 1 :]:
+            # Never after a cancel: a pull request's newer commit cancels its older run.
+            assert step.get("if") == (
+                "${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}"
+            ), step
+
 
 class TestRelease:
     """on_release.yml: the publish jobs' Python and the PyPI environment."""
@@ -241,6 +292,13 @@ class TestRelease:
     def test_the_publish_jobs_set_up_python_3_11(self, jobs, job_id):
         assert setup_python_versions(jobs[job_id]) == ["3.11"]
 
+    def test_the_images_pass_the_gate_before_any_is_published(self, jobs):
+        (gate,) = image_gate_runs(jobs["build_and_test"])
+
+        assert "permitio/opal-client:test" in gate
+        assert "permitio/opal-server:test" in gate
+        assert "build_and_test" in jobs["publish_docker_images"]["needs"]
+
     def test_the_pypi_publish_job_runs_in_the_pypi_environment(self, jobs):
         publishers = {
             job_id
@@ -253,3 +311,147 @@ class TestRelease:
 
         assert publishers == {"publish_python_packages"}
         assert environment_name(jobs["publish_python_packages"]) == "pypi"
+
+    def test_the_images_are_built_before_the_docker_hub_login(self, jobs):
+        """The job logs in only once the archive is built, then copies it.
+
+        The OIDC token lives for 10 minutes, shorter than an Alpine
+        build.
+        """
+        steps = steps_of(jobs["publish_docker_images"])
+        uses = [step.get("uses", "") for step in steps]
+        (build,) = [
+            i
+            for i, ref in enumerate(uses)
+            if ref.startswith("docker/build-push-action@")
+        ]
+        (login,) = [
+            i for i, ref in enumerate(uses) if ref.startswith("docker/login-action@")
+        ]
+
+        assert build < login
+        assert "push" not in steps[build]["with"]
+        assert steps[build]["with"]["outputs"].startswith("type=oci,")
+
+
+class TestRebuild:
+    """rebuild_images.yml: the latest GA release's images (from 0.10.0 on) with
+    their OS packages upgraded, built once, gated, tested, then copied."""
+
+    @pytest.fixture
+    def workflow(self):
+        return load(WORKFLOWS / "rebuild_images.yml")
+
+    @pytest.fixture
+    def jobs(self, workflow):
+        return workflow["jobs"]
+
+    @pytest.fixture
+    def published(self):
+        """The (repository, suffix) of each image on_release.yml publishes."""
+        legs = load(WORKFLOWS / "on_release.yml")["jobs"]["publish_docker_images"]
+        return {
+            (leg["repository"], leg["version_suffix"])
+            for leg in legs["strategy"]["matrix"]["include"]
+        }
+
+    def test_runs_weekly_and_by_hand(self, workflow):
+        triggers = workflow[True]
+
+        assert set(triggers) == {"schedule", "workflow_dispatch"}
+        assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag", "dry-run"}
+
+    @pytest.mark.parametrize("job_id", ["build", "test", "publish"])
+    def test_covers_every_image_the_release_publishes(self, jobs, published, job_id):
+        legs = jobs[job_id]["strategy"]["matrix"]["include"]
+
+        assert {(leg["repository"], leg["suffix"]) for leg in legs} == published
+        assert len(legs) == len(published)
+        for leg in legs:
+            assert leg["os"] == ("alpine" if leg["suffix"] == "-alpine" else "debian")
+
+    def test_builds_an_overlay_of_the_release_image_without_cache(self, jobs):
+        (build,) = [
+            step
+            for step in steps_of(jobs["build"])
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        ]
+
+        assert build["with"]["file"] == ".github/rebuild/Dockerfile"
+        assert build["with"]["target"] == "rebuild-${{ matrix.os }}"
+        assert build["with"]["no-cache"] is True
+        assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+
+    def test_both_platforms_pass_the_gate_before_anything_is_published(self, jobs):
+        (gate,) = image_gate_runs(jobs["test"])
+
+        assert '"$IMAGE" "$IMAGE-arm64"' in gate
+        assert {"test", "stack"} <= set(jobs["publish"]["needs"])
+
+    def test_publishes_the_tested_archive_never_with_a_release_push(self, jobs):
+        release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish_docker_images"]
+        publish = jobs["publish"]
+
+        assert publish["if"] == "${{ !inputs.dry-run }}"
+        assert publish["concurrency"]["group"] == (
+            "docker-hub-${{ matrix.repository }}${{ matrix.suffix }}"
+        )
+        assert release["concurrency"]["group"] == (
+            "docker-hub-${{ matrix.repository }}${{ matrix.version_suffix }}"
+        )
+        assert publish["concurrency"]["cancel-in-progress"] is False
+        assert release["concurrency"]["cancel-in-progress"] is False
+        runs = "\n".join(step.get("run", "") for step in steps_of(publish))
+        assert (
+            'for tag in "$VERSION$SUFFIX-$DATE" "$VERSION$SUFFIX" "latest$SUFFIX"; do'
+            in runs
+        )
+        assert "skopeo copy --all --preserve-digests" in runs
+
+
+def test_no_workflow_reads_a_stored_docker_hub_credential():
+    """Docker Hub tokens come from OIDC only; builds and scans pull
+    anonymously."""
+    for path in WORKFLOW_FILES:
+        assert "DOCKERHUB_TOKEN" not in path.read_text(), path.name
+        assert "DOCKERHUB_USERNAME" not in path.read_text(), path.name
+
+
+def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc():
+    logins = [
+        (name, job_id, job, step)
+        for name, job_id, job in all_jobs()
+        for step in steps_of(job)
+        if step.get("uses", "").startswith("docker/login-action@")
+    ]
+
+    assert {(name, job_id) for name, job_id, _, _ in logins} == {
+        ("on_release.yml", "publish_docker_images"),
+        ("rebuild_images.yml", "publish"),
+    }
+    for _, _, job, login in logins:
+        assert environment_name(job) == "docker-hub"
+        assert "password" not in login["with"]
+        assert login["with"]["username"] == "${{ vars.DOCKERHUB_ORGANIZATION }}"
+        assert login["env"]["DOCKERHUB_OIDC_CONNECTIONID"] == (
+            "${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}"
+        )
+
+
+def test_the_overlay_keeps_the_release_and_labels_it():
+    dockerfile = (WORKFLOWS.parent / "rebuild" / "Dockerfile").read_text()
+
+    for os_name, upgrade in [
+        (
+            "debian",
+            "RUN apt-get update && apt-get upgrade -y && apt-get clean"
+            " && rm -rf /var/lib/apt/lists/* && \\\n"
+            "  python /opal/check_trust_store.py\n",
+        ),
+        ("alpine", "RUN apk upgrade --no-cache && python /opal/check_trust_store.py\n"),
+    ]:
+        stage = dockerfile.split(f"AS rebuild-{os_name}\n")[1].split("\n\n")[0]
+        assert dockerfile.count(f"FROM ${{RELEASE_IMAGE}} AS rebuild-{os_name}\n") == 1
+        assert upgrade in stage
+        assert 'LABEL ac.opal.rebuilt-from="${RELEASE_IMAGE}"' in stage
+        assert stage.rstrip().endswith("USER opal")

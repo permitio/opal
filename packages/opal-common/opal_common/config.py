@@ -148,6 +148,22 @@ class OpalCommonConfig(Confi):
         str(Path.home() / ".ssh/opal_repo_ssh_key"),
         description="Path to the SSH key file for Git",
     )
+    GIT_SSH_KNOWN_HOSTS = confi.str(
+        "GIT_SSH_KNOWN_HOSTS",
+        None,
+        description="Outside scopes mode: the path of a known_hosts file to verify "
+        "the policy repository's SSH host key against. When set, a clone or fetch "
+        "over SSH goes ahead only if the host's key is in this file, which is never "
+        "written to, whether POLICY_REPO_SSH_KEY is set or not. When unset (the "
+        "default) and POLICY_REPO_SSH_KEY is set, host keys are trusted on first "
+        "use: the host's key is checked against the server user's "
+        "~/.ssh/known_hosts and /etc/ssh/ssh_known_hosts (read, never written) and "
+        "against the server's record, opal_known_hosts beside GIT_SSH_KEY_FILE; a "
+        "host none of them names is recorded there, and a host whose key is not the "
+        "one they have is refused. When both are unset, ssh's own configuration "
+        "checks the host: by default it must be in ~/.ssh/known_hosts or "
+        "/etc/ssh/ssh_known_hosts.",
+    )
 
     # Trust self signed certificates (Advanced Usage - only affects OPAL client) -----------------------------
     # DO NOT change these defaults unless you absolutely know what you are doing!
@@ -223,6 +239,28 @@ class OpalCommonConfig(Confi):
         5,
         description="The timeout for the httpx or aiohttp fetcher provider, in seconds. "
         "if provided different value, 5 seconds will be used.",
+    )
+    DATA_UPDATE_ALLOWED_HOSTS = confi.list(
+        "DATA_UPDATE_ALLOWED_HOSTS",
+        [],
+        description="The hosts (names or IP addresses, comma-separated; ports not "
+        "looked at) data source entries and the callbacks of data update messages may "
+        "reach; the HTTP fetch provider follows redirects only to them. Empty (the "
+        "default): any host.",
+    )
+    DATA_UPDATE_ALLOWED_METHODS = confi.list(
+        "DATA_UPDATE_ALLOWED_METHODS",
+        [],
+        description="The HTTP methods data source entries may fetch with "
+        "(comma-separated, such as GET). Empty (the default): any method.",
+    )
+    HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
+        "HTTP_FETCHER_MAX_RESPONSE_BYTES",
+        1024**3,
+        description="The largest response body OPAL client reads, in bytes, counted "
+        "after decompression: from a data source (HTTP fetch provider), and the "
+        "data-sources config and policy bundle from the OPAL server. A bigger response "
+        "is refused with a warning, and that fetch fails. 0 sets no limit.",
     )
 
 

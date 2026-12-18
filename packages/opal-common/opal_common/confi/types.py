@@ -16,6 +16,12 @@ SENSITIVE_KEY_PATTERN = re.compile(
 REDACTED = "<redacted>"
 
 
+def is_sensitive(key: str, flagged: bool) -> bool:
+    """An entry is sensitive when flagged ``sensitive=True``, or when its key
+    is named like a credential."""
+    return flagged or SENSITIVE_KEY_PATTERN.search(key) is not None
+
+
 def holds_no_credential(value: Any) -> bool:
     """Unset, empty, flag and enum values (e.g. ``AUTH_PRIVATE_KEY_FORMAT``,
     caught by the name fallback) are shown even for a sensitive entry."""
@@ -104,8 +110,7 @@ class ConfiEntry:
         self.type = type
         self.kwargs = kwargs
         self.flags = flags
-        # flagged explicitly, or named like a credential
-        self.sensitive = sensitive or SENSITIVE_KEY_PATTERN.search(key) is not None
+        self.sensitive = is_sensitive(key, sensitive)
         self.value = undefined
 
     def get_cli_type(self):

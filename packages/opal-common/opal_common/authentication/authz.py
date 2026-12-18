@@ -27,6 +27,38 @@ def require_peer_type(
         )
 
 
+def is_unscoped_datasource(claims: JWTClaims) -> bool:
+    """Whether ``claims`` are a ``datasource`` token's without an
+    ``allowed_scopes`` claim: the only token not held to some scopes or to a
+    client's rights."""
+    return (
+        claims.get("peer_type") == PeerType.datasource
+        and "allowed_scopes" not in claims
+    )
+
+
+def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClaims):
+    """Require a ``datasource`` token without an ``allowed_scopes`` claim.
+
+    For routes that show every scope's clients or the server's own
+    state: a datasource token held to some scopes is refused them, as
+    any other token is. With authentication off nothing is checked, as
+    in ``require_peer_type``.
+
+    Raises:
+        Unauthorized: the token is not a datasource token, or it carries an
+            ``allowed_scopes`` claim.
+    """
+    require_peer_type(authenticator, claims, PeerType.datasource)
+    if authenticator.enabled and "allowed_scopes" in claims:
+        raise Unauthorized(
+            description=(
+                "A datasource token with an 'allowed_scopes' claim may not use "
+                "this route: it shows every scope"
+            )
+        )
+
+
 def restrict_optional_topics_to_publish(
     authenticator: JWTAuthenticator, claims: JWTClaims, update: DataUpdate
 ):

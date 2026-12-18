@@ -27,7 +27,9 @@ git reads neither the system's nor the user's git config, which would bring
 hooks, credential helpers, headers and proxies to every op, and is given only
 their safe.directory. libgit2 does read them (a url.insteadOf there, say), so
 whatever else they set is lost when the setting goes on. git runs no hooks,
-reads no ~/.netrc and speaks only http(s), ssh, git and file. Credentials
+reads no ~/.netrc and speaks only http(s), ssh and git, and file only for a
+source that may be local (scopes.source_url); with
+SCOPES_GIT_ALLOWED_HOSTS set it follows no HTTP redirect. Credentials
 never reach a command line. git hands the URL it fetches from to its remote
 helper (git-remote-https) as an argument, so git is given the remote's URL
 without the user and password in it, and, for a fetch, the refspecs to fetch
@@ -39,8 +41,13 @@ user can read, in a directory of its own, removed when the op ends.
 
 import asyncio
 import base64
+import dataclasses
 import fcntl
+import functools
+import hashlib
+import ipaddress
 import itertools
+import json
 import math
 import os
 import pwd
@@ -49,16 +56,29 @@ import secrets
 import shlex
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
-from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 import pygit2
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS, redact_sensitive_text
@@ -67,8 +87,23 @@ from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     SSHAuthData,
+    UserPassAuthData,
 )
 from opal_server.config import opal_server_config
+from opal_server.scopes.source_url import (
+    ResolvedHosts,
+    ScopeSourceRefusedError,
+    SourceKind,
+    allowed_hosts,
+    check_stored_source,
+    checks_redirects,
+    classify_source_url,
+    connect_address,
+    follow_no_redirects,
+    is_policy_repo_url,
+    local_source_allowed,
+    pinned_http_addresses,
+)
 
 
 class GitCliError(RuntimeError):
@@ -85,6 +120,11 @@ class GitCliError(RuntimeError):
         super().__init__(f"{message}: {stderr_tail}" if stderr_tail else message)
         self.returncode = returncode
         self.stderr_tail = stderr_tail
+
+
+class GitCliHostKeyError(GitCliError):
+    """The git host's key, refused by ssh: not the one recorded for the clone,
+    or, with SCOPES_GIT_SSH_KNOWN_HOSTS set, not in that file."""
 
 
 class GitCliLocalError(GitCliError):
@@ -107,7 +147,9 @@ class GitCliRefusedSourceError(GitCliLocalError):
     """The source's URL or credentials cannot be given to git without a
     credential on its command line or in what it prints (a URL that does not
     parse, a password in an scp-like URL, a credential in the query string or
-    the fragment, a newline or a NUL in a user or password).
+    the fragment, a newline or a NUL in a user or password), or cannot be used
+    at all (a user and password for a URL that is not http(s), an SSH username
+    ssh would read as something else).
 
     Nothing ran; only a change of the source makes it work.
     """
@@ -117,6 +159,18 @@ class GitCliTimeoutError(TimeoutError):
     """A git fetch or clone ran past its timeout and was stopped."""
 
 
+class LowDiskSpaceError(GitCliLocalError):
+    """The filesystem of the scope clones has less free space than
+    SCOPES_GIT_MIN_FREE_BYTES: a clone or fetch was refused before it
+    started, or stopped, leaving the clone as it was. With either backend.
+    """
+
+    def __init__(self, problem: str) -> None:
+        RuntimeError.__init__(self, problem)
+        self.returncode = 128
+        self.stderr_tail = problem
+
+
 # How long OPAL waits for the group to be reaped after SIGKILL. Only a process
 # in uninterruptible I/O outlives it, so an op returns at most the kill grace,
 # plus this, plus the removal of what git left in the clone (which waits for a
@@ -124,6 +178,10 @@ class GitCliTimeoutError(TimeoutError):
 # later, once that process exits.
 KILL_WAIT_SECONDS = 10.0
 _DEFAULT_KILL_GRACE_SECONDS = 5.0
+# How often the free space of the clones' filesystem is read while git runs
+# (SCOPES_GIT_MIN_FREE_BYTES): at 100 MB/s, git writes about 50 MB between
+# two reads.
+_DISK_POLL_SECONDS = 0.5
 # How often a group whose pipes are closed is checked for members left, and a
 # clone's lock for being free.
 _GROUP_POLL_SECONDS = 0.05
@@ -131,6 +189,8 @@ _LOCK_POLL_SECONDS = 1.0
 _STDERR_TAIL_CHARS = 2000
 # GIT_CONFIG_GLOBAL needs 2.32.
 MIN_GIT_VERSION = (2, 32)
+# http.curloptResolve needs 2.37; an older git takes the key and ignores it.
+PIN_GIT_VERSION = (2, 37)
 # The only variables git inherits, as for the repack: OPAL's own secrets have no
 # business in git's environment, and an inherited GIT_DIR or GIT_WORK_TREE
 # would point git at some other repository. Proxy variables are dropped, as
@@ -143,9 +203,10 @@ _ENV_ALLOWED_PREFIX = "NSS_WRAPPER_"
 # Where OpenSSL, which libgit2 uses, looks for CA certificates, and where git's
 # own TLS library is told to.
 _CA_ENV = (("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH"))
-# What libgit2 speaks, and file:// for local clones: no ext:: and no other
-# git-remote-* helper.
-_ALLOWED_PROTOCOLS = "http:https:ssh:git:file"
+# What libgit2 speaks: no ext:: and no other git-remote-* helper. file (a
+# local path or a file:// URL) only for a source that may be local
+# (_allowed_protocols).
+_REMOTE_PROTOCOLS = "http:https:ssh:git"
 _SH = "/bin/sh"
 # git runs under sh, which prints git's exit status on its stdout once git is
 # done. The status is read from there because waitpid cannot be trusted for it:
@@ -284,32 +345,33 @@ _SSH_OPTIONS = (
     "-o",
     "ServerAliveCountMax=4",
 )
-# Host keys without SCOPES_GIT_SSH_KNOWN_HOSTS: measured (see git_cli_test's
-# host-key test), libgit2 through pygit2 accepts the host key of every server,
-# known, unknown or changed, and records none, so ssh does the same.
-_SSH_HOST_KEYS_AS_LIBGIT2 = (
+# Host keys without SCOPES_GIT_SSH_KNOWN_HOSTS: trust on first use. The first
+# ssh to a host and port records the host's key in its record (host_key_record,
+# the UserKnownHostsFile of every clone of a source there), and a later one
+# refuses another key. ssh records
+# only the key of the type it negotiated, and adds no other (UpdateHostKeys=no),
+# nor the host's address beside its name (CheckHostIP=no). A host the server
+# user's known_hosts names (trusted_known_hosts, its GlobalKnownHostsFile,
+# which ssh never writes) must have a key it lists, and is not recorded.
+_SSH_HOST_KEYS_ON_FIRST_USE = (
     "-o",
-    "StrictHostKeyChecking=no",
+    "StrictHostKeyChecking=accept-new",
     "-o",
-    "UserKnownHostsFile=/dev/null",
+    "UpdateHostKeys=no",
     "-o",
-    "GlobalKnownHostsFile=/dev/null",
+    "CheckHostIP=no",
 )
-# What ssh says, at INFO, of each host key it takes with the options above:
-# that it added the key to known_hosts, which is /dev/null. It says so on every
-# op that reaches the server, so it is left out of the op's error. ssh ends its
-# lines with CRLF.
+# What ssh writes when it refuses a host key, whatever the reason.
+_HOST_KEY_REFUSED = "Host key verification failed"
+# What ssh says, at INFO, of a host key it records: that it added the key to
+# the known hosts. It is no part of an error, so it is left out of the op's.
+# ssh ends its lines with CRLF.
 _SSH_HOST_KEY_ADDED = re.compile(
     r"^Warning: Permanently added .* to the list of known hosts\.\r?\n?",
     re.MULTILINE,
 )
 _HTTP_SCHEMES = ("http", "https")
 _SSH_SCHEMES = ("ssh", "git+ssh", "ssh+git")
-# Query string or fragment parameters that carry a credential: those OPAL's own
-# redaction masks, and GitLab's private_token. git would hand them to its
-# remote helper on its command line, send them on every request and print
-# them in its errors, so such a URL is refused.
-_QUERY_CREDENTIALS = SENSITIVE_QUERY_PARAMS | {"private_token"}
 # The password of GitHub's https://<token>:x-oauth-basic@... URLs, whose user
 # is the token.
 _PASSWORD_OF_A_TOKEN_USER = "x-oauth-basic"
@@ -337,6 +399,7 @@ _PACK_TEMP_PREFIX = "tmp_"
 _FETCH_KEEP_RE = re.compile(r"\Afetch-pack [0-9]+ on .*\Z")
 _REMOTE_NAME_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 _GIT_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)")
+_GIT_FULL_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _CLONE_DIR_MARK = ".clone-"
 _LOCK_SUFFIX = ".lock"
 # An op's lock fd is moved to at least this number, out of the way of the fd 3
@@ -384,6 +447,260 @@ async def wait_for_background_ops(timeout: float) -> bool:
     return True
 
 
+# SCOPES_GIT_MIN_FREE_BYTES when it is not set: the smaller of this and a
+# tenth of the clones' filesystem, so that a small volume of their own is not
+# refused clones with most of it free.
+_DEFAULT_FLOOR_BYTES = 512 * 2**20
+
+
+def floor_off() -> bool:
+    """Whether SCOPES_GIT_MIN_FREE_BYTES turns the floor off: set to 0 or less
+    (or to what is no number)."""
+    setting = opal_server_config.SCOPES_GIT_MIN_FREE_BYTES
+    if setting is None:
+        return False
+    try:
+        return int(setting) <= 0
+    except (TypeError, ValueError):
+        return True
+
+
+def min_free_bytes(clones_dir: Path) -> int:
+    """The free space the filesystem of ``clones_dir`` keeps:
+    SCOPES_GIT_MIN_FREE_BYTES when set (0, no floor, when it is 0 or less),
+    else the smaller of 512 MiB and a tenth of the filesystem's size (512 MiB
+    when that cannot be read).
+
+    Off the event loop: it may read the filesystem.
+    """
+    if floor_off():
+        return 0
+    setting = opal_server_config.SCOPES_GIT_MIN_FREE_BYTES
+    if setting is not None:
+        return int(setting)
+    try:
+        return min(_DEFAULT_FLOOR_BYTES, filesystem_bytes(clones_dir) // 10)
+    except OSError:
+        return _DEFAULT_FLOOR_BYTES
+
+
+def _existing(path: Path) -> Path:
+    """``path``, or its nearest ancestor that exists."""
+    path = Path(os.path.abspath(path))
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def filesystem_bytes(path: Path) -> int:
+    """The size of the filesystem of ``path``, or of its nearest ancestor that
+    exists.
+
+    Raises:
+        OSError: the filesystem cannot be read.
+    """
+    usage = os.statvfs(_existing(path))
+    return usage.f_blocks * usage.f_frsize
+
+
+def free_bytes(path: Path) -> int:
+    """The bytes an unprivileged process may still write on the filesystem of
+    ``path``, or of its nearest ancestor that exists.
+
+    Raises:
+        OSError: the filesystem cannot be read.
+    """
+    usage = os.statvfs(_existing(path))
+    return usage.f_bavail * usage.f_frsize
+
+
+def low_disk_problem(clones_dir: Path) -> Optional[str]:
+    """Why no clone or fetch may run into ``clones_dir`` now: its filesystem
+    has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
+    enough, the floor is off, or the free space cannot be read."""
+    floor = min_free_bytes(clones_dir)
+    if not floor:
+        return None
+    try:
+        free = free_bytes(clones_dir)
+    except OSError as e:
+        logger.warning(
+            "Could not read the free space of {path}: {err!r}", path=clones_dir, err=e
+        )
+        return None
+    if free >= floor:
+        return None
+    return (
+        f"the filesystem of {clones_dir} has {free} bytes free, below "
+        f"SCOPES_GIT_MIN_FREE_BYTES ({floor} bytes); free some space or lower "
+        "OPAL_SCOPES_GIT_MIN_FREE_BYTES"
+    )
+
+
+def max_total_clone_bytes() -> int:
+    """SCOPES_GIT_MAX_TOTAL_CLONE_BYTES when it is a positive number; 0 (no
+    limit) otherwise."""
+    try:
+        limit = int(opal_server_config.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES)
+    except (TypeError, ValueError):
+        return 0
+    return max(limit, 0)
+
+
+@dataclass
+class _ClonesSize:
+    """What the entries of one clones directory take on disk (a clone, its lock
+    file, a clone being made), by name, as last read, and when the whole
+    directory was (time.monotonic())."""
+
+    sizes: Dict[str, int]
+    read_at: float
+
+
+# Per clones directory, for SCOPES_GIT_MAX_TOTAL_CLONE_BYTES: read whole on the
+# first check of an op there, each clone again after an op on it, and whole
+# again, at most every _RESCAN_SECONDS, before an op is refused or stopped
+# (clones removed meanwhile, and other processes' ops). Per process.
+_clone_sizes: Dict[str, _ClonesSize] = {}
+_clone_sizes_lock = threading.Lock()
+_RESCAN_SECONDS = 60.0
+
+
+def _reinit_clone_sizes_lock() -> None:
+    # A thread of the parent's (a libgit2 op's) may have held it at fork.
+    reinit = getattr(_clone_sizes_lock, "_at_fork_reinit", None)
+    if callable(reinit):
+        reinit()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reinit_clone_sizes_lock)
+
+
+def _disk_bytes(path: Path) -> int:
+    """What ``path`` takes on disk (its blocks, as du counts them), all it
+    holds included; 0 for one that is gone or cannot be read."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    total = info.st_blocks * 512
+    if stat.S_ISDIR(info.st_mode):
+        try:
+            with os.scandir(path) as entries:
+                names = [entry.name for entry in entries]
+        except OSError:
+            return total
+        for name in names:
+            total += _disk_bytes(Path(path) / name)
+    return total
+
+
+def _read_clones(clones_dir: Path) -> _ClonesSize:
+    try:
+        with os.scandir(clones_dir) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        names = []
+    sizes = {name: _disk_bytes(clones_dir / name) for name in names}
+    return _ClonesSize(sizes, time.monotonic())
+
+
+def clones_total(clones_dir: Path, *, again: bool = False) -> int:
+    """What the clones in ``clones_dir`` take on disk together: read whole the
+    first time (and with ``again``), else as each op left it (note_clone_size).
+
+    Off the event loop the first time: it walks every clone.
+    """
+    key = os.path.abspath(clones_dir)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+    if known is None or again:
+        known = _read_clones(Path(key))
+        with _clone_sizes_lock:
+            _clone_sizes[key] = known
+    with _clone_sizes_lock:
+        return sum(known.sizes.values())
+
+
+def note_clone_size(repo_path: Path) -> None:
+    """After an op on the clone at ``repo_path``: what it takes on disk now,
+    for clones_total; nothing without SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, or
+    before the clones were read once.
+
+    Off the event loop: it walks the
+    clone.
+    """
+    if not max_total_clone_bytes():
+        return
+    key = os.path.abspath(Path(repo_path).parent)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+    if known is None:
+        return
+    size = _disk_bytes(Path(repo_path))
+    with _clone_sizes_lock:
+        if size:
+            known.sizes[Path(repo_path).name] = size
+        else:
+            known.sizes.pop(Path(repo_path).name, None)
+
+
+def total_problem(clones_dir: Path, adding: int = 0) -> Optional[str]:
+    """Why no clone or fetch may run, or go on, into ``clones_dir``: the clones
+    there, with ``adding`` more bytes, take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES or
+    more (read whole again first when the last reading is older than
+    _RESCAN_SECONDS); None when they take less, or there is no limit.
+
+    Off the event loop.
+    """
+    limit = max_total_clone_bytes()
+    if not limit:
+        return None
+    total = clones_total(clones_dir) + adding
+    if total < limit:
+        return None
+    key = os.path.abspath(clones_dir)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+        stale = known is None or time.monotonic() - known.read_at >= _RESCAN_SECONDS
+    if stale:
+        total = clones_total(clones_dir, again=True) + adding
+        if total < limit:
+            return None
+    return (
+        f"the scope clones in {clones_dir} take {total} bytes, at or over "
+        f"SCOPES_GIT_MAX_TOTAL_CLONE_BYTES ({limit} bytes); remove clones or raise "
+        "OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"
+    )
+
+
+def _pack_bytes(pack_dir: Optional[Path]) -> int:
+    """What the files directly in ``pack_dir`` (a clone's objects/pack, where a
+    download goes) take on disk; 0 for none."""
+    if pack_dir is None:
+        return 0
+    try:
+        with os.scandir(pack_dir) as entries:
+            return sum(
+                entry.stat(follow_symlinks=False).st_blocks * 512
+                for entry in entries
+                if entry.is_file(follow_symlinks=False)
+            )
+    except OSError:
+        return 0
+
+
+def refuse_low_disk(clones_dir: Path) -> None:
+    """Raise LowDiskSpaceError when low_disk_problem or total_problem says so.
+
+    Off the event loop: it reads the filesystem.
+    """
+    problem = low_disk_problem(clones_dir) or total_problem(clones_dir)
+    if problem is not None:
+        raise LowDiskSpaceError(problem)
+
+
 def kill_grace_seconds() -> float:
     """SCOPES_GIT_CLI_KILL_GRACE as a finite number >= 0, else 5 (which
     validate_git_cli_settings refuses at startup)."""
@@ -398,40 +715,138 @@ def kill_grace_seconds() -> float:
 
 def known_hosts_file() -> Optional[str]:
     """SCOPES_GIT_SSH_KNOWN_HOSTS as an absolute path (a relative one is the
-    server's working directory's), or None when it is unset, empty, or the git
-    command-line fetch is off."""
+    server's working directory's), or None when it is unset or empty: host keys
+    are then trusted on first use."""
     path = opal_server_config.SCOPES_GIT_SSH_KNOWN_HOSTS
-    if not path or not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
+    if not path:
         return None
     return os.path.abspath(path)
 
 
-def validate_git_cli_settings() -> None:
-    """Check, at startup, what the git command-line fetch needs.
+def known_hosts_problem() -> Optional[str]:
+    """Why SCOPES_GIT_SSH_KNOWN_HOSTS cannot be used now, or None (it can, or
+    it is unset)."""
+    path = known_hosts_file()
+    return None if path is None else _known_hosts_problem(path)
 
-    With SCOPES_GIT_FETCH_WITH_CLI off it only logs an ERROR when
-    SCOPES_GIT_SSH_KNOWN_HOSTS is set, which is then ignored: turning the
-    CLI setting off alone, to fall back to libgit2, never stops a server.
-    With it on, a uid with no entry in the user database, which ssh
-    refuses to run under, is logged as an ERROR: only SSH sources fail.
+
+def host_key_record(clones_dir: Path, host: str, port: int) -> Path:
+    """The SSH host keys the git command line recorded for ``host`` on ``port``
+    (trust on first use): one file per host and port in the clones' directory,
+    for every clone of a source there. A new clone of a source, such as the one
+    a rotated key or token makes, keeps the host's record.
+
+    Named by a hash of the host's known_hosts name, in lower case as ssh
+    compares it: no host name can make it a path ssh would misread.
+    Absolute, as ssh reads it from git's working directory, which for a
+    fetch is the clone.
+    """
+    name = (host if port == 22 else f"[{host}]:{port}").lower()
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
+    return Path(os.path.abspath(clones_dir)) / f".host-{digest}.known_hosts"
+
+
+def ssh_host_port(url: str) -> Optional[Tuple[str, int]]:
+    """The host, as the URL writes it (libgit2 looks it up that way), and the
+    port an SSH source's URL names (ssh://, git+ssh://, ssh+git:// or git's
+    scp-like ``[user@]host:path``); None for another URL, or one with no
+    host."""
+    scheme, sep, _ = url.partition("://")
+    if sep:
+        if scheme.lower() not in _SSH_SCHEMES:
+            return None
+        try:
+            parts = urlsplit(url)
+            port = parts.port or 22
+        except ValueError:
+            return None
+        written = parts.netloc.rpartition("@")[2]
+        if written.startswith("["):
+            host = written[1 : written.find("]")]
+        else:
+            host = written.split(":", 1)[0]
+        return (host, port) if host else None
+    colon, slash, bracket = url.find(":"), url.find("/"), url.find("[")
+    if bracket != -1 and bracket < colon:
+        # [user@][IPv6 address]:path
+        end = url.find("]", bracket)
+        if end == -1 or url[end + 1 : end + 2] != ":":
+            return None
+        return (url[bracket + 1 : end], 22)
+    if colon <= 0 or (slash != -1 and slash < colon):
+        return None
+    host = url[:colon].rpartition("@")[2]
+    return (host, 22) if host else None
+
+
+def _user_known_hosts_path() -> str:
+    return os.path.expanduser("~/.ssh/known_hosts")
+
+
+def trusted_known_hosts() -> Optional[str]:
+    """The server user's ~/.ssh/known_hosts, when it is a readable file whose
+    path ssh reads as one file: with host keys trusted on first use, a host it
+    names must have a key it lists (the server's image lists GitHub's there),
+    and is not recorded; other hosts are trusted on first use. Never written.
+    None otherwise, and with SCOPES_GIT_SSH_KNOWN_HOSTS set."""
+    if known_hosts_file() is not None:
+        return None
+    path = _user_known_hosts_path()
+    if not os.path.isabs(path) or _ssh_path_problem(path) is not None:
+        return None
+    if not os.path.isfile(path) or not os.access(path, os.R_OK):
+        return None
+    return path
+
+
+def scope_clones_dir() -> str:
+    """Where GitPolicyFetcher.base_dir puts the scope clones and their recorded
+    host keys: BASE_DIR's git_sources, as an absolute path."""
+    return os.path.join(os.path.abspath(opal_server_config.BASE_DIR), "git_sources")
+
+
+def validate_git_cli_settings() -> None:
+    """Check, at startup, what the scope git ops need.
+
+    With SCOPES_GIT_FETCH_WITH_CLI off, in scopes mode, it checks
+    SCOPES_GIT_SSH_KNOWN_HOSTS and the path libgit2 takes its SSH host keys
+    from, and logs an ERROR when host keys are trusted on first use and
+    there is no ssh-keyscan to record them with: only SSH sources fail.
+    Turning the CLI setting off alone, to fall back to libgit2, stops no
+    server whose known_hosts setting libgit2 can use. With it on, a uid with
+    no entry in the user database, which ssh refuses to run under, is logged
+    as an ERROR: only SSH sources fail.
 
     Raises:
-        ValueError: with SCOPES_GIT_FETCH_WITH_CLI on, there is no git on
+        ValueError: SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its
+            path holds whitespace (which ssh would read as a list of files),
+            % or $, a quote or a backslash; in scopes mode with
+            SCOPES_GIT_FETCH_WITH_CLI off, BASE_DIR's git_sources path holds
+            : or $ (libgit2 would read its home there as a list, or expand
+            it); or, with SCOPES_GIT_FETCH_WITH_CLI on, there is no git on
             PATH, or one older than 2.32, or no executable /bin/sh;
-            SCOPES_GIT_CLI_KILL_GRACE is not a finite number >= 0;
-            SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its path
-            holds whitespace (which ssh would read as a list of files), % or
-            $, a quote or a backslash; or the directory SSH key files go to
-            has % or $ in its path (ssh expands both, in a known_hosts path
-            and in a key's).
+            SCOPES_GIT_CLI_KILL_GRACE is not a finite number >= 0; in scopes
+            mode, BASE_DIR's git_sources path, where a clone's recorded host
+            keys are, holds what the known_hosts path may not; or the
+            directory SSH key files go to has % or $ in its path (ssh
+            expands both, in a known_hosts path and in a key's).
     """
+    if opal_server_config.SCOPES and not (
+        opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
+    ):
+        logger.warning(
+            "SCOPES_GIT_CLONE_PER_CREDENTIALS is off: scopes whose sources have "
+            "the same URL share one clone whatever their credentials, so a scope "
+            "stored with another scope's URL is served the clone that scope's "
+            "credentials fetched. Turn it on unless something reads the clone "
+            "directories by the hash of their URL alone"
+        )
     if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
-        if opal_server_config.SCOPES_GIT_SSH_KNOWN_HOSTS:
-            logger.error(
-                "SCOPES_GIT_SSH_KNOWN_HOSTS is set but SCOPES_GIT_FETCH_WITH_CLI is "
-                "off: only the git command-line fetch verifies the git host's SSH "
-                "key against that file, so it is ignored"
-            )
+        if opal_server_config.SCOPES:
+            _check_libgit2_ssh_settings()
+            _check_git_for_http_credentials()
+            _check_git_pins()
+            _check_libgit2_pinning()
         return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
@@ -444,6 +859,7 @@ def validate_git_cli_settings() -> None:
             "seconds, 0 or more"
         )
     _check_git_version()
+    _check_git_pins()
     if not os.access(_SH, os.X_OK):
         raise ValueError(
             f"SCOPES_GIT_FETCH_WITH_CLI is on but {_SH} is not executable: git "
@@ -455,11 +871,20 @@ def validate_git_cli_settings() -> None:
             "positive: scope git ops have no time limit, and a hung one is never "
             "stopped"
         )
-    path = known_hosts_file()
-    if path is not None:
-        problem = _known_hosts_problem(path)
+    problem = known_hosts_problem()
+    if problem is not None:
+        raise ValueError(problem)
+    if opal_server_config.SCOPES and known_hosts_file() is None:
+        clones_dir = scope_clones_dir()
+        problem = _ssh_path_problem(
+            str(host_key_record(Path(clones_dir), "host.example", 22))
+        )
         if problem is not None:
-            raise ValueError(problem)
+            raise ValueError(
+                f"BASE_DIR={opal_server_config.BASE_DIR!r}: the git command line "
+                f"records SSH host keys in {clones_dir!r}, whose path {problem}; "
+                "use another BASE_DIR, or set SCOPES_GIT_SSH_KNOWN_HOSTS"
+            )
     key_dir_parent = _key_dir_parent()
     if _ssh_expands(key_dir_parent):
         raise ValueError(
@@ -468,6 +893,50 @@ def validate_git_cli_settings() -> None:
             f"expand; point TMPDIR elsewhere, or make {_SHM} writable"
         )
     _check_user_entry()
+
+
+def _check_libgit2_ssh_settings() -> None:
+    """What the libgit2 fetch needs to check SSH host keys (see
+    validate_git_cli_settings)."""
+    problem = known_hosts_problem()
+    if problem is not None:
+        raise ValueError(problem)
+    clones_dir = scope_clones_dir()
+    if ":" in clones_dir or "$" in clones_dir:
+        raise ValueError(
+            f"BASE_DIR={opal_server_config.BASE_DIR!r}: libgit2 reads the SSH "
+            f"host keys from a directory in {clones_dir!r}, whose path holds : "
+            "or $, which libgit2 would read as a list of directories or "
+            "expand; use another BASE_DIR"
+        )
+    if known_hosts_file() is None and shutil.which("ssh-keyscan") is None:
+        logger.error(
+            "SCOPES_GIT_FETCH_WITH_CLI is off and SCOPES_GIT_SSH_KNOWN_HOSTS is "
+            "not set, but there is no ssh-keyscan on PATH: libgit2 records an "
+            "SSH host's key with it the first time, so every scope source "
+            "fetched over SSH fails (HTTP sources are not affected). Install "
+            "ssh-keyscan (OpenSSH's client), or set SCOPES_GIT_SSH_KNOWN_HOSTS"
+        )
+
+
+def _check_git_for_http_credentials() -> None:
+    """With SCOPES_GIT_FETCH_WITH_CLI off, log an ERROR when there is no git
+    the server can run (2.32 or later, under /bin/sh): an http(s) source with a
+    token or a user and password is fetched with git whatever the setting, and
+    fails without it.
+
+    Other sources do not need it.
+    """
+    problem = _git_problem()
+    if problem is None and not os.access(_SH, os.X_OK):
+        problem = f"{_SH} is not executable, and git runs under it"
+    if problem is not None:
+        logger.error(
+            "Scope sources over http(s) with a token or a user and password are "
+            "fetched with the git command line, which this server cannot run, "
+            "so their syncs fail (other sources are not affected): {problem}",
+            problem=problem,
+        )
 
 
 def _check_user_entry() -> None:
@@ -490,10 +959,108 @@ def _check_user_entry() -> None:
         )
 
 
+def _check_libgit2_pinning() -> None:
+    """With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING naming the
+    kinds of source (http(s), ssh, git://) that stay on libgit2, which
+    resolves their host names again after the check, because git cannot be
+    pinned here for them (routes_through_git)."""
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
+        return
+    problems = {
+        name: problem
+        for kind, name in (("http", "http(s)"), ("ssh", "ssh"), ("git", "git://"))
+        if (problem := _pinning_problem(kind)) not in (None, _IGNORES_PINS)
+    }
+    if not problems:
+        return
+    logger.warning(
+        "Scope sources over {kinds} are fetched with libgit2, which resolves "
+        "their host names again after the check against "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, so DNS pointed at a local address "
+        "after it is followed: {why}. Fix that to have git fetch them from the "
+        "addresses checked, or keep the server's pod from those addresses with "
+        "an egress policy",
+        kinds=", ".join(problems),
+        why="; ".join(f"{name}: {problem}" for name, problem in problems.items()),
+    )
+
+
 def _check_git_version() -> None:
+    problem = _git_problem()
+    if problem is not None:
+        raise ValueError(f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}")
+
+
+def _check_git_pins() -> None:
+    """In scopes mode, with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING
+    (once, see _git_pins) when the git on PATH is older than
+    PIN_GIT_VERSION."""
+    if (
+        opal_server_config.SCOPES
+        and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES
+    ):
+        _git_pins()
+
+
+_pin_warned = False
+
+
+def _git_pins() -> bool:
+    """Whether the git on PATH connects to the addresses it is given in
+    http.curloptResolve: git PIN_GIT_VERSION or later.
+
+    The first time it does not, a WARNING says so. False with no git on
+    PATH (its ops fail).
+    """
+    global _pin_warned
     git = shutil.which("git")
     if git is None:
-        raise ValueError("SCOPES_GIT_FETCH_WITH_CLI is on but there is no git on PATH")
+        return False
+    version = _git_version(git)
+    if version is not None and version >= PIN_GIT_VERSION:
+        return True
+    if not _pin_warned:
+        _pin_warned = True
+        logger.warning(
+            "{git} is git {version}, which ignores http.curloptResolve (git "
+            "{needed} or later takes it): scope sources over http(s) fetched "
+            "with git are fetched from the addresses their names resolve to "
+            "when git connects, not from the ones checked against "
+            "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES. Use git {needed} or later",
+            git=git,
+            version=".".join(map(str, version)) if version else "of an unknown version",
+            needed=".".join(map(str, PIN_GIT_VERSION)),
+        )
+    return False
+
+
+@functools.lru_cache(maxsize=8)
+def _git_version(git: str) -> Optional[Tuple[int, ...]]:
+    """The version ``git --version`` gives for the git at ``git``, as (major,
+    minor, patch); None when it does not run or does not say."""
+    try:
+        out = subprocess.run(
+            [git, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=_isolated_env(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _GIT_FULL_VERSION_RE.search(out)
+    if match is None:
+        return None
+    return tuple(int(n) for n in match.groups() if n is not None)
+
+
+def _git_problem() -> Optional[str]:
+    """Why the git on PATH cannot run the scope git ops: "there is no git on
+    PATH", or it is older than MIN_GIT_VERSION or does not say its version;
+    None when it can."""
+    git = shutil.which("git")
+    if git is None:
+        return "there is no git on PATH"
     try:
         out = subprocess.run(
             [git, "--version"],
@@ -503,36 +1070,40 @@ def _check_git_version() -> None:
             env=_isolated_env(),
         ).stdout
     except (OSError, subprocess.SubprocessError) as e:
-        raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {git} --version failed: {e}"
-        ) from None
+        return f"{git} --version failed: {e}"
     match = _GIT_VERSION_RE.search(out)
     found = tuple(int(n) for n in match.groups()) if match else None
     if found is None or found < MIN_GIT_VERSION:
         needed = ".".join(map(str, MIN_GIT_VERSION))
-        raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {git} is "
-            f"{out.strip() or 'of an unknown version'}; it needs git {needed} or "
-            "later"
-        )
-
-
-def _known_hosts_problem(path: str) -> Optional[str]:
-    if any(c.isspace() for c in path):
         return (
-            f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: the path holds whitespace, "
-            "which ssh would read as more than one file"
+            f"{git} is {out.strip() or 'of an unknown version'}; it needs git "
+            f"{needed} or later"
         )
+    return None
+
+
+def _ssh_path_problem(path: str) -> Optional[str]:
+    """What keeps ssh from reading ``path`` as one known_hosts file, given as
+    UserKnownHostsFile: "holds ...", or None."""
+    if any(c.isspace() for c in path):
+        return "holds whitespace, which ssh would read as more than one file"
     if _ssh_expands(path):
         return (
-            f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: the path holds % or $, which "
-            "ssh would expand (%h to the host, ${VAR} to a variable)"
+            "holds % or $, which ssh would expand (%h to the host, ${VAR} to a "
+            "variable)"
         )
     if any(c in path for c in "'\"\\"):
         return (
-            f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: the path holds a quote or a "
-            "backslash, which ssh would read as quoting (another file, or none)"
+            "holds a quote or a backslash, which ssh would read as quoting "
+            "(another file, or none)"
         )
+    return None
+
+
+def _known_hosts_problem(path: str) -> Optional[str]:
+    problem = _ssh_path_problem(path)
+    if problem is not None:
+        return f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: the path {problem}"
     if not os.path.isfile(path) or not os.access(path, os.R_OK):
         return f"SCOPES_GIT_SSH_KNOWN_HOSTS={path!r}: no readable file there"
     return None
@@ -577,23 +1148,44 @@ def take_clone_lock(repo_path: Path) -> Optional[int]:
     forks to spawn every child, and would close it before pass_fds hands
     it on. The one process that forks without exec, the gunicorn master,
     closes any left once its preload is over (close_leftover_lock_fds).
+
+    The pre-fork sweep removes the lock file of a clone that is gone, while
+    it holds the lock. An op that opened the file before that gets the
+    flock once the sweep lets go, on a file no path names any more: the
+    file is opened once more then, and a second such miss is the busy
+    answer.
     """
     path = clone_lock_path(repo_path)
-    raw = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-    try:
-        fd = fcntl.fcntl(raw, fcntl.F_DUPFD_CLOEXEC, _LOCK_FD_MIN)
-    finally:
-        os.close(raw)
-    _lock_fds[fd] = path
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    for _ in range(2):
+        raw = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fd = fcntl.fcntl(raw, fcntl.F_DUPFD_CLOEXEC, _LOCK_FD_MIN)
+        finally:
+            os.close(raw)
+        _lock_fds[fd] = path
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _locks_the_file_at(fd, path):
+                return fd
+        except BlockingIOError:
+            drop_clone_lock(fd)
+            return None
+        except BaseException:
+            drop_clone_lock(fd)
+            raise
         drop_clone_lock(fd)
-        return None
-    except BaseException:
-        drop_clone_lock(fd)
-        raise
-    return fd
+    return None
+
+
+def _locks_the_file_at(fd: int, path: Path) -> bool:
+    """Whether ``fd`` is open on the file at ``path``, not on one removed from
+    there since it was opened."""
+    held = os.fstat(fd)
+    try:
+        named = os.stat(path)
+    except FileNotFoundError:
+        return False
+    return (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
 
 
 def drop_clone_lock(fd: int) -> None:
@@ -699,7 +1291,11 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
     every clone, and every directory a clone was being made in, each under
     the clone's lock (a clone whose lock is held is left alone). A dead
     op's record stays in the clone's lock file until all of that is gone.
-    A clone that cannot be read is logged and left; never raises.
+    The lock file of a clone that is gone, with nothing of it left (a
+    delete of a scope never cloned takes the lock too), is removed under
+    its lock: nothing else runs then, and nothing else removes one whose
+    clone never existed. A clone that cannot be read, or a lock that
+    cannot be taken (flock failing), is logged and left; never raises.
     """
     remove_dead_key_dirs()
     try:
@@ -718,28 +1314,71 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
         for n in names
         if n.startswith(".") and _CLONE_DIR_MARK in n
     }
+    # A clone's lock file is ".<source id>.lock".
+    targets |= {
+        n[1 : -len(_LOCK_SUFFIX)]
+        for n in names
+        if n.startswith(".")
+        and n.endswith(_LOCK_SUFFIX)
+        and "." not in n[1 : -len(_LOCK_SUFFIX)]
+    }
+    # A stray ".lock" or "..clone-*" names no clone: "" is git_sources itself.
+    targets.discard("")
+    removed_locks = 0
     for name in sorted(targets):
         repo_path = Path(clones_dir) / name
         try:
-            _sweep_clone(repo_path)
+            removed_locks += _sweep_clone(repo_path)
         except OSError as e:
             logger.warning("Not sweeping {path}: {err!r}", path=repo_path, err=e)
+    if removed_locks:
+        logger.info(
+            "Removed {count} lock files of clones no longer in {path}",
+            count=removed_locks,
+            path=clones_dir,
+        )
 
 
-def _sweep_clone(repo_path: Path) -> None:
+def _sweep_clone(repo_path: Path) -> bool:
+    """Sweep one clone (see sweep_clone_leftovers); whether its lock file was
+    removed, the clone being gone."""
     fd = take_clone_lock(repo_path)
     if fd is None:
         logger.warning(
             "Not sweeping {path}: a git op of another process holds it",
             path=repo_path,
         )
-        return
+        return False
     try:
         # A record of a dead op stays until what it left is all gone.
-        if remove_dead_op_leftovers(repo_path):
-            mark_op_finished(fd)
+        if not remove_dead_op_leftovers(repo_path):
+            return False
+        mark_op_finished(fd)
+        if os.path.lexists(repo_path):
+            return False
+        return _remove_held_lock_file(repo_path)
     finally:
         drop_clone_lock(fd)
+
+
+def _remove_held_lock_file(repo_path: Path) -> bool:
+    """Remove the lock file of a clone that is gone, its lock held by the
+    caller; whether it went.
+
+    An op that opened the file meanwhile finds, once it has the flock,
+    that no path names its file any more (take_clone_lock).
+    """
+    lock = clone_lock_path(repo_path)
+    try:
+        os.unlink(lock)
+    except OSError as e:
+        logger.warning(
+            "Could not remove the lock file {path} of a clone that is gone: {err!r}",
+            path=lock,
+            err=e,
+        )
+        return False
+    return True
 
 
 def remove_dead_op_leftovers(repo_path: Path) -> bool:
@@ -895,6 +1534,8 @@ async def cli_fetch(
     prune: bool,
     timeout: float,
     on_gone: Optional[OnGone] = None,
+    resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
@@ -920,6 +1561,12 @@ async def cli_fetch(
             left in the clone removed and the clone's lock released. That
             can be after this returns or raises (a stop under way, a
             process that outlived SIGKILL).
+        resolved: What the check before the op resolved the source's host
+            names to (check_stored_source), for git to connect to; without
+            it, the name is resolved again here.
+        check_hop: How a redirect's URL is checked before it is followed
+            (checks_redirects): as a stored source's, for the time left;
+            without it, check_stored_source off the event loop.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -942,10 +1589,19 @@ async def cli_fetch(
         # temp files of the pack it was writing, which would keep the disk full.
         return _remove_new_pack_leftovers(repo_path, pack_leftovers_before)
 
-    op = _Op(f"fetch of {repo_path}", repo_path, on_gone, clean_up=_clean_up)
+    op = _Op(
+        f"fetch of {repo_path}",
+        repo_path,
+        on_gone,
+        clean_up=_clean_up,
+        pack_dir=repo_path / ".git" / "objects" / "pack",
+    )
     try:
         _check_remote(remote)
         url, refspecs = await _run_local(_remote_config, repo_path, remote)
+        if url == stored_remote_url(source.url):
+            # The clone keeps no credential; the source has them.
+            url = source.url
         remote_for_git = _remote_for_git(url, source)
         await op.start()
         pack_leftovers_before = await _run_local(_pack_leftovers, repo_path)
@@ -963,7 +1619,15 @@ async def cli_fetch(
         remote_for_git.url,
         *refspecs,
     ]
-    await _run_op(op, args, source, remote_for_git, timeout)
+    await _run_op(
+        op,
+        args,
+        source,
+        remote_for_git,
+        timeout,
+        resolved=resolved,
+        check_hop=check_hop,
+    )
 
     def _empty_fetch_head() -> None:
         fetch_head = repo_path / ".git" / "FETCH_HEAD"
@@ -990,6 +1654,8 @@ async def cli_clone(
     remote: str,
     timeout: float,
     on_gone: Optional[OnGone] = None,
+    resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``, into a directory
     beside ``repo_path`` that is renamed to it once complete.
@@ -1010,6 +1676,8 @@ async def cli_clone(
         timeout: Seconds before git is stopped; 0 or less, or not finite,
             means no limit.
         on_gone: As for cli_fetch.
+        resolved: As for cli_fetch.
+        check_hop: As for cli_fetch.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -1031,6 +1699,7 @@ async def cli_clone(
         on_gone,
         clean_up=lambda status: remove_tree(new_dir),
         on_unstarted=lambda: remove_tree(new_dir),
+        pack_dir=new_dir / ".git" / "objects" / "pack",
     )
     try:
         _check_remote(remote)
@@ -1050,7 +1719,15 @@ async def cli_clone(
         remote_for_git.url,
         os.fspath(new_dir),
     ]
-    await _run_op(op, args, source, remote_for_git, timeout)
+    await _run_op(
+        op,
+        args,
+        source,
+        remote_for_git,
+        timeout,
+        resolved=resolved,
+        check_hop=check_hop,
+    )
     await op.finish(
         succeeded=True,
         then=lambda: _place_clone(new_dir, repo_path, remote, url, op.remove_left),
@@ -1110,18 +1787,488 @@ async def _run_op(
     source: GitPolicyScopeSource,
     remote: "_Remote",
     timeout: float,
+    *,
+    resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Run git for ``op``, which holds its clone's lock; return once git exited
-    0, with the op still to finish (see _run_git)."""
+    0, with the op still to finish (see _run_git).
+
+    For an op whose source
+    was checked (``resolved``), the redirects of an http(s) source that
+    checks_redirects says OPAL follows are followed first
+    (_follow_redirects, each checked with ``check_hop``), within
+    ``timeout``, and git fetches from where they led.
+    """
     running = False
     try:
-        with _git_env(source, remote) as (env, redact):
+        pin_url = source.url
+        redirects_followed = False
+        if (
+            resolved is not None
+            and remote.url.partition("://")[0].lower() in _HTTP_SCHEMES
+            and checks_redirects(source.url)
+        ):
+            hop_check = check_hop or _check_hop_here
+            started = asyncio.get_running_loop().time()
+            final, resolved, credential_kept = await _follow_redirects(
+                remote, resolved, timeout, hop_check
+            )
+            if not credential_kept:
+                # Plain http after https: git is not given it there either.
+                remote = dataclasses.replace(remote, credential=None)
+            args = [final if arg == remote.url else arg for arg in args]
+            pin_url, redirects_followed = final, True
+            timeout = _time_left(timeout, started)
+        pinned = await _run_local(pinned_resolve, pin_url, resolved)
+        address = await _run_local(pinned_connect, source.url, resolved)
+        if address is not None and not remote.is_ssh:
+            # git:// has no TLS or host key to check the name against: git
+            # is given the checked address in the URL, the clone keeps the
+            # source's.
+            at_address = _at_address(remote.url, address[2])
+            args = [at_address if arg == remote.url else arg for arg in args]
+        ssh_address = address if remote.is_ssh else None
+        with _git_env(
+            source,
+            remote,
+            op.repo_path,
+            pinned,
+            ssh_address=ssh_address,
+            redirects_followed=redirects_followed,
+        ) as (env, redact):
             running = True
             await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
+    except GitCliError as e:
+        if not running:
+            await op.not_started()
+            raise
+        if type(e) is GitCliError and remote.is_ssh and _refused_a_host_key(e):
+            raise GitCliHostKeyError(e.returncode, e.stderr_tail) from None
+        raise
     except BaseException:
         if not running:  # git's environment could not be set up
             await op.not_started()
         raise
+
+
+# A check of a redirect's URL (checks_redirects), given the URL and, as
+# ``timeout``, the time left: what it resolved, and what is left after it.
+CheckHop = Callable[..., Awaitable[Tuple[ResolvedHosts, float]]]
+# The most redirects of a scope source's URL OPAL follows before git runs.
+MAX_REDIRECTS = 5
+# What git asks for first, below a remote's URL; a redirect of it must keep it.
+_INFO_REFS = "/info/refs?service=git-upload-pack"
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_tls_context: Optional[ssl.SSLContext] = None
+
+
+async def _check_hop_here(url: str, *, timeout: float) -> Tuple[ResolvedHosts, float]:
+    return await _run_local(check_stored_source, url), timeout
+
+
+def _time_left(timeout: float, started: float) -> float:
+    """What is left of ``timeout`` (all of it when it sets no limit) since the
+    event loop's ``started``.
+
+    Raises:
+        GitCliTimeoutError: nothing is.
+    """
+    limit = _timeout_or_none(timeout)
+    if limit is None:
+        return timeout
+    left = limit - (asyncio.get_running_loop().time() - started)
+    if left <= 0:
+        raise GitCliTimeoutError(
+            f"following the redirects of the source's URL exceeded {limit}s"
+        )
+    return left
+
+
+async def _follow_redirects(
+    remote: "_Remote",
+    resolved: ResolvedHosts,
+    timeout: float,
+    check_hop: CheckHop,
+) -> Tuple[str, ResolvedHosts, bool]:
+    """Where the redirects of an http(s) remote lead, followed by OPAL: the URL
+    git is to fetch, without a user or password, what its host name was checked
+    at, and whether git may be given the remote's credential there (not over
+    plain http once the chain went over https).
+
+    OPAL asks for the remote's refs as git does first, with redirects
+    off, connected to the address its name was checked at, and with no
+    credential: only an answer of 401 gets one request more with it, and
+    only where git's credential helper gives it (the source's own host and
+    port, over its own scheme, or https for an http source), never over
+    plain http after https. A redirect's URL goes through
+    ``check_hop`` (a stored source's check, a fresh lookup included)
+    before it is asked; at most MAX_REDIRECTS are followed. An answer
+    that cannot be had (no connection, TLS that does not verify) ends the
+    chain there: git, which follows no redirect, then fails on its own if
+    there was one.
+
+    Raises:
+        GitCliRefusedSourceError: a redirect is refused: its URL is not
+            http(s), does not keep the path git asked for, or fails the
+            check; or it is one past MAX_REDIRECTS.
+        GitCliTimeoutError: it all took longer than ``timeout``.
+    """
+    started = asyncio.get_running_loop().time()
+    url = remote.url
+    went_over_https = False
+    for hops in range(MAX_REDIRECTS + 1):
+        left = _time_left(timeout, started)
+        plain_after_https = went_over_https and url.lower().startswith("http:")
+        location = await _redirect_of(
+            url,
+            remote,
+            resolved,
+            _timeout_or_none(left),
+            credential=not plain_after_https,
+        )
+        went_over_https = went_over_https or url.lower().startswith("https:")
+        if location is None:
+            return url, resolved, not plain_after_https
+        if hops == MAX_REDIRECTS:
+            raise GitCliRefusedSourceError(
+                128,
+                f"fatal: the source's URL redirects more than {MAX_REDIRECTS} " "times",
+            )
+        url, host = _redirect_target(url, location)
+        try:
+            resolved, _ = await check_hop(url, timeout=_time_left(timeout, started))
+        except ScopeSourceRefusedError as e:
+            raise GitCliRefusedSourceError(
+                128,
+                f"fatal: the source's URL redirects to {host}, which is refused: {e}",
+            ) from None
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _redirect_target(url: str, location: str) -> Tuple[str, str]:
+    """The URL a redirect of ``url``'s refs to ``location`` makes the remote's,
+    without a user or password, and its host.
+
+    Raises:
+        GitCliRefusedSourceError: it is not http(s), or does not keep the
+            path git asked for, as git requires.
+    """
+    target = urljoin(url.rstrip("/") + _INFO_REFS, location.strip())
+    try:
+        parts = urlsplit(target)
+        host = parts.hostname or ""
+        parts.port  # noqa: B018 (validates it)
+    except ValueError:
+        raise GitCliRefusedSourceError(
+            128, "fatal: the source's URL redirects to a URL that does not parse"
+        ) from None
+    if parts.scheme.lower() not in _HTTP_SCHEMES:
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's URL redirects to {host or 'a URL'} over another "
+            "scheme than http(s)",
+        )
+    if not target.endswith(_INFO_REFS):
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's URL redirects to {host} at a URL that is no "
+            "repository's (git asks for its refs below the URL)",
+        )
+    netloc = parts.netloc.rpartition("@")[2]
+    base = urlunsplit(parts._replace(netloc=netloc))[: -len(_INFO_REFS)]
+    return base, host
+
+
+async def _redirect_of(
+    url: str,
+    remote: "_Remote",
+    resolved: ResolvedHosts,
+    limit: Optional[float],
+    *,
+    credential: bool,
+) -> Optional[str]:
+    """The Location of the answer to git's first request of the http(s)
+    ``url``, when it is a redirect; None otherwise, or when no answer could be
+    had. The request carries no credential; an answer of 401 gets one request
+    more with the remote's, when ``credential`` allows it and git's credential
+    helper would give it there (_credential_for).
+
+    Raises:
+        GitCliTimeoutError: no answer came within ``limit`` seconds.
+    """
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ""
+    port = parts.port or (443 if scheme == "https" else 80)
+    netloc = parts.netloc.rpartition("@")[2]
+    headers = [
+        f"GET {parts.path.rstrip('/')}{_INFO_REFS} HTTP/1.1",
+        f"Host: {netloc}",
+        "User-Agent: git/opal",
+        "Accept: */*",
+        "Git-Protocol: version=2",
+        "Connection: close",
+    ]
+    may_send = (
+        credential
+        and remote.credential is not None
+        and _credential_for(remote, scheme, netloc)
+    )
+    started = asyncio.get_running_loop().time()
+    status, lines = await _asked_for_refs(host, port, scheme, resolved, headers, limit)
+    if status == 401 and may_send:
+        _, _, user, secret = cast(Tuple[str, str, str, str], remote.credential)
+        basic = base64.b64encode(f"{user}:{secret}".encode()).decode()
+        left = (
+            None
+            if limit is None
+            else limit - (asyncio.get_running_loop().time() - started)
+        )
+        if left is not None and left <= 0:
+            raise GitCliTimeoutError(
+                f"the source's host {host} gave no answer within {limit}s"
+            )
+        status, lines = await _asked_for_refs(
+            host,
+            port,
+            scheme,
+            resolved,
+            [*headers, f"Authorization: Basic {basic}"],
+            left,
+        )
+    if status not in _REDIRECT_STATUSES:
+        return None
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "location" and value.strip():
+            return value.strip()
+    return None
+
+
+async def _asked_for_refs(
+    host: str,
+    port: int,
+    scheme: str,
+    resolved: ResolvedHosts,
+    headers: List[str],
+    limit: Optional[float],
+) -> Tuple[Optional[int], List[str]]:
+    """The status and header lines of the answer to a request with ``headers``;
+    no status when no answer could be had.
+
+    Raises:
+        GitCliTimeoutError: no answer came within ``limit`` seconds.
+    """
+    request = ("\r\n".join(headers) + "\r\n\r\n").encode()
+    try:
+        head = await asyncio.wait_for(
+            _ask(_connect_targets(host, resolved), port, host, scheme, request), limit
+        )
+    except asyncio.TimeoutError:
+        raise GitCliTimeoutError(
+            f"the source's host {host} gave no answer within {limit}s"
+        ) from None
+    except (
+        OSError,
+        ValueError,
+        asyncio.IncompleteReadError,
+        asyncio.LimitOverrunError,
+    ):
+        return None, []
+    lines = head.decode("latin-1").split("\r\n")
+    try:
+        return int(lines[0].split()[1]), lines
+    except (IndexError, ValueError):
+        return None, []
+
+
+def _credential_for(remote: "_Remote", scheme: str, netloc: str) -> bool:
+    """Whether git's credential helper gives the remote's credential to a
+    request over ``scheme`` to ``netloc`` (host[:port]): the source's own
+    protocol, host and port, or, for an http source, https."""
+    protocol, host, _, _ = cast(Tuple[str, str, str, str], remote.credential)
+    return netloc.lower() == host.lower() and (
+        scheme == protocol or (scheme, protocol) == ("https", "http")
+    )
+
+
+def _connect_targets(host: str, resolved: ResolvedHosts) -> List[str]:
+    """The addresses to ask ``host`` at: its own, for an address; else those
+    its name was checked at.
+
+    Raises:
+        GitCliRefusedSourceError: the name was not checked.
+    """
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    checked = resolved.addresses.get(host.rstrip(".").lower())
+    if not checked:
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's host name {host} does not resolve, or was not "
+            "checked, so nothing was fetched",
+        )
+    return list(checked)
+
+
+async def _ask(
+    addresses: List[str], port: int, host: str, scheme: str, request: bytes
+) -> bytes:
+    """Send ``request`` to the first of ``addresses`` that takes a connection
+    (over TLS checked against ``host`` for https), and return the answer's
+    status line and headers.
+
+    Raises:
+        OSError: no address took a connection, or the answer broke off.
+    """
+    global _tls_context
+    tls: Optional[ssl.SSLContext] = None
+    if scheme == "https":
+        if _tls_context is None:
+            _tls_context = ssl.create_default_context()
+        tls = _tls_context
+    failure: Optional[OSError] = None
+    for address in addresses:
+        try:
+            reader, writer = await asyncio.open_connection(
+                address, port, ssl=tls, server_hostname=host if tls else None
+            )
+        except OSError as e:
+            failure = e
+            continue
+        try:
+            writer.write(request)
+            await writer.drain()
+            return await reader.readuntil(b"\r\n\r\n")
+        finally:
+            writer.close()
+    raise failure or OSError("no address to connect to")
+
+
+def pinned_resolve(
+    url: str, resolved: Optional[ResolvedHosts] = None
+) -> Optional[Tuple[str, int, List[str]]]:
+    """scopes.source_url.pinned_http_addresses for the git command line: the
+    addresses an http(s) source's name resolved to when its op checked it
+    (``resolved``), or resolves to now without it, for git to connect to; None,
+    though the name was checked, when git cannot take them (older than
+    PIN_GIT_VERSION, see _git_pins). Off the event loop: it may resolve the
+    name, and looks for git on PATH.
+
+    Raises:
+        GitCliRefusedSourceError: the name resolves to a local address, or to
+            none.
+    """
+    try:
+        pinned = pinned_http_addresses(url, resolved)
+    except ScopeSourceRefusedError as e:
+        raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+    if pinned is None or not _git_pins():
+        return None
+    return pinned
+
+
+def pinned_connect(
+    url: str, resolved: Optional[ResolvedHosts] = None
+) -> Optional[Tuple[str, int, str]]:
+    """scopes.source_url.connect_address for the git command line: the host,
+    port and checked address an ssh or git:// source's git connects to. Off
+    the event loop: it may resolve the name.
+
+    Raises:
+        GitCliRefusedSourceError: the name resolves to a local address, or to
+            none.
+    """
+    try:
+        return connect_address(url, resolved)
+    except ScopeSourceRefusedError as e:
+        raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+
+
+def _at_address(url: str, address: str) -> str:
+    """``url`` with its host replaced by ``address``, its user and port
+    kept."""
+    parts = urlsplit(url)
+    userinfo, at, _ = parts.netloc.rpartition("@")
+    host = f"[{address}]" if ":" in address else address
+    port = f":{parts.port}" if parts.port is not None else ""
+    return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{host}{port}"))
+
+
+def routes_through_git(url: str) -> bool:
+    """Whether the scope source at ``url`` is cloned and fetched with git
+    whatever SCOPES_GIT_FETCH_WITH_CLI says, so that git connects to the
+    addresses its host name was checked at, which libgit2 would resolve
+    again: with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off, an http(s), ssh or
+    git:// source on a host name SCOPES_GIT_ALLOWED_HOSTS does not list (not
+    POLICY_REPO_URL), when git can be pinned here for it (_pinning_problem).
+    """
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
+        return False
+    kind = _remote_kind(url)
+    if kind is None:
+        return False
+    host = classify_source_url(url).host
+    if host is not None:
+        try:
+            ipaddress.ip_address(host)
+            return False
+        except ValueError:
+            pass
+        allowed = allowed_hosts()
+        if allowed is not None and host in allowed:
+            return False
+    return _pinning_problem(kind) is None
+
+
+def _remote_kind(url: str) -> Optional[str]:
+    """How git reaches a remote ``url``: over http(s) ("http"), ssh ("ssh") or
+    the git protocol ("git"); None for a local or unsupported one."""
+    if classify_source_url(url).kind is not SourceKind.REMOTE:
+        return None
+    if _is_ssh_url(url):
+        return "ssh"
+    scheme = url.partition("://")[0].lower()
+    if scheme in _HTTP_SCHEMES:
+        return "http"
+    return "git" if scheme == "git" else None
+
+
+# Why an http(s) source stays unpinned with an older git; _git_pins warns of it.
+_IGNORES_PINS = "the git on PATH ignores http.curloptResolve"
+
+
+def _pinning_problem(kind: str) -> Optional[str]:
+    """Why git here cannot be pinned to a source's checked address over
+    ``kind`` (see _remote_kind); None when it can."""
+    git = shutil.which("git")
+    version = _git_version(git) if git is not None else None
+    if version is None or version < MIN_GIT_VERSION:
+        return "there is no git 2.32 or later on PATH"
+    if not os.access(_SH, os.X_OK):
+        return f"{_SH} is not executable"
+    if kind == "http" and not _git_pins():
+        return _IGNORES_PINS
+    if kind == "ssh":
+        if shutil.which("ssh") is None:
+            return "there is no ssh on PATH"
+        try:
+            pwd.getpwuid(os.getuid())
+        except KeyError:
+            return f"uid {os.getuid()} has no entry in the user database"
+    return None
+
+
+def _refused_a_host_key(error: GitCliError) -> bool:
+    """Whether ssh itself refused the host's key: its own line, not a line of
+    the remote's (``remote: ...``) or one git quotes."""
+    return any(
+        line.startswith(_HOST_KEY_REFUSED) for line in error.stderr_tail.splitlines()
+    )
 
 
 async def _take_clone_lock_off_loop(repo_path: Path) -> Optional[int]:
@@ -1168,6 +2315,8 @@ class _Op:
     clean_up: Callable[[Optional[int]], bool]
     # The same when git never ran.
     on_unstarted: Callable[[], bool] = _nothing_left
+    # Where git writes what it downloads (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
+    pack_dir: Optional[Path] = None
     lock_fd: Optional[int] = None
     _done: bool = False
     _starting: Optional["asyncio.Future"] = None
@@ -1401,6 +2550,109 @@ def _remote_config(repo_path: Path, remote: str) -> Tuple[str, List[str]]:
     return url, refspecs
 
 
+def stored_remote_url(url: str) -> str:
+    """The URL a scope clone's remote keeps in its .git/config: ``url`` without
+    its password, and an http(s) URL without its user either, which can be a
+    token.
+
+    The credentials reach git from the stored scope (_remote_for_git).
+    An scp-like URL, which holds no password, or one that does not
+    parse, as it is.
+    """
+    scheme, sep, _ = url.partition("://")
+    if not sep:
+        return url
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 (validates it)
+    except ValueError:
+        return url
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    if scheme.lower() in _HTTP_SCHEMES or not parts.username:
+        netloc = host
+    else:
+        netloc = f"{parts.username}@{host}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+# The file in each scope clone's git directory that says how the clone's id,
+# its directory's name, was derived. Earlier releases named the clone of every
+# source of a URL by the URL alone, whatever its credentials, which is the id
+# a source without credentials has in this release too: a clone with no such
+# file may hold what another scope's credentials fetched.
+CLONE_ID_MARKER = "opal-clone-id.json"
+# How a clone's id is derived: from the URL and the source's credentials
+# (SCOPES_GIT_CLONE_PER_CREDENTIALS on), or from the URL alone.
+_CLONE_ID_PER_CREDENTIALS = "url-and-credentials-1"
+_CLONE_ID_URL_ONLY = "url-1"
+
+
+def _clone_id_scheme() -> str:
+    if opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return _CLONE_ID_PER_CREDENTIALS
+    return _CLONE_ID_URL_ONLY
+
+
+def write_clone_id_marker(git_dir: Path, source_id: str) -> None:
+    """Write the CLONE_ID_MARKER into ``git_dir``, the git directory of the
+    clone ``source_id`` names, as it is made: that id and how it was derived.
+
+    Raises:
+        OSError: it could not be written.
+    """
+    marker = Path(git_dir) / CLONE_ID_MARKER
+    new = marker.with_name(f"{marker.name}.{secrets.token_hex(4)}")
+    new.write_text(
+        json.dumps({"id_scheme": _clone_id_scheme(), "source_id": source_id})
+    )
+    os.replace(new, marker)
+
+
+def clone_id_problem(repo_path: Path) -> Optional[str]:
+    """Why the clone at ``repo_path`` may hold what another scope's credentials
+    fetched, so that it is neither served nor fetched into; None when it is
+    this source's.
+
+    With SCOPES_GIT_CLONE_PER_CREDENTIALS on, a clone is this source's
+    when its CLONE_ID_MARKER names its id and says the id was derived
+    from the URL and the credentials. With it off, clones are shared
+    whatever the credentials, as in earlier releases, so one with no
+    marker is taken too.
+    """
+    marker = Path(repo_path) / ".git" / CLONE_ID_MARKER
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+            return None
+        return (
+            f"it has no {CLONE_ID_MARKER}: an earlier release made it, when "
+            "the clones of one URL were shared whatever the credentials"
+        )
+    except (OSError, UnicodeDecodeError) as e:
+        return f"its {CLONE_ID_MARKER} cannot be read: {e!r}"
+    try:
+        written = json.loads(text)
+    except ValueError:
+        written = None
+    if (
+        not isinstance(written, dict)
+        or written.get("source_id") != Path(repo_path).name
+    ):
+        return f"its {CLONE_ID_MARKER} is not one this clone was made with"
+    if (
+        opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
+        and written.get("id_scheme") != _CLONE_ID_PER_CREDENTIALS
+    ):
+        return (
+            "it was made with SCOPES_GIT_CLONE_PER_CREDENTIALS off, when the "
+            "clones of one URL were shared whatever the credentials"
+        )
+    return None
+
+
 def _exists_and_not_empty(path: Path) -> bool:
     try:
         with os.scandir(path) as entries:
@@ -1418,15 +2670,17 @@ def _place_clone(
     url: str,
     remove: Callable[[Optional[int]], None],
 ) -> None:
-    """Give the filled clone its remote's URL and an empty FETCH_HEAD, and
-    rename it into place; on failure, ``remove`` it."""
+    """Give the filled clone its remote's URL (stored_remote_url: no
+    credential), an empty FETCH_HEAD and its CLONE_ID_MARKER, and rename it
+    into place; on failure, ``remove`` it."""
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
-            repo.remotes.set_url(remote, url)
+            repo.remotes.set_url(remote, stored_remote_url(url))
         finally:
             repo.free()
         (new_dir / ".git" / "FETCH_HEAD").touch()
+        write_clone_id_marker(new_dir / ".git", repo_path.name)
         os.rename(new_dir, repo_path)
     except (OSError, pygit2.GitError) as e:
         remove(None)
@@ -1637,13 +2891,8 @@ class _Remote:
 
     @property
     def is_ssh(self) -> bool:
-        """Whether git reaches this remote through ssh: an ssh:// URL, or
-        git's scp-like ``[user@]host:path`` (a colon before any slash)."""
-        scheme, sep, _ = self.url.partition("://")
-        if sep:
-            return scheme.lower() in _SSH_SCHEMES
-        colon, slash = self.url.find(":"), self.url.find("/")
-        return colon > 0 and (slash == -1 or colon < slash)
+        """Whether git reaches this remote through ssh (_is_ssh_url)."""
+        return _is_ssh_url(self.url)
 
     def redact(self, text: str) -> str:
         """``text`` with every place a secret is replaced by ***, places that
@@ -1699,33 +2948,119 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
 
 def _carries_a_credential(component: str) -> bool:
     """Whether a URL's query string or fragment has a parameter with a value
-    whose name (decoded, any case) is one of _QUERY_CREDENTIALS; parameters are
-    split on ``&`` and ``;``, as OPAL's redaction splits them."""
+    whose name (decoded, any case) is one OPAL's redaction masks
+    (SENSITIVE_QUERY_PARAMS, GitLab's private_token included).
+
+    git would hand such a value to its remote helper on its command line,
+    send it on every request and print it in its errors. Parameters are
+    split on ``&`` and ``;``, as OPAL's redaction splits them.
+    """
     for pair in re.split(r"[&;]", component):
         name, _, value = pair.partition("=")
-        if value and unquote_plus(name).lower() in _QUERY_CREDENTIALS:
+        if value and unquote_plus(name).lower() in SENSITIVE_QUERY_PARAMS:
             return True
     return False
+
+
+def _is_ssh_url(url: str) -> bool:
+    """Whether git reaches ``url`` through ssh: an ssh:// URL, or git's
+    scp-like ``[user@]host:path`` (a colon before any slash)."""
+    scheme, sep, _ = url.partition("://")
+    if sep:
+        return scheme.lower() in _SSH_SCHEMES
+    colon, slash = url.find(":"), url.find("/")
+    return colon > 0 and (slash == -1 or colon < slash)
+
+
+def _names_a_user(url: str) -> bool:
+    """Whether ``url`` names a user (not an empty one).
+
+    An ssh:// URL that does not parse names none: its own check refuses
+    it.
+    """
+    if "://" in url:
+        try:
+            return bool(urlsplit(url).username)
+        except ValueError:
+            return False
+    return bool(url.partition(":")[0].rpartition("@")[0])
+
+
+def source_auth_problem(url: str, auth: object) -> Optional[str]:
+    """Why ``auth``, a source's auth, cannot be used for ``url``, the same for
+    both fetch backends; None when it can.
+
+    A user and password (userpass) only go with an http(s) URL. An SSH
+    username is used only for an SSH URL that names no user (the URL's user
+    wins), and cannot be one ssh, or git reading an scp-like URL, would read
+    as something else: one that starts with ``-`` (an option), or holds
+    ``:`` or ``/`` (a host or path), whitespace (more than one word) or a
+    character that is not printable.
+    """
+    if isinstance(auth, UserPassAuthData):
+        scheme, sep, _ = url.partition("://")
+        if not (sep and scheme.lower() in _HTTP_SCHEMES):
+            return "userpass auth needs an http(s) URL"
+        return None
+    if not isinstance(auth, SSHAuthData):
+        return None
+    user = auth.username
+    if not user or not _is_ssh_url(url) or _names_a_user(url):
+        return None
+    if user.startswith("-") or any(
+        c in ":/" or c.isspace() or not c.isprintable() for c in user
+    ):
+        return (
+            "the source's SSH username cannot be given to ssh as it is; "
+            "name the user in the URL instead"
+        )
+    return None
+
+
+def _with_ssh_user(url: str, user: str) -> str:
+    """``url``, an SSH one, with ``user`` in it when it names no user (and
+    ``user`` is not empty); source_auth_problem refuses a user ssh would read
+    as something else first.
+
+    The URL's own user wins. The user goes into the URL, not to ssh's
+    ``-l``, which ssh would take over a user the URL names. git
+    percent-decodes an ssh:// URL's user, not an scp-like one's.
+    """
+    if not user or _names_a_user(url):
+        return url
+    if "://" not in url:
+        host, colon, path = url.partition(":")
+        return f"{user}@{host.rpartition('@')[2]}{colon}{path}"
+    parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"{quote(user, safe='')}@{host}"))
 
 
 def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
     """Split the credentials off ``url`` the way libgit2 uses them: a user and
     password in an HTTP URL first, else the source's token as user ``git``
-    (GitCallback's UserPass), else the URL's user alone with an empty password.
+    (GitCallback's UserPass) or its user and password, else the URL's user
+    alone with an empty password. An SSH URL that names no user is given the
+    source's SSH username.
 
     The password and the token are secrets to redact, and so is the user of
     an HTTP URL whose password is ``x-oauth-basic`` (the user is then the
     token). The user of an HTTP URL with no password, which can be a token,
     is redacted where it is a word of its own. Not the user of a URL with
-    another password, nor ``git``.
+    another password, nor ``git``, nor the source's own user.
 
     Raises:
         GitCliRefusedSourceError: a URL git cannot be given without a
             credential on its command line: one that does not parse, an
             scp-like one with a password, one with a credential in its
             query string or fragment, or a non-HTTP one whose user, which
-            stays in it, holds the password.
+            stays in it, holds the password. Or a source whose auth cannot
+            be used: a user and password for a URL that is not http(s), or
+            an SSH username ssh would read as something else.
     """
+    problem = source_auth_problem(url, source.auth)
+    if problem is not None:
+        raise GitCliRefusedSourceError(128, f"fatal: {problem}")
     if "://" not in url and "@" in url:
         userinfo = url.split("@", 1)[0]
         if ":" in userinfo and "/" not in userinfo:
@@ -1776,13 +3111,13 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
                     128,
                     "fatal: the password cannot be taken out of the source's URL",
                 )
-    if (
-        username_password is None
-        and scheme in _HTTP_SCHEMES
-        and isinstance(source.auth, GitHubTokenAuthData)
-    ):
-        username_password = ("git", source.auth.token)
-        remote.secrets.append(source.auth.token)
+    if username_password is None and scheme in _HTTP_SCHEMES:
+        if isinstance(source.auth, GitHubTokenAuthData):
+            username_password = ("git", source.auth.token)
+        elif isinstance(source.auth, UserPassAuthData):
+            username_password = (source.auth.username, source.auth.password)
+        if username_password is not None:
+            remote.secrets.append(username_password[1])
     if username_password is None and scheme in _HTTP_SCHEMES and user is not None:
         # A user alone (a token as the user, say): libgit2 sends it with an
         # empty password.
@@ -1793,14 +3128,18 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
         remote.secrets.append(encoded)
         username, secret = username_password
         remote.credential = (scheme, host, username, secret)
+    if isinstance(source.auth, SSHAuthData) and remote.is_ssh:
+        remote.url = _with_ssh_user(remote.url, source.auth.username)
     port = str(parts.port) if parts.port is not None else ""
     remote.kept = [remote.url, host, parts.hostname or "", port]
     return remote
 
 
-def _ssh_host_key_options(remote: _Remote) -> List[str]:
+def _ssh_host_key_options(remote: _Remote, record: Path) -> List[str]:
     """The host-key options of ssh: verified against SCOPES_GIT_SSH_KNOWN_HOSTS
-    when it is set (and never written to), else as libgit2 does it.
+    when it is set (and never written to), else trusted on first use, with
+    ``record`` (the host's host_key_record) as the known hosts, and the
+    keys trusted_known_hosts lists as given.
 
     Raises:
         GitCliLocalError: the known_hosts file cannot be read, for an SSH
@@ -1808,7 +3147,14 @@ def _ssh_host_key_options(remote: _Remote) -> List[str]:
     """
     path = known_hosts_file()
     if path is None:
-        return list(_SSH_HOST_KEYS_AS_LIBGIT2)
+        trusted = trusted_known_hosts() or os.devnull
+        return [
+            *_SSH_HOST_KEYS_ON_FIRST_USE,
+            "-o",
+            f"GlobalKnownHostsFile={trusted}",
+            "-o",
+            f"UserKnownHostsFile={record}",
+        ]
     if remote.is_ssh:
         problem = _known_hosts_problem(path)
         if problem is not None:
@@ -1823,6 +3169,25 @@ def _ssh_host_key_options(remote: _Remote) -> List[str]:
         "-o",
         "UpdateHostKeys=no",
     ]
+
+
+def _record_for(remote: _Remote, repo_path: Path) -> Path:
+    """The host_key_record ssh is given for an op on the clone at ``repo_path``
+    through ``remote`` (whose URL git connects to); /dev/null for a remote git
+    does not reach through ssh.
+
+    Raises:
+        GitCliRefusedSourceError: git would reach the remote through ssh,
+            but its URL names no host this can tell.
+    """
+    host_port = ssh_host_port(remote.url)
+    if host_port is not None:
+        return host_key_record(Path(repo_path).parent, *host_port)
+    if remote.is_ssh:
+        raise GitCliRefusedSourceError(
+            128, "fatal: the SSH host of the source's URL cannot be told"
+        )
+    return Path(os.devnull)
 
 
 def _safe_directories() -> List[str]:
@@ -1847,12 +3212,22 @@ def _safe_directories() -> List[str]:
     return found
 
 
+def _allowed_protocols(source: GitPolicyScopeSource) -> str:
+    """GIT_ALLOW_PROTOCOL for an op on ``source``: the remote transports, and
+    file only for a source that may be local (SCOPES_GIT_ALLOW_LOCAL_SOURCES
+    on, or POLICY_REPO_URL's default scope)."""
+    if local_source_allowed(source.url):
+        return f"{_REMOTE_PROTOCOLS}:file"
+    return _REMOTE_PROTOCOLS
+
+
 def _isolated_env() -> Dict[str, str]:
     """The environment git gets whatever the op: no system or global git
     config (libgit2 reads them, but they would bring hooks, helpers, headers
     and proxies to every op; their safe.directory is given to git in
-    _git_env), only the transports libgit2 speaks, the CA settings libgit2's
-    OpenSSL would use, nss_wrapper's variables, and no prompt."""
+    _git_env), only the transports libgit2 speaks but file (which _git_env
+    adds for a source that may be local), the CA settings libgit2's OpenSSL
+    would use, nss_wrapper's variables, and no prompt."""
     env = {
         k: v
         for k, v in os.environ.items()
@@ -1868,7 +3243,7 @@ def _isolated_env() -> Dict[str, str]:
     # reads. ssh takes its home from the user database, not from HOME, and
     # its known_hosts and config here come from settings or flags.
     env["HOME"] = os.devnull
-    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_PROTOCOLS
+    env["GIT_ALLOW_PROTOCOL"] = _REMOTE_PROTOCOLS
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = shutil.which("false", path=env.get("PATH")) or "/bin/false"
     env["LC_ALL"] = "C"
@@ -1877,10 +3252,22 @@ def _isolated_env() -> Dict[str, str]:
 
 @contextmanager
 def _git_env(
-    source: GitPolicyScopeSource, remote: _Remote
+    source: GitPolicyScopeSource,
+    remote: _Remote,
+    repo_path: Path,
+    pinned: Optional[Tuple[str, int, List[str]]] = None,
+    *,
+    ssh_address: Optional[Tuple[str, int, str]] = None,
+    redirects_followed: bool = False,
 ) -> Iterator[Tuple[Dict[str, str], Callable[[str], str]]]:
-    """The environment of git for one op, and a function that redacts the op's
-    credentials from text.
+    """The environment of git for one op on the clone at ``repo_path``, and a
+    function that redacts the op's credentials from text. ``pinned``: the host,
+    port and addresses an http(s) source's name was checked at
+    (pinned_resolve), which git connects to. ``ssh_address``: the host, port
+    and address an ssh source's name was checked at (pinned_connect), which ssh
+    connects to, checking the host's key under its name and port.
+    ``redirects_followed``: OPAL followed the source's redirects itself
+    (_follow_redirects), so git follows none.
 
     The SSH key file, in a directory of its own, is removed on the way
     out, whatever happened.
@@ -1893,6 +3280,7 @@ def _git_env(
             environment variable can.
     """
     env = _isolated_env()
+    env["GIT_ALLOW_PROTOCOL"] = _allowed_protocols(source)
     # An empty credential.helper first drops every helper of the clone's own
     # config (the system's and the user's are not read): libgit2 never runs
     # one, so neither may git. No hook runs, whatever the clone's config says.
@@ -1902,6 +3290,16 @@ def _git_env(
         ("core.hooksPath", os.devnull),
     ]
     config += [("safe.directory", path) for path in _safe_directories()]
+    if redirects_followed or follow_no_redirects(source.url):
+        # The host a redirect leads to need not be in SCOPES_GIT_ALLOWED_HOSTS,
+        # nor resolve to an address the check takes.
+        config.append(("http.followRedirects", "false"))
+    if pinned is not None:
+        # The addresses checked, not what the name resolves to when git
+        # connects (pinned_resolve gives none to a git that ignores the key).
+        host, port, addresses = pinned
+        written = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
+        config.append(("http.curloptResolve", f"{host}:{port}:{written}"))
     if remote.credential is not None:
         if any("\n" in part or "\0" in part for part in remote.credential):
             raise GitCliRefusedSourceError(
@@ -1919,7 +3317,24 @@ def _git_env(
     def redact(text: str) -> str:
         return redact_sensitive_text(remote.redact(text), source.url)
 
-    ssh = ["ssh", *_SSH_OPTIONS, *_ssh_host_key_options(remote)]
+    ssh = [
+        "ssh",
+        *_SSH_OPTIONS,
+        *_ssh_host_key_options(remote, _record_for(remote, repo_path)),
+    ]
+    if ssh_address is not None:
+        host, port, address = ssh_address
+        # The name ssh records and looks the host's key up under without
+        # HostName: lowercased, with a port other than 22 in brackets.
+        alias = host if port == 22 else f"[{host}]:{port}"
+        ssh += [
+            "-o",
+            f"HostName={address}",
+            "-o",
+            f"HostKeyAlias={alias}",
+            "-o",
+            "CheckHostIP=no",
+        ]
     key_dir: Optional[str] = None
     key_lock: Optional[int] = None
     try:
@@ -2284,7 +3699,7 @@ class _Group:
     def stderr_tail(self, redact: Callable[[str], str]) -> str:
         """The end of git's stderr, ``redact``-ed before it is cut, so that no
         part of a secret the cut goes through is left, and without ssh's note
-        of a host key it added to /dev/null."""
+        of a host key it recorded."""
         try:
             raw = self._stderr.done.result()
         except (asyncio.CancelledError, Exception):
@@ -2401,10 +3816,13 @@ async def _run_git(
     group = _Group(proc, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
-        finished = await group.wait(limit)
+        finished, low_disk = await _wait_unless_disk_low(group, limit, op)
     except BaseException:
         await asyncio.shield(_background_stop(group, op))
         raise
+    if low_disk is not None:
+        await asyncio.shield(_background_stop(group, op))
+        raise LowDiskSpaceError(low_disk)
     if not finished:
         await asyncio.shield(_background_stop(group, op))
         raise GitCliTimeoutError(f"git {op.what} exceeded {limit}s")
@@ -2421,6 +3839,41 @@ async def _run_git(
             f"status. {group.stderr_tail(redact)}".strip(),
         )
     raise GitCliError(status, group.stderr_tail(redact))
+
+
+async def _wait_unless_disk_low(
+    group: _Group, limit: Optional[float], op: _Op
+) -> Tuple[bool, Optional[str]]:
+    """``group.wait(limit)``, given up once the clones' filesystem has less
+    free space than SCOPES_GIT_MIN_FREE_BYTES, or the clones with what git
+    downloaded into the op's pack_dir take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES
+    (read every _DISK_POLL_SECONDS): whether the group finished, and why the
+    wait was given up, if it was."""
+    if floor_off() and not max_total_clone_bytes():
+        return await group.wait(limit), None
+    clones_dir = op.repo_path.parent
+    before = await _off_loop(_pack_bytes, op.pack_dir)
+
+    def _problem() -> Optional[str]:
+        grown = max(_pack_bytes(op.pack_dir) - before, 0)
+        return low_disk_problem(clones_dir) or (
+            total_problem(clones_dir, grown) if grown else None
+        )
+
+    waiting = asyncio.ensure_future(group.wait(limit))
+    try:
+        while True:
+            done, _ = await asyncio.wait({waiting}, timeout=_DISK_POLL_SECONDS)
+            if done:
+                return waiting.result(), None
+            problem = await _off_loop(_problem)
+            if problem is not None:
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+                return False, problem
+    except BaseException:
+        waiting.cancel()
+        raise
 
 
 def _background_stop(group: _Group, op: _Op) -> "asyncio.Future[bool]":

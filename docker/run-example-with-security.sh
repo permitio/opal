@@ -51,7 +51,7 @@ OPAL_AUTH_JWT_AUDIENCE=https://api.opal.ac/v1/ OPAL_AUTH_JWT_ISSUER=https://opal
 sleep 2;
 
 echo "obtaining client JWT token..."
-export OPAL_CLIENT_TOKEN=`opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --type client`
+export OPAL_CLIENT_TOKEN=`OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --type client`
 
 echo "killing opal server..."
 ps -ef | grep opal | grep -v grep | awk '{print $2}' | xargs kill

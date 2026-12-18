@@ -7,8 +7,18 @@ from opal_client.policy.updater import PolicyUpdater, merge_source_policy_bundle
 from opal_common.schemas.policy import DataModule, PolicyBundle, RegoModule
 
 
+class _Content:
+    async def iter_chunked(self, chunk_size):
+        yield (
+            b'{"manifest":[],"hash":"team-b-hash","data_modules":[],'
+            b'"policy_modules":[]}'
+        )
+
+
 class _Response:
     status = 200
+    headers = {"Content-Type": "application/json"}
+    charset = "utf-8"
 
     async def __aenter__(self):
         return self
@@ -16,13 +26,11 @@ class _Response:
     async def __aexit__(self, exc_type, exc, traceback):
         return False
 
-    async def json(self):
-        return {
-            "manifest": [],
-            "hash": "team-b-hash",
-            "data_modules": [],
-            "policy_modules": [],
-        }
+    def __init__(self):
+        self.content = _Content()
+
+    def release(self):
+        pass
 
 
 class _Session:

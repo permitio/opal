@@ -1,7 +1,8 @@
+import hmac
 from typing import Optional
 from uuid import UUID
 
-from fastapi import Header
+from fastapi import Header, status
 from fastapi.exceptions import HTTPException
 from fastapi.security.utils import get_authorization_scheme_param
 from opal_common.authentication.types import JWTClaims
@@ -118,20 +119,28 @@ class WebsocketJWTAuthenticator(_JWTAuthenticator):
 class StaticBearerAuthenticator:
     """Bearer token authentication for http(s) api endpoints.
 
-    throws 401 if token does not match a preconfigured value.
+    throws 401 if token does not match a preconfigured value, and 503
+    for every request when no token is configured (None or empty).
     """
 
     def __init__(self, preconfigured_token: Optional[str]):
         self._preconfigured_token = preconfigured_token
 
     def __call__(self, authorization: Optional[str] = Header(None)):
-        if self._preconfigured_token is None:
-            # always allow
-            return
+        if not self._preconfigured_token:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "error": "the server has no master token configured; "
+                    "set OPAL_AUTH_MASTER_TOKEN to enable this endpoint"
+                },
+            )
 
         if authorization is None:
             raise Unauthorized(description="Authorization header is required!")
 
         token = get_token_from_header(authorization)
-        if token is None or token != self._preconfigured_token:
+        if token is None or not hmac.compare_digest(
+            token.encode("utf-8"), self._preconfigured_token.encode("utf-8")
+        ):
             raise Unauthorized(description="unauthorized to access this endpoint!")

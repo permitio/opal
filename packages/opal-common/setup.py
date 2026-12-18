@@ -1,48 +1,73 @@
 import os
+import shutil
 from types import SimpleNamespace
 
 from setuptools import find_packages, setup
+from setuptools.command.sdist import sdist
 
 here = os.path.abspath(os.path.dirname(__file__))
-root = os.path.abspath(os.path.join(here, "../../"))
-project_root = os.path.normpath(os.path.join(here, os.pardir))
 
-print(project_root)
+# The files the three packages share, which the repository keeps outside this folder. The sdist
+# carries them beside setup.py, under these names, so that it builds on its own.
+SHARED_FILES = {
+    "__packaging__.py": os.path.join(here, os.pardir, "__packaging__.py"),
+    "base-requirements.txt": os.path.join(here, os.pardir, "requirements.txt"),
+    "README.md": os.path.join(here, os.pardir, os.pardir, "README.md"),
+}
+
+
+def shared_file(name):
+    """A shared file: beside setup.py in an sdist, else where the repository
+    keeps it."""
+    beside = os.path.join(here, name)
+    return beside if os.path.exists(beside) else SHARED_FILES[name]
+
+
+class SdistWithSharedFiles(sdist):
+    """The sdist, with this package's requirements.txt and the shared files
+    beside setup.py."""
+
+    def make_release_tree(self, base_dir, files):
+        super().make_release_tree(base_dir, files)
+        for name in SHARED_FILES:
+            shutil.copyfile(shared_file(name), os.path.join(base_dir, name))
+        shutil.copyfile(
+            os.path.join(here, "requirements.txt"),
+            os.path.join(base_dir, "requirements.txt"),
+        )
 
 
 def get_package_metadata():
     metadata = {}
-    with open(os.path.join(here, "../__packaging__.py")) as f:
+    with open(shared_file("__packaging__.py")) as f:
         exec(f.read(), metadata)
     return SimpleNamespace(**metadata)
 
 
-def get_relative_path(path):
-    return os.path.join(here, os.path.pardir, path)
-
-
 def get_long_description():
-    readme_path = os.path.join(root, "README.md")
-
-    with open(readme_path, "r", encoding="utf-8") as fh:
+    with open(shared_file("README.md"), "r", encoding="utf-8") as fh:
         return fh.read()
 
 
-def get_install_requires():
-    """Gets the contents of install_requires from text file.
+def read_requirements(path):
+    """The requirements in a requirements file, for install_requires.
 
-    Getting the minimum requirements from a text file allows us to pre-
-    install them in docker, speeding up our docker builds and better
-    utilizing the docker layer cache.
-
-    The requirements in requires.txt are in fact the minimum set of
-    packages you need to run OPAL (and are thus different from a
-    "requirements.txt" file).
+    The files hold the ranges OPAL needs to run, not pinned versions;
+    the images install them first, for Docker's layer cache. They are
+    named requirements.txt so that GitHub's dependency graph, and so
+    Dependabot alerts, read them.
     """
-    with open(os.path.join(here, "requires.txt")) as fp:
+    with open(path) as fp:
         return [
             line.strip() for line in fp.read().splitlines() if not line.startswith("#")
         ]
+
+
+def get_install_requires():
+    """This package's requirements and the ones the three packages share."""
+    return read_requirements(
+        os.path.join(here, "requirements.txt")
+    ) + read_requirements(shared_file("base-requirements.txt"))
 
 
 about = get_package_metadata()
@@ -74,13 +99,19 @@ setup(
     ],
     # <3.14, not <3.13: the ceiling PR #924 added was justified by the CPython
     # concurrent.futures internals that opal-server's _DaemonThreadPoolExecutor
-    # mirrors. That executor lives in opal-server, and so does the only thing
-    # that actually fails to install on 3.13 - its pygit2<1.15, which has no
-    # cp313 wheel. This package depends on neither, and the CI 3.13 leg installs
+    # mirrors. That executor lives in opal-server, which keeps <3.13: CI runs
+    # its tests on 3.11 and 3.12 only (its pygit2 pin had no cp313 wheel before
+    # pygit2 1.21). This package depends on neither, and the CI 3.13 leg installs
     # it with pip, which enforces this field. (The executor guard was also
-    # re-checked by hand on 3.13.14 in #960; that check is not CI-covered, since
-    # opal-server cannot install on 3.13.) 3.14 is untested, and the internals
+    # re-checked by hand on 3.13.14 in #960; that check is not CI-covered.)
+    # 3.14 is untested, and the internals
     # that executor mirrors have already changed shape there, hence the cap.
-    python_requires=">=3.11,<3.14",
-    install_requires=common_install_requires + about.get_install_requires(project_root),
+    # >=3.11.4, the same in opal-client and opal-server: TarSafe extracts API
+    # policy bundles with tarfile's data filter, which 3.11 has from 3.11.4.
+    # TarSafe does not rely on that filter being sound (3.11.4-3.11.12 and
+    # 3.12.0-3.12.10 can be led out of the folder through symlinks): it
+    # refuses such bundles itself, on any patch release.
+    python_requires=">=3.11.4,<3.14",
+    install_requires=common_install_requires,
+    cmdclass={"sdist": SdistWithSharedFiles},
 )

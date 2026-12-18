@@ -198,8 +198,24 @@ def test_loguru_diagnose_does_not_leak_model_value():
         # nothing sensitive -> returned byte-for-byte unchanged
         ("https://host:8443/p?q=1#frag", "https://host:8443/p?q=1#frag"),
         ("http://plain.example.com/data/", "http://plain.example.com/data/"),
+        # GitLab's private_token query param
+        (
+            "https://gl.example/o/r.git?private_token=glpat-S3CR3T",
+            "https://gl.example/o/r.git?private_token=***",
+        ),
+        # scp-style git url with a password: the whole userinfo goes, a password
+        # holding @ or : included
+        ("git:pw-S3CR3T@github.com:org/repo.git", "***@github.com:org/repo.git"),
+        ("git:p@ss-S3CR3T@10.0.0.5:org/repo.git", "***@10.0.0.5:org/repo.git"),
+        ("git:p:w-S3CR3T@[::1]:org/repo.git", "***@[::1]:org/repo.git"),
+        (
+            "git:pw-S3CR3T@github.com:org/repo.git?private_token=glpat-S3CR3T",
+            "***@github.com:org/repo.git?private_token=***",
+        ),
         # scp-style git url has no parseable userinfo and no password -> untouched
         ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
+        ("/srv/git/org/repo.git", "/srv/git/org/repo.git"),
+        ("ssh://git@host:2222/r.git", "ssh://***@host:2222/r.git"),
         ("", ""),
     ],
 )
@@ -212,8 +228,9 @@ def test_redact_url_never_raises_on_malformed_url():
     """redact_url is called from log/except paths and must never throw - e.g. an
     out-of-range port only raises when .port is accessed (urlsplit is lazy)."""
     bad = "https://u:p@host:99999999999/x"
-    # would raise ValueError("Port out of range") without the guard
-    assert redact_url(bad) == bad
+    # would raise ValueError("Port out of range") without the guard; the
+    # userinfo is masked before the URL is parsed
+    assert redact_url(bad) == "https://***@host:99999999999/x"
 
 
 def test_redact_url_in_text_masks_query_token_with_userinfo():

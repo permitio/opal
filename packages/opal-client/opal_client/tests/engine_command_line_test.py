@@ -51,16 +51,18 @@ class _ProcessStarted(Exception):
 
 
 @pytest.mark.asyncio
-async def test_engine_start_log_masks_cedar_token(monkeypatch):
+async def test_engine_start_keeps_the_cedar_token_out_of_argv_and_logs(monkeypatch):
     options = CedarServerOptions(authentication="token", authentication_token=FAKE_KEY)
     runner = CedarRunner(options=options)
     monkeypatch.setattr(
         opal_client_config, "INLINE_CEDAR_EXEC_PATH", "/bin/cedar-agent"
     )
     started_with = []
+    started_env = {}
 
     async def fake_exec(*argv, **kwargs):
         started_with.extend(argv)
+        started_env.update(kwargs["env"])
         raise _ProcessStarted()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -71,11 +73,10 @@ async def test_engine_start_log_masks_cedar_token(monkeypatch):
         with pytest.raises(_ProcessStarted):
             await run_once(runner)
 
-    assert (
-        "Running policy engine inline: /bin/cedar-agent -a *** --addr" in logs.combined
-    )
+    assert "Running policy engine inline: /bin/cedar-agent --addr" in logs.combined
     assert FAKE_KEY not in logs.combined
-    assert started_with[:3] == ["/bin/cedar-agent", "-a", FAKE_KEY]
+    assert FAKE_KEY not in started_with
+    assert started_env["CEDAR_AGENT_AUTHENTICATION"] == FAKE_KEY
 
 
 @pytest.mark.parametrize(

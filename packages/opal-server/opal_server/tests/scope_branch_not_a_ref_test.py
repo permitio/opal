@@ -13,12 +13,17 @@ and in a phase-2 sync of a scope on it: such a scope reports a missing
 branch, and the fetch made through it marks the clone for its repack.
 
 No fetch can bring such a branch, so PUT /scopes answers 422 for one and
-stores nothing.
+stores nothing; so it does for every other name ``git check-ref-format
+--branch`` refuses (a revision expression such as ``x^`` or ``a..b``, a
+name starting with ``-``, ``HEAD``).
 
 Each test runs with libgit2 and with the git command line
 (SCOPES_GIT_FETCH_WITH_CLI).
 """
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import git
@@ -42,6 +47,48 @@ from opal_server.scopes.service import ScopesService
 
 _AUTHOR = git.Actor("test", "test@example.com")
 _BRANCHES_THAT_CANNOT_BE_REFS = ["", "x~1"]
+# What PUT /scopes refuses: every name `git check-ref-format --branch` refuses,
+# revision expressions among them, which git would read as another commit.
+_BRANCHES_PUT_REFUSES = [
+    *_BRANCHES_THAT_CANNOT_BE_REFS,
+    "x^",
+    "^",
+    "x^{commit}",
+    "x:y",
+    ":",
+    "x@{1}",
+    "@{-1}",
+    "@{",
+    "a..b",
+    "..",
+    "x.lock",
+    "x/",
+    "/x",
+    ".x",
+    "a//b",
+    "x y",
+    "x*",
+    "x?",
+    "x[",
+    "x\\y",
+    "x\x01",
+    "-x",
+    "--upload-pack=x",
+    "HEAD",
+]
+_BRANCHES_PUT_TAKES = [
+    "main",
+    "release/v1.2",
+    "generated/0123456789abcdef0123456789abcdef",
+    "feature/a-b_c.d",
+    "x@y",
+    "@",
+    "x-",
+    "head",
+    "HEADS",
+    "refs/heads/x",
+    "\u00e9",
+]
 
 
 class _Scopes:
@@ -208,6 +255,42 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_stored_revision_expression_of_a_branch_is_not_read_as_a_commit(
+    tmp_path,
+):
+    """A scope stored with ``x~1`` (before PUT refused it, or written to the
+    store directly) on a repository that has a branch ``x``: each pass logs its
+    branch missing, and the scope is never given the commit before x's head,
+    nor served it."""
+    origin = _origin(tmp_path / "origin")
+    origin.git.checkout("-b", "x")
+    _commit(origin, "policy/x.rego", "package x\n")
+    url = origin.working_tree_dir
+    sibling, refish = _scope("s-x", url, "x"), _scope("s-refish", url, "x~1")
+    pubsub = _PubSub()
+    store = _Scopes([sibling, refish])
+    svc = ScopesService(
+        base_dir=tmp_path / "opal", scopes=store, pubsub_endpoint=pubsub
+    )
+    await svc.sync_scope(scope_id="s-x")
+    pubsub.published.clear()
+
+    with capture_records() as logs:
+        await svc.sync_scopes()
+        await svc.sync_scopes()
+
+    missing = [
+        r["message"]
+        for r in logs.emitted
+        if r["level"].name == "ERROR" and "Did not find target branch" in r["message"]
+    ]
+    assert missing == [f"Did not find target branch on remote: x~1 ({url})"] * 2
+    assert "s-refish" not in pubsub.notified_scopes()
+    answer = _client(store, _PubSub(), tmp_path / "opal").get("/scopes/s-refish/policy")
+    assert answer.status_code == 409, answer.text
+
+
 def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     service = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
     app = FastAPI()
@@ -218,7 +301,7 @@ def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
+@pytest.mark.parametrize("branch", _BRANCHES_PUT_REFUSES)
 def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, branch):
     """For a new scope and for an update of a stored one: 422, the stored
     record is unchanged and no sync is asked for."""
@@ -242,10 +325,11 @@ def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, 
     assert pubsub.published == []
 
 
-def test_put_scope_takes_a_branch_with_a_slash(tmp_path, monkeypatch):
+@pytest.mark.parametrize("branch", _BRANCHES_PUT_TAKES)
+def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
-    scope = _scope("s1", "https://git.example.com/org/policy.git", "release/v1.2")
+    scope = _scope("s1", "https://git.example.com/org/policy.git", branch)
 
     response = _client(store, _PubSub(), tmp_path).put(
         "/scopes", json=scope.model_dump()
@@ -272,3 +356,25 @@ def test_the_branch_check_passes_a_policy_that_is_not_on_git():
     )
 
     assert verify_branch_or_throw(scope) is None
+
+
+@pytest.mark.parametrize(
+    "branch, refused",
+    [(b, True) for b in _BRANCHES_PUT_REFUSES]
+    + [(b, False) for b in _BRANCHES_PUT_TAKES],
+)
+def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refused):
+    """The names above are the ones ``git check-ref-format --branch`` refuses
+    and takes, outside any repository (where ``@{-1}`` names no branch)."""
+    git_path = shutil.which("git")
+    if git_path is None:
+        pytest.skip("no git on PATH")
+
+    done = subprocess.run(
+        [git_path, "check-ref-format", "--branch", branch],
+        cwd=tmp_path,
+        capture_output=True,
+        env={"PATH": os.environ.get("PATH", ""), "GIT_CEILING_DIRECTORIES": "/"},
+    )
+
+    assert (done.returncode != 0) == refused, done.stderr

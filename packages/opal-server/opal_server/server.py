@@ -12,9 +12,11 @@ from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
 from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthenticator
+from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.signer import JWTSigner
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
+from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
 from opal_common.monitoring import apm, metrics
@@ -25,13 +27,15 @@ from opal_common.topics.publisher import (
     ServerSideTopicPublisher,
     TopicPublisher,
 )
-from opal_server.config import opal_server_config
+from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.debug_stats import register_internal_stats_route
 from opal_server.git_cli import remove_dead_key_dirs, validate_git_cli_settings
 from opal_server.loadlimiting import init_loadlimit_router
 from opal_server.metrics_setup import configure_server_metrics
+from opal_server.middleware import configure_request_body_limit
+from opal_server.policy.bundles.api import refuse_scoped_and_listener_tokens
 from opal_server.policy.bundles.api import router as bundles_router
 from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.watcher.task import PolicyWatcherTask
@@ -45,6 +49,7 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.statistics import OpalStatistics, init_statistics_router
@@ -54,6 +59,66 @@ from opal_server.statistics import OpalStatistics, init_statistics_router
 # stop() runs while k8s's terminationGracePeriodSeconds (30s default) is
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
+
+# The API docs page's script, at an exact version, so that what the page loads
+# changes only with OPAL.
+REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
+
+
+# The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
+WEBHOOK_SECRET_MIN_CHARS = 16
+
+
+def warn_on_weak_webhook_secret() -> None:
+    """Log a WARNING when ``POST /webhook`` checks git webhooks against no
+    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; with
+    ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` on, stop instead.
+
+    Without a secret the route takes any request; a short one can be
+    guessed. By default nothing is refused, so a deployment that relies on
+    either keeps working. The secret and its length are never logged. With
+    an API policy source the route takes a datasource token instead.
+
+    Raises:
+        ValueError: the secret is missing or short and the setting requires
+            a strong one; an ERROR names both settings first.
+    """
+    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+        return
+    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+    if secret and len(secret) >= WEBHOOK_SECRET_MIN_CHARS:
+        return
+    if opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET:
+        problem = (
+            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters"
+            if secret
+            else "not set"
+        )
+        message = (
+            "Cannot start: OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET is on, and "
+            f"OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a random secret of at "
+            f"least {WEBHOOK_SECRET_MIN_CHARS} characters, here and in the git "
+            "service's webhook."
+        )
+        logger.error(message)
+        raise ValueError(message)
+    if not secret:
+        logger.warning(
+            "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
+            "set, so anyone who can reach the server can trigger a policy fetch. Set "
+            "it to a random secret of at least {min_chars} characters, and the same "
+            "secret in the git service's webhook.",
+            min_chars=WEBHOOK_SECRET_MIN_CHARS,
+        )
+    else:
+        logger.warning(
+            "POST /webhook checks git webhooks against an "
+            "OPAL_POLICY_REPO_WEBHOOK_SECRET shorter than {min_chars} characters, "
+            "which can be guessed. Set a random secret of at least {min_chars} "
+            "characters, here and in the git service's webhook.",
+            min_chars=WEBHOOK_SECRET_MIN_CHARS,
+        )
+
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -146,6 +211,8 @@ class OpalServer:
         # through loguru's default handler (no gunicorn master configured it
         # when uvicorn runs the server on its own).
         validate_git_cli_settings()
+        validate_source_url_settings()
+        self._validate_policy_repo_ssh_settings()
         if opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
@@ -164,21 +231,50 @@ class OpalServer:
         if signer is not None:
             self.signer = signer
         else:
+            revoked_token_ids = read_revoked_token_ids(
+                opal_server_config.AUTH_REVOKED_TOKEN_IDS
+            )
             self.signer = JWTSigner(
                 private_key=opal_server_config.AUTH_PRIVATE_KEY,
                 public_key=opal_common_config.AUTH_PUBLIC_KEY,
                 algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
+                require_exp=opal_server_config.AUTH_REQUIRE_EXP,
+                revoked_token_ids=revoked_token_ids,
             )
         if self.signer.enabled:
             logger.info(
                 "OPAL is running in secure mode - will verify API requests with JWT tokens."
             )
+            if not self.signer.requires_exp:
+                logger.warning(
+                    "Tokens without an exp claim are accepted: such a token never "
+                    "expires. Tokens from POST /token always carry one; to refuse "
+                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true."
+                )
+            if not self.master_token:
+                logger.warning(
+                    "OPAL_AUTH_MASTER_TOKEN is not set: POST /token will refuse every "
+                    "request. Set OPAL_AUTH_MASTER_TOKEN to a random secret to issue "
+                    "tokens through the server."
+                )
         else:
-            logger.info(
-                "OPAL was not provided with JWT encryption keys, cannot verify api requests!"
+            logger.warning(
+                "Authentication is off: OPAL_AUTH_PUBLIC_KEY is not set, so every "
+                "route and /ws take requests without a token. Set "
+                "OPAL_AUTH_PUBLIC_KEY and OPAL_AUTH_PRIVATE_KEY to require tokens, "
+                "and give each opal-client the public key too, which protects its "
+                "own API."
             )
+            if not opal_server_config.WS_ALLOWED_ORIGINS:
+                logger.warning(
+                    "Authentication is off and OPAL_WS_ALLOWED_ORIGINS is empty: a "
+                    "browser lets any web page it opens connect to /ws and publish "
+                    "updates to every client. Set OPAL_WS_ALLOWED_ORIGINS to the web "
+                    "origins that may open /ws; opal-client sends no Origin and is "
+                    "not affected."
+                )
 
         if enable_jwks_endpoint:
             self.jwks_endpoint = JwksStaticEndpoint(
@@ -186,6 +282,15 @@ class OpalServer:
             )
         else:
             self.jwks_endpoint = None
+
+        warn_on_weak_webhook_secret()
+        if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
+            logger.warning(
+                "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "
+                "published, and a client whose websocket limit it exceeds drops its "
+                "connection and reloads all its data. Set it to 983040 when clients "
+                "keep opal-client's default 1 MiB limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES)."
+            )
 
         self.pubsub = PubSub(signer=self.signer, broadcaster_uri=broadcaster_uri)
         self._wire_broadcaster_give_up()
@@ -296,7 +401,12 @@ class OpalServer:
         self.app: FastAPI = self._init_fast_api_app()
 
     def _init_fast_api_app(self):
-        """Inits the fastapi app object."""
+        """Inits the fastapi app object.
+
+        With ``API_DOCS_ENABLED`` off, the app serves no ``/docs``,
+        ``/redoc`` or ``/openapi.json``.
+        """
+        docs_enabled = opal_server_config.API_DOCS_ENABLED
         app = FastAPI(
             title="Opal Server",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
@@ -307,13 +417,46 @@ class OpalServer:
             version="0.1.0",
             # disabled because of an issue with redoc_js_url in fastapi versions prior to 0.115.13
             redoc_url=None,
+            docs_url="/docs" if docs_enabled else None,
+            openapi_url="/openapi.json" if docs_enabled else None,
         )
 
+        configure_request_body_limit(app, opal_server_config.MAX_REQUEST_BODY_BYTES)
+        # configure_middleware adds CORS after the body limit, so CORS wraps it
+        # and a refused request's answer carries the CORS headers too.
         configure_middleware(app)
         self._configure_api_routes(app)
         self._configure_lifecycle_callbacks(app)
 
         return app
+
+    def _validate_policy_repo_ssh_settings(self) -> None:
+        """Outside scopes mode, with the policy watcher on and an SSH policy
+        repository: refuse to start, with an ERROR, when ssh cannot use
+        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE, with a
+        key), or when GIT_SSH_KNOWN_HOSTS without a key would replace the
+        environment's GIT_SSH_COMMAND, rather than start a watcher that cannot
+        clone.
+
+        Raises:
+            ValueError: it cannot, naming the setting.
+        """
+        if (
+            opal_server_config.SCOPES
+            or not self._init_policy_watcher
+            or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
+        ):
+            return
+        try:
+            validate_git_ssh_settings(
+                opal_server_config.POLICY_REPO_URL,
+                opal_server_config.POLICY_REPO_SSH_KEY,
+            )
+        except ValueError as e:
+            logger.error(
+                "Cannot start with this policy repository: {error}", error=str(e)
+            )
+            raise
 
     def _configure_monitoring(self):
         configure_logs()
@@ -339,14 +482,14 @@ class OpalServer:
         security_router = init_security_router(
             self.signer, StaticBearerAuthenticator(self.master_token)
         )
-        statistics_router = init_statistics_router(self.opal_statistics)
+        statistics_router = init_statistics_router(self.opal_statistics, authenticator)
         loadlimit_router = init_loadlimit_router(self.loadlimit_notation)
 
         # mount the api routes on the app object
         app.include_router(
             bundles_router,
             tags=["Bundle Server"],
-            dependencies=[Depends(authenticator)],
+            dependencies=[Depends(refuse_scoped_and_listener_tokens(authenticator))],
         )
         app.include_router(data_updates_router, tags=["Data Updates"])
         app.include_router(webhook_router, tags=["Github Webhook"])
@@ -394,15 +537,17 @@ class OpalServer:
             # mount jwts (static) route
             self.jwks_endpoint.configure_app(app)
 
-        @app.get("/redoc", include_in_schema=False)
-        async def redoc_html(req: Request) -> HTMLResponse:
-            root_path = req.scope.get("root_path", "").rstrip("/")
-            openapi_url = root_path + app.openapi_url
-            return get_redoc_html(
-                openapi_url=openapi_url,
-                title=app.title + " - ReDoc",
-                redoc_js_url="https://cdn.jsdelivr.net/npm/redoc@2/bundles/redoc.standalone.js",
-            )
+        if app.openapi_url is not None:
+
+            @app.get("/redoc", include_in_schema=False)
+            async def redoc_html(req: Request) -> HTMLResponse:
+                root_path = req.scope.get("root_path", "").rstrip("/")
+                openapi_url = root_path + app.openapi_url
+                return get_redoc_html(
+                    openapi_url=openapi_url,
+                    title=app.title + " - ReDoc",
+                    redoc_js_url=REDOC_JS_URL,
+                )
 
         # top level routes (i.e: healthchecks)
         @app.get("/", include_in_schema=False)
@@ -439,7 +584,7 @@ class OpalServer:
         register_internal_stats_route(
             app,
             enabled=opal_server_config.DEBUG_INTERNAL_STATS,
-            dependencies=[Depends(authenticator)],
+            authenticator=authenticator,
         )
 
         return app

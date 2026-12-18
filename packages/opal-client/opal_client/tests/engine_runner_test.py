@@ -19,7 +19,7 @@ from opal_client.engine.options import (
                 authentication=AuthenticationScheme.token,
                 authentication_token="mytoken",
             ),
-            "-a mytoken --addr 0.0.0.0 --port 8180",
+            "--addr 0.0.0.0 --port 8180",
         ),
     ],
 )

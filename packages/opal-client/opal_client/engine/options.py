@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Any, ClassVar, Iterable, List, Optional, Set
+from typing import Any, ClassVar, Dict, Iterable, List, Optional, Set
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -161,14 +161,20 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
             )
         return v
 
-    def get_args(self) -> Iterable[str]:
+    def get_env(self) -> Dict[str, str]:
+        """Environment variables for cedar-agent.
+
+        The token goes in ``CEDAR_AGENT_AUTHENTICATION``, not in argv,
+        which every user of the host can read.
+        """
         if (
             self.authentication == AuthenticationScheme.token
             and self.authentication_token is not None
         ):
-            yield "-a"
-            yield self.authentication_token
+            return {"CEDAR_AGENT_AUTHENTICATION": self.authentication_token}
+        return {}
 
+    def get_args(self) -> Iterable[str]:
         match = HOST_ADDR_PATTERN.match(self.addr)
         if not match:
             raise ValueError(

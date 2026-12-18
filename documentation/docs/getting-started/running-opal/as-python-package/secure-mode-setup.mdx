@@ -24,6 +24,8 @@ In addition we need to provide the server with a master-token (random secret) th
     opal-server generate-secret
     ```
   - provide the master-token via `OPAL_AUTH_MASTER_TOKEN`
+  - without a master token the server issues no tokens: `POST /token` refuses every request
+    (503), and a server with keys logs a warning at startup
 
 - run the server with both keys and and master-secret
 
@@ -40,7 +42,7 @@ In addition we need to provide the server with a master-token (random secret) th
 - Once the server is running we can obtain a JWT identifying our client
   - We can either obtain a JWT with the CLI
     ```sh
-    opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS
+    OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
     ```
   - <a name="obtain-token-api"></a>Or we can obtain the JWT directly from the deployed
     OPAL server via its REST API:
@@ -60,7 +62,7 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
 
 - Using the master-token you assigned to the server obtain a client JWT
   ```sh
-  opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS
+  OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
 - run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
@@ -69,3 +71,32 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
   opal-client run
   ```
+
+- give the client the server's public key via `OPAL_AUTH_PUBLIC_KEY` (and the same
+  `OPAL_AUTH_JWT_ALGORITHM` as the server) so that its own API requires a token. A key that
+  cannot verify tokens of that algorithm stops the client at startup; without a key, the
+  client's API needs no token.
+
+  With the key set, these client routes take only a token with `peer_type: listener`, and
+  answer 401 to any other token or to a request without one:
+
+  - `POST /data-updater/trigger` and `POST /policy-updater/trigger` (force a full reload of
+    data or policy)
+  - `/callbacks`
+  - `/policy-store/config`
+  - `/opal-server/connectivity`
+
+  Obtain a listener token with the master token, and send it as `Authorization: Bearer <token>`:
+
+  ```sh
+  export LISTENER_TOKEN=$(OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS --type listener)
+  curl -X POST -H "Authorization: Bearer $LISTENER_TOKEN" http://localhost:7000/data-updater/trigger
+  ```
+
+  A listener token is only for the client's API: opal-server refuses it on `/ws` (the
+  handshake is answered 403), where the client connects with its `client` token, on
+  `GET /data/config` (answered 403), which serves the data sources config with its
+  fetcher headers, and on `GET /policy` (answered 403), which serves the policy bundle.
+  To revoke a listener token, list its `jti` (or `sub`) in `OPAL_AUTH_REVOKED_TOKEN_IDS`
+  on the clients and restart them; `OPAL_AUTH_REQUIRE_EXP=true` on the clients refuses
+  tokens that never expire.

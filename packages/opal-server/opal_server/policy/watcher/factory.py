@@ -165,6 +165,7 @@ def setup_watcher_task(
                     ),
                     bundle_filename=source_config.filename,
                     source_id=source_config.source_id,
+                    max_bundle_bytes=opal_server_config.POLICY_BUNDLE_MAX_BYTES,
                 )
                 source.add_on_new_policy_callback(
                     partial(
@@ -231,6 +232,7 @@ def setup_watcher_task(
                     region=source_region,
                     bundle_filename=source_config.filename,
                     source_id=source_config.source_id,
+                    max_bundle_bytes=opal_server_config.POLICY_BUNDLE_MAX_BYTES,
                 )
                 source.add_on_new_policy_callback(
                     partial(
@@ -289,6 +291,7 @@ def setup_watcher_task(
             bundle_server_type=policy_bundle_server_type,
             policy_bundle_path=opal_server_config.POLICY_BUNDLE_TMP_PATH,
             policy_bundle_git_add_pattern=opal_server_config.POLICY_BUNDLE_GIT_ADD_PATTERN,
+            max_bundle_bytes=opal_server_config.POLICY_BUNDLE_MAX_BYTES,
             region=policy_bundle_aws_region,
         )
     else:

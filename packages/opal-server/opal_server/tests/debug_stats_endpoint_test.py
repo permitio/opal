@@ -1,15 +1,29 @@
 import contextlib
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.signer import JWTSigner
+from opal_common.authentication.types import JWTAlgorithm
 from opal_server.config import opal_server_config
 from opal_server.debug_stats import register_internal_stats_route
 from opal_server.server import OpalServer
 
 
 def _app_with_flag(enabled: bool) -> FastAPI:
+    """The route with authentication off; debug_stats_access_test covers it
+    with authentication on."""
+    signer = JWTSigner(
+        private_key=None,
+        public_key=None,
+        algorithm=JWTAlgorithm.RS256,
+        audience="",
+        issuer="",
+    )
     app = FastAPI()
-    register_internal_stats_route(app, enabled=enabled)
+    register_internal_stats_route(
+        app, enabled=enabled, authenticator=JWTAuthenticator(signer)
+    )
     return app
 
 
@@ -33,24 +47,6 @@ def test_endpoint_present_when_enabled():
         "repos_keys",
         "repos_last_fetched_keys",
     }
-
-
-def test_endpoint_applies_passed_dependencies():
-    """A route dependency (e.g. the server's authenticator) is enforced.
-
-    Mirrors how server.py wires the real JWTAuthenticator: when
-    verification is enabled the dependency rejects unauthenticated
-    reads; when disabled it is a no-op (covered by the test above, which
-    passes no dependency).
-    """
-
-    def _deny():
-        raise HTTPException(status_code=401, detail="unauthorized")
-
-    app = FastAPI()
-    register_internal_stats_route(app, enabled=True, dependencies=[Depends(_deny)])
-    resp = TestClient(app).get("/internal/git-fetcher-cache-stats")
-    assert resp.status_code == 401
 
 
 @contextlib.contextmanager

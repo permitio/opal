@@ -1,8 +1,11 @@
 import hashlib
-from typing import Dict, Generator, List, Optional, Tuple, Union, cast
+from typing import Dict, Generator, List, Optional, Set, Tuple, Union, cast
 
 from opal_client.config import opal_client_config
+from opal_client.data.fetch_providers import refused_fetch_provider
+from opal_common.fetcher.fetch_targets import refused_host
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
 
@@ -20,6 +23,8 @@ class CallbacksRegister:
         self, initial_callbacks: Optional[List[Union[str, CallbackConfig]]] = None
     ) -> None:
         self._callbacks: Dict[str, CallbackConfig] = {}
+        # url-only initial callbacks: the urls DEFAULT_UPDATE_CALLBACK_CONFIG is for
+        self._default_config_urls: Set[str] = set()
         if initial_callbacks is not None:
             self._load_initial_callbacks(initial_callbacks)
         logger.info("Callbacks register loaded")
@@ -27,6 +32,9 @@ class CallbacksRegister:
     def _load_initial_callbacks(
         self, initial_callbacks: List[Union[str, CallbackConfig]]
     ) -> None:
+        self._default_config_urls = {
+            callback for callback in initial_callbacks if isinstance(callback, str)
+        }
         normalized_callbacks = self.normalize_callbacks(initial_callbacks)
         for callback in normalized_callbacks:
             url, config = callback
@@ -53,6 +61,66 @@ class CallbacksRegister:
             )
 
         return normalized_callbacks
+
+    def normalize_message_callbacks(
+        self, callbacks: List[Union[str, CallbackConfig]]
+    ) -> List[CallbackConfig]:
+        """Normalizes the callbacks a data update message names.
+
+        A url-only callback gets DEFAULT_UPDATE_CALLBACK_CONFIG only when
+        its url is one of the url-only callbacks the register was created
+        with (the operator's DEFAULT_UPDATE_CALLBACKS). Any other url gets
+        that config without its headers, except Content-Type, so the
+        headers the operator set (typically auth) go only to the
+        operator's own callback urls. A (url, config) callback keeps its
+        config. A callback whose config names a fetch provider that
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow, or whose host
+        OPAL_DATA_UPDATE_ALLOWED_HOSTS does not, is dropped.
+
+        Args:
+            callbacks: the ``callback.callbacks`` of a data update message.
+
+        Returns:
+            A (url, config) pair for each supported callback.
+        """
+        message_callbacks: List[Union[str, CallbackConfig]] = []
+        for callback in callbacks:
+            if isinstance(callback, str) and callback not in self._default_config_urls:
+                message_callbacks.append(
+                    (callback, self._default_config_without_headers())
+                )
+            else:
+                message_callbacks.append(callback)
+        allowed_callbacks = []
+        for url, config in self.normalize_callbacks(message_callbacks):
+            provider = refused_fetch_provider(config)
+            refusal = refused_host(url)
+            if provider is not None:
+                refusal = (
+                    f"fetch provider {provider!r} is not in "
+                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+                )
+            if refusal is None:
+                allowed_callbacks.append((url, config))
+                continue
+            logger.warning(
+                "Refused callback {url}: {reason}",
+                url=redact_url(url),
+                reason=refusal,
+            )
+        return allowed_callbacks
+
+    @staticmethod
+    def _default_config_without_headers() -> HttpFetcherConfig:
+        default_config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+        if isinstance(default_config, dict):
+            default_config = HttpFetcherConfig(**default_config)
+        content_type = {
+            name: value
+            for name, value in (default_config.headers or {}).items()
+            if name.lower() == "content-type"
+        }
+        return default_config.model_copy(update={"headers": content_type})
 
     def _register(self, key: str, url: str, config: HttpFetcherConfig):
         self._callbacks[key] = (url, config)

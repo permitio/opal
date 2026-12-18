@@ -1,4 +1,5 @@
-from typing import Optional
+from typing import Iterable, Optional
+from uuid import UUID
 
 import jwt
 from fastapi import HTTPException, status
@@ -19,6 +20,16 @@ class Unauthorized(HTTPException):
         )
 
 
+def _token_id(value: str) -> str:
+    """``value`` as revoked token ids are compared: a UUID as its 32 lower-case
+    hex digits, however it is written (``POST /token`` writes ``sub`` that way
+    and reports the id hyphenated), anything else as it is."""
+    try:
+        return UUID(value).hex
+    except ValueError:
+        return value
+
+
 class JWTVerifier:
     """Given a cryptographic public key, can verify jwt tokens."""
 
@@ -28,6 +39,8 @@ class JWTVerifier:
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
+        require_exp: bool = False,
+        revoked_token_ids: Iterable[str] = (),
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -44,28 +57,48 @@ class JWTVerifier:
                 (possible values: https://pyjwt.readthedocs.io/en/stable/algorithms.html)
             audience (string): the value for the aud claim: https://tools.ietf.org/html/rfc7519#section-4.1.3
             issuer (string): the value for the iss claim: https://tools.ietf.org/html/rfc7519#section-4.1.1
+            require_exp (bool): refuse a token without an exp claim, which
+                never expires; by default such a token is accepted.
+            revoked_token_ids (Iterable[str]): refuse a token whose jti or sub
+                claim is one of these; by default none is refused. An id that is
+                a UUID matches it in any form (hyphenated or 32 hex digits, either
+                case); any other id matches exactly.
         """
         self._public_key = public_key
         self._algorithm: str = algorithm.value
         self._audience = audience
         self._issuer = issuer
+        self._require_exp = require_exp
+        self._revoked_token_ids = frozenset(
+            _token_id(token_id) for token_id in revoked_token_ids
+        )
         self._enabled = True
         self._verify_public_key()
 
     def _verify_public_key(self):
-        """Verifies whether or not the public key is a valid crypto key
-        (according to the JWT algorithm)."""
-        if self._public_key is not None:
-            # save jwk
-            try:
-                self._jwk: PyJWK = PyJWK.from_json(
-                    self.get_jwk(), algorithm=self._algorithm
-                )
-            except jwt.exceptions.InvalidKeyError as e:
-                logger.error(f"Invalid public key for jwt verification, error: {e}!")
-                self._disable()
-        else:
+        """Checks that the public key can verify tokens of the JWT algorithm.
+
+        Without a public key, verification is turned off.
+
+        Raises:
+            ValueError: the public key is set but cannot verify tokens of
+                the JWT algorithm.
+        """
+        if self._public_key is None:
             self._disable()
+            return
+        try:
+            self._jwk: PyJWK = PyJWK.from_json(
+                self.get_jwk(), algorithm=self._algorithm
+            )
+        except Exception as err:
+            message = (
+                "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed "
+                f"with {self._algorithm} (OPAL_AUTH_JWT_ALGORITHM): {err!r}. Set a "
+                "public key and an algorithm of the same type."
+            )
+            logger.error(message)
+            raise ValueError(message) from err
 
     def get_jwk(self) -> str:
         """Returns the jwk json contents."""
@@ -82,22 +115,32 @@ class JWTVerifier:
         """Whether or not the verifier has valid cryptographic keys."""
         return self._enabled
 
+    @property
+    def requires_exp(self) -> bool:
+        """Whether a token without an exp claim is refused."""
+        return self._require_exp
+
     def verify(self, token: str) -> JWTClaims:
         """Verifies a JWT token is valid.
 
         if valid returns dict with jwt claims, otherwise throws.
         """
         try:
-            return jwt.decode(
+            claims = jwt.decode(
                 token,
                 self._public_key,
                 algorithms=[self._algorithm],
                 audience=self._audience,
                 issuer=self._issuer,
+                options={"require": ["exp"]} if self._require_exp else None,
             )
         # The 401 body must not echo the presented token back: clients log it.
         except jwt.ExpiredSignatureError:
             raise Unauthorized(description="Access token is expired")
+        except jwt.MissingRequiredClaimError as err:
+            if err.claim == "exp":
+                raise Unauthorized(description="Access token has no exp claim")
+            raise Unauthorized(description="Unknown JWT error")
         except jwt.InvalidAudienceError:
             raise Unauthorized(
                 description="Invalid access token: invalid audience claim"
@@ -108,3 +151,14 @@ class JWTVerifier:
             raise Unauthorized(description="Could not decode access token")
         except Exception:
             raise Unauthorized(description="Unknown JWT error")
+        if self._is_revoked(claims):
+            raise Unauthorized(description="Access token is revoked")
+        return claims
+
+    def _is_revoked(self, claims: JWTClaims) -> bool:
+        """Whether the token's jti or sub is one of the revoked token ids."""
+        for claim in ("jti", "sub"):
+            value = claims.get(claim)
+            if isinstance(value, str) and _token_id(value) in self._revoked_token_ids:
+                return True
+        return False

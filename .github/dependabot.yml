@@ -19,10 +19,12 @@
 version: 2
 updates:
   # The published packages' requirements. Each setup.py reads its install_requires from
-  # packages/requires.txt and packages/<pkg>/requires.txt. Dependabot's pip fetcher reads every
+  # packages/requirements.txt and packages/<pkg>/requirements.txt. Those names are what GitHub's
+  # dependency graph reads, so Dependabot alerts and security updates cover the packages' ranges
+  # (it does not read setup.py's computed install_requires). Dependabot's pip fetcher reads every
   # *.txt in a configured directory and its immediate subdirectories whose lines parse as
-  # requirements, so "/" covers requirements.txt (dev and test tools) and packages/requires.txt,
-  # and each package directory covers its own requires.txt.
+  # requirements, so "/" covers requirements.txt (dev and test tools) and
+  # packages/requirements.txt, and each package directory covers its own requirements.txt.
   #
   # These are library ranges, which every downstream install resolves, so a floor must not rise
   # just because a newer release exists: increase-if-necessary leaves a requirement alone while
@@ -50,7 +52,7 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
-      # Declared in more than one requires.txt. Without a group, a major update opens one pull
+      # Declared in more than one requirements.txt. Without a group, a major update opens one pull
       # request per directory, and those have to be merged together to keep the packages in step.
       shared-majors:
         applies-to: version-updates
@@ -83,8 +85,9 @@ updates:
 
   # The published images. Dependabot reads FROM lines only, so it cannot see the OPA image
   # (copied by skopeo from ARG opa_tag/opa_digest) or the EOPA binary (a wget URL checked against
-  # ARG checksums); bump those by hand. It does not update the two `alpine:latest` stages either.
-  # The python bases are two-part tags without a digest (python:3.12-bookworm), so Dependabot has
+  # ARG checksums); bump those by hand. The two Alpine extractor stages and cedar-agent are
+  # pinned by tag and digest, which it updates together.
+  # The python bases are two-part tags without a digest (python:3.12-trixie), so Dependabot has
   # nothing to offer inside 3.12, and the ignore below holds the minor: no python base pull
   # requests come from this entry. Today it tracks permitio/cedar-agent.
   - package-ecosystem: docker
@@ -127,6 +130,18 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
+
+  # The Grype release that .github/scripts/image_gate.py runs, pinned in .github/grype/Dockerfile.
+  - package-ecosystem: docker
+    directory: /.github/grype
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps-dev
 
   # The actions that the workflows in .github/workflows use, each pinned to a commit SHA with a
   # version comment, which Dependabot updates together. on_release.yml stays on older majors on

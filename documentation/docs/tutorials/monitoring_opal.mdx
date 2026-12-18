@@ -12,7 +12,7 @@ There are multiple ways you can monitor your OPAL deployment:
 - [**Callbacks**](/tutorials/healthcheck_policy_and_update_callbacks#-data-update-callbacks) - Using the callback webhooks feature - having OPAL-clients report their updates
 - **Statistics** - Using the built-in statistics feature in OPAL ([See below](#opal-statistics))
 - **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics))
-- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.8.2+; OPAL itself requires Python 3.11+)
+- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.11.4+)
 
 ## Health checks
 
@@ -38,25 +38,44 @@ You can also configure opal-client to store dynamic health status as a document 
 ## OPAL Statistics
 
 By enabling `OPAL_STATISTICS_ENABLED=true` (on both servers and clients), the OPAL-Server would start maintaining a unified state of all the clients and which topics they've subscribed to.
-The state can then be retrieved as a JSON object by calling the `/statistics` api route on the server
+The state can then be retrieved as a JSON object by calling the `/statistics` api route on the server, and the client and server counts by calling `/stats`. With authentication on, both routes need a `datasource` token without an `allowed_scopes` claim; any other token gets 401.
+
+The server files each client connection's record (its client id and topics) under the id the server gave that connection, the record's `rpc_id`, whatever `rpc_id` the client sends: a connection holds one record, which its next report replaces, and the record goes when the connection closes.
 
 ### Code Reference:
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)
 
-## Scope git metrics
+## Policy repository metrics
 
-With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agent at `DD_AGENT_HOST` (default `localhost`), port 8125, with `permit.opal.` before each name. In scopes mode (`OPAL_SCOPES=true`), these count what happens to the git operations on the scope clones:
+With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric outside scopes mode, for the policy repository it tracks ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)):
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
-| `opal_server.scopes.git_op_failures` | count | `op`: `fetch`, `clone`<br/>`reason`: `timeout`, `git_error`, `local` | A fetch or clone of a scope's repository that failed. `timeout`: it ran past [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout); `git_error`: git or libgit2 reported an error. Both back the source off ([`OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS`](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)). `local` comes only with [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli) on: a failure on the server's own side, such as no git, a clone that cannot be set up, a filesystem that refuses the clone's lock or an unreadable [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts). It does not back the source off, unless the source's URL or credentials cannot be given to git. |
-| `opal_server.scopes.git_op_skipped` | count | `reason`: `backoff`, `clone_busy`, `repack_running`, `pass_in_flight` | A git operation that did not run. `backoff`: a sync of the boot, periodic or pre-fork preload sync pass (not of the pass that `POST /scopes/refresh` starts), or one that a policy bundle request asked for, while its source is backed off. `clone_busy`: another git operation holds the clone's lock (the file `.<source id>.lock` beside the clone), so a fetch or clone with `OPAL_SCOPES_GIT_FETCH_WITH_CLI` on is skipped, a due repack waits for a later pass, and a clone that has to be removed to be cloned again is left as it is. `repack_running`: a due repack that did not start because another repack runs in the pod. `pass_in_flight`: a due repack put off while a sync pass runs in the same process. |
+| `opal_server.policy_repo.history_rewritten` | count | | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING (`The history of branch '<branch>' on remote '<remote>' was rewritten`) with both commits. |
+
+## Scope git metrics
+
+With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agent at `DD_AGENT_HOST` (default `localhost`), port 8125, with `permit.opal.` before each name; with it off (the default), it sends none. In scopes mode (`OPAL_SCOPES=true`), these count what happens to the git operations on the scope clones:
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.scopes.git_op_failures` | count | `op`: `fetch`, `clone`<br/>`reason`: `timeout`, `git_error`, `host_key`, `too_large`, `local` | A fetch or clone of a scope's repository that failed. `timeout`: it ran past [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout); `git_error`: git or libgit2 reported an error; `host_key`: the git host's SSH key is not the one recorded for it, or not in [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts) (the ERROR logged with it names the file to reset); `too_large`: the clone passed [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes). All four back the source off ([`OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS`](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)). `local`: a failure on the server's own side, such as an unreadable [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts) with either backend, no ssh-keyscan for libgit2 to record an SSH host's key with, or, with [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli) on, no git, a clone that cannot be set up or a filesystem that refuses the clone's lock. It does not back the source off, unless the source's URL or credentials cannot be given to git. |
+| `opal_server.scopes.git_op_skipped` | count | `reason`: `backoff`, `clone_busy`, `repack_running`, `pass_in_flight`, `clone_unreadable` | A git operation that did not run. `backoff`: a sync of the boot, periodic or pre-fork preload sync pass (not of a pass that serves a `POST /scopes/refresh`), or one that a policy bundle request asked for, while its source is backed off. `clone_busy`: another git operation holds the clone's lock (the file `.<source id>.lock` beside the clone), so a fetch or clone with `OPAL_SCOPES_GIT_FETCH_WITH_CLI` on is skipped, a due repack waits for a later pass, and a clone that has to be removed to be cloned again is left as it is. `repack_running`: a due repack that did not start because another repack runs in the pod. `pass_in_flight`: a due repack put off while a sync pass runs in the same process. `clone_unreadable`: a sync that could not open its scope clone for a reason of the server's own side (too many open files, a permission on the clone's files): the clone is kept and the next sync tries again. |
+| `opal_server.scopes.clone_deletions` | count | `reason`: `invalid`, `missing_object` | A scope clone deleted to be cloned again. `invalid`: opening it says it is not a repository, or is corrupt (a config git cannot parse, say). `missing_object`: its refs are there but the commit its branch names is gone. An error of the server's own side while opening a clone (too many open files, a permission) never deletes it: the sync is skipped with a WARNING naming the clone (`git_op_skipped` with reason `clone_unreadable`), and the next sync tries again. |
 | `opal_server.scopes.git_repack` | count | `outcome`: `ok`, `timeout`, `error`, `git_missing` | A repack of a scope clone ([`OPAL_SCOPES_GIT_REPACK_PACK_LIMIT`](/getting-started/configuration#opal_scopes_git_repack_pack_limit)), its ref steps included. `git_missing` is counted once per process, here or in `git_pack_refs`, the first time a repack finds no git. |
 | `opal_server.scopes.git_repack_seconds` | distribution | `outcome`: `ok`, `timeout`, `error` | How long a repack held the clone: its ref steps, any wait for a git worker thread, and the walks of the clone's refs and reflogs that size its log line included (for `ok`, the walks before and after git; otherwise the one before). The walks are not bounded by [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout), so this can exceed it. |
 | `opal_server.scopes.git_pack_refs` | count | `outcome`: as for `git_repack` | A run of the repack's ref steps alone, on a clone that holds fewer packs than the repack limit and has refs to pack (with the libgit2 fetch pruning, reflogs to remove). |
 | `opal_server.scopes.git_pack_refs_seconds` | distribution | `outcome`: `ok`, `timeout`, `error` | How long such a run held the clone, measured as for `git_repack_seconds`. |
 | `opal_server.scopes.git_ref_step_failures` | count | `step`: `config`, `reflogs`, `pack_refs` | A ref step, in a repack or in a run of its own, that failed, ran past its share of [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout), or left refs in files of their own. Before a repack, a failed ref step is a warning and the repack still runs. |
+
+## Pub/sub metrics
+
+Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode.
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.pubsub.notify_channel_closed` | count | | A message a `/ws` subscriber never acknowledged because its connection closed first, one per such message. One WARNING per subscriber (`Pub/sub subscriber <id> disconnected with messages still unacknowledged`) names it and the first message's topic; the rest within a minute log at DEBUG. The other subscribers are not affected: each delivery runs apart. |
 
 ## DataDog APM Monitoring
 
@@ -64,8 +83,8 @@ OPAL supports DataDog APM (Application Performance Monitoring) for observing you
 
 ### Requirements
 
-- **ddtrace v4.8.2 or higher, below 5** - 4.8.2 is the first release with the fix for CVE-2026-50271 (GHSA-mw54-j2v2-42hr)
-- **Python 3.11 or higher** - OPAL's own floor (ddtrace v4 itself supports 3.9+)
+- **ddtrace v4.15.6 or higher, below 5** - 4.15.6 is the first release with the fixes for CVE-2026-116588 and CVE-2026-116589 (4.8.2 fixed CVE-2026-50271, GHSA-mw54-j2v2-42hr)
+- **Python 3.11.4 or higher** - OPAL's own floor (ddtrace v4 itself supports 3.9+)
 
 ### Configuration
 
@@ -95,7 +114,7 @@ OPAL uses none of the APIs v4 removed (`Pin`, `Span.set_tag_str`, `ddtrace.setti
 
 Alternative implementation for the Statistics feature, OPAL-Server tracks all OPAL-clients connected through websocket.
 Gathered information includes connection details (client's source host and port), connection time, and subscribed topics.
-Available through `/pubsub_client_info` api route on the server.
+Available through `/pubsub_client_info` api route on the server. With authentication on, the route needs a `datasource` token without an `allowed_scopes` claim; any other token gets 401.
 
 ### Caveats:
 - When `UVICORN_NUM_WORKERS > 1`, retrieved information would only include clients connected to the replying server process.
