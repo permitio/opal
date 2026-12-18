@@ -447,10 +447,12 @@ jobs:
 
       - name: Build every sub-packages
         run: |
-          # hatchling builds each package from its pyproject.toml; the sdist and the wheel of a
-          # package land in its own dist/, the folder the artifact below uploads.
+          # hatchling builds each package from its pyproject.toml, from the locked release group
+          # and without build isolation, so the build fetches nothing unlocked from PyPI. The sdist
+          # and the wheel of a package land in its own dist/, the folder the artifact below uploads.
           for package in opal-common opal-client opal-server; do
-            uv build --out-dir "packages/$package/dist" "packages/$package"
+            uv run --locked --only-group release uv build --out-dir "packages/$package/dist" \
+              "packages/$package" --no-build-isolation
           done
 
       # Each wheel and sdist holds its package and its metadata only: no tests, test module or

@@ -119,9 +119,10 @@ jobs:
       run: |
         build=$RUNNER_TEMP/release-build
         mkdir -p "$build"
-        git archive HEAD packages README.md | tar -x -C "$build"
+        git archive HEAD LICENSE packages README.md | tar -x -C "$build"
         for package in opal-common opal-client opal-server; do
-          uv build --quiet "$build/packages/$package" --out-dir "$build/dist"
+          uv run --locked --only-group release uv build --quiet "$build/packages/$package" \
+            --out-dir "$build/dist" --no-build-isolation
         done
         .github/scripts/check_dist.py "$build"/dist/*
 
