@@ -218,6 +218,8 @@ opal_server.data.api                    | INFO  | Received update report: {'upda
 uvicorn.protocols.http.httptools_impl   | INFO  | 172.27.0.4:49720 - "POST /data/callback_report HTTP/1.1" 200
 ```
 
+In each report, `saved: true` means the policy store holds the current data of that entry's source. An entry fetched with [conditional requests](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests) whose source answered `304 Not Modified` is reported with `fetched: true`, `saved: true` and `not_modified: true`, and the hash of the data already stored: nothing was written, but the store holds the source's current data, so count it as a success like any other `fetched` and `saved` entry.
+
 #### Setting up a one-time callback in the update message
 
 When [triggering an update](trigger_data_updates) using the OPAL server REST API, you can pass a callback definition inside the update message, like this:

@@ -47,7 +47,19 @@ def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> 
 
     # Shallow, matching v1's ``dict(model)`` exactly: nested models stay models
     # and enums stay enums.
-    return dict(value)
+    data = dict(value)
+    # ``dict(model)`` bypasses the serializer, so leave out the fields an
+    # OmitNewFieldsWhenDefaultMixin model keeps off the wire while they hold
+    # their default (a v1 reader would not know them).
+    omit_when_default = getattr(type(value), "_all_omit_when_default_fields", None)
+    if omit_when_default is not None:
+        for name in omit_when_default():
+            default = (
+                type(value).model_fields[name].get_default(call_default_factory=True)
+            )
+            if name in data and data[name] == default:
+                del data[name]
+    return data
 
 
 class FetcherConfig(RedactedReprMixin, BaseModel):

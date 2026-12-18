@@ -1892,11 +1892,11 @@ Default: `False`
 
 Split writing data updates to root path: each top-level key of a document written to the root is written to its own path. A key that would leave the data API (see [where an update may write](/tutorials/trigger_data_updates#where-an-update-may-write-dst_path)), or an empty key, is skipped with a WARNING.
 
-#### OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE
+#### OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS
 
-Default: unset
+Default: `None`
 
-For data sources fetched with [conditional requests](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests), the max age in seconds of the stored validators. Once the last full fetch is older than this, the next fetch is unconditional. A backstop for policy stores that lose data without OPAL noticing. Unset means no max age.
+For data sources fetched with [conditional requests](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests), the max age in seconds of the stored validators; it must be above 0. Once the last full fetch is older than this, the next fetch is unconditional. A backstop for policy stores that lose data without OPAL noticing. `None` means no max age.
 
 #### OPAL_POLICY_SUBSCRIPTION_DIRS
 

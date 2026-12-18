@@ -72,9 +72,10 @@ class DataFetcher:
         logger.info("Fetching data from url: {url}", url=redact_url(url))
         try:
             # ask the engine to get our data
-            response = await self._engine.handle_url(
-                url, config=config, validators=validators
-            )
+            # Only pass validators when there are some, so an engine whose
+            # queue_url predates them keeps working
+            extra_kwargs = {"validators": validators} if validators is not None else {}
+            response = await self._engine.handle_url(url, config=config, **extra_kwargs)
             return response
         except asyncio.TimeoutError:
             logger.exception("Timeout while fetching url: {url}", url=redact_url(url))

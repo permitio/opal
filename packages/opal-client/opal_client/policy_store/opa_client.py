@@ -1003,6 +1003,34 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             logger.warning("Opa connection error: {err}", err=describe_error(e))
             raise
 
+    async def get_instance_id(self) -> Optional[str]:
+        """OPA's instance id, ``result.labels.id`` of ``GET /v1/config``.
+
+        OPA generates a random id for each process and sets ``labels.id``
+        itself, so configuration can't override it: a different id means a
+        new OPA process, with an empty store unless it uses disk storage.
+        ``GET /v1/config`` is available since OPA 0.28. Sent with the policy
+        store's credentials and TLS settings, like the other OPA calls; under
+        ``--authorization=basic`` the ``system.authz`` policy must allow it.
+
+        Raises:
+            Exception: OPA could not be read or returned no id.
+        """
+        headers = await self._get_auth_headers()
+        async with aiohttp.ClientSession(trust_env=True) as session:
+            async with session.get(
+                f"{self._opa_url}/config",
+                headers=headers,
+                **self._ssl_context_kwargs,
+            ) as opa_response:
+                opa_response.raise_for_status()
+                body = await opa_response.json()
+        labels = (body.get("result") or {}).get("labels") or {}
+        instance_id = labels.get("id")
+        if not instance_id:
+            raise ValueError("OPA's GET /v1/config returned no labels.id")
+        return str(instance_id)
+
     @retry(**RETRY_CONFIG)
     async def get_data_with_input(self, path: str, input: BaseModel) -> Dict:
         """Evaluates a data document against an input. that is how OPA "runs

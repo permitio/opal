@@ -54,6 +54,17 @@ class AbstractPolicyStore:
     async def get_data(self, path: str) -> Dict:
         raise NotImplementedError()
 
+    async def get_instance_id(self) -> Optional[str]:
+        """An id of the running policy store process, which a restart (with an
+        empty store) replaces. Lets the data updater tell whether data it saved
+        is still there without reading the data.
+
+        Raises:
+            NotImplementedError: the store has no such id.
+            Exception: the id could not be read.
+        """
+        raise NotImplementedError()
+
     async def get_data_with_input(self, path: str, input: BaseModel) -> Dict:
         raise NotImplementedError()
 

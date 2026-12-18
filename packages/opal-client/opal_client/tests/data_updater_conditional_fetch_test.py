@@ -1,11 +1,12 @@
 """Conditional data fetches (HttpFetcherConfig.conditional_requests): the
 updater keeps the validators, skips the write on 304, and fetches in full when
-the policy store lost the data, the validators expired, or the base data is
-reloaded."""
+the policy store restarted or lost the data, the validators expired, a fetch
+failed, or the base data is reloaded."""
 
 import hashlib
 import json
-from typing import List
+import uuid
+from typing import List, Optional
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,6 +14,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
+from opal_client.data import updater as updater_module
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
@@ -35,6 +37,10 @@ class _DataSource:
     def __init__(self):
         self.body = {"alice": {"role": "admin"}}
         self.requests: List[dict] = []
+        # set to answer the next requests with this status (and no body)
+        self.fail_with: Optional[int] = None
+        # set to answer a 200 with an empty body
+        self.empty_body = False
 
     @property
     def etag(self) -> str:
@@ -42,6 +48,15 @@ class _DataSource:
 
     async def handle(self, request: web.Request) -> web.Response:
         self.requests.append(dict(request.headers))
+        if self.fail_with is not None:
+            return web.Response(status=self.fail_with)
+        if self.empty_body:
+            return web.Response(
+                status=200,
+                body=b"",
+                content_type="application/json",
+                headers={"ETag": '"empty"'},
+            )
         if request.headers.get("If-None-Match") == self.etag:
             return web.Response(status=304, headers={"ETag": self.etag})
         return web.json_response(self.body, headers={"ETag": self.etag})
@@ -61,10 +76,35 @@ class _RecordingStore(MockPolicyStoreClient):
         self.transactions.append(transaction)
 
 
+class _InstanceIdStore(_RecordingStore):
+    """A store with an instance id, like OPA's labels.id: a restart empties it
+    and gives it a new id."""
+
+    def __init__(self):
+        super().__init__()
+        self.instance_id = str(uuid.uuid4())
+        self.id_reads = 0
+        self.id_error: Optional[Exception] = None
+
+    async def get_instance_id(self) -> str:
+        self.id_reads += 1
+        if self.id_error is not None:
+            raise self.id_error
+        return self.instance_id
+
+    def restart(self):
+        self._data.clear()
+        self.instance_id = str(uuid.uuid4())
+
+
 @pytest.fixture(params=["aiohttp", "httpx"])
 def http_client(request, monkeypatch):
     monkeypatch.setattr(
         opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
+    )
+    # the test data source listens on a loopback address
+    monkeypatch.setattr(
+        opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True, raising=False
     )
     return request.param
 
@@ -81,9 +121,15 @@ async def source():
     await server.close()
 
 
+@pytest.fixture(params=["instance_id", "data_read"])
+def store(request):
+    """A store with an instance id (OPA) and one without (Cedar), which is
+    asked for the data instead."""
+    return _InstanceIdStore() if request.param == "instance_id" else _RecordingStore()
+
+
 @pytest_asyncio.fixture
-async def setup(source, http_client):
-    store = _RecordingStore()
+async def setup(source, http_client, store):
     async with DataFetcher() as fetcher:
         updater = DataUpdater(
             token="fake-client-token",
@@ -98,12 +144,14 @@ async def setup(source, http_client):
         yield updater, store, source
 
 
-def _entry(source: _DataSource, conditional: bool = True) -> DataSourceEntry:
+def _entry(
+    source: _DataSource, conditional: bool = True, dst_path: str = "/users"
+) -> DataSourceEntry:
     return DataSourceEntry(
         url=source.url,
         config={"conditional_requests": conditional},
         topics=TOPICS,
-        dst_path="/users",
+        dst_path=dst_path,
     )
 
 
@@ -156,7 +204,10 @@ async def test_data_missing_from_the_store_is_fetched_in_full(setup):
     entry = _entry(source)
 
     await _update(updater, entry)
-    store._data.clear()
+    if isinstance(store, _InstanceIdStore):
+        store.restart()
+    else:
+        store._data.clear()
     report = await _update(updater, entry)
 
     # the conditional request got a 304, then the full fetch got the data
@@ -169,7 +220,9 @@ async def test_data_missing_from_the_store_is_fetched_in_full(setup):
 @pytest.mark.asyncio
 async def test_validators_expire_after_max_age(setup, monkeypatch):
     updater, store, source = setup
-    monkeypatch.setattr(opal_client_config, "DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE", 0)
+    monkeypatch.setattr(
+        opal_client_config, "DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS", 1e-9
+    )
     entry = _entry(source)
 
     await _update(updater, entry)
@@ -224,3 +277,172 @@ async def test_off_by_default(setup):
     assert not report.not_modified
     assert store.writes == 2
     assert not updater._conditional_fetch_states
+
+
+@pytest.mark.asyncio
+async def test_restart_is_caught_even_when_other_data_refills_the_store(
+    source, http_client
+):
+    """The review's reproduction: a root entry, an OPA restarted empty, and
+    another entry rewriting /roles before the next 304. Reading the store
+    would find data; the instance id tells the restart."""
+    store = _InstanceIdStore()
+    async with DataFetcher() as fetcher:
+        updater = DataUpdater(
+            token="fake-client-token",
+            pubsub_url="ws://localhost:1/ws",
+            data_sources_config_url="http://localhost:1/data/config",
+            policy_store=store,
+            data_fetcher=fetcher,
+            data_topics=TOPICS,
+            should_send_reports=False,
+        )
+        updater._send_reports = AsyncMock()
+        entry = _entry(source, dst_path="/")
+
+        await _update(updater, entry)
+        store.restart()
+        await store.set_policy_data({"r": 1}, path="/roles")
+        report = await _update(updater, entry)
+
+    assert not report.not_modified and report.saved
+    assert "If-None-Match" not in source.requests[2]
+    # the first save, the other entry's /roles, and the refetched root
+    assert store.writes == 3
+
+
+@pytest.mark.asyncio
+async def test_same_instance_trusts_the_304_without_reading_data(source, http_client):
+    store = _InstanceIdStore()
+    store.get_data = AsyncMock(side_effect=AssertionError("data read"))
+    async with DataFetcher() as fetcher:
+        updater = DataUpdater(
+            token="fake-client-token",
+            pubsub_url="ws://localhost:1/ws",
+            data_sources_config_url="http://localhost:1/data/config",
+            policy_store=store,
+            data_fetcher=fetcher,
+            data_topics=TOPICS,
+            should_send_reports=False,
+        )
+        updater._send_reports = AsyncMock()
+        entry = _entry(source)
+
+        await _update(updater, entry)
+        report = await _update(updater, entry)
+
+    assert report.not_modified and report.saved
+    assert store.writes == 1
+    store.get_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_instance_id_means_a_full_fetch(source, http_client):
+    store = _InstanceIdStore()
+    async with DataFetcher() as fetcher:
+        updater = DataUpdater(
+            token="fake-client-token",
+            pubsub_url="ws://localhost:1/ws",
+            data_sources_config_url="http://localhost:1/data/config",
+            policy_store=store,
+            data_fetcher=fetcher,
+            data_topics=TOPICS,
+            should_send_reports=False,
+        )
+        updater._send_reports = AsyncMock()
+        entry = _entry(source)
+
+        await _update(updater, entry)
+        store.id_error = RuntimeError("401")
+        report = await _update(updater, entry)
+        # nor are validators kept when the id can't be read at save time
+        assert not updater._conditional_fetch_states
+
+    assert not report.not_modified
+    assert store.writes == 2
+
+
+@pytest.mark.asyncio
+async def test_empty_200_is_refused_not_saved_as_null(setup):
+    """aiohttp decodes an empty JSON body to None: wrapped in ValidatedData it
+    must be refused like an unconditional fetch's, keeping the stored data."""
+    updater, store, source = setup
+    entry = _entry(source)
+    await _update(updater, entry)
+
+    source.empty_body = True
+    report = await _update(updater, entry)
+
+    assert not report.saved
+    assert await store.get_data("/users") == source.body
+    assert store.writes == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_fetch_drops_the_validators(setup):
+    updater, store, source = setup
+    entry = _entry(source)
+    await _update(updater, entry)
+    assert updater._conditional_fetch_states
+
+    source.fail_with = 500
+    report = await _update(updater, entry)
+    assert not report.fetched
+    assert not updater._conditional_fetch_states
+
+    source.fail_with = None
+    await _update(updater, entry)
+    assert "If-None-Match" not in source.requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_validator_map_is_bounded(setup, monkeypatch):
+    updater, store, source = setup
+    monkeypatch.setattr(updater_module, "MAX_CONDITIONAL_FETCH_STATES", 2)
+    entries = [
+        DataSourceEntry(
+            url=source.url,
+            config={"conditional_requests": True, "headers": {"X-Update": str(i)}},
+            topics=TOPICS,
+            dst_path="/users",
+        )
+        for i in range(3)
+    ]
+    for entry in entries:
+        await _update(updater, entry)
+
+    keys = list(updater._conditional_fetch_states)
+    assert len(keys) == 2
+    assert updater._conditional_fetch_key(entries[0]) not in keys
+
+
+@pytest.mark.asyncio
+async def test_old_fetch_data_signature_still_works_with_the_flag_off(setup):
+    """A subclass overriding _fetch_data without ``validators`` keeps working
+    while no validators are kept."""
+    updater, store, source = setup
+    original = updater._fetch_data
+
+    async def old_style_fetch_data(entry):
+        return await original(entry)
+
+    updater._fetch_data = old_style_fetch_data
+    entry = _entry(source, conditional=False)
+    await _update(updater, entry)
+    report = await _update(updater, entry)
+    assert report.saved
+
+
+def test_max_age_must_be_above_zero(monkeypatch):
+    from opal_client.config import OpalClientConfig
+    from opal_common.confi.confi import UnreadableSettingError
+
+    for value in ("0", "-1"):
+        monkeypatch.setenv("OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS", value)
+        with pytest.raises(UnreadableSettingError):
+            OpalClientConfig(prefix="OPAL_")
+    monkeypatch.setenv("OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS", "30")
+    assert (
+        OpalClientConfig(prefix="OPAL_").DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS
+        == 30
+    )

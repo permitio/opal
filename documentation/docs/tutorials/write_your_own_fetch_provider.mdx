@@ -390,6 +390,8 @@ The `_fetch_()` and `_process_()` method can access the fields available from `s
 - The url we should fetch data from is available at `self._event.url`.
 - The custom `FetcherConfig` (custom configuration) is available at `self._event.config`.
 
+If your provider subclasses `HttpFetchProvider` and post-processes the result of `super()._process_()`, note that with [`conditional_requests`](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests) on in the entry's config, that result is a `ValidatedData` (the data in `.data`, with the response's validators) or, on a `304`, a `NotModified` with no data - both from `opal_common.fetcher.conditional`. Unwrap `ValidatedData.data`, change it, and return it wrapped again; return a `NotModified` as is. With the option off (the default) the result is the data itself, as before.
+
 In our own example provider `_fetch_()` simply runs the SQL query and returns the results:
 
 ```python
