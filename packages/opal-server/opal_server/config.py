@@ -1298,7 +1298,7 @@ class OpalServerConfig(Confi):
     POLICY_BUNDLE_TMP_PATH = confi.str(
         "POLICY_BUNDLE_TMP_PATH",
         "/tmp/bundle.tar.gz",  # noqa: S108  # the setting's default, kept
-        description="Path for temp policy file, need to be writeable",
+        description="Path for temp policy file, need to be writable",
     )
     POLICY_BUNDLE_GIT_ADD_PATTERN = confi.str(
         "POLICY_BUNDLE_GIT_ADD_PATTERN",

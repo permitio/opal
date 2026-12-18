@@ -234,7 +234,7 @@ async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_th
     [lambda c: c.first, lambda c: c.root],
     ids=["own first commit", "root commit every branch shares"],
 )
-async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
+async def test_a_full_hash_from_the_tracked_branch_s_history_gets_a_diff(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, base_hash: Callable[[Clone], str]
 ) -> None:
     clone = await _clone(make_origin, tmp_path)
@@ -250,7 +250,7 @@ async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
 
 
 @pytest.mark.asyncio
-async def test_the_tracked_branchs_head_gets_an_empty_diff(
+async def test_the_tracked_branch_s_head_gets_an_empty_diff(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
     clone = await _clone(make_origin, tmp_path)

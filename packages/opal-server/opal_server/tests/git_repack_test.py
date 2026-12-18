@@ -2850,7 +2850,7 @@ async def test_sync_of_one_scope_marks_the_repack_due_and_the_next_pass_runs_it_
     await repo.fetched(_LIMIT - 1)
     tip = str(repo.push())
 
-    now = dt.datetime.now()  # noqa: DTZ005  # naive local, as the fetcher's own times are
+    now = dt.datetime.now(dt.UTC)
     await svc.sync_scope(scope_id="s1", force_fetch=True, req_time=now)
 
     assert spy.calls == []

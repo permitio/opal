@@ -38,7 +38,7 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
-from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 if TYPE_CHECKING:
@@ -196,7 +196,7 @@ def _client() -> AsyncClient:
         init_scope_router(
             cast("ScopeRepository", _Scopes()),
             cast("JWTAuthenticator", _Authenticator()),
-            None,
+            NO_PUBSUB_ENDPOINT,
             UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",

@@ -115,7 +115,7 @@ async def test_the_scopes_own_head_gets_an_empty_diff(
 
 
 @pytest.mark.asyncio
-async def test_another_branchs_commit_gets_the_full_bundle(
+async def test_another_branch_s_commit_gets_the_full_bundle(
     git_origin: GitOrigin, tmp_path: Path
 ) -> None:
     """Diffed from, it would name that branch's head and its files."""

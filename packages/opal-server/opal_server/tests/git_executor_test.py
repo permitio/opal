@@ -1,4 +1,5 @@
 import asyncio
+import datetime as dt
 import errno
 import os
 import re
@@ -24,7 +25,6 @@ from opal_server.git_fetcher import (
     drain_git_ops,
     git_busy_count,
     git_op_in_flight,
-    local_now,
     run_git_cli_op,
     run_in_git_executor,
     shutdown_git_executor,
@@ -242,7 +242,7 @@ def test_reset_caches_frees_and_clears_all() -> None:
 
     try:
         GitPolicyFetcher.repos["/clones/x"] = cast("pygit2.Repository", _Handle())
-        GitPolicyFetcher.repos_last_fetched["sid"] = local_now()
+        GitPolicyFetcher.repos_last_fetched["sid"] = dt.datetime.now(dt.UTC)
         GitPolicyFetcher.repo_locks["sid"] = cast("asyncio.Lock", object())
 
         GitPolicyFetcher.reset_caches()

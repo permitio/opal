@@ -205,3 +205,7 @@ UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
 # A PubSubEndpoint for code a test never reaches it through: any use of it raises
 # AttributeError.
 UNUSED_PUBSUB_ENDPOINT = NonCallableMock(spec_set=[])
+
+# The PubSubEndpoint of a scopes router whose routes the test calls publish nothing: any use
+# of it raises AttributeError.
+NO_PUBSUB_ENDPOINT = NonCallableMock(spec_set=[])

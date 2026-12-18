@@ -1,4 +1,5 @@
 import asyncio
+import datetime as dt
 import math
 import time
 from dataclasses import dataclass
@@ -26,7 +27,6 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     drain_git_ops,
     git_busy_count,
-    local_now,
     reclone_hung_enabled,
     reclone_hung_scope_clones,
     remove_reflogs_left_set_aside,
@@ -437,7 +437,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     scope_id=data["scope_id"],
                     force_fetch=data.get("force_fetch", False),
                     hinted_hash=data.get("hinted_hash"),
-                    req_time=local_now(),
+                    req_time=dt.datetime.now(),  # noqa: DTZ005  # local, as the "Sync scope" DEBUG line prints it
                     # PUT /scopes sets it when the scope's source changed.
                     notify_all=bool(data.get("repointed", False)),
                     # A sync a bundle request asked for (its branch was missing).

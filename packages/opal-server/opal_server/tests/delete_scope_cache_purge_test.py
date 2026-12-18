@@ -26,7 +26,6 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     _mark_git_op_done,
     _mark_git_op_started,
-    local_now,
 )
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.purge import confined_clone_path
@@ -120,7 +119,7 @@ async def test_delete_publishes_request_without_touching_local_memory(tmp_path: 
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
     await svc.delete_scope("only")
 
     # Only the publish contract is asserted here. The cache state at this
@@ -158,7 +157,7 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path: Path) -> 
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
     GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
     GitPolicyFetcher.pending_branches[sid] = {"main": 1}
     GitPolicyFetcher.branch_attempts[sid] = {"main": (dt.datetime.now(dt.UTC), False)}
     GitPolicyFetcher.scope_branches[sid] = {"only": "main"}
@@ -229,7 +228,7 @@ async def test_delete_without_pubsub_endpoint_still_reclaims_locally(tmp_path: P
     sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     GitPolicyFetcher.repos[clone_path] = cast("pygit2.Repository", object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
 
     await svc.delete_scope("only")
     await _drain_floor(svc)
@@ -491,7 +490,7 @@ async def test_floor_runs_even_when_the_purge_publish_raises(tmp_path: Path) -> 
     clone.mkdir(parents=True)
     sid = GitPolicyFetcher.source_id(scope.policy)
     GitPolicyFetcher.repos[str(clone)] = cast("pygit2.Repository", object())
-    GitPolicyFetcher.repos_last_fetched[sid] = local_now()
+    GitPolicyFetcher.repos_last_fetched[sid] = dt.datetime.now(dt.UTC)
     svc = _service(tmp_path, FakeScopeRepository([scope]), _RaisingPubSubEndpoint())
 
     # The broadcaster error still propagates — the caller must not be told the

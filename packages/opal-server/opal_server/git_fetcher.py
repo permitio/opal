@@ -506,16 +506,6 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-def local_now() -> dt.datetime:
-    """Return ``datetime.now()``: the local time, with no time zone.
-
-    The fetches' start times are compared with the ``req_time`` the callers
-    pass (scopes/task.py), which is such a time. ``now(UTC).astimezone()`` would
-    lose ``fold`` in the hour a DST change repeats, which ``timestamp()`` reads.
-    """
-    return dt.datetime.now()  # noqa: DTZ005  # naive local, as the req_time it is compared with
-
-
 def _emit_git_ops_in_flight(count: int) -> None:
     # Continuous gauge so Datadog can watch the in-flight (incl. timed-out
     # zombie) git-op count rise and fall — not just the one-shot error log at
@@ -5283,7 +5273,7 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         if not await run_sync(os.path.isdir, self._repo_path / ".git"):
             return
-        await self._write_fetch_marks([_FETCH_MARK_FAILED], local_now())
+        await self._write_fetch_marks([_FETCH_MARK_FAILED], dt.datetime.now(dt.UTC))
 
     @staticmethod
     def forget_fetches(source_id: str) -> None:
@@ -5364,6 +5354,9 @@ class GitPolicyFetcher(PolicyFetcher):
         ``req_time`` stands in for its own, for a fetch from before the
         request may predate a branch or a commit pushed since.
 
+        The fetches are timed in UTC; a naive ``req_time`` is local time, as
+        ScopesPolicyWatcherTask passes it.
+
         Raises:
             GitConcurrencyLimitExceeded: the op was refused at the cap or at
                 its host's share.
@@ -5374,7 +5367,7 @@ class GitPolicyFetcher(PolicyFetcher):
             await self._sync_once_more_outside_a_pass(
                 hinted_hash,
                 force_fetch=force_fetch,
-                req_time=req_time,
+                req_time=None if req_time is None else req_time.astimezone(dt.UTC),
                 honor_backoff=honor_backoff,
                 fresh_within=_bounded_fresh_within(fresh_within),
             )
@@ -5923,7 +5916,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # the remote (_record_fetch). Taken with the batch,
         # with no await between.
         requested, taken = self._take_batch_for_fetch(pass_started, fresh_within)
-        fetch_started = local_now()
+        fetch_started = dt.datetime.now(dt.UTC)
         outcome = _FetchOutcome.NOT_REACHED
         try:
             await self._fetch(repo, requested)
@@ -6227,7 +6220,7 @@ class GitPolicyFetcher(PolicyFetcher):
         global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
         _sync_passes_in_flight += 1
         sync_pass = _SyncPass(
-            started=local_now(),
+            started=dt.datetime.now(dt.UTC),
             tracked_branches={
                 source_id: frozenset(branches)
                 for source_id, branches in (tracked_branches or {}).items()
@@ -7146,7 +7139,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # Same start-time rule as the fetch path above: the clone's
         # negotiation reflects remote state at clone START, so that is the
         # timestamp req_time comparisons need.
-        clone_started = local_now()
+        clone_started = dt.datetime.now(dt.UTC)
         try:
             repo = await self._clone_measured()
         except (ScopeSourceRefusedError, GitCliLocalError) as exc:

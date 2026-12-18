@@ -233,9 +233,9 @@ def _service(
 
 
 def _missing_branch_errors(records: list[dict[str, Any]]) -> collections.Counter[str]:
-    """The missing-branch ERRORs logged, counted by branch.
+    """The missing-branch ERROR lines logged, counted by branch.
 
-    The missing-branch ERRORs logged, counted by branch (each line ends in
+    The missing-branch ERROR lines logged, counted by branch (each line ends in
     the source's URL, in parentheses).
     """
     return collections.Counter(

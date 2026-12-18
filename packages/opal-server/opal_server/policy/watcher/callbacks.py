@@ -127,9 +127,10 @@ def create_policy_update(
         all_paths = list(viewer.affected_paths(is_path_affected))
         if not all_paths:
             logger.warning(
-                "new commits detected but no tracked files were affected: '{}' -> '{}'",
-                old_commit.hexsha,
-                new_commit.hexsha,
+                "new commits detected but no tracked files were affected: "
+                "'{old_commit.hexsha}' -> '{new_commit.hexsha}'",
+                old_commit=old_commit,
+                new_commit=new_commit,
             )
             return None
         directories = PathUtils.intermediate_directories(all_paths)

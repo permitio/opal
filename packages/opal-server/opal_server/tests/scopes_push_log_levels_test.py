@@ -61,8 +61,8 @@ def _opal_records(records: list[dict[str, Any]], level: str) -> list[dict[str, A
 
 
 def _now() -> dt.datetime:
-    """The time as the fetcher stamps its fetches: naive, local."""
-    return dt.datetime.now(dt.UTC).astimezone().replace(tzinfo=None)
+    """The time as the fetcher stamps its fetches: in UTC."""
+    return dt.datetime.now(dt.UTC)
 
 
 def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
@@ -114,6 +114,12 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(
         logs.emitted, "new commits detected but no tracked files were affected"
     )
     assert warning["level"].name == "WARNING"
+    assert warning["message"] == (
+        f"new commits detected but no tracked files were affected: '{old.hexsha}' -> '{new.hexsha}'"
+    )
+    # Serialized output carries both commits on the warning's extra.
+    assert warning["extra"]["old_commit"].hexsha == old.hexsha
+    assert warning["extra"]["new_commit"].hexsha == new.hexsha
     # "Found new commits" is DEBUG, so the scope travels on the warning's
     # extra, which serialized output carries; the default plaintext format
     # prints only the message.
@@ -349,6 +355,51 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     assert starting_with(logs.emitted, "Target branch was not found")
     errors = starting_with(logs.emitted, "Did not find target branch on remote")
     assert len(errors) == (0 if from_a_bundle_request else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fetched_after_by", "stood_in"),
+    [(1, True), (-1, False)],
+    ids=["fetch-after-the-request", "fetch-before-the-request"],
+)
+@pytest.mark.usefixtures("clear_fetcher_caches", "local_time_off_utc")
+async def test_a_naive_req_time_is_read_as_local_time(
+    tmp_path: Path, fetched_after_by: int, *, stood_in: bool
+) -> None:
+    """The scopes task passes req_time naive and local; the fetcher times its fetches in UTC.
+
+    A fetch that started a second after the request stands in for the sync's own fetch,
+    and one that started a second before it does not, in a zone east and west of UTC.
+
+    Mutation: comparing the naive time as is raises TypeError; reading it as UTC
+    gets one of the two cases wrong in each zone.
+    """
+    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
+    _commit(remote, "policy/a.rego", "package a\n")
+    url = str(tmp_path / "remote")
+    await GitPolicyFetcher(
+        tmp_path / "opal", "warm", _source(url=url)
+    ).fetch_and_notify_on_changes()  # clones
+    missing = _source(url=url)
+    missing.branch = "no-such-branch"
+    fetcher = GitPolicyFetcher(tmp_path / "opal", SCOPE_ID, missing)
+    asked = dt.datetime.now(dt.UTC)
+    GitPolicyFetcher.repos_last_fetched[fetcher._source_id] = asked + dt.timedelta(
+        seconds=fetched_after_by
+    )
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(
+            req_time=asked.astimezone().replace(tzinfo=None), honor_backoff=True
+        )
+
+    assert bool(starting_with(logs.emitted, "Target branch was not found in local clone, but")) == (
+        stood_in
+    )
+    assert bool(starting_with(logs.emitted, "Target branch was not found in local clone, re-")) == (
+        not stood_in
+    )
 
 
 def test_missing_branch_error_names_the_source_without_its_credential(tmp_path: Path) -> None:
