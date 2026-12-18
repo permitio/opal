@@ -155,7 +155,7 @@ def sh_starts(monkeypatch: pytest.MonkeyPatch) -> ShStarts:
 
     def _popen(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         # In subprocess.Popen's place for every caller: text mode or bytes, as asked.
-        proc = cast(subprocess.Popen[Any], popen(args, *rest, **kwargs))
+        proc = cast("subprocess.Popen[Any]", popen(args, *rest, **kwargs))
         if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT]:
             made.append(proc)
         return proc

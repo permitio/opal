@@ -566,7 +566,7 @@ def _hold_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> 
     )
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    popen = cast(Callable[..., subprocess.Popen[bytes]], git_cli.subprocess.Popen)
+    popen = cast("Callable[..., subprocess.Popen[bytes]]", git_cli.subprocess.Popen)
 
     def _once_trapped(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         proc = popen(args, *rest, **kwargs)
