@@ -229,21 +229,19 @@ xfail_strict = true
 # that cannot be fixed at the source is listed below with the reason, and nothing else is.
 filterwarnings = [
   "error",
-  # fastapi_websocket_pubsub 1.0.1 copies each subscription with pydantic's deprecated
-  # BaseModel.copy when it subscribes and on each delivery.
+  # fastapi_websocket_pubsub 1.0.1 copies subscriptions with pydantic's deprecated BaseModel.copy.
   'ignore:The `copy` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.(event_notifier|rpc_event_methods)',
-  # Its EventBroadcaster reads each broadcast with pydantic's deprecated parse_raw, which calls
-  # pydantic's deprecated load_str_bytes.
+  # fastapi_websocket_pubsub 1.0.1 reads each broadcast with pydantic's deprecated parse_raw.
   'ignore:The `parse_raw` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.event_broadcaster',
+  # pydantic 2.14.4's parse_raw, which that broadcaster calls, calls its deprecated load_str_bytes.
   'ignore:`load_str_bytes` is deprecated:pydantic.warnings.PydanticDeprecatedSince20:pydantic\.main',
-  # slowapi 0.1.10 tells async endpoints apart with asyncio.iscoroutinefunction, which Python
-  # 3.14 deprecates.
+  # slowapi 0.1.10 calls asyncio.iscoroutinefunction, which Python 3.14 deprecates.
   "ignore:'asyncio\\.iscoroutinefunction' is deprecated:DeprecationWarning:slowapi\\.extension",
-  # fastapi_websocket_rpc 0.1.29 and fastapi_websocket_pubsub 1.0.1 catch websockets' deprecated
-  # InvalidStatusCode when a connection fails, and naming it imports websockets.legacy, which
-  # websockets deprecates.
+  # fastapi_websocket_rpc 0.1.29 catches websockets 17's deprecated InvalidStatusCode alias.
   'ignore:websockets\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_rpc\.websocket_rpc_client',
+  # fastapi_websocket_pubsub 1.0.1 catches websockets 17's deprecated InvalidStatusCode alias.
   'ignore:websockets\.exceptions\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_pubsub\.pub_sub_client',
+  # websockets 17 deprecates websockets.legacy, which those InvalidStatusCode aliases import.
   'ignore:websockets\.legacy is deprecated:DeprecationWarning:websockets\.legacy',
 ]
 # Each async fixture runs in its test's event loop. Set, as pytest-asyncio warns when it is not.

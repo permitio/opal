@@ -609,12 +609,6 @@ async def test_an_rpc_entry_on_a_name_that_resolves_to_loopback(
     assert all(LOCAL_SETTING in line for line in refusals)
 
 
-# fastapi_websocket_rpc's client names websockets' deprecated InvalidStatusCode
-# when a connection fails: the library's code, not what this test is about.
-@pytest.mark.filterwarnings(
-    "ignore:websockets.InvalidStatusCode is deprecated:DeprecationWarning",
-    "ignore:websockets.legacy is deprecated:DeprecationWarning",
-)
 @pytest.mark.asyncio
 async def test_an_rpc_entry_whose_name_resolves_to_loopback_only_to_connect(
     rpc_source: _RpcSource, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
