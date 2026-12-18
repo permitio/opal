@@ -803,6 +803,13 @@ jobs:
           sbom-path: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
           push-to-registry: false
 
+      # The check runs sbom_predicate.py, written for the packages' Python: the runner's python3 is
+      # older.
+      - name: Python setup
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
       # The check the security page gives, by digest: an attestation of this repository, signed
       # by this workflow from the release's tag, for exactly the digest Docker Hub serves.
       - name: Check the attestations through GitHub's API
