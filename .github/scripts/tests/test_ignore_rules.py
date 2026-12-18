@@ -10,14 +10,13 @@ since a docker build is too heavy for these tests.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
 
 import pytest
 
-if TYPE_CHECKING:
-    from conftest import ThrowawayRepo
+from conftest import ThrowawayRepo
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -99,11 +98,13 @@ LOCAL_BUILD_LEFTOVERS = [
     ".venv/bin/python",
 ]
 
-# What the images build from, among it a Python module whose name starts with "credentials".
+# What the images build from, among it a Python module whose name starts with "credentials", and
+# the lock and the workspace's pyproject.toml that docker/Dockerfile exports the requirements from.
 IN_BUILD_CONTEXT = [
     "packages/opal-common/opal_common/credentials_store.py",
     "packages/opal-server/opal_server/server.py",
-    "docker/lock/requirements.txt",
+    "uv.lock",
+    "pyproject.toml",
 ]
 
 
@@ -120,8 +121,10 @@ def git(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
     Without it, the global ignore file and core.excludesFile of the machine count too.
     """
-    return subprocess.run(  # noqa: S603  # git from PATH, with a fixed argv
-        ["git", *args],  # noqa: S607  # see the line above
+    git_path = shutil.which("git")
+    assert git_path is not None, "git is not on PATH"
+    return subprocess.run(
+        [git_path, *args],
         cwd=repo,
         env={
             "PATH": os.environ["PATH"],
