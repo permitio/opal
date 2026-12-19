@@ -315,6 +315,25 @@ describe("main", () => {
     expect(posts[0]).not.toContain("did not complete: vulnerabilities");
   });
 
+  it("posts every listed finding in blocks that fit Slack's text limit", async () => {
+    const title = `broken ${"w".repeat(110)}`;
+    const findings = Array.from({ length: MAX_LISTED_FOR_TEST + 4 }, (_, n) =>
+      finding({ id: `CVE-2026-${100 + n}`, title }),
+    );
+    result("floor", "1", { findings: lines(...findings) });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["floor"]))).toBe(0);
+    const message = JSON.parse(posts[0] ?? "") as { blocks: { text?: { text: string } }[] };
+    const texts = message.blocks.flatMap((block) => (block.text ? [block.text.text] : []));
+    expect(texts.every((text) => text.length <= 3000 && !text.includes("(truncated)"))).toBe(true);
+    const listed = texts
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.startsWith("• *high*"));
+    expect(listed).toHaveLength(MAX_LISTED_FOR_TEST);
+    expect(texts.some((text) => text.includes("• …and 4 more (see the run)"))).toBe(true);
+  });
+
   it("returns 2 and names the argument when a source is unknown", async () => {
     result("floor", "0");
     const { io, logs } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });

@@ -42,6 +42,8 @@ export const SECRET_NAME = "SECURITY_SLACK_WEBHOOK_URL";
 /** The longest text a value is escaped to; the Slack payload check cuts a block that is longer. */
 const TEXT_MAX = 3000;
 const MAX_LISTED = 15;
+// The longest line of a list, so the blocks of a list stay within Slack's limit on their count.
+const MAX_LINE = 600;
 const MAX_SUMMARY_LISTED = 30;
 const MAX_TITLE = 120;
 const MAX_REASON = 300;
@@ -606,6 +608,26 @@ function capped(lines: readonly string[], limit: number, more: string): string[]
   return [...lines.slice(0, limit), more.replace("{}", String(lines.length - limit))];
 }
 
+/**
+ * Lines in section blocks of at most TEXT_MAX characters, under an optional title in the first
+ * block. A line is never split, so every line reaches Slack whole.
+ */
+function listBlocks(lines: readonly string[], title?: string): Block[] {
+  const blocks: Block[] = [];
+  let current: string[] = title === undefined ? [] : [title];
+  for (const line of lines.map((entry) => truncate(entry, MAX_LINE))) {
+    if (current.length > 0 && [...current, line].join("\n").length > TEXT_MAX) {
+      blocks.push(section(current.join("\n")));
+      current = [];
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(section(current.join("\n")));
+  }
+  return blocks;
+}
+
 function slackPayload(
   repo: string,
   runUrl: string,
@@ -625,17 +647,17 @@ function slackPayload(
         "gitleaks and TruffleHog: every secret that needs action is listed._",
     ),
   );
-  blocks.push(section(sources.map(slackSourceLine).join("\n")));
+  blocks.push(...listBlocks(sources.map(slackSourceLine)));
   const secrets = sources.flatMap((s) => s.secrets);
   const sortedSecrets = [...secrets].sort((a, b) => Number(b.verified) - Number(a.verified));
   if (sortedSecrets.length > 0) {
     const lines = capped(sortedSecrets.map(slackSecretLine), MAX_LISTED, "• …and {} more");
-    blocks.push(section(["*Secrets*", ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, "*Secrets*"));
   }
   const severe = findings.filter((f) => SEVERE.includes(f.severity));
   if (severe.length > 0) {
     const lines = capped(severe.map(slackFindingLine), MAX_LISTED, "• …and {} more (see the run)");
-    blocks.push(section(["*High / critical*", ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, "*High / critical*"));
   }
   const unscored = findings.filter((f) => f.severity === "unscored");
   if (unscored.length > 0) {
@@ -645,7 +667,7 @@ function slackPayload(
       MAX_LISTED,
       "• …and {} more (see the run)",
     );
-    blocks.push(section([title, ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, title));
   }
   if (HTTPS_URL.test(runUrl)) {
     blocks.push(section(slackLink(runUrl, "Workflow run")));
