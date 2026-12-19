@@ -7,12 +7,15 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
 from multiprocessing.synchronize import Event as EventType
+from unittest.mock import AsyncMock
 
 import pytest
 import uvicorn
 from aiohttp import ClientSession
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
+from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from opal_client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
@@ -261,6 +264,30 @@ def trigger_update(entries: list[DataSourceEntry]) -> None:
             await client.publish(DATA_TOPICS, data=update)
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_the_client_acknowledges_an_event_with_a_text_result() -> None:
+    """The frame the client answers each event with is part of the protocol with the server.
+
+    The RPC library makes its result and result_type from notify's return annotation.
+    """
+    pubsub_client, socket = AsyncMock(), AsyncMock()
+    channel = RpcChannel(
+        TenantAwareRpcEventClientMethods(pubsub_client), JsonSerializingWebSocket(socket)
+    )
+    event = {"subscription": {"topic": "policy_data"}, "data": TEST_DATA}
+
+    await channel.on_message(
+        {"request": {"method": "notify", "arguments": event, "call_id": "event-1"}}
+    )
+
+    pubsub_client.trigger_topic.assert_awaited_once_with(topic="policy_data", data=TEST_DATA)
+    ((frame,), _) = socket.send.await_args
+    assert json.loads(frame) == {
+        "request": None,
+        "response": {"result": "None", "result_type": "str", "call_id": "event-1"},
+    }
 
 
 @pytest.mark.asyncio

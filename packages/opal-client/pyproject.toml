@@ -11,7 +11,7 @@ version = "0.0.0"
 description = "OPAL is an administration layer for Open Policy Agent (OPA), detecting changes to both policy and data and pushing live updates to your agents. The opal-client is deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to an opal-server and subscribing to pub/sub updates for policy and policy data changes."
 dynamic = ["readme"]
 license = "Apache-2.0"
-authors = [{ name = "Permit.io", email = "support@permit.io" }]
+authors = [{ name = "Or Weis" }, { name = "Asaf Cohen" }, { email = "or@permit.io" }]
 requires-python = ">=3.14"
 classifiers = [
     "Operating System :: OS Independent",
@@ -47,6 +47,10 @@ dependencies = [
     # The package this one is released with.
     "opal-common==0.0.0", # set by the release workflow, with the version above
 ]
+
+[project.urls]
+Homepage = "https://github.com/permitio/opal"
+Repository = "https://github.com/permitio/opal"
 
 [project.scripts]
 opal-client = "opal_client.cli:cli"

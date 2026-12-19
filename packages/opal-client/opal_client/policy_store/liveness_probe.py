@@ -11,7 +11,7 @@ Subclasses provide:
   True iff the engine answered with a 2xx. Must not catch the exceptions
   the loop relies on (`aiohttp.ClientError`, `asyncio.TimeoutError`); the
   mixin's outer loop classifies and logs them.
-- `_set_engine_reachable(value)` / `_get_engine_reachable()` — read/write
+- `_set_engine_reachable(*, value)` / `_get_engine_reachable()` — read/write
   the boolean storage location used by `is_healthy()`.
 - `_probe_log_label` (optional) — a short human-readable label (e.g. "OPA",
   "Cedar") used in log messages.
