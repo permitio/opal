@@ -941,7 +941,7 @@ jobs:
             }' >"${payload}"
           if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
             --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
+            --config <(printf 'url = "%s"\n' "${webhook}") >/dev/null; then
             echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
             exit 1
           fi

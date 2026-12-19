@@ -25,7 +25,7 @@ from typing import ClassVar, NamedTuple, NoReturn
 import pytest
 import yaml
 
-from conftest import ThrowawayRepo
+from conftest import ScriptRun, ThrowawayRepo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
@@ -2194,7 +2194,7 @@ NOTICES = {
         ),
         environment=None,
         permissions={},
-        poster="curl --fail --silent --show-error --max-time 10",
+        poster="curl --fail --silent --show-error --proto '=https' --max-time 10",
     ),
     "on_release.yml": Notice(
         condition="${{ always() && github.event_name == 'release' }}",
@@ -3483,3 +3483,111 @@ def test_a_notice_lists_the_jobs_its_notify_job_needs(
     needs = needs_of(workflow_jobs(workflow)[job])
 
     assert sorted(ts_job_list(path, constant)) == sorted(needs)
+
+
+# A curl stand-in for the Slack steps: it keeps its arguments and what its --config file says, and
+# drains the payload it is given on stdin.
+SLACK_CURL = r"""printf '%s\n' "$@" >>"$CURL_ARGS"
+previous=''
+for arg in "$@"; do
+  if [[ $previous == --config ]]; then
+    cat -- "$arg" >>"$CURL_CONFIG"
+  fi
+  previous=$arg
+done
+cat >/dev/null
+"""
+HTTPS_WEBHOOK = "https://hooks.slack.com/services/T000/B000/planted"
+HTTP_WEBHOOK = "http://hooks.slack.com/services/T000/B000/planted"
+SLACK_STEPS = [
+    pytest.param("tests.yml", "Post to Slack", "ci", id="ci-notice"),
+    pytest.param("on_release.yml", "Post that the run failed", "fallback", id="release-fallback"),
+]
+
+
+def slack_step_env(kind: str, webhook: str, tmp: Path) -> dict[str, str]:
+    """The variables a Slack step gets from its workflow, with the webhook it is given."""
+    shared = {
+        "GITHUB_REPOSITORY": "permitio/opal",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_RUN_ID": "4242",
+        "GITHUB_SHA": "0123456789abcdef0123456789abcdef01234567",
+        "CURL_ARGS": str(tmp / "curl-args"),
+        "CURL_CONFIG": str(tmp / "curl-config"),
+    }
+    if kind == "ci":
+        return {**shared, "RESULT": "failure", "SLACK_WEBHOOK_URL": webhook}
+    return {
+        **shared,
+        "WEBHOOK": webhook,
+        "SECRET_NAME": "SLACK_WEBHOOK_URL",
+        "TITLE": ":x: Release alert: the release workflow failed",
+        "DETAIL": "The release workflow for v1.0.0 could not post its result.",
+        "GITHUB_EVENT_NAME": "release",
+        "RUNNER_TEMP": str(tmp),
+    }
+
+
+def run_slack_step(
+    repo: ThrowawayRepo, file_name: str, step_name: str, kind: str, webhook: str
+) -> ScriptRun:
+    """Run a Slack step of a workflow as the runner does, with a fake curl."""
+    workflow = load(WORKFLOWS / file_name)
+    job = "notify"
+    (step,) = [step for step in steps_of(jobs_of(workflow)[job]) if step.get("name") == step_name]
+    repo.stub("curl", SLACK_CURL)
+    write_step(repo, workflow, step)
+    return repo.run("run-step.sh", env=slack_step_env(kind, webhook, repo.tmp))
+
+
+@pytest.mark.parametrize(("file_name", "step_name", "kind"), SLACK_STEPS)
+def test_a_slack_step_posts_over_https_with_the_url_out_of_curls_arguments(
+    throwaway_repo: ThrowawayRepo, file_name: str, step_name: str, kind: str
+) -> None:
+    """The URL reaches curl through a --config file, so it is not in the process list.
+
+    The step adds --proto '=https' as well.
+    """
+    result = run_slack_step(throwaway_repo, file_name, step_name, kind, HTTPS_WEBHOOK)
+
+    assert result.returncode == 0, result.output
+    arguments = (throwaway_repo.tmp / "curl-args").read_text().splitlines()
+    assert HTTPS_WEBHOOK not in arguments
+    assert "--proto" in arguments
+    assert HTTPS_WEBHOOK in (throwaway_repo.tmp / "curl-config").read_text()
+
+
+@pytest.mark.parametrize(("file_name", "step_name", "kind"), SLACK_STEPS)
+def test_a_slack_step_refuses_an_http_webhook_and_posts_nothing(
+    throwaway_repo: ThrowawayRepo, file_name: str, step_name: str, kind: str
+) -> None:
+    result = run_slack_step(throwaway_repo, file_name, step_name, kind, HTTP_WEBHOOK)
+
+    assert result.returncode != 0, result.output
+    assert "not an https" in result.output
+    assert not (throwaway_repo.tmp / "curl-args").exists()
+
+
+def test_the_slack_steps_check_the_webhook_the_same_way() -> None:
+    """The CI notice and the release's fallback share no script, so each checks the URL inline.
+
+    The two checks must stay the same: the https Slack webhook pattern, and curl's URL from a
+    --config file with --proto '=https'.
+    """
+    patterns = []
+    for file_name, step_name in [
+        ("tests.yml", "Post to Slack"),
+        ("on_release.yml", "Post that the run failed"),
+    ]:
+        (step,) = [
+            step
+            for step in steps_of(jobs_of(load(WORKFLOWS / file_name))["notify"])
+            if step.get("name") == step_name
+        ]
+        run = run_of(step)
+        (pattern,) = re.findall(r"=~ (\^https://\S+\$) \]\]", run)
+        patterns.append(pattern)
+        assert "--proto '=https'" in run
+        assert "--config <(printf 'url = \"%s\"\\n'" in run
+
+    assert len(set(patterns)) == 1
