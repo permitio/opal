@@ -297,6 +297,24 @@ describe("main", () => {
     expect(logs.join("\n")).toContain("Posted the security scan report to Slack.");
   });
 
+  it("names trivy's failure as the cause when the other platform of an image passed", async () => {
+    // The log of scan_image, as security-scan.sh writes it: trivy.sh's output on the failed pull
+    // for linux/amd64 (a fake trivy that exits 1), then its output for linux/arm64, which passed.
+    const trivyOut =
+      "fake trivy: scanning\n" +
+      "trivy: Trivy exited 1\n" +
+      "trivy: DID NOT RUN\n" +
+      "trivy: /tmp/requirements.txt: 2 packages, 2 pins; Trivy 0.70.2\n" +
+      "trivy: vulnerabilities: none; HIGH or CRITICAL with a fixed version: 0 (report)\n" +
+      "trivy: PASS\n";
+    result("image-opal-server", "2", { out: trivyOut });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["image-opal-server"]))).toBe(0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("did not complete: Trivy exited 1");
+    expect(posts[0]).not.toContain("did not complete: vulnerabilities");
+  });
+
   it("returns 2 and names the argument when a source is unknown", async () => {
     result("floor", "0");
     const { io, logs } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });

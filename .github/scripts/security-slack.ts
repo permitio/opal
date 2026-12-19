@@ -305,7 +305,11 @@ function readText(path: string): string | null {
   }
 }
 
-/** Why a source did not complete: the last line of its log that names a cause. */
+/**
+ * Why a source did not complete. A failed target ends with a line that says it did not run, and
+ * the line before it is the cause, so that is taken first. Otherwise: the last line of the log
+ * that names a cause.
+ */
 function reasonOf(log: string | null): string {
   if (log === null) {
     return "it left no log";
@@ -314,6 +318,11 @@ function reasonOf(log: string | null): string {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
+  const ended = lines.findLastIndex((line) => line.endsWith("DID NOT RUN"));
+  const before = ended > 0 ? lines[ended - 1] : undefined;
+  if (before !== undefined && !NO_CAUSE.test(before)) {
+    return truncate(before.replace(SCRIPT_PREFIX, ""), MAX_REASON);
+  }
   const causes = lines.filter((line) => !NO_CAUSE.test(line));
   const last = causes.at(-1);
   if (last === undefined) {
