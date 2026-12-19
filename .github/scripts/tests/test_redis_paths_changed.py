@@ -16,16 +16,9 @@ from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/redis-paths-changed.sh"
 SERVER = "packages/opal-server/opal_server"
-SERVER_REQUIREMENTS = "packages/opal-server/requirements.txt"
-SHARED_REQUIREMENTS = "packages/requirements.txt"
-IMAGE_LOCK = "docker/lock/requirements.txt"
-REDIS_PIN = "redis==4.6.0 \\\n    --hash=sha256:aaaa\n    # via -r requirements.txt\n"
-REQUESTS_PIN = "requests==2.34.2 \\\n    --hash=sha256:bbbb\n"
-BROADCASTER_PIN = "permit-broadcaster==0.2.7 \\\n    --hash=sha256:cccc\n"
-PUBSUB_PIN = "fastapi-websocket-pubsub==1.0.1 \\\n    --hash=sha256:dddd\n"
-# A library that permit-broadcaster requires: the lock names permit-broadcaster in its "via" line.
-ASYNCPG_PIN = "asyncpg==0.30.0 \\\n    --hash=sha256:eeee\n    # via permit-broadcaster\n"
-LOCK = REDIS_PIN + REQUESTS_PIN + BROADCASTER_PIN + PUBSUB_PIN + ASYNCPG_PIN
+SERVER_PYPROJECT = "packages/opal-server/pyproject.toml"
+COMMON_PYPROJECT = "packages/opal-common/pyproject.toml"
+UV_LOCK = "uv.lock"
 SUITE_CONFTEST = (
     'CHOICES = ("postgres", "redis")\n'
     'if broadcaster == "redis":\n'
@@ -34,11 +27,39 @@ SUITE_CONFTEST = (
 )
 
 
+def locked(name: str, version: str) -> str:
+    """A package of uv.lock, which names the package in its file's URL, beside the version."""
+    file = f"{name.replace('-', '_')}-{version}.tar.gz"
+    return (
+        f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+        f'sdist = {{ url = "https://files.pythonhosted.org/packages/{file}" }}\n\n'
+    )
+
+
+def lock(**versions: str) -> str:
+    """A uv.lock of the packages below, at these versions unless the call names another."""
+    pins = {
+        "asyncpg": "0.30.0",
+        "fastapi_websocket_pubsub": "1.0.1",
+        "permit_broadcaster": "0.2.7",
+        "redis": "4.6.0",
+        "requests": "2.34.2",
+    }
+    return "".join(
+        locked(name.replace("_", "-"), version) for name, version in (pins | versions).items()
+    )
+
+
+def pyproject(*dependencies: str) -> str:
+    lines = "".join(f'    "{dependency}",\n' for dependency in dependencies)
+    return f"[project]\ndependencies = [\n{lines}]\n"
+
+
 class Repository:
     """A throwaway repository with the script and the code it reads.
 
     The script, the Redis code, a server module, the docs, the E2E suite's modules and the
-    requirements, committed on master, with the branch pr checked out from it.
+    packages' requirements, committed on master, with the branch pr checked out from it.
     """
 
     def __init__(self, repo: ThrowawayRepo) -> None:
@@ -55,11 +76,11 @@ class Repository:
         repo.write(f"{SERVER}/server.py", "SERVER = 1\n")
         repo.write("documentation/docs/index.mdx", "# OPAL\n")
         repo.write(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.7\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.7"),
         )
-        repo.write(SHARED_REQUIREMENTS, "fastapi_websocket_pubsub[postgres]>=1.0.1,<2\n")
-        repo.write(IMAGE_LOCK, LOCK)
+        repo.write(COMMON_PYPROJECT, pyproject("fastapi_websocket_pubsub[postgres]>=1.0.1,<2"))
+        repo.write(UV_LOCK, lock())
         repo.write("app-tests/docker-compose.yml", "services: {}\n")
         repo.write("app-tests/conftest.py", SUITE_CONFTEST)
         repo.write("app-tests/git-leak/conftest.py", 'REDIS = "redis://redis:6379"\n')
@@ -169,35 +190,31 @@ def test_moving_the_redis_broadcaster_away_says_yes(repository: Repository) -> N
     ("path", "text"),
     [
         pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.1,<5\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.1,<5", "permit-broadcaster[postgres]==0.2.7"),
             id="the server's redis range",
         ),
+        pytest.param(UV_LOCK, lock(redis="4.6.1"), id="the locked redis"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("redis==4.6.0", "redis==4.6.1"),
-            id="the images' redis pin",
+            "pyproject.toml",
+            pyproject("redis==4.6.1"),
+            id="a redis line of the root pyproject.toml",
         ),
-        pytest.param("requirements.txt", "redis==4.6.1\n", id="a redis line in another file"),
         pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.8\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.8"),
             id="the server's permit-broadcaster pin",
         ),
+        pytest.param(UV_LOCK, lock(permit_broadcaster="0.2.8"), id="the locked permit-broadcaster"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("permit-broadcaster==0.2.7", "permit-broadcaster==0.2.8"),
-            id="the images' permit-broadcaster pin",
-        ),
-        pytest.param(
-            SHARED_REQUIREMENTS,
-            "fastapi_websocket_pubsub[postgres]>=1.0.2,<2\n",
+            COMMON_PYPROJECT,
+            pyproject("fastapi_websocket_pubsub[postgres]>=1.0.2,<2"),
             id="the packages' fastapi_websocket_pubsub range",
         ),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("pubsub==1.0.1", "pubsub==1.0.2"),
-            id="the images' fastapi-websocket-pubsub pin",
+            UV_LOCK,
+            lock(fastapi_websocket_pubsub="1.0.2"),
+            id="the locked fastapi-websocket-pubsub",
         ),
     ],
 )
@@ -216,19 +233,13 @@ def test_a_redis_line_of_the_requirements_says_yes(
     ("path", "text"),
     [
         pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.4,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.7\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.4,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.7"),
             id="the server's click range",
         ),
+        pytest.param(UV_LOCK, lock(requests="2.35.0"), id="the locked requests"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("2.34.2", "2.35.0"),
-            id="the images' requests pin",
-        ),
-        pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("asyncpg==0.30.0", "asyncpg==0.31.0"),
-            id="a pin whose unchanged via line names permit-broadcaster",
+            UV_LOCK, lock(asyncpg="0.31.0"), id="a library that permit-broadcaster requires"
         ),
     ],
 )

@@ -1,7 +1,4 @@
-"""Transition tests: interleavings the end-state gates never drive.
-
-See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
-"""
+"""Transition tests: interleavings the end-state gates never drive."""
 
 import contextlib
 import os

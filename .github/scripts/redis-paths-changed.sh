@@ -10,8 +10,8 @@
 #   - an added or removed line that names redis, in any case, in the E2E suite's own modules
 #     (app-tests/*.py, not app-tests/git-leak): the Redis run's readiness check and compose file;
 #   - an added or removed line that names redis, in any case, or permit-broadcaster or
-#     fastapi-websocket-pubsub, the libraries the Redis broadcaster builds on, in a requirements
-#     file (requirements*.txt or requirements*.in), a pyproject.toml, or uv.lock.
+#     fastapi-websocket-pubsub, the libraries the Redis broadcaster builds on, in a pyproject.toml
+#     or uv.lock.
 #
 # It compares head with its merge base with base, as a pull request's diff does, so a change that
 # reached base after the branch point is not counted. A file moved away counts as a change.
@@ -34,7 +34,7 @@ REDIS_FILES=(
   app-tests/docker-compose-redis.yml
 )
 SUITE=(':(glob)app-tests/*.py')
-REQUIREMENTS=('*requirements*.txt' '*requirements*.in' '*pyproject.toml' 'uv.lock')
+REQUIREMENTS=('*pyproject.toml' 'uv.lock')
 REDIS_LINE='[Rr][Ee][Dd][Ii][Ss]'
 REQUIREMENT_LINE="$REDIS_LINE|broadcaster|websocket.pubsub"
 

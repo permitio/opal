@@ -5,7 +5,7 @@ Run this ONCE, under a pydantic v1 interpreter with a PRE-MIGRATION opal
 checkout importable, to produce the golden files the v2 suite asserts against.
 It is not part of the test run and never executes in CI.
 
-    # from a checkout of master (pydantic v1)
+    # from a checkout of a pre-migration commit (pydantic v1), which has a requirements.txt
     python -m pip install -r requirements.txt
     python generate_golden.py --out <this-branch>/.../wire_compat/golden
 

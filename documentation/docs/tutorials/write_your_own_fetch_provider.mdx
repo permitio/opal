@@ -63,8 +63,7 @@ Your minimum file tree should look like this:
 ├── LICENSE
 ├── README.md
 ├── opal_fetcher_postgres
-├── requirements.txt
-├── setup.py
+└── pyproject.toml
 ```
 
 It's pretty basic but we'll go through it anyways:
@@ -72,8 +71,19 @@ It's pretty basic but we'll go through it anyways:
 - `LICENSE` - an open-source license. OPAL itself uses the Apache 2.0 license.
 - `README.md` - a readme that describes your package, typically includes instructions how to install and use your fetch provider (recommended).
 - `opal_fetcher_postgres` - will be probably have a different name in your own fetch-provider, this is the name of the package after it is installed by pip. (In other words, the import inside python will look like this: `import opal_fetcher_postgres`).
-- `requirements.txt` - other pip packages required by your fetch-provider. At minimum, you will need the following packages: `opal-common` and `pydantic`.
-- `setup.py` - This file includes instructions how to install your fetch-provider package. [You can copy from us](https://github.com/permitio/opal-fetcher-postgres/blob/master/setup.py).
+- `pyproject.toml` - names your package, its version and the pip packages it requires. At minimum, you will need the following packages: `opal-common` and `pydantic`. For example:
+
+```toml
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opal-fetcher-postgres"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = ["asyncpg", "opal-common", "pydantic>=2"]
+```
 
 ### Step 2 - your provider module (general structure)
 
@@ -220,7 +230,7 @@ You may also reference the [provider module from the postgres fetcher](https://g
 
 Each fetch-provider might require specific values that will be passed to it as part of its configuration. The configuration is simply a [Pydantic](https://github.com/samuelcolvin/pydantic/) model that must derive from the `FetcherConfig` class.
 
-Let's analyze the real code of the [PostgresFetcherConfig](https://github.com/permitio/opal-fetcher-postgres/blob/master/opal_fetcher_postgres/provider.py#L31) class from the postgres fetcher.
+Let's analyze the real code of the [PostgresFetcherConfig](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py#L37) class from the postgres fetcher.
 
 ```python
 class PostgresConnectionParams(BaseModel):
@@ -312,7 +322,7 @@ class PostgresFetchProvider(BaseFetchProvider):
         """
 ```
 
-Let's reimplement the [postgres provider](https://github.com/permitio/opal-fetcher-postgres/blob/master/opal_fetcher_postgres/provider.py#L61) step-by-step.
+Let's reimplement the [postgres provider](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py#L81) step-by-step.
 
 #### The constructor
 
@@ -501,7 +511,7 @@ OPAL will parse this var as a comma-separated list, and for each item in the lis
 In our example, OPAL will import two python modules:
 
 1. `opal_common.fetcher.providers`: there's a trick in the [\_\_init\_\_.py](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/providers/__init__.py) file of the module that causes all classes in the directory to be added to `__all__` and thus to be available directly under the module. Since both `HttpFetchProvider` and `FastApiRpcFetchProvider` inherit from `BaseFetchProvider` - both of them will be found by OPAL and added to the fetcher register.
-2. `opal_fetcher_postgres.provider`: no special tricks here. if you look inside [that module](https://github.com/permitio/opal-fetcher-postgres/blob/master/opal_fetcher_postgres/provider.py), you will see that the class `PostgresFetchProvider` inherits from `BaseFetchProvider`.
+2. `opal_fetcher_postgres.provider`: no special tricks here. if you look inside [that module](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py), you will see that the class `PostgresFetchProvider` inherits from `BaseFetchProvider`.
 
 ### 1) Create a custom docker image containing your fetch provider
 

@@ -14,7 +14,7 @@ from opal_common.confi import Confi, confi
 
 FAKE_KEY = "FAKE-KEY-123"
 # A typo of "true" that OPAL must refuse, not read as a default.
-TYPO = "ture"  # codespell:ignore ture
+TYPO = "ture"
 TRUE_VALUES = ["true", "1", "yes", "on", "t", "y"]
 FALSE_VALUES = ["false", "0", "no", "off", "f", "n"]
 NOT_BOOLEANS = [TYPO, "enabled", "disabled", "2", "-1", "truee", "o n", "'true'"]

@@ -67,8 +67,8 @@ The service keeps its name, `broadcast_channel`, so the outage tests restart, ki
 Redis the way they do PostgreSQL. CI runs this lane in the E2E job of `tests.yml`, after the run
 on PostgreSQL and on the same images:
 - on a pull request that changes the Redis code: `opal_server/broadcast_redis.py`, `pubsub.py`,
-  `pubsub_resilience.py` or `redis_utils.py`, a line that names redis in a requirements file
-  or in the images' lock, or `docker-compose-redis.yml`
+  `pubsub_resilience.py` or `redis_utils.py`, a line that names redis in a `pyproject.toml`
+  or in `uv.lock`, or `docker-compose-redis.yml`
   (`.github/scripts/redis-paths-changed.sh` decides)
 - on every push to master or a release branch, and on every manual run, since the release
   runs no E2E tests of its own
@@ -148,7 +148,6 @@ The test policies are stored in `opal-tests-policy-repo-main/` and include:
 - `utils.rego` - Utility functions
 - `policy.cedar` - Cedar policy examples
 - `data.json` - Initial data
-- `.manifest` - Repository manifest
 
 ## Troubleshooting
 

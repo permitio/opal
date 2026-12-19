@@ -1468,9 +1468,6 @@ def test_no_dependabot_group_takes_the_majors_of_two_packages() -> None:
     shared = []
     for update in dependabot_updates():
         ecosystem = text_of(update, "package-ecosystem")
-        # A submodule update moves a pinned commit, so it has no semver level and no major.
-        if ecosystem == "gitsubmodule":
-            continue
         for name, group in map_of(update, "groups").items():
             settings = as_map(group, name)
             patterns = strs_of(settings, "patterns")
