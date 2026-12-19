@@ -24,6 +24,7 @@ from opal_common.git_utils.diff_viewer import DiffViewer
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
@@ -142,6 +143,26 @@ async def test_an_unmoved_head_builds_nothing(
 
     await callbacks.on_update(new, new)
 
+    assert pubsub.published == []
+
+
+@pytest.mark.asyncio
+async def test_a_clone_that_cannot_be_read_logs_one_line(
+    tmp_path: Path, scope_clone: _Clone
+) -> None:
+    """A repoint's notification is owed until it is told: no pass that fails logs a traceback."""
+    source, _, new = scope_clone
+    head = GitPolicyFetcher.repo_clone_path(tmp_path, source) / ".git" / "HEAD"
+    head.rename(head.with_name("HEAD.lost"))
+    pubsub = RecordingPubSub()
+    callbacks = _callbacks(tmp_path, source, pubsub, notify_all=True)
+
+    with capture_records() as records:
+        await callbacks.on_update(new, new)
+
+    [record] = starting_with(records.deployed, "Got exception for repo in path")
+    assert (record["level"].name, record["exception"]) == ("ERROR", None)
+    assert SCOPE_ID in record["message"]
     assert pubsub.published == []
 
 

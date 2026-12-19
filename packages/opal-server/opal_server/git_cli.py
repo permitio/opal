@@ -1889,7 +1889,7 @@ async def cli_fetch(
             # git fetched; only the mark of when it did is missing. What
             # reads FETCH_HEAD's age (a liveness probe) notices a disk that
             # stays full.
-            logger.exception(
+            logger.error(  # noqa: TRY400  # repeats at each fetch while the disk is full: one line
                 "Could not rewrite {path} after a fetch that succeeded: {err!r}",
                 path=fetch_head,
                 err=e,
@@ -3912,7 +3912,7 @@ def _remove_key_dir(path: Path) -> None:
     except FileNotFoundError:
         pass
     except OSError as e:
-        logger.exception(
+        logger.error(  # noqa: TRY400  # can repeat at each op of an SSH source: one line
             "Could not remove {path}, which holds SSH key material: {err!r}",
             path=path,
             err=e,

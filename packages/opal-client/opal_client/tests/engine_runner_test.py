@@ -1,10 +1,17 @@
+import asyncio
+from pathlib import Path
+
 import pytest
+from opal_client.config import opal_client_config
 from opal_client.engine.options import (
     AuthenticationScheme,
     AuthorizationScheme,
     LogLevel,
     OpaServerOptions,
 )
+from opal_client.engine.runner import OpaRunner
+from opal_common.tests.log_capture import capture_records, starting_with
+from tenacity import stop_after_attempt
 
 
 @pytest.mark.parametrize(
@@ -62,3 +69,30 @@ def test_opa_cli_explicit_value_does_not_leak_other_defaults() -> None:
         "--authorization=off",
         "--log-level=debug",
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_does_not_get_healthy_logs_one_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An engine that keeps failing is started again and again: no start logs a traceback."""
+    engine = tmp_path / "engine.sh"
+    engine.write_text("#!/bin/sh\n")
+    engine.chmod(0o700)
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(engine))
+
+    async def unhealthy() -> None:
+        msg = "Policy engine not healthy yet"
+        raise RuntimeError(msg)
+
+    runner = OpaRunner(options=OpaServerOptions())
+    monkeypatch.setattr(runner, "_wait_for_engine_health", unhealthy)
+    run_once = runner._run_process_until_terminated.retry_with(stop=stop_after_attempt(1))
+
+    with capture_records() as records:
+        await run_once(runner)
+        await asyncio.gather(*runner._background_tasks)
+
+    [failure] = starting_with(records.deployed, "Engine failed health check")
+    assert failure["message"] == "Engine failed health check: Policy engine not healthy yet"
+    assert (failure["level"].name, failure["exception"]) == ("ERROR", None)
