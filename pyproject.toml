@@ -91,7 +91,7 @@ ignore = [
     "PLR0913",
     # OPAL logs through loguru, which formats a message's arguments with str.format (`{}`).
     # These two count %-style placeholders, so they flag every loguru call that passes
-    # arguments. The few standard-library logging calls pass none.
+    # arguments. The few calls to a standard-library logger go unchecked with them.
     "PLE1205",
     "PLE1206",
 ]
