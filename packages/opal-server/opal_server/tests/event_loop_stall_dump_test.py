@@ -132,13 +132,17 @@ print(json.dumps({"arms": clock.arms, "dumps": clock.dumps}))
 # block_the_loop stalls the watchdog's next beat, once: it arms the timer, then
 # blocks until a dump names it, or for 30 s when none does. The timer fires once
 # an arm, so it is armed with the stall already on the stack: a machine that
-# stops the child between a beat and the stall cannot use it up before.
+# stops the child between a beat and the stall cannot use it up before. Another
+# thread looks for the dump: faulthandler reads the stalled thread's frames
+# without stopping it, and can find them invalid while that thread runs Python.
 _BLOCK_THE_LOOP = r"""
 import faulthandler
 import sys
+import threading
 import time
 
 arm = faulthandler.dump_traceback_later
+dump_written = threading.Event()
 
 
 def wait_until(condition):
@@ -152,13 +156,19 @@ def wait_until(condition):
 
 def dumped():
     with open(sys.argv[1]) as stderr:
-        return " in block_the_loop" in stderr.read()
+        return " in block_the_loop\n" in stderr.read()
+
+
+def look_for_the_dump():
+    if wait_until(dumped):
+        dump_written.set()
 
 
 def block_the_loop(timeout, file):
     faulthandler.dump_traceback_later = arm
+    threading.Thread(target=look_for_the_dump, daemon=True).start()
     arm(timeout, file=file)
-    wait_until(dumped)
+    dump_written.wait(30)
 """
 
 _STALL_CHILD = (
@@ -224,7 +234,7 @@ with TestClient(server.app) as client:
     if not wait_until(lambda: server._loop_watchdog._task):
         sys.exit("the server did not start its event loop watchdog")
     faulthandler.dump_traceback_later = block_the_loop
-    if not wait_until(dumped):
+    if not dump_written.wait(30):
         sys.exit("no dump names the stall")
     client.portal.call(asyncio.sleep, 0.3)
 """
