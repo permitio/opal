@@ -2,7 +2,7 @@ import asyncio
 import os
 from collections.abc import Iterator
 from multiprocessing import Process
-from typing import Any
+from typing import Any, override
 
 import pytest
 import uvicorn
@@ -15,7 +15,11 @@ from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchEvent,
     FastApiRpcFetchProvider,
 )
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.fetcher.providers.http_fetch_provider import (
+    HttpFetcherConfig,
+    HttpFetchEvent,
+    HttpFetchProvider,
+)
 from opal_common.tests.test_utils import wait_for_server
 
 # Configurable
@@ -115,6 +119,24 @@ async def test_simple_http_get_with_wait() -> None:
     async with FetchingEngine() as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
         assert data[DATA_KEY] == DATA_VALUE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["_config", "_open_session", "_response"])
+@pytest.mark.usefixtures("server", "http_client")
+async def test_a_subclass_can_keep_its_own_data_under_a_plain_name(name: str) -> None:
+    """An outside provider's attribute neither fails nor changes how the fetch ends."""
+
+    class Plugin(HttpFetchProvider):
+        @override
+        async def _process_(self, data: Any) -> object:
+            setattr(self, name, await super()._process_(data))
+            return getattr(self, name)
+
+    async with Plugin(HttpFetchEvent(url=f"{BASE_URL}{DATA_ROUTE}")) as provider:
+        data = await provider.process(await provider.fetch())
+
+    assert data == {DATA_KEY: DATA_VALUE}
 
 
 @pytest.mark.asyncio
