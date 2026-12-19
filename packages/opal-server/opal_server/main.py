@@ -13,17 +13,16 @@ except (UnreadableSettingError, ValueError) as error:
     exit_refused(error)
 
 
-def create_app(*args: Any, **kwargs: Any) -> FastAPI:
+def create_app(**kwargs: Any) -> FastAPI:
     """Create an OPAL server and return its FastAPI app.
 
     Args:
-        *args: Positional arguments for ``OpalServer``.
-        **kwargs: Keyword arguments for ``OpalServer``.
+        **kwargs: Arguments for ``OpalServer``, which takes them by name only.
 
     Returns:
         The server's FastAPI app.
     """
-    server = OpalServer(*args, **kwargs)
+    server = OpalServer(**kwargs)
     return server.app
 
 
