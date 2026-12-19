@@ -545,12 +545,14 @@ jobs:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
 
-  # On a pull request only: .github/scripts/vuln.sh resolves the ranges the published packages
-  # declare (packages/*/pyproject.toml) at their floor and at
-  # their ceiling, for Python 3.14, and fails when either tree has a vulnerability of
-  # high or critical severity that has a fixed version: raise the floor past it. It downloads uv
-  # and Trivy with fetch-tool.sh and runs them without a token. The scheduled security scan
-  # resolves and scans the same trees on the default branch.
+  # The ranges that the published packages declare (packages/*/pyproject.toml).
+  # .github/scripts/vuln.sh resolves them at their floor and at their ceiling, for Python 3.14, and
+  # fails when either tree has a vulnerability of high or critical severity that has a fixed
+  # version: raise the floor past it. It downloads uv and Trivy with fetch-tool.sh and runs them
+  # without a token. The scheduled security scan resolves and scans the same trees on the default
+  # branch. .github/scripts/check_floors.py then installs each package at the floor of its ranges
+  # and fails when a module does not import there or a command line does not start: the code needs a
+  # newer version of a dependency than the range asks for.
   vuln:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -567,6 +569,9 @@ jobs:
           python-version: '3.14'
       - name: Scan the floor and the ceiling of the published ranges
         run: .github/scripts/vuln.sh
+      - name: Check that the packages run at the floor of their ranges
+        if: ${{ !cancelled() }}
+        run: .github/scripts/check_floors.py
 
   # Every hook of .pre-commit-config.yaml on every file, with prek. The check moved here from its
   # own workflow so that the CI check needs it.

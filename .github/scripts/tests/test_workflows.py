@@ -593,17 +593,23 @@ class TestCiJob:
             "ci-aggregate.sh fails a skipped job that is not in PULL_REQUEST_JOBS"
         )
 
-    def test_the_vuln_job_scans_the_published_ranges_with_vuln_sh(
+    def test_the_vuln_job_scans_the_published_ranges_and_runs_their_floors(
         self, jobs: dict[str, Job]
     ) -> None:
-        """The vuln job runs vuln.sh and nothing else.
+        """The vuln job runs vuln.sh and check_floors.py and nothing else.
 
         vuln.sh resolves the packages' requirements at their floor and ceiling and fails on a
-        fixable HIGH or CRITICAL vulnerability.
+        fixable HIGH or CRITICAL vulnerability. check_floors.py installs each package at its floor
+        and fails when a module does not import or a command line does not start. It runs after a
+        failed scan too, so one run reports both.
         """
-        runs = [run_of(step) for step in steps_of(jobs["vuln"]) if "run" in step]
+        runs = [step for step in steps_of(jobs["vuln"]) if "run" in step]
 
-        assert runs == [".github/scripts/vuln.sh"]
+        assert [run_of(step) for step in runs] == [
+            ".github/scripts/vuln.sh",
+            ".github/scripts/check_floors.py",
+        ]
+        assert runs[1]["if"] == "${{ !cancelled() }}"
         assert jobs["vuln"]["permissions"] == {"contents": "read"}
 
 
