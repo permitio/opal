@@ -47,6 +47,7 @@ def labels(source: str, lines: set[int]) -> list[str]:
         ("packages/opal-server/opal_server/x_test.py", False),
         ("packages/opal-server/opal_server/test_x.py", False),
         ("packages/opal-server/conftest.py", False),
+        ("packages/opal-server/hatch_readme.py", False),
         ("packages/opal-server/README.md", False),
         ("packages/__packaging__.py", False),
         ("packages/opal-server/opal_server/tests/fixtures/repo.py", False),

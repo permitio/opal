@@ -159,7 +159,7 @@ def is_source(path: str) -> bool:
         and "tests" not in parts
         and not name.startswith("test_")
         and not name.endswith("_test.py")
-        and name != "conftest.py"
+        and name not in ("conftest.py", "hatch_readme.py")
     )
 
 
