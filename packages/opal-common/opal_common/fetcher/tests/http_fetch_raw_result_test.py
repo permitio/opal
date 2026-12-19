@@ -9,9 +9,12 @@ import warnings
 
 import pytest
 from aiohttp import ClientResponse, web
-from aiohttp.test_utils import TestServer
-from opal_common.fetcher.events import FetchEvent
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig, HttpFetchProvider
+from aiohttp.test_utils import BaseTestServer, TestServer
+from opal_common.fetcher.providers.http_fetch_provider import (
+    HttpFetcherConfig,
+    HttpFetchEvent,
+    HttpFetchProvider,
+)
 
 
 async def _reply(request: web.Request) -> web.StreamResponse:
@@ -23,12 +26,11 @@ async def _reply(request: web.Request) -> web.StreamResponse:
     return response
 
 
-async def _fetch_raw(server: TestServer, late: str, stay: float) -> ClientResponse:
+async def _fetch_raw(server: BaseTestServer, late: str, stay: float) -> ClientResponse:
     """The raw result, its provider kept open ``stay`` seconds after the headers came."""
-    event = FetchEvent(
+    event = HttpFetchEvent(
         url=str(server.make_url("/callback").with_query(late=late)),
-        fetcher="HttpFetchProvider",
-        config=HttpFetcherConfig(process_data=False).model_dump(),
+        config=HttpFetcherConfig(process_data=False),
     )
     async with HttpFetchProvider(event) as provider:
         result = await provider.process(await provider.fetch())
