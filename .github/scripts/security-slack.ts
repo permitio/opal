@@ -227,6 +227,13 @@ export interface Source {
 
 type JsonEntry = Readonly<Record<string, unknown>>;
 
+/** A findings file's entries; badLine is the number of the first line that is not JSON, or null. */
+interface Entries {
+  readonly findings: Finding[];
+  readonly secrets: Secret[];
+  readonly badLine: number | null;
+}
+
 export interface Report {
   readonly payload: SlackPayload;
   readonly summary: string;
@@ -382,6 +389,28 @@ function secretOf(entry: JsonEntry, info: SourceInfo): Secret {
   };
 }
 
+/** The findings and secrets of a source's findings file, up to its first line that is not JSON. */
+function readEntries(path: string, info: SourceInfo): Entries {
+  const findings: Finding[] = [];
+  const secrets: Secret[] = [];
+  const lines = (readText(path) ?? "").split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const entry = parseEntry(line);
+    if (entry === null) {
+      return { findings, secrets, badLine: index + 1 };
+    }
+    if (info.kind === "secrets" || info.kind === "verified") {
+      secrets.push(secretOf(entry, info));
+    } else {
+      findings.push(vulnerabilityOf(entry, info));
+    }
+  }
+  return { findings, secrets, badLine: null };
+}
+
 /** One source's result from the results directory. A broken result never reads as clean. */
 export function readSource(results: string, name: SourceName): Source {
   const info = SOURCES[name];
@@ -397,26 +426,14 @@ export function readSource(results: string, name: SourceName): Source {
   if (exitCode < 0 || exitCode > 3) {
     return { ...base, exitCode: 2, reason: `its exit code '${trimmedExit}' is not 0 to 3` };
   }
+  const { findings, secrets, badLine } = readEntries(join(results, `${name}.findings`), info);
   if (exitCode === 2) {
-    return { ...base, exitCode, reason: reasonOf(readText(join(results, `${name}.out`))) };
+    // A source that did not complete keeps the findings it reported; its reason says it is partial.
+    const reason = reasonOf(readText(join(results, `${name}.out`)));
+    return { ...base, exitCode, reason, findings, secrets };
   }
-  const findings: Finding[] = [];
-  const secrets: Secret[] = [];
-  const lines = (readText(join(results, `${name}.findings`)) ?? "").split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (line.trim() === "") {
-      continue;
-    }
-    const entry = parseEntry(line);
-    if (entry === null) {
-      const reason = `line ${index + 1} of its findings is not a JSON object`;
-      return { ...base, exitCode: 2, reason };
-    }
-    if (info.kind === "secrets" || info.kind === "verified") {
-      secrets.push(secretOf(entry, info));
-    } else {
-      findings.push(vulnerabilityOf(entry, info));
-    }
+  if (badLine !== null) {
+    return { ...base, exitCode: 2, reason: `line ${badLine} of its findings is not a JSON object` };
   }
   if (exitCode === 1 && findings.length === 0 && secrets.length === 0) {
     return { ...base, exitCode: 2, reason: "it reported findings but listed none" };

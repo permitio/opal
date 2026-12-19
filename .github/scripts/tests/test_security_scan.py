@@ -74,6 +74,7 @@ echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 TRIVY = """\
 set -euo pipefail
 case $2 in
+image-arm64:permitio/opal-server:latest) key=image-opal-server-arm64 ;;
 image*:permitio/opal-server:latest) key=image-opal-server ;;
 image*:permitio/opal-client:latest) key=image-opal-client ;;
 */floor/requirements.txt) key=floor ;;
@@ -645,3 +646,15 @@ def test_the_report_annotations_are_read_as_commands_after_the_resume_line(scan:
     assert token is not None, result.output
     resume_at = result.stdout.index(f"::{token.group(1)}::")
     assert result.stdout.index("::notice title=Security report::posted") > resume_at
+
+
+def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan) -> None:
+    """The image is incomplete, and the platform that scanned still reports what it found."""
+    scan.give("image-opal-server", [pyjwt()])
+    scan.fail("image-opal-server-arm64", "Trivy listed no package in permitio/opal-server:latest")
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 2, result.output
+    message = scan.posted()
+    assert "CVE-2026-1" in message
+    assert "did not complete: Trivy listed no package" in message

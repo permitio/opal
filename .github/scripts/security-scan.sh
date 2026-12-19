@@ -242,18 +242,23 @@ scan_pypi() {
 
 # scan_image <name> <image> scans a published image.
 # scan_image <name> <ref> scans the image for linux/amd64 and linux/arm64, and merges the two
-# results into the source's findings: a line that both platforms report is listed once.
+# results into the source's findings: a line that both platforms report is listed once. A platform
+# that did not complete still leaves the findings it reported, and the source returns 2.
 scan_image() {
-  local name=$1 amd64=0 arm64=0
+  local name=$1 amd64=0 arm64=0 found=()
   echo "$2 for linux/amd64 and linux/arm64" >"$results/$name.state"
   scan_target "$name" "image:$2" || amd64=$?
   scan_target "$name-arm64" "image-arm64:$2" || arm64=$?
+  for file in "$results/$name.findings" "$results/$name-arm64.findings"; do
+    [[ ! -f $file ]] || found+=("$file")
+  done
+  if ((${#found[@]} > 0)); then
+    sort -u -- "${found[@]}" >"$work/$name.merged" || return 2
+    mv -- "$work/$name.merged" "$results/$name.findings" || return 2
+  fi
   if [[ $amd64 -eq 2 || $arm64 -eq 2 ]]; then
     return 2
   fi
-  sort -u -- "$results/$name-arm64.findings" "$results/$name.findings" >"$work/$name.merged" ||
-    return 2
-  mv -- "$work/$name.merged" "$results/$name.findings" || return 2
   [[ ! -s $results/$name.findings ]] || return 1
 }
 
