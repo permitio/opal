@@ -110,6 +110,9 @@ convention = "google"
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"websockets.legacy".msg = "Deprecated in websockets 17, and pytest cannot report its use here."
+
 [tool.ruff.lint.flake8-type-checking]
 # pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
 # move under `if TYPE_CHECKING:`.
@@ -257,6 +260,7 @@ filterwarnings = [
   # fastapi_websocket_pubsub 1.0.1 catches websockets 17's deprecated InvalidStatusCode alias.
   'ignore:websockets\.exceptions\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_pubsub\.pub_sub_client',
   # websockets 17 deprecates websockets.legacy, which those InvalidStatusCode aliases import.
+  # The warning names websockets whoever imports it, so ruff bans the import in OPAL (TID251).
   'ignore:websockets\.legacy is deprecated:DeprecationWarning:websockets\.legacy',
 ]
 # Each async fixture runs in its test's event loop. Set, as pytest-asyncio warns when it is not.
