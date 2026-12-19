@@ -50,8 +50,10 @@ def _option(argv: list[str], name: str) -> str:
 def test_the_key_file_is_never_readable_by_others(monkeypatch: pytest.MonkeyPatch) -> None:
     """Not even before the key is in it whole.
 
-    The file is made with mode 0600, not chmod-ed after the write.
+    The file is made with mode 0600: with every later mode change a no-op,
+    and no umask to narrow the mode it is made with, it still is 0600.
     """
+    monkeypatch.setattr(env.os, "fchmod", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(env.os, "chmod", lambda *_args, **_kwargs: None)
     old = os.umask(0)
     try:
