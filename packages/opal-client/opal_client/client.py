@@ -295,6 +295,20 @@ class OpalClient:
             verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
         )
 
+    # The rehydration callbacks read the updaters and the connectivity flag when they run, so they
+    # follow an updater replaced after construction and a runtime enable/disable toggle.
+    async def _rehydrate_policy(self) -> None:
+        updater = self.policy_updater
+        if updater is None or not updater or self.opal_server_connectivity_disabled:
+            return
+        await updater.trigger_update_policy(force_full_update=True)
+
+    async def _rehydrate_data(self) -> None:
+        updater = self.data_updater
+        if updater is None or not updater or self.opal_server_connectivity_disabled:
+            return
+        await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
+
     def _init_engine_runner(
         self,
         *,
@@ -310,30 +324,11 @@ class OpalClient:
             if self.offline_mode_enabled:
                 rehydration_callbacks.append(self.load_store_from_backup)
 
-            # Rehydration callbacks check connectivity flag at execution time
-            # so they work correctly after runtime enable/disable toggles
-            # (the client never replaces its updaters)
-            policy_updater = self.policy_updater
-            if policy_updater is not None and policy_updater:
+            if self.policy_updater is not None and self.policy_updater:
+                rehydration_callbacks.append(self._rehydrate_policy)
 
-                async def _rehydrate_policy() -> None:
-                    if not self.opal_server_connectivity_disabled:
-                        await policy_updater.trigger_update_policy(
-                            force_full_update=True,
-                        )
-
-                rehydration_callbacks.append(_rehydrate_policy)
-
-            data_updater = self.data_updater
-            if data_updater is not None and data_updater:
-
-                async def _rehydrate_data() -> None:
-                    if not self.opal_server_connectivity_disabled:
-                        await data_updater.get_base_policy_data(
-                            data_fetch_reason="policy store rehydration",
-                        )
-
-                rehydration_callbacks.append(_rehydrate_data)
+            if self.data_updater is not None and self.data_updater:
+                rehydration_callbacks.append(self._rehydrate_data)
 
             return OpaRunner.setup_opa_runner(
                 options=opa_options,
