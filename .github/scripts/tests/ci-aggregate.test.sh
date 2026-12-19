@@ -2,7 +2,7 @@
 # ci-aggregate.test.sh runs .github/scripts/ci-aggregate.sh on job results it makes up and checks
 # each exit code: 0 when every selected job succeeded, 1 when one did not, 2 when the check could
 # not run. Each case runs the script with only PATH and its own variables set. The pre-commit job
-# of .github/workflows/pre-commit.yml runs it; it needs jq.
+# of .github/workflows/tests.yml runs it; it needs jq.
 #
 # Exit codes: 0 when every case gave the exit code it wants; 1 otherwise, with each failing case's
 # output printed.

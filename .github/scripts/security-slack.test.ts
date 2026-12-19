@@ -331,8 +331,7 @@ describe("main", () => {
   });
 });
 
-// Parity with the Python report's tests (test_format_security_report.py): the same inputs, and the
-// same rules, checked on the Block Kit payload and the job summary.
+// The rules of the report, checked on the Block Kit payload and the job summary.
 
 const ALL_SOURCES: readonly SourceName[] = [
   "image-opal-server",
@@ -348,7 +347,7 @@ const ALL_SOURCES: readonly SourceName[] = [
   "verified-secrets",
 ];
 
-/** A finding line as trivy.sh writes it, with the Python test's defaults. */
+/** A finding line as trivy.sh writes it, with defaults for the fields a test does not set. */
 function finding(fields: Record<string, unknown>): Record<string, unknown> {
   const cve = typeof fields["id"] === "string" ? fields["id"].toLowerCase() : "";
   return {
@@ -369,7 +368,7 @@ function lines(...entries: Record<string, unknown>[]): string {
   return entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
 }
 
-/** Every source completed clean, with the states the Python fixture gives them. */
+/** Every source completed clean, with the states some of them give. */
 function allClean(): void {
   const states: Partial<Record<SourceName, string>> = {
     "pypi-latest": "opal-client==0.9.9 opal-server==0.9.9",
@@ -397,7 +396,7 @@ function lineWith(text: string, needle: string): string | undefined {
   return text.split("\n").find((line) => line.includes(needle));
 }
 
-describe("report parity with test_format_security_report.py", () => {
+describe("the report of a scan", () => {
   it("reads clean and lists nothing when every source is clean", () => {
     allClean();
     const report = build(REPO, RUN_URL, dir, ALL_SOURCES);

@@ -3,7 +3,7 @@
 # answers as OPA would, from the variables each case sets, and a fake sleep that returns at once,
 # and checks the exit code: 0 when OPA returns the example data within the 70 attempts the check
 # makes, 1 when it never does, 2 when the check cannot run. A case that wants a text also checks
-# that the output holds it. The pre-commit job of .github/workflows/pre-commit.yml runs it; it
+# that the output holds it. The pre-commit job of .github/workflows/tests.yml runs it; it
 # needs jq. The fakes stay in a temporary directory under RUNNER_TEMP (or TMPDIR).
 #
 # Exit codes: 0 when every case gave the exit code and the text it wants; 1 otherwise, with each
