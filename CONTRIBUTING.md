@@ -59,7 +59,7 @@ Please follow these guidelines:
 4. **Update Documentation**: Ensure any new features or configurations are documented.
 5. **Check Quality**: Run all tests and linters:
     ```bash
-    pytest
+    uv run --locked pytest
     prek run --all-files
     ```
 6. **Submit PR**: Open a pull request, linking to the issue and explaining your changes clearly.
@@ -132,14 +132,14 @@ More information about the available configurations can be found in the [OPAL do
 
 #### Using OPAL CLI
 ```bash
-opal-server run
-opal-client run
+uv run --locked opal-server run
+uv run --locked opal-client run
 ```
 
 #### Using uvicorn
 ```bash
-uvicorn opal_server.main:app --reload
-uvicorn opal_client.main:app --reload
+uv run --locked uvicorn opal_server.main:app --reload
+uv run --locked uvicorn opal_client.main:app --reload
 ```
 
 ### Building the Docker Images
