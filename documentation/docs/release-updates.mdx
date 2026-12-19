@@ -532,6 +532,12 @@ names that are gone are under [Removed](#removed).
   app.router.lifespan_context = lifespan
   ```
 
+  Code that started opal-server's app by running its router's startup handlers, such as a parent
+  app that mounts it, now starts nothing that way. Enter `app.router.lifespan_context(app)`
+  instead.
+
+- **`GitPolicyFetcher.repos_last_fetched` holds UTC times with a timezone.** Comparing one with a
+  time that has none, such as `datetime.now()`, raises `TypeError`: use `datetime.now(UTC)`.
 - **Renamed parameters.** Only a call that names one of them is affected: use the new name, or
   pass it by position.
   - opal-common: `type` of confi's `FromStr` is `value_type`; `name` of
@@ -646,6 +652,9 @@ names that are gone are under [Removed](#removed).
   configuration has been fetched and saved once; until then an entry that fails or is refused
   keeps it at 503, with a WARNING. Once ready, the client stays ready through later reloads. Off
   by default. See [Health checks](/tutorials/monitoring_opal#opal-client).
+- **More ERROR log lines carry a traceback.** About a dozen rare errors, such as a failed clean-up
+  after git or a data callback that raised, now print one below the same text and level. An alert
+  that counts tracebacks can count more of them.
 - **A force push to a scope's branch is logged and counted.** The server logs a WARNING with the
   old and the new head and counts `opal_server.policy_repo.history_rewritten`, tagged
   `repo:scope`, as it does for the policy repository. See
