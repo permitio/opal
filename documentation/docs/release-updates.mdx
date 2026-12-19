@@ -579,8 +579,10 @@ names that are gone are under [Removed](#removed).
   `PeriodicPublisher.wait_until_done` before `start`, and `NamedLock.release` of a lock that is
   not held. They raised `AttributeError` or `TypeError`, and `create_worker` returned a task that
   failed: change an `except` that names one of those.
-- **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on functions of the
-  three packages, for a type that is imported only for type checkers. Read them with
+- **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on some functions of
+  the three packages, mostly of opal-client and opal-server, for a type that is imported only for
+  type checkers. `inspect.signature()` still reads every method of `Confi`, `BaseFetchProvider`,
+  `HttpFetchProvider`, `AbstractPolicyStore` and `BasePolicyStoreClient`. Read the others with
   `inspect.signature(f, annotation_format=annotationlib.Format.FORWARDREF)` and
   `typing.get_type_hints(f, format=annotationlib.Format.FORWARDREF)`.
 - **Names that came with the release candidates** changed the same way, for code written against
