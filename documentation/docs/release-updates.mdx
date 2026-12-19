@@ -82,6 +82,10 @@ only (see [Removed](#removed)); and a user name alone in an http(s) `OPAL_POLICY
 its password left to a credential helper or `GIT_ASKPASS`, is sent with an empty password: put
 the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 
+Code that imports `opal_common`, `opal_client` or `opal_server` has changes of its own: renamed
+exceptions, parameters that must be passed by keyword, and more. See
+[Code that imports the packages](#code-that-imports-the-packages).
+
 #### Removed
 
 - **The eOPA client image.** OPAL 0.10.0 publishes no `permitio/opal-client-eopa` image. Its
@@ -132,21 +136,26 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
 - **Names in the Python packages that nothing in OPAL used.** Code that imports one of them must
-  carry its own copy:
+  carry its own copy, and a call that passes one of the parameters must leave it out:
   - opal-common: `opal_common.topics.listener` (`TopicListener`, `TopicCallback`);
     `ClientSideTopicPublisher` in `opal_common.topics.publisher`; `Emport`, `PyFrame`,
     `emport_by_class`, `get_caller`, `get_caller_module`, `co_to_dict` and
-    `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue` in
-    `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
+    `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue`, `T_result` and
+    `P_args` in `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
     `ArrayAppendAction`; `BaseFetchingEngine.terminate_tasks`; `FetcherRegister.BASIC_CONFIG`;
-    confi's `Placeholder`; and the `filterable_gen` parameter of `CommitViewer.get_node`.
+    confi's `Placeholder`; and the parameters `filterable_gen` of `CommitViewer.get_node`,
+    `ssh_key_file_path` of `RepoCloner` and `ignore` of
+    `BundleUtils.sorted_policy_modules_to_load`.
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
-    `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, and `POLICY_ACTIONS` and
-    `DATA_ACTIONS` of `OpaTransactionLogState`.
-  - opal-server: `ServerRole` in `opal_server.config`.
+    `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, `POLICY_ACTIONS` and
+    `DATA_ACTIONS` of `OpaTransactionLogState`, `root_dir` in `opal_client.cli`, and the
+    `creation_time` parameter of `PolicyStoreTransactionContextManager`.
+  - opal-server: `ServerRole` in `opal_server.config`, `root_dir` in `opal_server.cli`,
+    `PolicyFetcher.fetch` in `opal_server.git_fetcher`, and the `excluded_scope_id` parameter of
+    `find_scope_sharing_source` in `opal_server.scopes.purge`.
 
-  A name that an OPAL module imported but did not use can no longer be imported from that module:
-  import it from the module that defines it.
+  For names that were renamed, or that must be imported from another module, see
+  [Code that imports the packages](#code-that-imports-the-packages).
 - **The operation id `get_callback_by_key_callbacks__key__delete` in opal-client's OpenAPI
   document.** `DELETE /callbacks/{key}` is now `unregister_callback_callbacks__key__delete`, so a
   client generated from the document gets a new method name. The route itself is unchanged.
@@ -439,6 +448,156 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   start with one line that names the setting, as booleans and lists do; it used to end in a
   traceback that named none. An empty number setting now keeps its default, where it stopped the
   start. See [Configuration](/getting-started/configuration).
+
+#### Code that imports the packages
+
+These changes matter only to code that imports `opal_common`, `opal_client` or `opal_server`. The
+names that are gone are under [Removed](#removed).
+
+- **Exceptions end in `Error`.** The old names are gone: change each `import` and `except`.
+  - opal-common: `GitFailed` is `GitFailedError` in `opal_common.git_utils.exceptions`;
+    `TarSafeException` is `TarSafeError` in `opal_common.security.tarsafe`;
+    `InvalidJWTCryptoKeysException` is `InvalidJWTCryptoKeysError` in
+    `opal_common.authentication.signer`; `FetcherRegisterException` is `FetcherRegisterError` and
+    `NoMatchingFetchProviderException` is `NoMatchingFetchProviderError` in
+    `opal_common.fetcher.fetcher_register`.
+  - opal-client: `InvalidPolicyStoreTypeException` is `InvalidPolicyStoreTypeError` in
+    `opal_client.policy_store.policy_store_client_factory`.
+  - opal-server: `GitConcurrencyLimitExceeded` is `GitConcurrencyLimitExceededError` in
+    `opal_server.git_fetcher`.
+- **Parameters that must be passed by keyword.** A call that passes one of these by position
+  raises `TypeError`: name it in the call.
+  - opal-common: all but `remote_source_url` and `local_clone_path` of `GitPolicySource` and
+    `ApiPolicySource`; all but `repo_url` and `clone_path` of `RepoCloner`; `use_fixed_path` of
+    `RepoClonePathFinder`; `is_model` of `Confi` and of the config classes built on it, and
+    `description` of `Confi.list`; `force` of `TasksPool.shutdown`; `rethrow` of `log_exception`;
+    `reload` of `run_uvicorn`; and all the parameters of `obtain_token` and `publish_data_update`
+    in `opal_common.cli.commands`.
+  - opal-client: all but `opa_server_url` of `OpaClient`; all but `cedar_server_url` of
+    `CedarClient`; all but `store_type` and `url` of `PolicyStoreClientFactory.create` and
+    `PolicyStoreClientFactory.get`; and both parameters of `OpaTransactionLogState`.
+  - opal-server: all the parameters of `OpalServer` and of `opal_server.main.create_app`; all but
+    `publisher` and `pubsub_endpoint` of `setup_watcher_task`; all the parameters of `get_policy`
+    in `opal_server.policy.bundles.api`; all but `app` of `register_internal_stats_route`;
+    `remote_name` and `liveness_probe` of `GitPolicyFetcher`, and all but `hinted_hash` of its
+    `fetch_and_notify_on_changes`; all the parameters of `ScopesService.sync_scope` and
+    `ScopesService.sync_scopes`; and `publish` of `OpalStatistics.remove_client`.
+- **click 8.4.0 or later.** opal-common and opal-server no longer install next to an older click:
+  see [Dependencies and images](#dependencies-and-images).
+- **The method that ends a policy store's transaction is `end_transaction`.** 0.9 misspelled its
+  name, with the second `a` and the `c` of "transaction" swapped. OPAL calls only the new name: a
+  store of your own that overrides the old one must rename its method, and its call through
+  `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
+  keyword, as 0.9 did. In `BasePolicyStoreClient` the first and the third are now named
+  `_exc_type` and `_tb`, and the parameters after them must be passed by keyword.
+- **A store built on `LivenessProbeMixin` gets `value` by keyword.** Declare its method as
+  `def _set_engine_reachable(self, *, value)`.
+- **Startup and shutdown handlers added to opal-server's app do not run.** The app has a lifespan,
+  so FastAPI skips what `app.on_event` and `app.router.add_event_handler` add to it. Wrap its
+  lifespan instead. The app of opal-client still runs such handlers.
+
+  ```python
+  from contextlib import asynccontextmanager
+
+  from opal_server.main import create_app
+
+  app = create_app()
+  opal_lifespan = app.router.lifespan_context
+
+
+  @asynccontextmanager
+  async def lifespan(app):
+      async with opal_lifespan(app) as state:
+          ...  # your startup
+          yield state
+          ...  # your shutdown
+
+
+  app.router.lifespan_context = lifespan
+  ```
+
+- **Renamed parameters.** Only a call that names one of them is affected: use the new name, or
+  pass it by position.
+  - opal-common: `type` of confi's `FromStr` is `value_type`; `name` of
+    `opal_common.logger.get_logger` is `_name`; `service_name` of `configure_apm` is
+    `_service_name`.
+  - opal-server: `id` of `ScopeNotFoundError` is `scope_id`; `previous_head` of
+    `NewCommitsCallbacks.on_update` is `old_head`; `subscriber_id` of `ClientTracker.on_subscribe`
+    and `ClientTracker.on_unsubscribe` is `_subscriber_id`; `topics` of
+    `OpalStatistics.remove_client` is `_topics`; `subscription` of `LeaderScopePurger.handle` and
+    `handle_purge_message` is `_subscription`.
+- **Names to import from the module that defines them.** An OPAL module no longer offers every
+  name it imports for itself. For OPAL's own names:
+
+  | Name | Import it from | No longer in |
+  | --- | --- | --- |
+  | `ConfiEntry` | `opal_common.confi.types` | `opal_common.confi.cli` |
+  | `EncryptionKeyFormat` | `opal_common.authentication.types` | `opal_common.confi.confi` |
+  | `FetcherRegister` | `opal_common.fetcher.fetcher_register` | `opal_common.fetcher.engine.fetch_worker` |
+  | `OnFetchFailureCallback` | `opal_common.fetcher.engine.core_callbacks` | `opal_common.fetcher.engine.base_fetching_engine`, `opal_common.fetcher.engine.fetching_engine` |
+  | `BasePolicyStoreClient` | `opal_client.policy_store.base_policy_store_client` | `opal_client.client`, `opal_client.data.updater`, `opal_client.policy.updater` |
+  | `CallbackConfig` | `opal_client.callbacks.register` | `opal_client.callbacks.reporter` |
+  | `CallbacksRegister` | `opal_client.callbacks.register` | `opal_client.callbacks.api`, `opal_client.callbacks.reporter` |
+  | `CedarServerOptions` | `opal_client.engine.options` | `opal_client.client` |
+  | `OpaServerOptions` | `opal_client.engine.options` | `opal_client.client` |
+  | `DataUpdater` | `opal_client.data.updater` | `opal_client.data.api` |
+  | `FetcherConfig` | `opal_common.fetcher.events` | `opal_client.data.fetcher` |
+  | `JsonableValue` | `opal_common.schemas.data` | `opal_client.data.fetcher`, `opal_client.data.updater` |
+  | `JWTAuthenticator` | `opal_common.authentication.deps` | `opal_client.callbacks.api`, `opal_client.connectivity.api`, `opal_server.policy.webhook.api` |
+  | `PolicyStoreTransactionContextManager` | `opal_client.policy_store.base_policy_store_client` | `opal_client.data.updater` |
+  | `PolicyUpdater` | `opal_client.policy.updater` | `opal_client.policy.api` |
+  | `RemoteStatus` | `opal_common.schemas.store` | `opal_client.policy_store.base_policy_store_client` |
+  | `BasePolicySource` | `opal_common.sources.base_policy_source` | `opal_server.policy.watcher.task` |
+  | `DataUpdate` | `opal_common.schemas.data` | `opal_server.data.data_update_publisher` |
+  | `DataUpdatePublisher` | `opal_server.data.data_update_publisher` | `opal_server.data.api` |
+  | `GitWebhookRequestParams` | `opal_common.schemas.webhook` | `opal_server.policy.webhook.api` |
+  | `JWTSigner` | `opal_common.authentication.signer` | `opal_server.pubsub`, `opal_server.security.api`, `opal_server.security.jwks` |
+  | `PolicyBundle` | `opal_common.schemas.policy` | `opal_server.git_fetcher` |
+  | `PolicyUpdateMessageNotification` | `opal_common.schemas.policy` | `opal_server.scopes.service` |
+  | `PolicyWatcherTask` | `opal_server.policy.watcher.task` | `opal_server.server` |
+  | `RedisDB` | `opal_server.redis_utils` | `opal_server.scopes.scope_repository` |
+  | `ScopesService` | `opal_server.scopes.service` | `opal_server.scopes.api` |
+  | `ServerDataSourceConfig` | `opal_common.schemas.data` | `opal_server.server` |
+  | `StaticBearerAuthenticator` | `opal_common.authentication.deps` | `opal_server.security.api` |
+  | `TopicPublisher` | `opal_common.topics.publisher` | `opal_server.policy.watcher.callbacks`, `opal_server.policy.watcher.factory` |
+  | `VersionedFile` | `opal_common.git_utils.commit_viewer` | `opal_server.scopes.service` |
+  | `cast_private_key` | `opal_common.authentication.casting` | `opal_server.scopes.api` |
+
+  The same goes for names of the standard library and of other packages, such as `Optional`,
+  `FastAPI`, `PubSubEndpoint`, `PubSubClient` and GitPython's `Repo`: import them from the package
+  they belong to. `from ... import *` from `opal_common.confi`, `opal_common.engine`,
+  `opal_common.fetcher`, `opal_client.config` and `opal_client.logger` gives only the names in
+  the module's `__all__`.
+- **`str()` of an enum member gives its value.** `str(WaitStrategy.fixed)` is `fixed`, where it was
+  `WaitStrategy.fixed`. Code that needs the old text builds it from the member's class and `name`.
+  Comparing a member with its value works as before.
+  - opal-common: `SecretFormat` in `opal_common.cli.commands`, `TransactionType` in
+    `opal_common.schemas.store` and `SecretTypeEnum` in `opal_common.schemas.webhook`.
+  - opal-client: `WaitStrategy` in `opal_client.policy.options`.
+- **Using an object before it is ready raises `RuntimeError`.** `FetchingEngine.queue_url`,
+  `queue_fetch_event` and `create_worker` before `start_workers`,
+  `GitPolicySource.check_for_changes` before `get_initial_policy_state_from_remote`,
+  `PeriodicPublisher.wait_until_done` before `start`, and `NamedLock.release` of a lock that is
+  not held. They raised `AttributeError` or `TypeError`, and `create_worker` returned a task that
+  failed: change an `except` that names one of those.
+- **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on functions of the
+  three packages, for a type that is imported only for type checkers. Read them with
+  `inspect.signature(f, annotation_format=annotationlib.Format.FORWARDREF)` and
+  `typing.get_type_hints(f, format=annotationlib.Format.FORWARDREF)`.
+- **Names that came with the release candidates** changed the same way, for code written against
+  0.10.0-rc.7:
+  - opal-common: `PolicyBundleTooLarge` is `PolicyBundleTooLargeError` in
+    `opal_common.sources.api_policy_source`. By keyword only: `require_exp` and
+    `revoked_token_ids` of `JWTSigner` and `JWTVerifier`, `sensitive` of confi's `FromStr`, and
+    `flagged` of `is_sensitive` in `opal_common.confi.types`.
+  - opal-client: `EngineStartRefused` is `EngineStartRefusedError` in `opal_client.engine.runner`.
+  - opal-server: `GitHostShareExceeded` is `GitHostShareExceededError` and `GitScopeOpInFlight` is
+    `GitScopeOpInFlightError` in `opal_server.git_fetcher`. By keyword only: `resubscribe` of
+    `RedisBroadcastBackend` and `notify_all` of `NewCommitsCallbacks`. `channel` of
+    `RedisBroadcastBackend.subscribe` and `RedisBroadcastBackend.unsubscribe` is `group`. Import
+    `JWTAuthenticator` from `opal_common.authentication.deps`, not from `opal_server.debug_stats`,
+    `opal_server.policy.bundles.api` or `opal_server.statistics`, and `Scope` from
+    `opal_common.schemas.scopes`, not from `opal_server.scopes.orphans`.
 
 #### Operations
 
@@ -754,6 +913,9 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   [offline mode](/getting-started/configuration#opal_offline_mode_enabled) never wrote its policy
   store backup: it logged `failed to backup policy store` each time. The images ship tenacity
   9.2.1 and aiofiles 25.1.0.
+- **click 8.4.0 or later.** opal-common and opal-server require click 8.4.0 or later, below 9,
+  where 0.9 took click 8.1.3 or later; opal-client gets it through opal-common. An environment that
+  pins an older click must move it. The images ship click 8.5.1.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
