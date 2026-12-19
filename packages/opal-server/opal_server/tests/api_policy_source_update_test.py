@@ -24,8 +24,8 @@ from git import Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
-from opal_common.security.tarsafe import TarSafeException
-from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLarge
+from opal_common.security.tarsafe import TarSafeError
+from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLargeError
 from opal_common.topics.publisher import TopicPublisher
 from opal_server.config import PolicyBundleServerType, opal_server_config
 from opal_server.policy.bundles.api import router
@@ -197,10 +197,10 @@ async def test_a_refused_bundle_keeps_the_last_policy_served(
         assert v1[1] == {"policy.rego": V1["policy.rego"]}
 
         bundle_server.bundle = _bundle({**V2, "../outside.rego": "package out\n"})
-        with pytest.raises(TarSafeException):
+        with pytest.raises(TarSafeError):
             await _check(source)
         assert _served(client) == v1
-        with pytest.raises(TarSafeException):
+        with pytest.raises(TarSafeError):
             await _check(source)
         assert _served(client) == v1
         assert bundle_server.requests == 3, "a check retried a refused bundle"
@@ -424,13 +424,13 @@ async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
         bundle_server.bundle = _big_bundle()
         assert len(bundle_server.bundle) > LIMIT
 
-        with pytest.raises(PolicyBundleTooLarge, match=f"over {LIMIT} bytes"):
+        with pytest.raises(PolicyBundleTooLargeError, match=f"over {LIMIT} bytes"):
             await _check(source)
         assert _served(client) == v1
         downloaded = tmp_path / "bundle.tar.gz"
         assert not downloaded.exists() or downloaded.stat().st_size <= LIMIT
         requests = bundle_server.requests
-        with pytest.raises(PolicyBundleTooLarge):
+        with pytest.raises(PolicyBundleTooLargeError):
             await _check(source)
         assert bundle_server.requests == requests + 1
 

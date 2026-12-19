@@ -43,7 +43,7 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
@@ -554,7 +554,7 @@ async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stop
     else:
         repository = store.repository()
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         await scope_repository_module.reseal_at_start(repository, refuse=True)
 
     message = str(refused.value)
@@ -653,7 +653,7 @@ async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(sto
         await store.repository(key=lost).put(_scope(f"lost-{index}"))
     repository = store.repository(key=_key("k1"))
 
-    with pytest.raises(StartRefused) as refused:
+    with pytest.raises(StartRefusedError) as refused:
         await scope_repository_module.reseal_at_start(repository, refuse=True)
 
     message = str(refused.value)
@@ -868,7 +868,7 @@ def test_the_preload_refuses_a_record_of_a_lost_key_before_its_sync(
     preload.store_sealed(_scope("lost", _auth("userpass", _secret())), _key("k9"))
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", _key("k1"))
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         task_module.ScopesPolicyWatcherTask.preload_scopes()
 
     assert "'k9'" in str(refused.value)

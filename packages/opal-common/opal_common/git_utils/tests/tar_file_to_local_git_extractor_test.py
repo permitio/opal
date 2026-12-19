@@ -17,7 +17,7 @@ from opal_common.git_utils import tar_file_to_local_git_extractor
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
-from opal_common.security.tarsafe import TarSafeException
+from opal_common.security.tarsafe import TarSafeError
 from opal_common.tests.redaction_fixtures import capture_logs
 
 V1 = {"policy.rego": "package v1\n", "data/roles.json": '{"v": 1}\n'}
@@ -554,11 +554,11 @@ def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path: Path, c
 REFUSED_BUNDLES = {
     "traversal": (
         [*_policy(V2), _file("../outside.rego", "package outside\n")],
-        TarSafeException,
+        TarSafeError,
     ),
     "absolute-link": (
         [*_policy(V2), _symlink("passwd", "/etc/passwd")],
-        TarSafeException,
+        TarSafeError,
     ),
     "empty": ([], ValueError),
     "only-git-folder": (
@@ -567,7 +567,7 @@ REFUSED_BUNDLES = {
     ),
     "hard-link-to-a-left-out-link": (
         [*_policy(V2), _symlink("l", ".git/hooks"), _hard_link("h", "l")],
-        TarSafeException,
+        TarSafeError,
     ),
     "hard-link-to-a-link": (
         [
@@ -576,27 +576,27 @@ REFUSED_BUNDLES = {
             _symlink("a/b/c/l", "../../../x"),
             _hard_link("h", "a/b/c/l"),
         ],
-        TarSafeException,
+        TarSafeError,
     ),
     "hard-link-to-a-link-into-git": (
         [*_policy(V2), _symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
-        TarSafeException,
+        TarSafeError,
     ),
     "hard-link-to-a-left-out-file": (
         [*_policy(V2), _file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
-        TarSafeException,
+        TarSafeError,
     ),
     "hard-link-to-a-later-file": (
         [*_policy(V2), _hard_link("h", "later.rego"), _file("later.rego", "x")],
-        TarSafeException,
+        TarSafeError,
     ),
     "hard-link-to-a-folder": (
         [*_policy(V2), _dir("d"), _hard_link("h", "d")],
-        TarSafeException,
+        TarSafeError,
     ),
     "file-through-a-symlink": (
         [*_policy(V2), _dir("sub"), _symlink("link", "sub"), _file("link/x.rego", "x")],
-        TarSafeException,
+        TarSafeError,
     ),
 }
 

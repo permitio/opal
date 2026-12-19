@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 from git import GitCommandError, GitError, Repo
 from opal_common.git_utils.branch_tracker import record_fetch
 from opal_common.git_utils.env import provide_git_ssh_environment
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.url_credentials import (
     git_credential_env,
     remote_url_for_git,
@@ -213,7 +213,7 @@ class RepoCloner:
         return await loop.run_in_executor(None, self._attempt_clone_from_url)
 
     def _attempt_clone_from_url(self) -> CloneResult:
-        """Clones the repo from url or throws GitFailed.
+        """Clones the repo from url or throws GitFailedError.
 
         git is given the URL without a user and password of an http(s)
         URL, and gets them from its environment (url_credentials), so that
@@ -226,19 +226,19 @@ class RepoCloner:
             # The SSH host-key settings, or the URL's credentials: no try can
             # fix them. One line, no traceback: it could show the credentials.
             logger.error("cannot clone policy repo: {error}", error=str(e))  # noqa: TRY400
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
         _clone_func = partial(self._clone, env=env)
         _clone_with_retries = retry(**self._retry_config)(_clone_func)
         try:
             repo = _clone_with_retries()
         except (GitError, GitCommandError) as e:
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
         except RetryError as e:
             logger.exception(
                 "cannot clone policy repo: {error}",
                 error=redact_url_in_text(str(e), self.url),
             )
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
         else:
             logger.info("Clone succeeded", repo_path=self.path)
             # A clone is a fetch of every branch.

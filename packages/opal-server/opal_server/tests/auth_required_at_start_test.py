@@ -45,7 +45,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import get_default_algorithms
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 from opal_common.tests.keyless_start import (
     COLOUR,
     REPO_ROOT,
@@ -228,7 +228,7 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, verification_keys)
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         _server()
 
     message = str(refused.value)
@@ -257,9 +257,9 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     auth_disabled: bool,
     refusal: str,
 ) -> None:
-    """The ERROR and the refusal name both key settings, and the refusal is a StartRefused.
+    """The ERROR and the refusal name both key settings, and the refusal is a StartRefusedError.
 
-    opal_server.main ends a StartRefused with exit code 3.
+    opal_server.main ends a StartRefusedError with exit code 3.
 
     Mutation: without the key pair check, a pair of two types ends the start
     with a TypeError; a pair of one type that does not match, with an
@@ -271,7 +271,7 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm))
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         _server()
 
     message = str(refused.value)

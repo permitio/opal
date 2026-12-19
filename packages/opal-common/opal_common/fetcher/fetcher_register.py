@@ -8,11 +8,11 @@ from opal_common.fetcher.logger import get_logger
 logger = get_logger("opal.fetcher_register")
 
 
-class FetcherRegisterException(Exception):  # noqa: N818  # a public exception name
+class FetcherRegisterError(Exception):
     """An error of the fetcher providers register."""
 
 
-class NoMatchingFetchProviderException(FetcherRegisterException):
+class NoMatchingFetchProviderError(FetcherRegisterError):
     """No fetch provider is registered under the name an event gives."""
 
 
@@ -73,7 +73,7 @@ class FetcherRegister:
         provider_class = self._config.get(name, None)
         if provider_class is None:
             msg = f"Couldn't find a match for - {name} , {event}"
-            raise NoMatchingFetchProviderException(msg)
+            raise NoMatchingFetchProviderError(msg)
         fetcher = provider_class(event)
         if event.retry is not None:
             fetcher.set_retry_config(event.retry)

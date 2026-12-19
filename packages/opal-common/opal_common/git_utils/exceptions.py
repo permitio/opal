@@ -1,4 +1,4 @@
-class GitFailed(Exception):  # noqa: N818  # a public name callers catch
+class GitFailedError(Exception):
     """An exception we throw on git failures that are caused by wrong assumptions.
 
     i.e: we want to track a non-existing branch, or git url is not

@@ -19,7 +19,7 @@ import opal_server.server as server_module
 import pytest
 import uvicorn
 from opal_common.config import opal_common_config
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.keyless_start import free_port, keyless_env, run
@@ -96,7 +96,7 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
         failed = await _run_watcher(source, monkeypatch)
 
     assert len(failed) == 1, failed
-    assert isinstance(failed[0], GitFailed), failed
+    assert isinstance(failed[0], GitFailedError), failed
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in _errors(logs)), _errors(logs)
 
 
@@ -122,7 +122,7 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
         failed = await _run_watcher(source, monkeypatch)
 
     assert len(failed) == 1, failed
-    assert isinstance(failed[0], GitFailed), failed
+    assert isinstance(failed[0], GitFailedError), failed
     assert any("no-such-branch" in e for e in _errors(logs)), _errors(logs)
 
 
@@ -153,7 +153,7 @@ async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
         failed = await _run_watcher(source, monkeypatch)
 
     assert len(failed) == 1, failed
-    assert isinstance(failed[0], GitFailed), failed
+    assert isinstance(failed[0], GitFailedError), failed
     errors = _errors(logs)
     refusals = [e for e in errors if "wrong remote url" in e]
     assert len(refusals) == 1, errors

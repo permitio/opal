@@ -45,7 +45,7 @@ from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone, cli_clone, cli_fetch
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     git_op_in_flight,
     hung_marker_dir,
@@ -798,7 +798,7 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(
         del on_gone, on_started  # passed by keyword, as run_git_cli_op passes them; not called
         ran.append(True)
 
-    with pytest.raises(GitConcurrencyLimitExceeded):
+    with pytest.raises(GitConcurrencyLimitExceededError):
         await run_git_cli_op(_op, timeout=5, busy_key="cap-key")
     assert ran == []
     assert not git_op_in_flight("cap-key")

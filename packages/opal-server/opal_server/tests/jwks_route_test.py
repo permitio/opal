@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import get_default_algorithms
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 from opal_common.tests.log_capture import capture_records
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.tests.scoped_topic_subscriptions_test import AUDIENCE, ISSUER
@@ -183,7 +183,7 @@ def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(
         signer=_signer(with_keys=True), jwks_url=JWKS_URL, jwks_static_dir=static_dir(tmp_path)
     )
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         endpoint.configure_app(FastAPI())
 
     message = str(refused.value)

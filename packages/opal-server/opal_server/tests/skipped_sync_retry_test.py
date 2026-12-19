@@ -42,7 +42,7 @@ from opal_server.git_cli import (
 )
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
-    GitScopeOpInFlight,
+    GitScopeOpInFlightError,
     _mark_git_op_done,
     _mark_git_op_started,
     _reset_git_executor_after_fork,
@@ -673,7 +673,7 @@ async def test_a_sync_outside_a_pass_counts_its_skip_and_logs_it_at_debug(
 #
 # A scope has one clone or fetch alive at a time, whatever its source: a PUT that
 # moves it to another repository while an op of the old one runs has its sync
-# refused (GitScopeOpInFlight). Outside a pass nothing else syncs the scope for
+# refused (GitScopeOpInFlightError). Outside a pass nothing else syncs the scope for
 # that PUT, so the sync waits for the old op to end, as long as that op may
 # live (git's stop past its timeout included), and then syncs the new source
 # once.
@@ -1009,7 +1009,7 @@ async def test_a_repoint_refused_on_a_shared_clone_writes_no_fetch_mark(
     clone = new._repo_path
     before = time.time() - 0.001
 
-    with pytest.raises(GitScopeOpInFlight, match="scope rp"):
+    with pytest.raises(GitScopeOpInFlightError, match="scope rp"):
         async with asyncio.timeout(30):  # the old op lingers until the test's end
             await new.fetch_and_notify_on_changes(force_fetch=True)
 
@@ -1028,7 +1028,7 @@ async def test_a_pass_sync_refused_for_the_scope_s_other_op_does_not_wait(
     await _until(lambda: git_op_in_flight(old.clone_source_id))
 
     new = _scope_fetcher(base, "rp", git_origin.url)
-    with GitPolicyFetcher.sync_pass(), pytest.raises(GitScopeOpInFlight, match="scope rp"):
+    with GitPolicyFetcher.sync_pass(), pytest.raises(GitScopeOpInFlightError, match="scope rp"):
         async with asyncio.timeout(30):  # the old clone runs on until let go
             await new.fetch_and_notify_on_changes(force_fetch=True)
 

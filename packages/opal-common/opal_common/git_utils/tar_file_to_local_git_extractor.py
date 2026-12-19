@@ -228,7 +228,7 @@ class TarFileToLocalGitExtractor:
             had none) and the bundle's commit (None if none was made).
 
         Raises:
-            TarSafeException: the bundle has a member, or a link target,
+            TarSafeError: the bundle has a member, or a link target,
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
             ValueError: the bundle has no member outside a .git folder, or the
@@ -368,7 +368,7 @@ class TarFileToLocalGitExtractor:
             mode(str): mode for TarSafe default to r:gz that can open tar.gz files
 
         Raises:
-            TarSafeException: a member, or a link target, is outside ``path``,
+            TarSafeError: a member, or a link target, is outside ``path``,
                 a member is a device, or a hard link's target is not a regular
                 file extracted before it; nothing is extracted.
             ValueError: the bundle has no member outside a .git folder.

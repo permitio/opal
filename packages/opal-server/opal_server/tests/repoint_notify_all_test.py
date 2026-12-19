@@ -26,7 +26,7 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
-    GitHostShareExceeded,
+    GitHostShareExceededError,
     GitPolicyFetcher,
     _HostOp,
     _mark_git_op_done,
@@ -217,7 +217,7 @@ def _at_its_host_share() -> Generator[None]:
             "host git.example has taken its share (2) of timed-out git ops "
             "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
-        raise GitHostShareExceeded(msg)
+        raise GitHostShareExceededError(msg)
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(_HostOp, "admit", refuse)

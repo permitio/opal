@@ -60,7 +60,7 @@ def read_revoked_token_ids(value: str) -> list[str]:
     With an INFO line saying how many there are (not which).
 
     Raises:
-        StartRefused: ``value`` is in neither form the setting takes; an
+        StartRefusedError: ``value`` is in neither form the setting takes; an
             ERROR names the setting first.
     """
     try:

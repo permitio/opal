@@ -6,7 +6,7 @@ from typing import Any, ClassVar, cast
 from git import GitCommandError, Head, Remote, Repo
 from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.git_utils.env import provide_git_ssh_environment
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.url_credentials import (
     git_credential_env,
     remote_url_for_git,
@@ -95,7 +95,7 @@ class BranchTracker:
                 release's clone keeps in it now, not at the first fetch.
 
         Raises:
-            GitFailed: the branch cannot be checked out (checkout), or
+            GitFailedError: the branch cannot be checked out (checkout), or
                 ``repo_url`` is given and the clone has no such remote.
         """
         self._repo = repo
@@ -140,7 +140,7 @@ class BranchTracker:
                 latest (Commit): the new top-most (latest) commit on the tracked branch
 
         Raises:
-            GitFailed: the clone has no such remote or branch, or git
+            GitFailedError: the clone has no such remote or branch, or git
                 cannot be given the SSH settings or the URL's user and
                 password (a newline or NUL in them, or a GIT_CONFIG_COUNT
                 in the environment that is not a count).
@@ -186,7 +186,7 @@ class BranchTracker:
             # The SSH host-key settings, or the URL's credentials: no try can
             # fix them. One line, no traceback: it could show the credentials.
             logger.error("cannot fetch the policy repo: {error}", error=str(e))  # noqa: TRY400
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
         self._forget_url_credentials(remote, repo_url)
 
         def _inner_fetch() -> None:
@@ -231,7 +231,7 @@ class BranchTracker:
         """Checkouts the desired branch; git's output.
 
         Raises:
-            GitFailed: the branch name is not one git takes for a branch
+            GitFailedError: the branch name is not one git takes for a branch
                 (_check_branch_name), or the checkout failed.
         """
         self._check_branch_name()
@@ -251,7 +251,7 @@ class BranchTracker:
                 branches_found=branches,
                 error=str(e),
             )
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
 
     def _check_branch_name(self) -> None:
         """Refuse a branch name ``git check-ref-format --branch`` does not take as it is.
@@ -261,7 +261,7 @@ class BranchTracker:
         name.
 
         Raises:
-            GitFailed: the name is not a branch name.
+            GitFailedError: the name is not a branch name.
         """
         name = self._branch_name
         reason = None
@@ -278,7 +278,7 @@ class BranchTracker:
         if reason is not None:
             error = ValueError(f"{name!r} is not a branch name: {reason}")
             logger.error("Not checking out the policy branch: {error}", error=str(error))
-            raise GitFailed(error) from error
+            raise GitFailedError(error) from error
 
     def _save_latest_commit_as_prev_commit(self) -> None:
         """Saves the top of the branch as a last known commit (HEAD).
@@ -318,7 +318,7 @@ class BranchTracker:
                 error=e,
                 branches_found=branches,
             )
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e
 
     @property
     def tracked_remote(self) -> Remote:
@@ -338,4 +338,4 @@ class BranchTracker:
                 error=e,
                 remotes_found=remotes,
             )
-            raise GitFailed(e) from e
+            raise GitFailedError(e) from e

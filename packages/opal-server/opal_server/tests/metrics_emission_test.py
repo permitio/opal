@@ -16,7 +16,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     _mark_git_op_done,
     _mark_git_op_started,
     run_in_git_executor,
@@ -117,7 +117,7 @@ async def test_zombie_refusal_is_counted_on_every_refusal(
     _mark_git_op_started("z2")
     try:
         for _ in range(3):
-            with pytest.raises(GitConcurrencyLimitExceeded):
+            with pytest.raises(GitConcurrencyLimitExceededError):
                 await run_in_git_executor(lambda: 1, timeout=5)
 
         refusals = _counts(emitted, "opal_server.scopes.git_ops_refused")

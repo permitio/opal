@@ -19,7 +19,7 @@ from opal_common import logger as opal_common_logger
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     HostReserveSemaphore,
     _DaemonThreadPoolExecutor,
@@ -312,7 +312,7 @@ async def test_zombie_cap_refuses_new_op(monkeypatch: pytest.MonkeyPatch) -> Non
     _mark_git_op_started("z2")
     try:
         assert git_busy_count() == 2
-        with pytest.raises(GitConcurrencyLimitExceeded):
+        with pytest.raises(GitConcurrencyLimitExceededError):
             await run_in_git_executor(lambda: 1, timeout=60)
     finally:
         _mark_git_op_done("z1")
@@ -335,7 +335,7 @@ async def test_negative_max_zombies_is_treated_as_no_cap(monkeypatch: pytest.Mon
 
     Unclamped, a negative is truthy and `git_busy_count() >= cap` holds
     with nothing in flight, so the very first git op is refused: every
-    clone and fetch raises GitConcurrencyLimitExceeded, no scope ever
+    clone and fetch raises GitConcurrencyLimitExceededError, no scope ever
     syncs, policy goes stale fleet-wide, and the one error line
     misdirects on-call to "remotes appear stuck" when nothing is stuck.
     Every sibling knob in this subsystem is clamped; this one is now

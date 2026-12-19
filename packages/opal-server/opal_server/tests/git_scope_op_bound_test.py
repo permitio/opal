@@ -8,7 +8,7 @@ So many names of one address that does not answer share one share, and a
 token held to a few scopes holds at most that many timed-out ops,
 whatever names and addresses its sources name. A new op of a scope whose
 previous op is still running, past its timeout or not, is refused
-(GitScopeOpInFlight, a GitConcurrencyLimitExceeded): a pass's sync is
+(GitScopeOpInFlightError, a GitConcurrencyLimitExceededError): a pass's sync is
 retried by the next pass, which meanwhile fetches its clone through the
 clone's other scopes, and a sync outside a pass waits for that op and syncs
 once more (skipped_sync_retry_test).
@@ -32,8 +32,8 @@ from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
-    GitHostShareExceeded,
+    GitConcurrencyLimitExceededError,
+    GitHostShareExceededError,
     GitPolicyFetcher,
     git_op_in_flight,
     shutdown_git_executor,
@@ -184,7 +184,7 @@ async def test_names_of_one_address_share_one_share(
     for n in range(4):
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test"))
 
-    with pytest.raises(GitHostShareExceeded, match=_SILENT):
+    with pytest.raises(GitHostShareExceededError, match=_SILENT):
         await _fetcher(tmp_path, "scope-4", "n4.example.test")._clone_measured()
 
     assert len(silent_remote) == 4
@@ -232,7 +232,7 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 
     for n in range(1, 6):
         addresses[f"a{n}.example.test"] = f"192.0.2.{100 + n}"
-        with pytest.raises(GitConcurrencyLimitExceeded, match="scope-a"):
+        with pytest.raises(GitConcurrencyLimitExceededError, match="scope-a"):
             await _fetcher(tmp_path, "scope-a", f"a{n}.example.test")._clone_measured()
 
     assert silent_remote == ["https://a0.example.test/org/r.git"]
@@ -247,7 +247,7 @@ async def test_once_its_op_is_gone_the_scope_runs_again(
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     first = _fetcher(tmp_path, "scope-a", "a.example.test")
     await _hang(first)
-    with pytest.raises(GitConcurrencyLimitExceeded):
+    with pytest.raises(GitConcurrencyLimitExceededError):
         await _fetcher(tmp_path, "scope-a", "b.example.test")._clone_measured()
 
     clones.let_go()
@@ -292,7 +292,7 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(tmp_path: Pa
     await _hang(_fetcher(tmp_path, "scope-a", "a.example.test"))
     looked_up.clear()
 
-    with pytest.raises(GitConcurrencyLimitExceeded):
+    with pytest.raises(GitConcurrencyLimitExceededError):
         await _fetcher(tmp_path, "scope-a", "b.example.test")._clone_measured()
 
     assert looked_up == []

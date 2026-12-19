@@ -22,7 +22,7 @@ import pytest
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
-from opal_common.security.tarsafe import TarSafe, TarSafeException
+from opal_common.security.tarsafe import TarSafe, TarSafeError
 
 POLICY = b"package policy\n"
 _Member = tuple[tarfile.TarInfo, bytes]
@@ -129,7 +129,7 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
 ) -> None:
     archive = _archive(tmp_path, _file("policy.rego"), _file(name(work)))
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         _extractall(archive, target)
 
     assert not target.exists()
@@ -156,7 +156,7 @@ def test_a_symlink_out_of_the_target_folder_is_refused(
 ) -> None:
     archive = _archive(tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego"))
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         _extractall(archive, target)
 
     assert not target.exists()
@@ -178,7 +178,7 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     secret = work / "secret.txt"
     archive = _archive(tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE))
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         _extractall(archive, target)
 
     assert not target.exists()
@@ -190,7 +190,7 @@ def test_a_device_is_refused(tmp_path: Path, target: Path, kind: bytes) -> None:
     info = tarfile.TarInfo("device")
     info.type = kind
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         _extractall(_archive(tmp_path, (info, b"")), target)
 
     assert not target.exists()
@@ -203,7 +203,7 @@ def test_members_are_checked_against_the_target_folder_when_the_working_director
     monkeypatch.chdir("/")
     archive = _archive(tmp_path, _file("../dropped.rego"))
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         _extractall(archive, target)
 
     assert not (target.parent / "dropped.rego").exists()
@@ -236,7 +236,7 @@ def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
     name = _climb_to(work / "dropped_outside_clone.py")
     bundle = _archive(tmp_path, _file("policy.rego"), _file(name))
 
-    with pytest.raises(TarSafeException):
+    with pytest.raises(TarSafeError):
         TarFileToLocalGitExtractor(str(target), bundle).extract_bundle_tar(str(target))
 
     assert not (work / "dropped_outside_clone.py").exists()
@@ -275,7 +275,7 @@ def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path: Path, tar
     """
     archive = _archive(tmp_path, *_symlink_chain_members(target))
 
-    with pytest.raises(TarSafeException, match="through a symlink"):
+    with pytest.raises(TarSafeError, match="through a symlink"):
         _extractall(archive, target)
 
     assert not target.exists()
@@ -316,7 +316,7 @@ def test_a_member_whose_path_goes_through_a_symlink_is_refused(
     """
     archive = _archive(tmp_path, *members)
 
-    with pytest.raises(TarSafeException, match="through a symlink"):
+    with pytest.raises(TarSafeError, match="through a symlink"):
         _extractall(archive, target)
 
     assert not target.exists()

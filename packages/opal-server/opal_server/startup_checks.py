@@ -88,7 +88,7 @@ def refuse_to_start_on_webhook_secret() -> None:
     See ``webhook_secret_refusal``.
 
     Raises:
-        StartRefused: the refusal.
+        StartRefusedError: the refusal.
     """
     refusal = webhook_secret_refusal()
     if refusal is not None:
@@ -135,7 +135,7 @@ def refuse_to_start_on_policy_repo_ssh(*, init_policy_watcher: bool) -> None:
         init_policy_watcher: Whether the server starts the policy watcher.
 
     Raises:
-        StartRefused: the refusal.
+        StartRefusedError: the refusal.
     """
     refusal = policy_repo_ssh_refusal(init_policy_watcher=init_policy_watcher)
     if refusal is not None:

@@ -45,8 +45,8 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import OnGone
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
-    GitHostShareExceeded,
+    GitConcurrencyLimitExceededError,
+    GitHostShareExceededError,
     GitPolicyFetcher,
     _get_live_ops_semaphore,
     _reset_git_executor_after_fork,
@@ -203,10 +203,10 @@ async def test_a_host_whose_ops_hang_is_refused_at_its_share(
     await _hang(releases)
     await _hang(releases)
 
-    with pytest.raises(GitHostShareExceeded) as refused:
+    with pytest.raises(GitHostShareExceededError) as refused:
         await _answer()
 
-    assert isinstance(refused.value, GitConcurrencyLimitExceeded)
+    assert isinstance(refused.value, GitConcurrencyLimitExceededError)
     assert _HOST in str(refused.value)
     assert "SCOPES_GIT_HOST_SHARE" in str(refused.value)
     assert refusals == [{"pid": refusals[0]["pid"], "reason": "host_share"}]
@@ -244,7 +244,7 @@ async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch: pytest.Monk
 async def test_the_refusal_ends_once_the_hung_ops_return(releases: list[_Release]) -> None:
     first, first_key = await _hang(releases)
     second, second_key = await _hang(releases)
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _answer()
 
     first.set()
@@ -285,7 +285,7 @@ async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot
 
     clock.advance(2 * _AN_HOUR)
     await holder  # timed out: _hang checks it
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await waiting
 
 
@@ -296,7 +296,7 @@ async def test_the_refusal_is_logged_once_per_episode(releases: list[_Release]) 
 
     with capture_records() as logs:
         for _ in range(3):
-            with pytest.raises(GitHostShareExceeded):
+            with pytest.raises(GitHostShareExceededError):
                 await _answer()
 
     errors = [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
@@ -339,7 +339,7 @@ async def test_the_share_rounds_up(
     await _answer()  # ceil(0.5 * 5) = 3
 
     await _hang(releases)
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _answer()
 
 
@@ -379,7 +379,7 @@ async def test_git_command_line_timeouts_limit_the_host_too() -> None:
     clock = LoopClock()
     probe = asyncio.ensure_future(_cli("cli-probe", hang=True, op_timeout=_AN_HOUR))
     await _settle()
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _cli("cli-refused", hang=False)
     clock.advance(2 * _AN_HOUR)
     with pytest.raises(TimeoutError):
@@ -454,7 +454,7 @@ async def test_clones_past_their_slot_timeout_count_for_their_host_s_share() -> 
     clones = [_clone(f"clone-{n}") for n in range(2)]
     await _let_pass(clock, _AN_HOUR)
 
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _cli("cli-refused", hang=False)
     clock.advance(2 * _AN_HOUR)
     for clone in clones:
@@ -533,7 +533,7 @@ async def test_a_local_failure_does_not_lift_the_limit() -> None:
     clock = LoopClock()
     probe = asyncio.ensure_future(_cli("local-probe", hang=True, op_timeout=_AN_HOUR))
     await _settle()
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _cli("local-refused", hang=False)
     clock.advance(2 * _AN_HOUR)
     with pytest.raises(TimeoutError):
@@ -583,7 +583,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases: list[_Re
             run_git_cli_op(_probe, timeout=_AN_HOUR, busy_key="probe", hosts=(_HOST,))
         )
         await _settle()
-        with pytest.raises(GitHostShareExceeded):
+        with pytest.raises(GitHostShareExceededError):
             await _answer()
         probe_answers.set()
         await probe
@@ -691,7 +691,7 @@ async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved
     await _hang(releases)
     await _hang(releases)
 
-    with pytest.raises(GitHostShareExceeded):
+    with pytest.raises(GitHostShareExceededError):
         await _fetcher(tmp_path, f"https://{_HOST}/org/r.git")._clone_measured()
 
     assert looked_up == []
@@ -714,7 +714,7 @@ async def test_the_policy_repo_url_counts_for_no_host(
     with pytest.raises(git_cli.GitCliError) as failed:
         await _fetcher(tmp_path, url)._clone_measured()
 
-    assert not isinstance(failed.value, GitConcurrencyLimitExceeded)
+    assert not isinstance(failed.value, GitConcurrencyLimitExceededError)
 
 
 # --- the reserve on live git slots ---------------------------------------------

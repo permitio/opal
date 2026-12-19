@@ -44,7 +44,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 from opal_common.tests.keyless_start import (
     error_lines,
     first_answer,
@@ -202,7 +202,7 @@ def test_further_keys_it_cannot_use_stop_the_client_with_one_error(
     _settings(monkeypatch, with_key=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, _SYMMETRIC_KEYS)
 
-    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+    with capture_records() as logs, pytest.raises(StartRefusedError) as refused:
         _client()
 
     message = str(refused.value)

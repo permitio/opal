@@ -13,7 +13,7 @@ from opal_common.git_utils.branch_tracker import (
     BranchTracker,
     last_fetch_time,
 )
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import CapturedRecords, capture_records
@@ -117,7 +117,7 @@ def test_pull_with_new_commits(
 
 def test_tracked_branch_does_not_exist(local_repo: Repo) -> None:
     """Test that branch tracker throws when branch does not exist."""
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         BranchTracker(local_repo, branch_name="no_such_branch")
 
 
@@ -125,9 +125,9 @@ def test_tracked_branch_does_not_exist(local_repo: Repo) -> None:
 def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name: str) -> None:
     """Test that branch tracker throws when remote does not exist."""
     tracker = BranchTracker(local_repo_clone, remote_name=remote_name)
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         _ = tracker.tracked_remote
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         tracker.pull()
 
 
@@ -199,7 +199,7 @@ def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
     repo = local_repo_clone
     head, branches = repo.head.commit, sorted(h.name for h in repo.heads)
 
-    with pytest.raises(GitFailed) as info:
+    with pytest.raises(GitFailedError) as info:
         BranchTracker(repo, branch_name=branch, retry_config=_NO_RETRY)
 
     assert "not a branch name" in str(info.value.__cause__)
@@ -279,7 +279,7 @@ def test_a_pull_after_the_tracked_branch_is_gone_from_the_clone_fails_as_git(
     clone.git.switch("-c", "other")
     clone.git.branch("-D", branch)
 
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         tracker.pull()
 
 
@@ -302,7 +302,7 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
         lambda *a, **_k: fetched.append(a),
     )
 
-    with capture_records() as captured, pytest.raises(GitFailed):
+    with capture_records() as captured, pytest.raises(GitFailedError):
         tracker.pull()
 
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
@@ -400,7 +400,7 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
         lambda *a, **_k: fetched.append(a),
     )
 
-    with capture_records() as captured, pytest.raises(GitFailed):
+    with capture_records() as captured, pytest.raises(GitFailedError):
         tracker.pull()
 
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]

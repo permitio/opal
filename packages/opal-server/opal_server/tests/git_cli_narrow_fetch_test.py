@@ -39,7 +39,7 @@ from opal_server.git_cli import (
     validate_git_cli_settings,
 )
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     _mark_git_op_done,
     _mark_git_op_started,
@@ -601,7 +601,7 @@ _REACHED = {"refused": True, "timeout": True}
 _NOT_REACHED = {
     "busy": GitCliBusyError(128, "fatal: another op holds the clone's lock"),
     "local": GitCliLocalError(128, "fatal: no space left on device"),
-    "zombie-cap": GitConcurrencyLimitExceeded("too many git ops still running"),
+    "zombie-cap": GitConcurrencyLimitExceededError("too many git ops still running"),
     "cancelled": asyncio.CancelledError(),
 }
 

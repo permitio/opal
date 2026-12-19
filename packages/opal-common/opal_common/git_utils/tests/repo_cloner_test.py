@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.git_utils.url_credentials import (
@@ -46,10 +46,10 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo) -> None:
 async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path: Path) -> None:
     """If remote url is invalid, cloner will retry with tenacity until the last attempt is failed.
 
-    Then it throws GitFailed.
+    Then it throws GitFailedError.
     """
     target_path: Path = tmp_path / "target"
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         await RepoCloner(
             repo_url=INVALID_REPO_REMOTE_URL, clone_path=target_path, clone_timeout=5
         ).clone()
@@ -90,7 +90,7 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
     # runs before each wait for another attempt, so not for a cloner giving up
     class_retry_config["before_sleep"] = show_up_past_the_timeout
     before = dict(class_retry_config)
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         await RepoCloner(
             repo_url=_missing_url(tmp_path),
             clone_path=tmp_path / "timed",
@@ -136,7 +136,7 @@ async def test_a_clone_timeout_does_not_change_the_retry_config_given(tmp_path: 
     )
 
     assert config == given
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         await RepoCloner(
             repo_url=_missing_url(tmp_path),
             clone_path=tmp_path / "untimed",
@@ -267,7 +267,7 @@ async def test_a_credential_git_cannot_be_given_fails_the_clone_at_once(
         monkeypatch.setenv("GIT_CONFIG_COUNT", count)
     target = tmp_path / "target"
 
-    with capture_records() as captured, pytest.raises(GitFailed):
+    with capture_records() as captured, pytest.raises(GitFailedError):
         await RepoCloner(url, str(target), clone_timeout=5).clone()
 
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]

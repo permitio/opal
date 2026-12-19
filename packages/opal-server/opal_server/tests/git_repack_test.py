@@ -64,7 +64,7 @@ from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitNotFoundError,
     GitPolicyFetcher,
     GitRepackError,
@@ -2633,7 +2633,7 @@ async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
     simply tries again.
     """
     real_run = git_fetcher.run_in_git_executor
-    refusals = [GitConcurrencyLimitExceeded("in-flight git ops (40) reached cap")]
+    refusals = [GitConcurrencyLimitExceededError("in-flight git ops (40) reached cap")]
 
     async def _run(func: Callable[..., object], *args: Any, **kwargs: Any) -> object:
         if (

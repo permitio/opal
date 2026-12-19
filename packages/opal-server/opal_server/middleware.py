@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
-class _BodyTooLarge(Exception):  # noqa: N818  # request_body_limit_test imports this name
+class _BodyTooLargeError(Exception):
     """Raised to the app when it reads a request body past the limit."""
 
 
@@ -55,7 +55,7 @@ def _log_refusal(scope: Scope, reason: str) -> None:
 class _CountingChannel:
     """The app's receive and send for one request, counting the body as the app reads it.
 
-    Once the count passes ``max_body_bytes``, every read raises ``_BodyTooLarge``,
+    Once the count passes ``max_body_bytes``, every read raises ``_BodyTooLargeError``,
     and the app's answer is held back until its response has started.
     """
 
@@ -70,7 +70,7 @@ class _CountingChannel:
 
     async def receive(self) -> Message:
         if self.too_large:
-            raise _BodyTooLarge
+            raise _BodyTooLargeError
         message = await self._receive()
         if message["type"] == "http.request":
             self._received += len(message.get("body", b""))
@@ -81,7 +81,7 @@ class _CountingChannel:
                     f"its body passed the limit of {self._max_body_bytes} bytes "
                     f"(OPAL_MAX_REQUEST_BODY_BYTES) at {self._received} bytes",
                 )
-                raise _BodyTooLarge
+                raise _BodyTooLargeError
         return message
 
     async def send(self, message: Message) -> None:
@@ -120,7 +120,7 @@ class RequestBodyLimitMiddleware:
             send: Sends a message on the connection.
 
         Raises:
-            _BodyTooLarge: the body passed the limit after the response started.
+            _BodyTooLargeError: the body passed the limit after the response started.
         """
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -146,7 +146,7 @@ class RequestBodyLimitMiddleware:
         channel = _CountingChannel(scope, receive, send, self.max_body_bytes)
         try:
             await self.app(scope, channel.receive, channel.send)
-        except _BodyTooLarge:
+        except _BodyTooLargeError:
             if channel.response_started:
                 raise
         if channel.too_large and not channel.response_started:

@@ -17,7 +17,7 @@ from git import GitCommandError, Repo
 from opal_common.config import opal_common_config
 from opal_common.git_utils import env
 from opal_common.git_utils.branch_tracker import BranchTracker
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_server.tests.conftest import GitOrigin, Sshd
 from tenacity import stop_after_attempt
@@ -75,7 +75,7 @@ async def test_the_first_clone_records_the_host_key_and_a_changed_one_is_refused
     origin.commit("master")
     with pytest.raises(GitCommandError):
         tracker.pull()
-    with pytest.raises(GitFailed):
+    with pytest.raises(GitFailedError):
         await _clone(sshd, origin, tmp_path / "clone-again")
 
     # The record put back: the same fetch goes through, so it was the key.
@@ -108,7 +108,7 @@ async def test_a_host_the_user_s_known_hosts_names_must_match_it(
         )
         assert not _record().exists() or _name(sshd) not in _record().read_text()
     else:
-        with pytest.raises(GitFailed):
+        with pytest.raises(GitFailedError):
             await _clone(sshd, origin, tmp_path / "clone")
     assert known.read_text() == contents
 
@@ -133,7 +133,7 @@ async def test_with_a_known_hosts_setting_only_its_hosts_are_taken(
     if listed:
         await _clone(sshd, origin, tmp_path / "clone")
     else:
-        with pytest.raises(GitFailed):
+        with pytest.raises(GitFailedError):
             await _clone(sshd, origin, tmp_path / "clone")
     assert path.read_text() == contents
     assert not _record().exists()

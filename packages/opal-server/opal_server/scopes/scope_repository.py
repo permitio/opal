@@ -354,7 +354,7 @@ async def reseal_at_start(repository: ScopeRepository, *, refuse: bool) -> None:
     and left as stored.
 
     Raises:
-        StartRefused: with ``refuse``, a record sealed with a key the
+        StartRefusedError: with ``refuse``, a record sealed with a key the
             settings do not give; logged at ERROR first.
     """
     global _resealed_at_start  # noqa: PLW0603  # module state that tests set by name

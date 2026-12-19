@@ -45,7 +45,7 @@ from opal_common.authentication.types import JWTAlgorithm, PublicKey
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 from opal_common.tests.redaction_fixtures import capture_logs
 
 AUDIENCE = "https://api.opal.example/v1/"
@@ -700,7 +700,7 @@ def test_a_key_set_that_cannot_be_used_stops_start_with_one_error(
 ) -> None:
     _key_settings(monkeypatch, "a", _jwks(JWK_B, JWK_C | {"kid": "b"}))
 
-    with capture_logs() as logs, pytest.raises(StartRefused) as refused:
+    with capture_logs() as logs, pytest.raises(StartRefusedError) as refused:
         refuse_to_start_on_public_key()
 
     assert "OPAL_AUTH_VERIFICATION_KEYS" in str(refused.value)

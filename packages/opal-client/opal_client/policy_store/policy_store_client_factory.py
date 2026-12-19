@@ -10,7 +10,7 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 
 
-class InvalidPolicyStoreTypeException(Exception):  # noqa: N818  # public exception name
+class InvalidPolicyStoreTypeError(Exception):
     """The factory has no policy store client of the given type."""
 
 
@@ -102,7 +102,7 @@ class PolicyStoreClientFactory:
                 Defaults to opal_client_config.POLICY_STORE_AUTH_OAUTH_SERVER.
 
         Raises:
-            InvalidPolicyStoreTypeException: Raised when the factory doesn't have a store-client
+            InvalidPolicyStoreTypeError: Raised when the factory doesn't have a store-client
                 matching the given type
 
         Returns:
@@ -186,7 +186,7 @@ class PolicyStoreClientFactory:
                 Defaults to opal_client_config.POLICY_STORE_TLS_CA.
 
         Raises:
-            InvalidPolicyStoreTypeException: Raised when the factory doesn't have a store-client
+            InvalidPolicyStoreTypeError: Raised when the factory doesn't have a store-client
                 matching the given type
 
         Returns:
@@ -259,7 +259,7 @@ class PolicyStoreClientFactory:
 
         if res is None:
             msg = f"{store_type} is not a valid policy store type"
-            raise InvalidPolicyStoreTypeException(msg)
+            raise InvalidPolicyStoreTypeError(msg)
 
         # save to cache
         if save_to_cache:

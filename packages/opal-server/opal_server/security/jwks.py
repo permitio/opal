@@ -37,7 +37,7 @@ class JwksStaticEndpoint:
             app: The FastAPI app to add the route to.
 
         Raises:
-            StartRefused: the file cannot be written; the refusal names
+            StartRefusedError: the file cannot be written; the refusal names
                 OPAL_AUTH_JWKS_STATIC_DIR and is logged at ERROR.
         """
         jwks_contents = {}

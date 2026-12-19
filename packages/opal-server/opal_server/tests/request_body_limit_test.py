@@ -32,7 +32,7 @@ from opal_common.schemas.data import DataUpdate
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
-from opal_server.middleware import RequestBodyLimitMiddleware, _BodyTooLarge
+from opal_server.middleware import RequestBodyLimitMiddleware, _BodyTooLargeError
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
@@ -453,7 +453,7 @@ async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body() ->
         for _ in range(3):
             try:
                 await receive()
-            except _BodyTooLarge:
+            except _BodyTooLargeError:
                 reads_refused += 1
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"read on"})
@@ -487,7 +487,7 @@ async def test_a_request_whose_response_has_started_is_aborted_at_the_limit() ->
 
     limited = RequestBodyLimitMiddleware(app, max_body_bytes=LIMIT)
     scope = {"type": "http", "method": "POST", "path": "/stream", "headers": []}
-    with pytest.raises(_BodyTooLarge):
+    with pytest.raises(_BodyTooLargeError):
         await limited(scope, receive, send)
     assert sent == [{"type": "http.response.start", "status": 200, "headers": []}]
 
@@ -502,7 +502,7 @@ async def test_a_response_started_before_the_limit_is_not_cut_short() -> None:
 
     async def app(_scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
-        with contextlib.suppress(_BodyTooLarge):
+        with contextlib.suppress(_BodyTooLargeError):
             while (await receive()).get("more_body"):
                 pass
         await send({"type": "http.response.body", "body": b"done"})

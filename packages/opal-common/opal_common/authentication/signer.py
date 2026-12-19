@@ -7,10 +7,10 @@ import jwt
 from opal_common.authentication.types import JWTAlgorithm, PrivateKey, PublicKey  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.authentication.verifier import JWTVerifier
 from opal_common.logger import logger
-from opal_common.start_refusal import StartRefused
+from opal_common.start_refusal import StartRefusedError
 
 
-class InvalidJWTCryptoKeysException(StartRefused):
+class InvalidJWTCryptoKeysError(StartRefusedError):
     """OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair.
 
     The signer logged the refusal at ERROR.
@@ -116,7 +116,7 @@ class JWTSigner(JWTVerifier):
         Raises:
             ValueError: ``JWTVerifier`` refuses the public key or the key
                 settings.
-            InvalidJWTCryptoKeysException: the keys are not one key pair, or
+            InvalidJWTCryptoKeysError: the keys are not one key pair, or
                 one is set without the other (see ``key_pair_problem``).
         """
         super().__init__(
@@ -139,13 +139,13 @@ class JWTSigner(JWTVerifier):
         signer is off with it.
 
         Raises:
-            InvalidJWTCryptoKeysException: the keys are not one key pair, or
+            InvalidJWTCryptoKeysError: the keys are not one key pair, or
                 one is set without the other; the refusal is logged at ERROR.
         """
         problem = key_pair_problem(self._private_key, self._public_key, algorithm)
         if problem is not None:
             logger.error(problem)
-            raise InvalidJWTCryptoKeysException(problem)
+            raise InvalidJWTCryptoKeysError(problem)
 
     def sign(
         self,

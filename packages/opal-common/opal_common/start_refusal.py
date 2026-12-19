@@ -1,6 +1,6 @@
 """A setting that stops opal-server or opal-client from starting.
 
-A check that refuses logs its refusal at ERROR and raises ``StartRefused``.
+A check that refuses logs its refusal at ERROR and raises ``StartRefusedError``.
 Where uvicorn or gunicorn imports the app (``opal_server.main``,
 ``opal_client.main``), a setting OPAL cannot read or a ``ValueError`` while
 the app is imported or created ends the process with
@@ -24,7 +24,7 @@ from opal_common.confi.confi import UnreadableSettingError
 START_REFUSED_EXIT_CODE = 3
 
 
-class StartRefused(ValueError):  # noqa: N818  # public name, raised and caught by name
+class StartRefusedError(ValueError):
     """A setting stops the start; the check that raised it logged it at ERROR."""
 
 
@@ -32,10 +32,10 @@ def refuse_to_start(refusal: str) -> NoReturn:
     """Log ``refusal`` at ERROR and stop the start.
 
     Raises:
-        StartRefused: always, with ``refusal`` as its message.
+        StartRefusedError: always, with ``refusal`` as its message.
     """
     logger.error(refusal)
-    raise StartRefused(refusal)
+    raise StartRefusedError(refusal)
 
 
 def exit_refused(error: ValueError | UnreadableSettingError) -> NoReturn:
@@ -43,7 +43,7 @@ def exit_refused(error: ValueError | UnreadableSettingError) -> NoReturn:
 
     ``error`` stopped the app's import or creation. An
     ``UnreadableSettingError`` goes to stderr as Python writes it, one line:
-    the setting it names may be one of the log's own. A ``StartRefused`` was
+    the setting it names may be one of the log's own. A ``StartRefusedError`` was
     logged by its check. Any other ``ValueError`` is
     logged here, at ERROR, on one line, and at DEBUG with its traceback,
     which says where a bug raised it; OPAL's logging is configured first when
@@ -56,7 +56,7 @@ def exit_refused(error: ValueError | UnreadableSettingError) -> NoReturn:
     """
     if isinstance(error, UnreadableSettingError):
         print(error.code, file=sys.stderr)  # noqa: T201  # one line, as Python writes it
-    elif not isinstance(error, StartRefused):
+    elif not isinstance(error, StartRefusedError):
         _configure_logs_once()
         logger.error("Cannot start: {error}", error=str(error))
         logger.opt(exception=error).debug("Where the start stopped:")

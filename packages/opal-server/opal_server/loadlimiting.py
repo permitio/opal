@@ -53,7 +53,7 @@ def _check_notation(setting: str, notation: str) -> None:
         notation: The rate limit, in `limits` notation.
 
     Raises:
-        StartRefused: names the setting and the notation; an ERROR says
+        StartRefusedError: names the setting and the notation; an ERROR says
             it first.
     """
     try:

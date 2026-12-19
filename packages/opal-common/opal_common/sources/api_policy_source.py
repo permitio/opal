@@ -42,7 +42,7 @@ _INITIAL_RETRY_SECONDS = 5
 _TOO_LARGE_MAX_WAIT_SECONDS = 300
 
 
-class PolicyBundleTooLarge(ValueError):  # noqa: N818  # a public name callers catch
+class PolicyBundleTooLargeError(ValueError):
     """The bundle server sent a bundle over the size limit.
 
     It is refused as any bundle the server refuses: the last policy stays served.
@@ -73,7 +73,7 @@ class ApiPolicySource(BasePolicySource):
             Defaults to POLICY_BUNDLE_SERVER_TOKEN_ID.
         bundle_server_type (PolicyBundleServerType, optional):  the type of bundle server
         max_bundle_bytes (int, optional): the largest bundle downloaded, in bytes; a bigger one
-            is refused (PolicyBundleTooLarge) and not read past the limit. 0 sets no limit.
+            is refused (PolicyBundleTooLargeError) and not read past the limit. 0 sets no limit.
             Defaults to 1 GiB.
     """
 
@@ -140,7 +140,7 @@ class ApiPolicySource(BasePolicySource):
                 self.local_git = self.tar_to_git.create_local_git(
                     commit_msg=f"new version {current_hash}"
                 )
-            except PolicyBundleTooLarge as error:
+            except PolicyBundleTooLargeError as error:
                 self.etag, self.bundle_hash = applied_versions
                 too_large_wait = min(
                     2 * too_large_wait or _INITIAL_RETRY_SECONDS,
@@ -176,7 +176,7 @@ class ApiPolicySource(BasePolicySource):
         # A bundle over the size limit is refused, not retried.
         retrying = AsyncRetrying(
             wait=wait_fixed(5),
-            retry=retry_if_not_exception_type(PolicyBundleTooLarge),
+            retry=retry_if_not_exception_type(PolicyBundleTooLargeError),
             reraise=True,
         )
         fetch_with_retries = retrying.wraps(self._fetch_bundle)
@@ -209,7 +209,7 @@ class ApiPolicySource(BasePolicySource):
             fetched = await self.fetch_policy_bundle_from_api_source(
                 self.remote_source_url, self.token
             )
-        except PolicyBundleTooLarge as error:
+        except PolicyBundleTooLargeError as error:
             # An expected refusal: one line, no traceback.
             logger.error("{error}", error=str(error))  # noqa: TRY400
             raise
@@ -361,7 +361,7 @@ class ApiPolicySource(BasePolicySource):
                     self.bundle_hash = None
                     return tmp_file_path, prev_etag, current_etag
 
-            except PolicyBundleTooLarge:
+            except PolicyBundleTooLargeError:
                 raise
             except (aiohttp.ClientError, HTTPException) as e:
                 logger.warning("server connection error: {err}", err=describe_error(e))
@@ -377,7 +377,7 @@ class ApiPolicySource(BasePolicySource):
         """Writes the response's body to ``path``, in chunks, up to ``max_bundle_bytes``.
 
         Raises:
-            PolicyBundleTooLarge: the response says, or turns out to hold, more
+            PolicyBundleTooLargeError: the response says, or turns out to hold, more
                 than ``max_bundle_bytes``; nothing past the limit is read, and
                 no partial file is left at ``path``.
         """
@@ -398,7 +398,7 @@ class ApiPolicySource(BasePolicySource):
         """Writes the response's body to ``file``, in chunks, up to ``limit`` bytes (0: none).
 
         Raises:
-            PolicyBundleTooLarge: the body holds more than ``limit`` bytes; nothing
+            PolicyBundleTooLargeError: the body holds more than ``limit`` bytes; nothing
                 past the limit is read.
         """
         written = 0
@@ -408,8 +408,8 @@ class ApiPolicySource(BasePolicySource):
                 raise self._too_large(limit)
             file.write(chunk)
 
-    def _too_large(self, limit: int) -> PolicyBundleTooLarge:
-        return PolicyBundleTooLarge(
+    def _too_large(self, limit: int) -> PolicyBundleTooLargeError:
+        return PolicyBundleTooLargeError(
             f"The policy bundle at {redact_url(str(self.remote_source_url))} is over "
             f"{limit} bytes (POLICY_BUNDLE_MAX_BYTES): it is refused, and the last "
             "policy stays served"

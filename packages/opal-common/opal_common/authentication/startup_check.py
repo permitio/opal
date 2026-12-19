@@ -53,7 +53,7 @@ def refuse_to_start_on_auth_settings(key_settings: str) -> None:
     See ``auth_settings_refusal``; with an ERROR first.
 
     Raises:
-        StartRefused: the refusal.
+        StartRefusedError: the refusal.
     """
     refusal = auth_settings_refusal(key_settings)
     if refusal is not None:
@@ -89,7 +89,7 @@ def refuse_to_start_on_public_key() -> None:
     See ``public_key_refusal``; with an ERROR first.
 
     Raises:
-        StartRefused: the refusal.
+        StartRefusedError: the refusal.
     """
     refusal = public_key_refusal()
     if refusal is not None:

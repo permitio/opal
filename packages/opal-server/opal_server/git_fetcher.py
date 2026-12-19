@@ -120,11 +120,11 @@ _op_gone_waiters: dict[str, list[_OpGoneWaiter]] = {}
 _git_op_bounds: dict[str, float] = {}
 
 
-class GitConcurrencyLimitExceeded(RuntimeError):  # noqa: N818  # public name others import
+class GitConcurrencyLimitExceededError(RuntimeError):
     """Raised when in-flight (live + zombie) git ops reach SCOPES_GIT_MAX_ZOMBIES."""
 
 
-class GitHostShareExceeded(GitConcurrencyLimitExceeded):
+class GitHostShareExceededError(GitConcurrencyLimitExceededError):
     """Raised for a clone or fetch of a source whose host has used up its share of timeouts.
 
     Raised for a clone or fetch of a source whose host has taken its
@@ -133,7 +133,7 @@ class GitHostShareExceeded(GitConcurrencyLimitExceeded):
     """
 
 
-class GitScopeOpInFlight(GitConcurrencyLimitExceeded):
+class GitScopeOpInFlightError(GitConcurrencyLimitExceededError):
     """Raised for a clone or fetch of a scope that has one alive already.
 
     Raised for a clone or fetch of a scope that has one alive already, past
@@ -1512,7 +1512,7 @@ async def run_in_git_executor[T](
     Callers use ``git_op_in_flight`` to avoid starting a second git op against
     the same repository while a timed-out one is still running.
 
-    Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling.
+    Raises GitConcurrencyLimitExceededError at the SCOPES_GIT_MAX_ZOMBIES ceiling.
     """
     _refuse_at_zombie_cap()
     loop = asyncio.get_running_loop()
@@ -1562,9 +1562,9 @@ async def run_in_git_executor[T](
 
 
 def _refuse_at_zombie_cap() -> None:
-    """Raise GitConcurrencyLimitExceeded once in-flight git ops reach SCOPES_GIT_MAX_ZOMBIES.
+    """Raise GitConcurrencyLimitExceededError once in-flight git ops reach SCOPES_GIT_MAX_ZOMBIES.
 
-    Raise GitConcurrencyLimitExceeded once the in-flight git ops (live and
+    Raise GitConcurrencyLimitExceededError once the in-flight git ops (live and
     timed-out) reach SCOPES_GIT_MAX_ZOMBIES.
     """
     global _zombie_cap_logged  # noqa: PLW0603  # module state the tests use by name
@@ -1589,7 +1589,7 @@ def _refuse_at_zombie_cap() -> None:
         msg = (
             f"in-flight git ops ({git_busy_count()}) reached SCOPES_GIT_MAX_ZOMBIES ({max_zombies})"
         )
-        raise GitConcurrencyLimitExceeded(msg)
+        raise GitConcurrencyLimitExceededError(msg)
 
 
 @dataclass
@@ -1749,8 +1749,8 @@ class _HostOp:
         """Count the op for its hosts and its scope (only check, without ``count``).
 
         Raises:
-            GitScopeOpInFlight: another op of the scope is alive.
-            GitHostShareExceeded: one of its hosts is limited and another of
+            GitScopeOpInFlightError: another op of the scope is alive.
+            GitHostShareExceededError: one of its hosts is limited and another of
                 that host's ops is in flight.
         """
         if not self._hosts and self._scope is None:
@@ -1780,7 +1780,7 @@ class _HostOp:
         limited while it waited and another of that host's ops is in flight.
 
         Raises:
-            GitHostShareExceeded: as for admit; the op is gone.
+            GitHostShareExceededError: as for admit; the op is gone.
         """
         share = _host_share()
         with _git_busy_lock:
@@ -1865,7 +1865,7 @@ class _HostOp:
             tags={"pid": str(os.getpid()), "reason": "scope_busy"},
         )
         msg = f"scope {self._scope} has a git op still running, past its timeout or not"
-        raise GitScopeOpInFlight(msg)
+        raise GitScopeOpInFlightError(msg)
 
     def _refuse(self, share: int, refusal: _Refusal) -> None:
         host, first, timed_out, unanswered = refusal
@@ -1890,7 +1890,7 @@ class _HostOp:
             f"host {host} has taken its share ({share}) of timed-out git ops "
             "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
-        raise GitHostShareExceeded(msg)
+        raise GitHostShareExceededError(msg)
 
 
 # The threads that check a source's URL before each clone and fetch, the
@@ -2160,9 +2160,9 @@ async def run_git_cli_op(
     from its start and, once git started, from git's start, it counts in
     cli_ops_past_bound.
 
-    Raises what the op raises, GitConcurrencyLimitExceeded at the cap,
-    GitHostShareExceeded once one of ``hosts`` has taken its share, and
-    GitScopeOpInFlight while ``scope`` has another op alive.
+    Raises what the op raises, GitConcurrencyLimitExceededError at the cap,
+    GitHostShareExceededError once one of ``hosts`` has taken its share, and
+    GitScopeOpInFlightError while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
     bound = cli_op_bound(timeout)
@@ -3838,7 +3838,7 @@ class _SyncPass:
     # own scope read its branch fine, and must still delete and clone it.
     cloned_sources: set[str] = field(default_factory=set)
     # Sources whose fetch a sync of this pass would have run, but its scope had
-    # another op alive (GitScopeOpInFlight): the clone's next sync in the pass
+    # another op alive (GitScopeOpInFlightError): the clone's next sync in the pass
     # fetches it in its place (GitPolicyFetcher._fetch_left_to_this_sync).
     fetches_left: set[str] = field(default_factory=set)
     # Source id -> every branch the scopes the pass listed track on that clone,
@@ -5031,11 +5031,11 @@ class GitPolicyFetcher(PolicyFetcher):
         in its place (_fetch_left_to_this_sync).
 
         Raises:
-            GitScopeOpInFlight: the scope has another op alive.
+            GitScopeOpInFlightError: the scope has another op alive.
         """
         try:
             refuse_if_limited((), self._scope_id)
-        except GitScopeOpInFlight:
+        except GitScopeOpInFlightError:
             sync_pass = _running_sync_pass()
             if sync_pass is not None:
                 sync_pass.fetches_left.add(self._source_id)
@@ -5274,7 +5274,7 @@ class GitPolicyFetcher(PolicyFetcher):
         cap) writes the FAILED mark: a bundle request waiting for this
         server's fetch of the branch (SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS)
         stops waiting at once. Not on a clone that is not there, nor for a
-        sync the scope's own op kept back (GitScopeOpInFlight): the clone's
+        sync the scope's own op kept back (GitScopeOpInFlightError): the clone's
         marks are every scope's on it.
         """
         if _running_sync_pass() is not None:
@@ -5335,7 +5335,7 @@ class GitPolicyFetcher(PolicyFetcher):
 
         A scope has one clone or fetch alive at a time, whatever its source,
         so a sync whose op is refused because another op of the scope is
-        alive (GitScopeOpInFlight: a PUT moved the scope to this source while
+        alive (GitScopeOpInFlightError: a PUT moved the scope to this source while
         an op of its old one runs) waits for that op the same way outside a
         pass (_sync_once_after_scope_op), and a pass's sync is refused, the
         clone's fetch left to its next sync in the pass
@@ -5348,7 +5348,7 @@ class GitPolicyFetcher(PolicyFetcher):
 
         With the git command line, a sync outside a pass that skips its
         source for the backoff, gives up on a git op still running on the
-        clone, or whose op is refused (GitConcurrencyLimitExceeded: the
+        clone, or whose op is refused (GitConcurrencyLimitExceededError: the
         SCOPES_GIT_MAX_ZOMBIES cap or a host's SCOPES_GIT_HOST_SHARE), writes
         the clone's FAILED fetch mark (_mark_sync_skipped). It does not wait
         for the cap or a host's share: both last until a remote answers
@@ -5366,9 +5366,9 @@ class GitPolicyFetcher(PolicyFetcher):
         ScopesPolicyWatcherTask passes it.
 
         Raises:
-            GitConcurrencyLimitExceeded: the op was refused at the cap or at
+            GitConcurrencyLimitExceededError: the op was refused at the cap or at
                 its host's share.
-            GitScopeOpInFlight: another op of the scope is alive, and this is
+            GitScopeOpInFlightError: another op of the scope is alive, and this is
                 a pass's sync, or that op has no timeout to wait for.
         """
         try:
@@ -5379,12 +5379,12 @@ class GitPolicyFetcher(PolicyFetcher):
                 honor_backoff=honor_backoff,
                 fresh_within=_bounded_fresh_within(fresh_within),
             )
-        except GitScopeOpInFlight:
+        except GitScopeOpInFlightError:
             # The scope's own op kept it from syncing, not one on the clone:
             # the clone's fetch marks, which every scope on it reads, say
             # nothing of it.
             raise
-        except GitConcurrencyLimitExceeded:
+        except GitConcurrencyLimitExceededError:
             await self._mark_sync_skipped()
             raise
 
@@ -5470,7 +5470,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """_sync_once; outside a pass, once more after the scope's other op.
 
         A clone or fetch refused because another op of the scope is alive
-        (GitScopeOpInFlight) leaves the scope unsynced, and outside a pass
+        (GitScopeOpInFlightError) leaves the scope unsynced, and outside a pass
         nothing else syncs it for this request: with POLICY_REFRESH_INTERVAL
         0 no timed pass runs, and a timed one syncs only scopes that poll
         (poll_updates). So the sync waits for that op to be gone: as long as
@@ -5487,7 +5487,7 @@ class GitPolicyFetcher(PolicyFetcher):
             What the last _sync_once returned; False when the wait gave up.
 
         Raises:
-            GitScopeOpInFlight: in a pass, whose next pass syncs the scope;
+            GitScopeOpInFlightError: in a pass, whose next pass syncs the scope;
                 when the op has no timeout (it is not waited for); or when
                 the scope has another op again by the time it syncs once
                 more.
@@ -5500,7 +5500,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 honor_backoff=honor_backoff,
                 fresh_within=fresh_within,
             )
-        except GitScopeOpInFlight:
+        except GitScopeOpInFlightError:
             if _running_sync_pass() is not None:
                 raise
             bound = scope_op_bound(self._scope_id)
@@ -6502,7 +6502,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 if sizes is None:
                     # Not a repack of a few milliseconds: none ran.
                     span.set_tag("skipped", "repack_running")
-        except GitConcurrencyLimitExceeded as e:
+        except GitConcurrencyLimitExceededError as e:
             # Refused before any thread started, so not an attempt: neither
             # counted nor cooled down. The cap is process-wide backpressure
             # that says nothing about this clone (the reason fetch refusals
@@ -6706,7 +6706,7 @@ class GitPolicyFetcher(PolicyFetcher):
         timeout, for the op itself.
 
         Raises:
-            GitHostShareExceeded: the source's host has taken its share.
+            GitHostShareExceededError: the source's host has taken its share.
             LowDiskSpaceError: the clones' filesystem has less free space
                 than SCOPES_GIT_MIN_FREE_BYTES.
             ScopeSourceRefusedError: the source's URL is refused.

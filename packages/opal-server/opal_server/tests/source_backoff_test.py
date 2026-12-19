@@ -33,7 +33,7 @@ from opal_server import git_fetcher as gf
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     SourceBackoff,
     git_op_in_flight,
@@ -626,14 +626,14 @@ async def test_backpressure_is_not_a_source_failure(
 ) -> None:
     """Mutation: record on a bare ``except Exception`` around the git call.
 
-    GitConcurrencyLimitExceeded means the GLOBAL zombie cap refused this op — every scope is refused
-    at that ceiling, healthy ones included — so recording it would put the whole fleet into backoff
-    during one bad repo's outage, exactly inverting the intent.
+    GitConcurrencyLimitExceededError means the GLOBAL zombie cap refused this op — every scope is
+    refused at that ceiling, healthy ones included — so recording it would put the whole fleet into
+    backoff during one bad repo's outage, exactly inverting the intent.
     """
     fetcher = _fetcher(tmp_path)
-    _fail_git_ops_with(monkeypatch, GitConcurrencyLimitExceeded("cap reached"))
+    _fail_git_ops_with(monkeypatch, GitConcurrencyLimitExceededError("cap reached"))
 
-    with pytest.raises(GitConcurrencyLimitExceeded):
+    with pytest.raises(GitConcurrencyLimitExceededError):
         await fetcher.fetch_and_notify_on_changes()
 
     assert GitPolicyFetcher.source_backoff == {}

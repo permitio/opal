@@ -20,7 +20,7 @@ from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.topics.utils import policy_topics
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
-    GitConcurrencyLimitExceeded,
+    GitConcurrencyLimitExceededError,
     GitPolicyFetcher,
     HostReserveSemaphore,
     PolicyFetcherCallbacks,
@@ -368,7 +368,9 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 await publisher.publish(publication.topics, publication.update)
 
 
-def _log_refused_sync(scope_id: str, err: GitConcurrencyLimitExceeded, *, notify_all: bool) -> None:
+def _log_refused_sync(
+    scope_id: str, err: GitConcurrencyLimitExceededError, *, notify_all: bool
+) -> None:
     """Log a scope sync the zombie cap refused: a pass skips it, or its next sync does it."""
     if GitPolicyFetcher.current_pass_started() is not None:
         logger.warning(
@@ -580,7 +582,7 @@ class ScopesService:
                     honor_backoff=honor_backoff,
                     fresh_within=fresh_within,
                 )
-            except GitConcurrencyLimitExceeded as e:
+            except GitConcurrencyLimitExceededError as e:
                 # Expected backpressure, not a fault: the zombie cap
                 # (SCOPES_GIT_MAX_ZOMBIES) is refusing new git ops because too
                 # many are stuck on unreachable remotes. Log it cleanly at

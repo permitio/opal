@@ -73,16 +73,16 @@ class TarSafe(tarfile.TarFile):
         for tarinfo in self:
             if not self._is_inside(directory, tarinfo.name):
                 msg = f"Attempted directory traversal for member: {tarinfo.name}"
-                raise TarSafeException(msg)
+                raise TarSafeError(msg)
             if self._is_unsafe_symlink(directory, tarinfo):
                 msg = f"Attempted directory traversal via symlink for member: {tarinfo.linkname}"
-                raise TarSafeException(msg)
+                raise TarSafeError(msg)
             if self._is_unsafe_link(directory, tarinfo):
                 msg = f"Attempted directory traversal via link for member: {tarinfo.linkname}"
-                raise TarSafeException(msg)
+                raise TarSafeError(msg)
             if self._is_device(tarinfo):
                 msg = "tarfile returns true for isblk() or ischr()"
-                raise TarSafeException(msg)
+                raise TarSafeError(msg)
 
     def _check_symlink_paths(self, extracted: list[tarfile.TarInfo]) -> None:
         """Refuses a member among ``extracted`` whose path goes through a symlink among them.
@@ -106,7 +106,7 @@ class TarSafe(tarfile.TarFile):
                 folder = posixpath.normpath("/".join(parts[:end])).casefold()
                 if folder in symlinks:
                     msg = f"Member whose path goes through a symlink: {tarinfo.name}"
-                    raise TarSafeException(msg)
+                    raise TarSafeError(msg)
 
     def _check_hard_links(self, extracted: list[tarfile.TarInfo]) -> None:
         """Refuses a hard link whose target is not a regular file extracted before it.
@@ -128,7 +128,7 @@ class TarSafe(tarfile.TarFile):
                         "Hard link to a member that is not a regular file "
                         f"extracted before it: {tarinfo.name}"
                     )
-                    raise TarSafeException(msg)
+                    raise TarSafeError(msg)
             last_by_name[os.path.normpath(tarinfo.name)] = tarinfo
 
     @staticmethod
@@ -159,7 +159,7 @@ class TarSafe(tarfile.TarFile):
         return tarinfo.ischr() or tarinfo.isblk()
 
 
-class TarSafeException(Exception):  # noqa: N818  # a public name callers catch
+class TarSafeError(Exception):
     """An archive TarSafe refuses to extract."""
 
 

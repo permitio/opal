@@ -3,7 +3,7 @@ from typing import override
 
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.http_utils import redact_url
@@ -81,7 +81,7 @@ class GitPolicySource(BasePolicySource):
                 if all(stored_remote_url(u) != expected for u in remote_urls):
                     # Don't bother with remove and reclone because this case shouldn't
                     # happen on reasobable usage
-                    raise GitFailed(
+                    raise GitFailedError(
                         RuntimeError(
                             "Existing repo has wrong remote url: "
                             f"{[redact_url(u) for u in remote_urls]}"
@@ -93,7 +93,7 @@ class GitPolicySource(BasePolicySource):
                     path=self._cloner.path,
                     remote_urls=[redact_url(u) for u in remote_urls],
                 )
-        except GitFailed as e:
+        except GitFailedError as e:
             await self._on_git_failed(e)
             return
 
@@ -104,7 +104,7 @@ class GitPolicySource(BasePolicySource):
                 ssh_key=self._ssh_key,
                 repo_url=self._cloner.url,
             )
-        except GitFailed as e:
+        except GitFailedError as e:
             # The tracked branch cannot be checked out (logged by the
             # tracker): the watcher's failure path, as for a failed clone.
             await self._on_git_failed(e)
