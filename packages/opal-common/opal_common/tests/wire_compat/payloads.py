@@ -482,10 +482,3 @@ CASES: list[Case] = [
         "declared-model config; the coercion shim must leave this arm alone",
     ),
 ]
-
-
-def case_by_name(name: str) -> Case:
-    for case in CASES:
-        if case.name == name:
-            return case
-    raise KeyError(name)

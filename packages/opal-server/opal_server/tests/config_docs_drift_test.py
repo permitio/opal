@@ -22,7 +22,7 @@ from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 _CONFIG_PY_PATH = Path(server_config_module.__file__)
 
 
-def _tracked_keys(_source_unused: object = None) -> tuple[str, ...]:
+def _tracked_keys() -> tuple[str, ...]:
     r"""Every SCOPES_* key the running config actually exposes.
 
     Derived, not hand-listed: the version before that carried a comment stating

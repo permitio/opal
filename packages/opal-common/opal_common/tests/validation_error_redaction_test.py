@@ -20,10 +20,6 @@ SECRET = "Bearer super-secret-token-value-123"
 PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
 
 
-class _Config(BaseModel):
-    headers: dict[Any, Any] | None = None
-
-
 class _Entry(BaseModel):
     url: str
     config: dict[Any, Any] | None = None

@@ -4396,14 +4396,6 @@ class PolicyFetcher:
     def __init__(self, callbacks: PolicyFetcherCallbacks) -> None:
         self.callbacks = callbacks
 
-    def fetch(self, hinted_hash: str | None = None) -> None:
-        """Fetch the policy; subclasses implement it.
-
-        Raises:
-            NotImplementedError: always, here.
-        """
-        raise NotImplementedError
-
 
 def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.Commit:
     """Return the commit ``branch`` of ``remote`` is at in the clone.

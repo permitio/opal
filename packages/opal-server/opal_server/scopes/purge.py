@@ -240,9 +240,7 @@ async def subscribe_worker_purge_handler(endpoint: PubSubEndpoint) -> None:
     await endpoint.subscribe([opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message)
 
 
-def _scope_sharing_source(
-    scopes_snapshot: Iterable[Scope], source_id: str, excluded_scope_id: str | None = None
-) -> str | None:
+def _scope_sharing_source(scopes_snapshot: Iterable[Scope], source_id: str) -> str | None:
     """First live scope in a pre-fetched list mapping to ``source_id``, else None.
 
     Pure (no I/O): RAISES if a scope's ``source_id()`` derivation raises —
@@ -252,17 +250,14 @@ def _scope_sharing_source(
         (
             s.scope_id
             for s in scopes_snapshot
-            if s.scope_id != excluded_scope_id
-            and isinstance(s.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
+            if isinstance(s.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
             and GitPolicyFetcher.source_id(s.policy) == source_id
         ),
         None,
     )
 
 
-async def find_scope_sharing_source(
-    scopes: ScopeRepository, source_id: str, excluded_scope_id: str | None = None
-) -> str | None:
+async def find_scope_sharing_source(scopes: ScopeRepository, source_id: str) -> str | None:
     """Return the id of a live scope mapping to ``source_id``, or None.
 
     RAISES on a store/scan error (was: swallowed and returned None). The
@@ -274,12 +269,11 @@ async def find_scope_sharing_source(
     Args:
         scopes: The scope store.
         source_id: The source to look for.
-        excluded_scope_id: A scope not to count.
 
     Returns:
         The id of the first stored scope on ``source_id``, or None.
     """
-    return _scope_sharing_source(await scopes.all(), source_id, excluded_scope_id)
+    return _scope_sharing_source(await scopes.all(), source_id)
 
 
 class LeaderScopePurger:

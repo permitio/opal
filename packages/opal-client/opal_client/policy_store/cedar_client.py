@@ -1,4 +1,3 @@
-import asyncio
 import json
 from typing import cast, override
 from urllib.parse import quote_plus
@@ -47,7 +46,6 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         base_url = cedar_server_url or opal_client_config.POLICY_STORE_URL
         self._cedar_url = f"{base_url}/v1"
         self._policy_version: str | None = None
-        self._lock = asyncio.Lock()
         self._token = cedar_auth_token
         self._auth_type: PolicyStoreAuth = auth_type
 
