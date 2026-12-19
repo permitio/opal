@@ -23,8 +23,6 @@ dev = [
     "ty==1.3.0",
     "typos==1.53.0",
     "uv==0.13.12",
-    "wheel==0.48.0",
-    "zipp==4.1.2",
     "types-aiofiles==25.1.0.20261107",
 ]
 # The unit tests of the packages and the tests of the workflow scripts, on the test runner's image.
@@ -34,7 +32,6 @@ server-test = [
     "pytest-asyncio==1.5.0",
     "pytest-rerunfailures==16.7",
     "pytest-timeout==2.4.0",
-    "setuptools==84.2.1",
 ]
 # The E2E suite (app-tests) and the git-leak bed, which the workflows install with the dev group.
 app-tests = [
@@ -51,8 +48,6 @@ release = [
     "hatchling==1.33.0",
     "packaging==26.4",
     "semver==3.2.1",
-    "setuptools==84.2.1",
-    "wheel==0.48.0",
 ]
 # The packages' runtime dependencies and the tools the images build with. docker/Dockerfile
 # exports this group from uv.lock as hashed requirements at build time. hatchling is the build
