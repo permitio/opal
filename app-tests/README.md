@@ -148,7 +148,6 @@ The test policies are stored in `opal-tests-policy-repo-main/` and include:
 - `utils.rego` - Utility functions
 - `policy.cedar` - Cedar policy examples
 - `data.json` - Initial data
-- `.manifest` - Repository manifest
 
 ## Troubleshooting
 
