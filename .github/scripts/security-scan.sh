@@ -620,12 +620,12 @@ done
 posted=0
 SECURITY_SLACK_WEBHOOK_URL=$webhook node .github/scripts/security-slack.ts --repo "$repo" \
   --run-url "$run_url" --results "$results" "${sources[@]}" --summary-out "$summary" \
-  --headline-out "$headline" || posted=$?
+  --headline-out "$headline" >"$work/report.out" 2>&1 || posted=$?
+resume
+cat -- "$work/report.out"
 if [[ ! -f $summary || ! -f $headline ]]; then
   fail "security-slack.ts could not write the report"
 fi
-
-resume
 cat -- "$summary"
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
   cat -- "$summary" >>"$GITHUB_STEP_SUMMARY" || fail "writing the job summary failed"

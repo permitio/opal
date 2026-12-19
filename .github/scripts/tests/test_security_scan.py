@@ -625,3 +625,23 @@ def test_the_summary_is_printed_when_the_report_is_not_posted(scan: Scan) -> Non
     assert result.returncode == 2, result.output
     assert "## Security scan" in result.stdout
     assert "## Security scan" in scan.summary.read_text()
+
+
+def test_the_report_annotations_are_read_as_commands_after_the_resume_line(scan: Scan) -> None:
+    """Workflow commands in the report's output run only after the scan's output resumes them.
+
+    A command that the report prints while the scan's output is stopped is printed as text.
+    """
+    scan.repo.stub(
+        "node",
+        REFUSING_NODE.replace(
+            "echo 'security-slack: Slack refused the message' >&2",
+            "echo '::notice title=Security report::posted'",
+        ),
+    )
+    result = scan.run(trufflehog="skip")
+
+    token = re.search(r"^::stop-commands::(\w+)$", result.stdout, re.MULTILINE)
+    assert token is not None, result.output
+    resume_at = result.stdout.index(f"::{token.group(1)}::")
+    assert result.stdout.index("::notice title=Security report::posted") > resume_at
