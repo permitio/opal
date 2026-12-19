@@ -98,7 +98,9 @@ jobs:
 
       - name: Read the pinned uv version
         id: uv-version
-        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -420,7 +422,9 @@ jobs:
 
       - name: Read the pinned uv version
         id: uv-version
-        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:

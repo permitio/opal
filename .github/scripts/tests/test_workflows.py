@@ -3413,3 +3413,27 @@ class TestE2eRedis:
             for variable in strs_of(map_of(stack, "opal_server"), "environment")
             if variable.startswith("OPAL_BROADCAST_URI=")
         ] == ["OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres"]
+
+
+def test_a_failed_uv_version_read_stops_its_step() -> None:
+    """The pinned uv version is assigned first: echo's status would hide the script's failure.
+
+    `echo "version=$(script)"` takes echo's exit status, so a script that exits 2 writes an empty
+    version and the step passes. A step that assigns the version first stops on the failure.
+    """
+    runs = [
+        (path.name, run_of(step))
+        for path in WORKFLOW_FILES
+        for job in jobs_of(load(path)).values()
+        for step in steps_of(job)
+        if "uv_version.py" in run_of(step)
+    ]
+
+    assert runs
+    for name, run in runs:
+        assert not re.search(r"echo\s+\"version=\$\(", run), name
+        assert re.search(
+            r"^\s*version=\$\(python3 \.github/scripts/uv_version\.py pyproject\.toml\)$",
+            run,
+            re.MULTILINE,
+        ), name
