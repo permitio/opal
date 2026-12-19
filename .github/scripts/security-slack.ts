@@ -31,6 +31,7 @@ import {
   InputError,
   type Io,
   type Message,
+  PINGS,
   processIo,
   runStep,
   type SlackPayload,
@@ -550,9 +551,13 @@ function mrkdwn(value: string): string {
   return escapeMrkdwn(value, TEXT_MAX);
 }
 
+/** A Slack link to an https URL. A URL with a broadcast mention is not linked, only labelled. */
 function slackLink(url: string, label: string): string {
   const safeLabel = mrkdwn(label).replaceAll("|", "¦");
-  return HTTPS_URL.test(url) ? `<${url}|${safeLabel}>` : safeLabel;
+  if (!HTTPS_URL.test(url) || PINGS.test(url)) {
+    return safeLabel;
+  }
+  return `<${url.replaceAll("&", "&amp;")}|${safeLabel}>`;
 }
 
 function markdownLink(url: string, label: string): string {

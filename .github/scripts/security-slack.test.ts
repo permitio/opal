@@ -334,6 +334,20 @@ describe("main", () => {
     expect(texts.some((text) => text.includes("• …and 4 more (see the run)"))).toBe(true);
   });
 
+  it("posts a finding whose advisory URL has an ampersand or a broadcast mention", async () => {
+    result("floor", "1", {
+      findings: lines(
+        finding({ id: "CVE-2026-300", url: "https://avd.example/cve?a=1&b=2" }),
+        finding({ id: "CVE-2026-301", url: "https://avd.example/@here" }),
+      ),
+    });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["floor"]))).toBe(0);
+    expect(posts[0]).toContain("<https://avd.example/cve?a=1&amp;b=2|CVE-2026-300>");
+    expect(posts[0]).toContain("CVE-2026-301");
+    expect(posts[0]).not.toContain("avd.example/@here");
+  });
+
   it("returns 2 and names the argument when a source is unknown", async () => {
     result("floor", "0");
     const { io, logs } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });

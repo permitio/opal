@@ -621,7 +621,7 @@ posted=0
 SECURITY_SLACK_WEBHOOK_URL=$webhook node .github/scripts/security-slack.ts --repo "$repo" \
   --run-url "$run_url" --results "$results" "${sources[@]}" --summary-out "$summary" \
   --headline-out "$headline" || posted=$?
-if ((posted == 2)); then
+if [[ ! -f $summary || ! -f $headline ]]; then
   fail "security-slack.ts could not write the report"
 fi
 

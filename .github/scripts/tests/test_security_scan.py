@@ -596,3 +596,32 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     (fetched,) = scan.fetched()
     assert f"/permitio/cedar-agent/{commit.group(1)}/Cargo.lock " in fetched
     assert row(scan.summary.read_text(), "Trivy", f"cedar-agent {tag.group(1)} crates")
+
+
+# A node stand-in for security-slack.ts that writes the report files and then fails the way the
+# real script does when Slack refuses the message.
+REFUSING_NODE = """\
+summary=''
+headline=''
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --summary-out) summary=$2 ;;
+    --headline-out) headline=$2 ;;
+  esac
+  shift
+done
+echo '## Security scan' >"$summary"
+echo 'no high/critical vulnerabilities found' >"$headline"
+echo 'security-slack: Slack refused the message' >&2
+exit 2
+"""
+
+
+def test_the_summary_is_printed_when_the_report_is_not_posted(scan: Scan) -> None:
+    """A report that Slack refuses still prints its summary, and the run fails."""
+    scan.repo.stub("node", REFUSING_NODE)
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 2, result.output
+    assert "## Security scan" in result.stdout
+    assert "## Security scan" in scan.summary.read_text()
