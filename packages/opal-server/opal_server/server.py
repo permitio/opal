@@ -104,6 +104,23 @@ def configure_rpc_library_logs() -> None:
         logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
 
 
+def _log_statistics_failure(task: asyncio.Task[None]) -> None:
+    """Log why the task that starts the statistics failed.
+
+    Nothing awaits the task, and asyncio reports a failure only once the task is
+    freed, which the server, holding it, puts off until the process ends.
+    """
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.opt(exception=error).error(
+            "The statistics of this worker could not start, and stay incomplete until it "
+            "restarts: {err}",
+            err=repr(error),
+        )
+
+
 class OpalServer:
     """The OPAL server: its FastAPI app, its pub/sub endpoint and its background tasks.
 
@@ -617,6 +634,7 @@ class OpalServer:
                     await self._start_listening(self.broadcast_listening_context)
                 if self.opal_statistics is not None:
                     self._statistics_task = asyncio.create_task(self.opal_statistics.run())
+                    self._statistics_task.add_done_callback(_log_statistics_failure)
                     # The library types the callback as a Coroutine; it takes an async function.
                     self.pubsub.endpoint.notifier.register_unsubscribe_event(
                         self.opal_statistics.remove_client  # ty: ignore[invalid-argument-type]
