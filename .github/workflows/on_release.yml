@@ -514,7 +514,7 @@ jobs:
         run: |
           venv=$RUNNER_TEMP/venv
           python -m venv "$venv"
-          "$venv/bin/python" -m pip install --quiet pip==26.2.2
+          "$venv/bin/python" -m pip install --quiet pip==26.3.1
           "$venv/bin/pip" install "$PACKAGES"/opal-common/dist/*.whl \
             "$PACKAGES"/opal-client/dist/*.whl "$PACKAGES"/opal-server/dist/*.whl
           "$venv/bin/pip" check

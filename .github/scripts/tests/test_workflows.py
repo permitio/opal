@@ -1628,7 +1628,7 @@ UNLOCKED_INSTALLS = {
     # test-packages installs the release's own wheels into a venv of its own as a user does: pip at
     # the version CI uses, then the wheels, whose dependencies pip finds on PyPI. It publishes
     # nothing.
-    ("on_release.yml", "test-packages", "pip install --quiet pip==26.2.2"),
+    ("on_release.yml", "test-packages", "pip install --quiet pip==26.3.1"),
     (
         "on_release.yml",
         "test-packages",
@@ -3449,3 +3449,10 @@ def test_the_history_scan_report_redacts_the_secrets_it_finds() -> None:
 
     assert len(runs) == 1
     assert "--redact" in shlex.split(runs[0].replace("\\\n", " "))
+
+
+def test_the_release_installs_the_pip_the_image_group_pins() -> None:
+    """The release's test venv runs the pip that the image group pins, one version for both."""
+    text = (WORKFLOWS / "on_release.yml").read_text(encoding="utf-8")
+
+    assert re.findall(r"\bpip==([0-9][^\s\"]*)", text) == [group_pins("image")["pip"]]
