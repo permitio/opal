@@ -27,22 +27,6 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # The git submodule the image copies its binary from: cedar-agent (.gitmodules). Nothing in the
-  # build reads its tree, but its pinned commit is part of the repository.
-  - package-ecosystem: gitsubmodule
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps
-    groups:
-      submodules:
-        patterns: ["*"]
-
   - package-ecosystem: npm
     directory: /documentation
     schedule:
