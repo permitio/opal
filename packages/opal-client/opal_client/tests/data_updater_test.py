@@ -316,14 +316,14 @@ async def test_data_updater() -> None:
     headers = {"content-type": "application/json"}
     async with ClientSession() as session:
         # trigger an update
-        res = await session.post(
+        async with session.post(
             DATA_UPDATE_ROUTE,
             data=json.dumps(update, default=to_jsonable_python),
             headers=headers,
-        )
-        assert res.status == 200
+        ) as res:
+            assert res.status == 200
         # value field is not specified for add operation should fail
-        res = await session.post(
+        async with session.post(
             DATA_UPDATE_ROUTE,
             data=json.dumps(
                 {
@@ -341,8 +341,8 @@ async def test_data_updater() -> None:
                 default=to_jsonable_python,
             ),
             headers=headers,
-        )
-        assert res.status == 422, await res.text()
+        ) as res:
+            assert res.status == 422, await res.text()
 
 
 @pytest.mark.asyncio

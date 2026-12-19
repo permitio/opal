@@ -205,7 +205,7 @@ def _listening_port(addr: str, default: int) -> int:
         return default
 
 
-class EngineStartRefused(Exception):  # noqa: N818  # public name
+class EngineStartRefusedError(Exception):
     """A healthy engine is not safe to use (see check_started_engine)."""
 
 
@@ -258,7 +258,7 @@ class PolicyEngineRunner(ABC):
         """Checks that an engine that reports healthy is safe to use.
 
         Raises:
-            EngineStartRefused: if it is not; the runner then logs an ERROR,
+            EngineStartRefusedError: if it is not; the runner then logs an ERROR,
                 stops the engine and starts nothing that depends on it.
         """
 
@@ -427,7 +427,7 @@ class PolicyEngineRunner(ABC):
             try:
                 await self._wait_for_engine_health()
                 await self.check_started_engine()
-            except EngineStartRefused as e:
+            except EngineStartRefusedError as e:
                 logger.error(  # noqa: TRY400  # a refusal, whose message says it all
                     "Stopping the policy engine: {reason}", reason=str(e)
                 )
@@ -571,8 +571,10 @@ class OpaRunner(PolicyEngineRunner):
             health_url = f"{opal_client_config.POLICY_STORE_URL}/health"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
-                response = await session.get(health_url)
+            async with (
+                aiohttp.ClientSession(trust_env=True, timeout=timeout) as session,
+                session.get(health_url) as response,
+            ):
                 return response.status == HTTPStatus.OK
         except Exception as e:  # noqa: BLE001  # any failure means not healthy
             logger.debug("OPA health check failed: {}", e)
@@ -716,7 +718,7 @@ class CedarRunner(PolicyEngineRunner):
                 f"could not check that cedar-agent requires its token at "
                 f"{redact_url(url)}: {describe_error(e)}"
             )
-            raise EngineStartRefused(msg) from e
+            raise EngineStartRefusedError(msg) from e
         if status in (401, 403):
             return
         other_settings = sorted(
@@ -732,7 +734,7 @@ class CedarRunner(PolicyEngineRunner):
             "on, and ignores all its CEDAR_AGENT_* variables when one of them does "
             f"not parse{set_here}."
         )
-        raise EngineStartRefused(msg)
+        raise EngineStartRefusedError(msg)
 
     @override
     async def health_check(self) -> bool:
@@ -741,8 +743,10 @@ class CedarRunner(PolicyEngineRunner):
             health_url = f"{opal_client_config.POLICY_STORE_URL}/v1/"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-            async with aiohttp.ClientSession(trust_env=True, timeout=timeout) as session:
-                response = await session.get(health_url)
+            async with (
+                aiohttp.ClientSession(trust_env=True, timeout=timeout) as session,
+                session.get(health_url) as response,
+            ):
                 return response.status in [200, 204]
         except Exception as e:  # noqa: BLE001  # any failure means not healthy
             logger.debug("Cedar health check failed: {}", e)
