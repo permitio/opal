@@ -1,5 +1,4 @@
-"""Tests of .github/scripts/fetch-tool.sh: what it installs, its exit codes and
-its failure paths.
+"""Tests of .github/scripts/fetch-tool.sh: what it installs, its exit codes and its failure paths.
 
 Each test runs the script in a throwaway copy of the repository with a
 .github/binaries.lock of its own. A fake curl serves an archive the test
@@ -13,6 +12,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
+
+from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/fetch-tool.sh"
 LOCK = ".github/binaries.lock"
@@ -54,7 +55,10 @@ done
 
 
 def entry(
-    name: str = "fake", shas: dict[str, str] | None = None, **changes: str | None
+    name: str = "fake",
+    /,
+    shas: dict[str, str] | None = None,
+    **changes: str | None,
 ) -> str:
     """Build a [name] entry of the lock.
 
@@ -80,16 +84,15 @@ def entry(
         keys[f"sha256.{platform}"] = (shas or {}).get(platform, WRONG_SHA)
     for key, value in changes.items():
         keys[key.replace("__", "/").replace("_", ".")] = value
-    lines = [f"[{name}]"] + [
-        f"{key} = {value}" for key, value in keys.items() if value is not None
-    ]
+    lines = [f"[{name}]"]
+    lines += [f"{key} = {value}" for key, value in keys.items() if value is not None]
     return "\n".join(lines) + "\n"
 
 
 class Fetch:
     """A throwaway repository with fetch-tool.sh, fake curl and fake uname."""
 
-    def __init__(self, repo, tmp_path: Path) -> None:
+    def __init__(self, repo: ThrowawayRepo, tmp_path: Path) -> None:
         self.repo = repo
         self.download = tmp_path / "download.tar.gz"
         self.curl_log = tmp_path / "curl.log"
@@ -136,7 +139,13 @@ class Fetch:
     def lock(self, text: str) -> None:
         self.repo.write(LOCK, text)
 
-    def run(self, *args: str, uname=LINUX_AMD64, curl_fails: bool = False, env=None):
+    def run(
+        self,
+        *args: str,
+        uname: tuple[str, str] = LINUX_AMD64,
+        curl_fails: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> ScriptRun:
         full_env = {
             "FAKE_UNAME_S": uname[0],
             "FAKE_UNAME_M": uname[1],
@@ -161,7 +170,7 @@ class Fetch:
 
 
 @pytest.fixture
-def fetch(throwaway_repo, tmp_path):
+def fetch(throwaway_repo: ThrowawayRepo, tmp_path: Path) -> Fetch:
     return Fetch(throwaway_repo, tmp_path)
 
 
@@ -175,7 +184,9 @@ def fetch(throwaway_repo, tmp_path):
         (("Darwin", "x86_64"), "darwin/amd64", "macOS", "x86_64"),
     ],
 )
-def test_installs_the_binary_for_the_platform(fetch, uname, platform, url_os, url_arch):
+def test_installs_the_binary_for_the_platform(
+    fetch: Fetch, uname: tuple[str, str], platform: str, url_os: str, url_arch: str
+) -> None:
     binary = BINARY.format(os=url_os, arch=url_arch)
     sha = fetch.archive({binary: fetch.binary_text, "README": "not installed\n"})
     fetch.lock(entry(shas={platform: sha}))
@@ -193,7 +204,9 @@ def test_installs_the_binary_for_the_platform(fetch, uname, platform, url_os, ur
     assert not fetch.marker.exists(), "fetch-tool.sh ran the binary it downloaded"
 
 
-def test_reads_comments_blank_lines_other_entries_and_keys_without_spaces(fetch):
+def test_reads_comments_blank_lines_other_entries_and_keys_without_spaces(
+    fetch: Fetch,
+) -> None:
     sha = fetch.archive({LINUX_AMD64_BINARY: fetch.binary_text})
     lock = (
         "# a comment\n\n"
@@ -209,7 +222,7 @@ def test_reads_comments_blank_lines_other_entries_and_keys_without_spaces(fetch)
     assert fetch.installed.read_text() == fetch.binary_text
 
 
-def test_replaces_an_installed_binary(fetch):
+def test_replaces_an_installed_binary(fetch: Fetch) -> None:
     sha = fetch.archive({LINUX_AMD64_BINARY: fetch.binary_text})
     fetch.lock(entry(shas={"linux/amd64": sha}))
     fetch.installed.parent.mkdir()
@@ -221,7 +234,7 @@ def test_replaces_an_installed_binary(fetch):
     assert fetch.installed.read_text() == fetch.binary_text
 
 
-def test_keeps_the_download_out_of_the_repository(fetch, tmp_path):
+def test_keeps_the_download_out_of_the_repository(fetch: Fetch, tmp_path: Path) -> None:
     runner_temp = tmp_path / "runner-temp"
     runner_temp.mkdir()
     sha = fetch.archive({LINUX_AMD64_BINARY: fetch.binary_text})
@@ -236,9 +249,8 @@ def test_keeps_the_download_out_of_the_repository(fetch, tmp_path):
 
 def bare_entry(shas: dict[str, str] | None = None, **changes: str | None) -> str:
     """Build a [fake] entry whose download is the binary itself."""
-    return entry(
-        shas=shas, **({"url": BARE_URL, "archive": "none", "binary": None} | changes)
-    )
+    defaults = {"url": BARE_URL, "archive": "none", "binary": None}
+    return entry(shas=shas, **(defaults | changes))
 
 
 @pytest.mark.parametrize(
@@ -249,8 +261,8 @@ def bare_entry(shas: dict[str, str] | None = None, **changes: str | None) -> str
     ],
 )
 def test_installs_a_download_that_is_the_binary_itself(
-    fetch, uname, platform, url_os, url_arch
-):
+    fetch: Fetch, uname: tuple[str, str], platform: str, url_os: str, url_arch: str
+) -> None:
     sha = fetch.bare()
     fetch.lock(bare_entry(shas={platform: sha}))
 
@@ -267,7 +279,9 @@ def test_installs_a_download_that_is_the_binary_itself(
 
 
 @pytest.mark.parametrize("installed_before", [None, "the old version\n"])
-def test_a_bare_binary_with_a_wrong_sha256_installs_nothing(fetch, installed_before):
+def test_a_bare_binary_with_a_wrong_sha256_installs_nothing(
+    fetch: Fetch, installed_before: str | None
+) -> None:
     fetch.bare()
     fetch.lock(bare_entry())
     if installed_before is not None:
@@ -284,9 +298,8 @@ def test_a_bare_binary_with_a_wrong_sha256_installs_nothing(fetch, installed_bef
         assert not fetch.installed.parent.exists()
     else:
         assert fetch.installed.read_text() == installed_before
-        assert sorted(path.name for path in fetch.installed.parent.iterdir()) == [
-            "fake"
-        ]
+        names = sorted(path.name for path in fetch.installed.parent.iterdir())
+        assert names == ["fake"]
 
 
 @pytest.mark.parametrize(
@@ -303,9 +316,13 @@ def test_a_bare_binary_with_a_wrong_sha256_installs_nothing(fetch, installed_bef
     ],
     ids=["the platform with its own url", "another platform"],
 )
-def test_takes_the_url_of_the_platform_it_runs_on(fetch, uname, url):
-    """A release can name one platform's file apart from the others', such
-    as one without the suffix the others have."""
+def test_takes_the_url_of_the_platform_it_runs_on(
+    fetch: Fetch, uname: tuple[str, str], url: str
+) -> None:
+    """A release can name one platform's file apart from the others.
+
+    One such file can lack the suffix the others have.
+    """
     sha = fetch.bare()
     fetch.lock(
         bare_entry(
@@ -322,7 +339,10 @@ def test_takes_the_url_of_the_platform_it_runs_on(fetch, uname, url):
 
 
 @pytest.mark.parametrize("installed_before", [None, "the old version\n"])
-def test_a_sha256_mismatch_installs_nothing(fetch, installed_before):
+def test_a_sha256_mismatch_installs_nothing(
+    fetch: Fetch,
+    installed_before: str | None,
+) -> None:
     fetch.archive({LINUX_AMD64_BINARY: fetch.binary_text})
     fetch.lock(entry())
     if installed_before is not None:
@@ -339,16 +359,14 @@ def test_a_sha256_mismatch_installs_nothing(fetch, installed_before):
         assert not fetch.installed.parent.exists()
     else:
         assert fetch.installed.read_text() == installed_before
-        assert sorted(path.name for path in fetch.installed.parent.iterdir()) == [
-            "fake"
-        ]
+        names = sorted(path.name for path in fetch.installed.parent.iterdir())
+        assert names == ["fake"]
 
 
-def test_takes_the_sha256_of_the_platform_it_runs_on(fetch):
+def test_takes_the_sha256_of_the_platform_it_runs_on(fetch: Fetch) -> None:
     sha = fetch.archive({LINUX_AMD64_BINARY: fetch.binary_text})
-    fetch.lock(
-        entry(shas={"linux/arm64": sha, "darwin/amd64": sha, "darwin/arm64": sha})
-    )
+    shas = {"linux/arm64": sha, "darwin/amd64": sha, "darwin/arm64": sha}
+    fetch.lock(entry(shas=shas))
 
     result = fetch.run("fake", uname=LINUX_AMD64)
 
@@ -357,7 +375,7 @@ def test_takes_the_sha256_of_the_platform_it_runs_on(fetch):
     assert not fetch.installed.exists()
 
 
-def test_a_failed_download_installs_nothing(fetch):
+def test_a_failed_download_installs_nothing(fetch: Fetch) -> None:
     fetch.lock(entry())
 
     result = fetch.run("fake", curl_fails=True)
@@ -368,7 +386,10 @@ def test_a_failed_download_installs_nothing(fetch):
     assert not fetch.installed.parent.exists()
 
 
-def test_a_temporary_directory_that_cannot_be_made(fetch, tmp_path):
+def test_a_temporary_directory_that_cannot_be_made(
+    fetch: Fetch,
+    tmp_path: Path,
+) -> None:
     fetch.lock(entry())
 
     result = fetch.run("fake", env={"RUNNER_TEMP": str(tmp_path / "missing")})
@@ -379,7 +400,7 @@ def test_a_temporary_directory_that_cannot_be_made(fetch, tmp_path):
     assert not fetch.installed.parent.exists()
 
 
-def test_a_missing_lock(fetch):
+def test_a_missing_lock(fetch: Fetch) -> None:
     result = fetch.run("fake")
 
     assert result.returncode == 2
@@ -387,7 +408,7 @@ def test_a_missing_lock(fetch):
     assert fetch.urls == []
 
 
-def test_no_entry_for_the_name(fetch):
+def test_no_entry_for_the_name(fetch: Fetch) -> None:
     fetch.lock(entry("other"))
 
     result = fetch.run("fake")
@@ -425,7 +446,9 @@ def test_no_entry_for_the_name(fetch):
             id="short sha256",
         ),
         pytest.param(
-            entry(archive="zip"), "archive zip is not supported", id="a zip archive"
+            entry(archive="zip"),
+            "archive zip is not supported",
+            id="a zip archive",
         ),
         pytest.param(
             bare_entry(binary="fake"),
@@ -458,7 +481,9 @@ def test_no_entry_for_the_name(fetch):
             id="an unknown placeholder in the binary",
         ),
         pytest.param(
-            entry(checksum="abc"), "unknown key checksum in [fake]", id="unknown key"
+            entry(checksum="abc"),
+            "unknown key checksum in [fake]",
+            id="unknown key",
         ),
         pytest.param(
             entry() + "version = 9.9.9\n",
@@ -472,11 +497,17 @@ def test_no_entry_for_the_name(fetch):
             id="outside",
         ),
         pytest.param(
-            entry() + "not a key\n", "want [name] or key = value", id="malformed line"
+            entry() + "not a key\n",
+            "want [name] or key = value",
+            id="malformed line",
         ),
     ],
 )
-def test_an_incomplete_or_wrong_entry_downloads_nothing(fetch, lock, message):
+def test_an_incomplete_or_wrong_entry_downloads_nothing(
+    fetch: Fetch,
+    lock: str,
+    message: str,
+) -> None:
     fetch.lock(lock)
 
     result = fetch.run("fake")
@@ -494,7 +525,11 @@ def test_an_incomplete_or_wrong_entry_downloads_nothing(fetch, lock, message):
         (("Linux", "i686"), "unsupported architecture i686"),
     ],
 )
-def test_an_unsupported_platform(fetch, uname, message):
+def test_an_unsupported_platform(
+    fetch: Fetch,
+    uname: tuple[str, str],
+    message: str,
+) -> None:
     fetch.lock(entry())
 
     result = fetch.run("fake", uname=uname)
@@ -505,7 +540,7 @@ def test_an_unsupported_platform(fetch, uname, message):
 
 
 @pytest.mark.parametrize("kind", ["directory", "symlink to a directory"])
-def test_an_installed_path_that_is_not_a_regular_file(fetch, kind):
+def test_an_installed_path_that_is_not_a_regular_file(fetch: Fetch, kind: str) -> None:
     fetch.lock(entry())
     fetch.installed.parent.mkdir()
     if kind == "directory":
@@ -523,9 +558,10 @@ def test_an_installed_path_that_is_not_a_regular_file(fetch, kind):
 
 
 @pytest.mark.parametrize(
-    "name", ["", "../fake", "-fake", ".fake", "fa ke", "fake/x", "fake\n"]
+    "name",
+    ["", "../fake", "-fake", ".fake", "fa ke", "fake/x", "fake\n"],
 )
-def test_a_name_that_is_not_a_tool_name(fetch, name):
+def test_a_name_that_is_not_a_tool_name(fetch: Fetch, name: str) -> None:
     fetch.lock(entry())
 
     result = fetch.run(name)
@@ -536,9 +572,11 @@ def test_a_name_that_is_not_a_tool_name(fetch, name):
 
 
 @pytest.mark.parametrize(
-    "args", [(), ("fake", "extra")], ids=["no argument", "two arguments"]
+    "args",
+    [(), ("fake", "extra")],
+    ids=["no argument", "two arguments"],
 )
-def test_a_wrong_number_of_arguments(fetch, args):
+def test_a_wrong_number_of_arguments(fetch: Fetch, args: tuple[str, ...]) -> None:
     fetch.lock(entry())
 
     result = fetch.run(*args)
@@ -555,7 +593,9 @@ def test_a_wrong_number_of_arguments(fetch, args):
         pytest.param({LINUX_AMD64_BINARY: None}, id="the binary is a directory"),
     ],
 )
-def test_an_archive_without_the_binary_installs_nothing(fetch, members):
+def test_an_archive_without_the_binary_installs_nothing(
+    fetch: Fetch, members: dict[str, str | None]
+) -> None:
     sha = fetch.archive(members)
     fetch.lock(entry(shas={"linux/amd64": sha}))
 

@@ -14,10 +14,11 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
-from git import Actor, Repo
+from git import Actor, GitError, Repo
 
 POLICY_REGO = """package example
 
@@ -48,7 +49,8 @@ def _wait_for_gitea(base_url: str, timeout: int = 120) -> None:
         except requests.RequestException:
             pass
         time.sleep(2)
-    raise RuntimeError(f"Gitea not reachable at {base_url} within {timeout}s")
+    msg = f"Gitea not reachable at {base_url} within {timeout}s"
+    raise RuntimeError(msg)
 
 
 def _ensure_token(base_url: str, user: str, password: str) -> str:
@@ -60,7 +62,8 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
         timeout=10,
     )
     if resp.status_code == 201:
-        return resp.json()["sha1"]
+        # Gitea answers the new token's secret as a str.
+        return cast("str", resp.json()["sha1"])
     # token already exists -> delete then recreate (Gitea won't reveal an existing secret)
     requests.delete(
         f"{base_url}/api/v1/users/{user}/tokens/{name}",
@@ -74,14 +77,12 @@ def _ensure_token(base_url: str, user: str, password: str) -> str:
         timeout=10,
     )
     resp.raise_for_status()
-    return resp.json()["sha1"]
+    return cast("str", resp.json()["sha1"])
 
 
 def _ensure_repo(base_url: str, token: str, user: str, name: str) -> None:
     headers = {"Authorization": f"token {token}"}
-    exists = requests.get(
-        f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=10
-    )
+    exists = requests.get(f"{base_url}/api/v1/repos/{user}/{name}", headers=headers, timeout=10)
     if exists.status_code == 200:
         return
     created = requests.post(
@@ -106,12 +107,10 @@ def _data_json_for(name: str) -> str:
     and fails without ever reaching the cache-drain assertion it exists for.
     Embedding the repo name makes the tree — and therefore the sha — unique.
     """
-    return DATA_JSON.replace("}}", '}, "repo": "%s"}' % name)
+    return DATA_JSON.replace("}}", f'}}, "repo": "{name}"}}')
 
 
-def _push_policy(
-    base_url: str, token: str, user: str, name: str, workdir: Path
-) -> None:
+def _push_policy(base_url: str, token: str, user: str, name: str, workdir: Path) -> None:
     repo_dir = workdir / name
     repo_dir.mkdir(parents=True, exist_ok=True)
     (repo_dir / "example.rego").write_text(POLICY_REGO)
@@ -142,7 +141,7 @@ def main() -> int:
     _wait_for_gitea(base_url)
     token = _ensure_token(base_url, user, password)
 
-    workdir = Path("/tmp/seed-work")
+    workdir = Path("/tmp/seed-work")  # noqa: S108  # the seed container's own scratch directory
     failures = []
     # the numeric set the boot/leak tests enumerate, plus the reserved repos
     # (e.g. the resilience offline-hang test's never-cloned healthy probe)
@@ -164,7 +163,9 @@ def main() -> int:
             if head.status_code != 200:
                 _push_policy(base_url, token, user, name, workdir)
             print(f"seeded {name}", flush=True)
-        except Exception as exc:  # noqa: BLE001 - report, don't abort the loop
+        # What Gitea's API, git (GitPython raises ValueError on push output it cannot read)
+        # and the disk raise for one repo: report it, don't abort the loop.
+        except (requests.RequestException, GitError, OSError, ValueError) as exc:
             failures.append((name, repr(exc)))
             print(f"FAILED {name}: {exc!r}", flush=True)
 

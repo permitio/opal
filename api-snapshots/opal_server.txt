@@ -1,0 +1,826 @@
+opal_server module
+opal_server.broadcast_redis module
+opal_server.broadcast_redis:CONNECT_TIMEOUT_SECONDS attribute
+opal_server.broadcast_redis:EndOnLossBroadcast class (broadcaster.Broadcast)
+opal_server.broadcast_redis:EndOnLossBroadcast.__init__ function (url)
+opal_server.broadcast_redis:KEEPALIVE_IDLE_SECONDS attribute
+opal_server.broadcast_redis:KEEPALIVE_INTERVAL_SECONDS attribute
+opal_server.broadcast_redis:KEEPALIVE_PROBES attribute
+opal_server.broadcast_redis:PING_INTERVAL_SECONDS attribute
+opal_server.broadcast_redis:PING_TIMEOUT_SECONDS attribute
+opal_server.broadcast_redis:POOL_CONNECTION_MAX_AGE_SECONDS attribute
+opal_server.broadcast_redis:POOL_MAX_CONNECTIONS attribute
+opal_server.broadcast_redis:PUBLISH_TIMEOUT_SECONDS attribute
+opal_server.broadcast_redis:REDIS_SCHEMES attribute
+opal_server.broadcast_redis:RESUBSCRIBE_BACKOFF_MAX_SECONDS attribute
+opal_server.broadcast_redis:RESUBSCRIBE_BACKOFF_MIN_SECONDS attribute
+opal_server.broadcast_redis:RedisBroadcastBackend class (broadcaster._backends.base.BroadcastBackend)
+opal_server.broadcast_redis:RedisBroadcastBackend.__init__ function (url, *, resubscribe=...)
+opal_server.broadcast_redis:RedisBroadcastBackend.connect async function ()
+opal_server.broadcast_redis:RedisBroadcastBackend.disconnect async function ()
+opal_server.broadcast_redis:RedisBroadcastBackend.next_published async function ()
+opal_server.broadcast_redis:RedisBroadcastBackend.publish async function (channel, message)
+opal_server.broadcast_redis:RedisBroadcastBackend.subscribe async function (group)
+opal_server.broadcast_redis:RedisBroadcastBackend.unsubscribe async function (group)
+opal_server.broadcast_redis:ResubscribingBroadcast class (opal_server.broadcast_redis.EndOnLossBroadcast)
+opal_server.broadcast_redis:check_redis_url function (url)
+opal_server.broadcast_redis:close_shared_pools async function ()
+opal_server.broadcast_redis:connection_options function (url)
+opal_server.broadcast_redis:is_redis_url function (url)
+opal_server.cli module
+opal_server.cli:app attribute
+opal_server.cli:cli function ()
+opal_server.cli:print_config function ()
+opal_server.cli:run function (engine_type=...)
+opal_server.config module
+opal_server.config:OpalServerConfig class (opal_common.confi.confi.Confi)
+opal_server.config:OpalServerConfig.ALLOWED_ORIGINS attribute
+opal_server.config:OpalServerConfig.ALL_DATA_ROUTE attribute
+opal_server.config:OpalServerConfig.ALL_DATA_TOPIC attribute
+opal_server.config:OpalServerConfig.ALL_DATA_URL attribute
+opal_server.config:OpalServerConfig.API_DOCS_ENABLED attribute
+opal_server.config:OpalServerConfig.AUTH_JWKS_STATIC_DIR attribute
+opal_server.config:OpalServerConfig.AUTH_JWKS_URL attribute
+opal_server.config:OpalServerConfig.AUTH_MASTER_TOKEN attribute
+opal_server.config:OpalServerConfig.AUTH_MAX_TOKEN_TTL_SECONDS attribute
+opal_server.config:OpalServerConfig.AUTH_PRIVATE_KEY attribute
+opal_server.config:OpalServerConfig.AUTH_PRIVATE_KEY_FORMAT attribute
+opal_server.config:OpalServerConfig.AUTH_PRIVATE_KEY_PASSPHRASE attribute
+opal_server.config:OpalServerConfig.AUTH_REQUIRE_EXP attribute
+opal_server.config:OpalServerConfig.AUTH_REVOKED_TOKEN_IDS attribute
+opal_server.config:OpalServerConfig.BASE_DIR attribute
+opal_server.config:OpalServerConfig.BROADCAST_CHANNEL_NAME attribute
+opal_server.config:OpalServerConfig.BROADCAST_FREEZE_ON_DISCONNECT attribute
+opal_server.config:OpalServerConfig.BROADCAST_HEALTHCHECK_ENABLED attribute
+opal_server.config:OpalServerConfig.BROADCAST_KEEPALIVE_INTERVAL attribute
+opal_server.config:OpalServerConfig.BROADCAST_KEEPALIVE_TOPIC attribute
+opal_server.config:OpalServerConfig.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS attribute
+opal_server.config:OpalServerConfig.BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS attribute
+opal_server.config:OpalServerConfig.BROADCAST_RECONNECT_ENABLED attribute
+opal_server.config:OpalServerConfig.BROADCAST_RECONNECT_MAX_RETRIES attribute
+opal_server.config:OpalServerConfig.BROADCAST_REPLAY_BUFFER_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.BROADCAST_REPLAY_BUFFER_SIZE attribute
+opal_server.config:OpalServerConfig.BROADCAST_RESYNC_ON_RECONNECT attribute
+opal_server.config:OpalServerConfig.BROADCAST_RESYNC_SETTLE_SECONDS attribute
+opal_server.config:OpalServerConfig.BROADCAST_URI attribute
+opal_server.config:OpalServerConfig.BUNDLE_IGNORE attribute
+opal_server.config:OpalServerConfig.CLIENT_LOAD_LIMIT_NOTATION attribute
+opal_server.config:OpalServerConfig.CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION attribute
+opal_server.config:OpalServerConfig.DATA_CALLBACK_DEFAULT_ROUTE attribute
+opal_server.config:OpalServerConfig.DATA_CONFIG_EXTERNAL_SOURCE_FETCH attribute
+opal_server.config:OpalServerConfig.DATA_CONFIG_ROUTE attribute
+opal_server.config:OpalServerConfig.DATA_CONFIG_SOURCES attribute
+opal_server.config:OpalServerConfig.DATA_UPDATE_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.DEBUG_INTERNAL_STATS attribute
+opal_server.config:OpalServerConfig.ENABLE_DATADOG_APM attribute
+opal_server.config:OpalServerConfig.EVENT_LOOP_STALL_DUMP_SECONDS attribute
+opal_server.config:OpalServerConfig.FILTER_FILE_EXTENSIONS attribute
+opal_server.config:OpalServerConfig.LEADER_LOCK_FILE_PATH attribute
+opal_server.config:OpalServerConfig.MAX_CHANNELS_PER_CLIENT attribute
+opal_server.config:OpalServerConfig.MAX_REQUEST_BODY_BYTES attribute
+opal_server.config:OpalServerConfig.NO_RPC_LOGS attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_GIT_ADD_PATTERN attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_AWS_REGION attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN_ID attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TYPE attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_TMP_PATH attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_URL attribute
+opal_server.config:OpalServerConfig.POLICY_REFRESH_INTERVAL attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_FOLDER_PREFIX attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_PATH attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_TIMEOUT attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_MAIN_BRANCH attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_MANIFEST_PATH attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_POLLING_INTERVAL attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_REUSE_CLONE_PATH attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_SSH_KEY attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_URL attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_ENFORCE_BRANCH attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_PARAMS attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_SECRET attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_WEBHOOK_TOPIC attribute
+opal_server.config:OpalServerConfig.POLICY_SOURCE_TYPE attribute
+opal_server.config:OpalServerConfig.PUBLISHER_ENABLED attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_PENDING attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_PENDING_BYTES attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_PUBLISH_BYTES attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_TOPICS attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_MAX_TOPIC_LENGTH attribute
+opal_server.config:OpalServerConfig.PUBSUB_CLIENT_REPLY_TIMEOUT attribute
+opal_server.config:OpalServerConfig.REDIS_URL attribute
+opal_server.config:OpalServerConfig.REPO_WATCHER_ENABLED attribute
+opal_server.config:OpalServerConfig.SCOPES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOWED_HOSTS attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_SOURCES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_BASE_SECONDS attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_MAX_SECONDS attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_CLI_KILL_GRACE attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_CLONE_PER_CREDENTIALS attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_CLONE_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_FETCH_PRUNE attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_FETCH_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_HOST_SHARE attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_CLONE_BYTES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_WORKERS attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_MAX_ZOMBIES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_MIN_FREE_BYTES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_RECLONE_HUNG_ON_START attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_PACK_LIMIT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_REPACK_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_SSH_KNOWN_HOSTS attribute
+opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE attribute
+opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND attribute
+opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN attribute
+opal_server.config:OpalServerConfig.SCOPES_MISSING_SCOPE_WEBHOOK_URL attribute
+opal_server.config:OpalServerConfig.SCOPES_ORPHAN_SWEEP_INTERVAL attribute
+opal_server.config:OpalServerConfig.SCOPES_ORPHAN_SWEEP_MAX_SHARE attribute
+opal_server.config:OpalServerConfig.SCOPES_POLICY_BRANCH_REFRESH_INTERVAL attribute
+opal_server.config:OpalServerConfig.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT attribute
+opal_server.config:OpalServerConfig.SCOPES_POLICY_CLONE_WAIT_SECONDS attribute
+opal_server.config:OpalServerConfig.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS attribute
+opal_server.config:OpalServerConfig.SCOPES_PURGE_CHANNEL attribute
+opal_server.config:OpalServerConfig.SCOPES_READY_REQUIRED_REPOS attribute
+opal_server.config:OpalServerConfig.SCOPES_SECRETS_KEY attribute
+opal_server.config:OpalServerConfig.SCOPES_SECRETS_OLD_KEYS attribute
+opal_server.config:OpalServerConfig.SCOPES_STORE_READ_TIMEOUT attribute
+opal_server.config:OpalServerConfig.SERVER_BIND_PORT attribute
+opal_server.config:OpalServerConfig.SERVER_HOST attribute
+opal_server.config:OpalServerConfig.SERVER_PORT attribute
+opal_server.config:OpalServerConfig.SERVER_WORKER_COUNT attribute
+opal_server.config:OpalServerConfig.STATISTICS_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.STATISTICS_SERVER_KEEPALIVE_CHANNEL attribute
+opal_server.config:OpalServerConfig.STATISTICS_SERVER_KEEPALIVE_TIMEOUT attribute
+opal_server.config:OpalServerConfig.STATISTICS_STATE_SYNC_CHANNEL attribute
+opal_server.config:OpalServerConfig.STATISTICS_WAKEUP_CHANNEL attribute
+opal_server.config:OpalServerConfig.WS_ALLOWED_ORIGINS attribute
+opal_server.config:OpalServerConfig.on_load function ()
+opal_server.config:PolicyBundleServerType class (str, enum.Enum)
+opal_server.config:PolicyBundleServerType.AWS_S3 attribute
+opal_server.config:PolicyBundleServerType.HTTP attribute
+opal_server.config:PolicySourceTypes class (str, enum.Enum)
+opal_server.config:PolicySourceTypes.Api attribute
+opal_server.config:PolicySourceTypes.Git attribute
+opal_server.config:confi attribute
+opal_server.config:opal_server_config attribute
+opal_server.data module
+opal_server.data.api module
+opal_server.data.api:init_data_updates_router function (data_update_publisher, data_sources_config, authenticator)
+opal_server.data.data_update_publisher module
+opal_server.data.data_update_publisher:DataUpdatePublisher class ()
+opal_server.data.data_update_publisher:DataUpdatePublisher.__init__ function (publisher)
+opal_server.data.data_update_publisher:DataUpdatePublisher.get_topic_combos staticmethod function (topic)
+opal_server.data.data_update_publisher:DataUpdatePublisher.publish_data_updates async function (update)
+opal_server.data.data_update_publisher:DataUpdatePublisher.would_freeze function (update)
+opal_server.data.data_update_publisher:DataUpdateTooLarge class (fastapi.HTTPException)
+opal_server.data.data_update_publisher:DataUpdateTooLarge.__init__ function (size, max_bytes)
+opal_server.data.data_update_publisher:FITS_A_DEFAULT_CLIENT_BYTES attribute
+opal_server.data.data_update_publisher:PREFIX_DELIMITER attribute
+opal_server.data.data_update_publisher:TOPIC_DELIMITER attribute
+opal_server.data.data_update_publisher:TooBigForTheBackbone class (fastapi.HTTPException)
+opal_server.data.data_update_publisher:TooBigForTheBackbone.__init__ function (size)
+opal_server.data.data_update_publisher:broadcast_too_big function (update)
+opal_server.data.data_update_publisher:check_data_update_size function (topics, size)
+opal_server.data.data_update_publisher:json_size function (data)
+opal_server.data.data_update_publisher:largest_broadcast_bytes function (update)
+opal_server.data.data_update_publisher:refuse_oversized_data_update function (update)
+opal_server.data.data_update_publisher:refuse_too_big_for_the_backbone function (topics, payload)
+opal_server.data.external_source module
+opal_server.data.external_source:EXTERNAL_SOURCE_TIMEOUT_SECONDS attribute
+opal_server.data.external_source:external_source_answer async function (url, token)
+opal_server.debug_stats module
+opal_server.debug_stats:git_fetcher_cache_stats function ()
+opal_server.debug_stats:register_internal_stats_route function (app, *, enabled, authenticator)
+opal_server.git_cli module
+opal_server.git_cli:CLONE_ID_MARKER attribute
+opal_server.git_cli:CheckHop attribute
+opal_server.git_cli:CloneTooLargeError class (RuntimeError)
+opal_server.git_cli:EPERM_MEANS_NO_LIVE_MEMBER attribute
+opal_server.git_cli:GitCliBusyError class (opal_server.git_cli.GitCliLocalError)
+opal_server.git_cli:GitCliError class (RuntimeError)
+opal_server.git_cli:GitCliError.__init__ function (returncode, stderr_tail)
+opal_server.git_cli:GitCliError.returncode attribute
+opal_server.git_cli:GitCliError.stderr_tail attribute
+opal_server.git_cli:GitCliHostKeyError class (opal_server.git_cli.GitCliError)
+opal_server.git_cli:GitCliLocalError class (opal_server.git_cli.GitCliError)
+opal_server.git_cli:GitCliRefusedSourceError class (opal_server.git_cli.GitCliLocalError)
+opal_server.git_cli:GitCliTimeoutError class (TimeoutError)
+opal_server.git_cli:KILL_WAIT_SECONDS attribute
+opal_server.git_cli:LowDiskSpaceError class (opal_server.git_cli.GitCliLocalError)
+opal_server.git_cli:LowDiskSpaceError.__init__ function (problem)
+opal_server.git_cli:LowDiskSpaceError.returncode attribute
+opal_server.git_cli:LowDiskSpaceError.stderr_tail attribute
+opal_server.git_cli:MAX_REDIRECTS attribute
+opal_server.git_cli:MIN_GIT_VERSION attribute
+opal_server.git_cli:OnGone attribute
+opal_server.git_cli:PIN_GIT_VERSION attribute
+opal_server.git_cli:REFLOGS_SET_ASIDE attribute
+opal_server.git_cli:WATCHDOG_SCRIPT attribute
+opal_server.git_cli:background_ops function ()
+opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
+opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
+opal_server.git_cli:clone_id_problem function (repo_path)
+opal_server.git_cli:clone_lock_path function (repo_path)
+opal_server.git_cli:clone_timeout function ()
+opal_server.git_cli:clone_under_way function (repo_path)
+opal_server.git_cli:clones_total function (clones_dir, *, again=...)
+opal_server.git_cli:close_leftover_lock_fds function ()
+opal_server.git_cli:drop_clone_lock function (fd)
+opal_server.git_cli:filesystem_bytes function (path)
+opal_server.git_cli:floor_off function ()
+opal_server.git_cli:free_bytes function (path)
+opal_server.git_cli:git_dir_bytes function (git_dir)
+opal_server.git_cli:host_key_record function (clones_dir, host, port)
+opal_server.git_cli:kill_grace_seconds function ()
+opal_server.git_cli:killed_by_signal function (status)
+opal_server.git_cli:known_hosts_file function ()
+opal_server.git_cli:known_hosts_problem function ()
+opal_server.git_cli:live_members function (pgid)
+opal_server.git_cli:low_disk_problem function (clones_dir)
+opal_server.git_cli:mark_op_finished function (fd)
+opal_server.git_cli:mark_op_started function (fd)
+opal_server.git_cli:max_clone_bytes function ()
+opal_server.git_cli:max_total_clone_bytes function ()
+opal_server.git_cli:min_free_bytes function (clones_dir)
+opal_server.git_cli:note_clone_size function (repo_path)
+opal_server.git_cli:pinned_connect function (url, resolved=...)
+opal_server.git_cli:pinned_resolve function (url, resolved=...)
+opal_server.git_cli:refuse_low_disk function (clones_dir)
+opal_server.git_cli:remove_dead_key_dirs function ()
+opal_server.git_cli:remove_dead_op_leftovers function (repo_path)
+opal_server.git_cli:remove_kill_leftovers function (repo_path, made_since=...)
+opal_server.git_cli:remove_tree function (path)
+opal_server.git_cli:scope_clones_dir function ()
+opal_server.git_cli:source_auth_problem function (url, auth)
+opal_server.git_cli:ssh_host_port function (url)
+opal_server.git_cli:ssh_key_unused function (url, auth)
+opal_server.git_cli:sweep_clone_leftovers function (clones_dir)
+opal_server.git_cli:take_clone_lock function (repo_path)
+opal_server.git_cli:total_problem function (clones_dir, adding=...)
+opal_server.git_cli:trusted_known_hosts function ()
+opal_server.git_cli:validate_git_cli_settings function ()
+opal_server.git_cli:wait_for_background_ops async function (timeout)
+opal_server.git_cli:write_clone_id_marker function (git_dir, source_id)
+opal_server.git_fetcher module
+opal_server.git_fetcher:BranchHeadNotFoundError class (ValueError)
+opal_server.git_fetcher:BranchHeadNotFoundError.client_disconnected attribute
+opal_server.git_fetcher:BranchHeadNotFoundError.waited_seconds attribute
+opal_server.git_fetcher:BranchHeadObjectMissingError class (pygit2.GitError)
+opal_server.git_fetcher:CloneNotPopulatedError class (ValueError)
+opal_server.git_fetcher:CloneNotPopulatedError.client_disconnected attribute
+opal_server.git_fetcher:CloneNotPopulatedError.waited_seconds attribute
+opal_server.git_fetcher:GitConcurrencyLimitExceededError class (RuntimeError)
+opal_server.git_fetcher:GitHostShareExceededError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
+opal_server.git_fetcher:GitNotFoundError class (FileNotFoundError)
+opal_server.git_fetcher:GitPolicyFetcher class (opal_server.git_fetcher.PolicyFetcher)
+opal_server.git_fetcher:GitPolicyFetcher.__init__ function (base_dir, scope_id, source, callbacks=..., *, remote_name=..., liveness_probe=...)
+opal_server.git_fetcher:GitPolicyFetcher.base_dir staticmethod function (base_dir)
+opal_server.git_fetcher:GitPolicyFetcher.branch attribute
+opal_server.git_fetcher:GitPolicyFetcher.branch_attempts attribute
+opal_server.git_fetcher:GitPolicyFetcher.branch_behind function (base_hash)
+opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
+opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
+opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
+opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
+opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
+opal_server.git_fetcher:GitPolicyFetcher.forget_repack_due staticmethod function (source_id)
+opal_server.git_fetcher:GitPolicyFetcher.forget_repo staticmethod function (path)
+opal_server.git_fetcher:GitPolicyFetcher.forget_source_backoff staticmethod function (source_id)
+opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
+opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
+opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=...)
+opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.repo_clone_path staticmethod function (base_dir, source)
+opal_server.git_fetcher:GitPolicyFetcher.repo_hash staticmethod function (url)
+opal_server.git_fetcher:GitPolicyFetcher.repo_locks attribute
+opal_server.git_fetcher:GitPolicyFetcher.repo_source_ids staticmethod function (url)
+opal_server.git_fetcher:GitPolicyFetcher.repos attribute
+opal_server.git_fetcher:GitPolicyFetcher.repos_last_fetched attribute
+opal_server.git_fetcher:GitPolicyFetcher.reset_caches staticmethod function ()
+opal_server.git_fetcher:GitPolicyFetcher.run_due_repack async staticmethod function (source_id, *, wait_for_lock)
+opal_server.git_fetcher:GitPolicyFetcher.run_due_repacks async staticmethod function (live_source_ids)
+opal_server.git_fetcher:GitPolicyFetcher.scope_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.source_backoff attribute
+opal_server.git_fetcher:GitPolicyFetcher.source_id staticmethod function (source)
+opal_server.git_fetcher:GitPolicyFetcher.sync_pass staticmethod function (tracked_branches=...)
+opal_server.git_fetcher:GitRepackError class (RuntimeError)
+opal_server.git_fetcher:GitRepackError.__init__ function (returncode, stderr_tail, *, command=...)
+opal_server.git_fetcher:GitRepackError.returncode attribute
+opal_server.git_fetcher:GitRepackError.stderr_tail attribute
+opal_server.git_fetcher:GitRepackIncompleteError class (RuntimeError)
+opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs)
+opal_server.git_fetcher:GitRepackIncompleteError.packs attribute
+opal_server.git_fetcher:GitScopeOpInFlightError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
+opal_server.git_fetcher:HostReserveSemaphore class ()
+opal_server.git_fetcher:HostReserveSemaphore.__init__ function (slots, *, several_hosts=..., per_host=...)
+opal_server.git_fetcher:HostReserveSemaphore.acquire async function (hosts=...)
+opal_server.git_fetcher:HostReserveSemaphore.held async function (hosts=...)
+opal_server.git_fetcher:HostReserveSemaphore.locked function ()
+opal_server.git_fetcher:HostReserveSemaphore.release function (hosts=...)
+opal_server.git_fetcher:PolicyFetcher class ()
+opal_server.git_fetcher:PolicyFetcher.__init__ function (callbacks)
+opal_server.git_fetcher:PolicyFetcher.callbacks attribute
+opal_server.git_fetcher:PolicyFetcherCallbacks class ()
+opal_server.git_fetcher:PolicyFetcherCallbacks.on_update async function (old_head, head)
+opal_server.git_fetcher:RepoInterface class ()
+opal_server.git_fetcher:RepoInterface.create_local_branch_ref staticmethod function (repo, branch_name, remote_name, base_branch)
+opal_server.git_fetcher:RepoInterface.get_commit_hash staticmethod function (repo, branch, remote)
+opal_server.git_fetcher:RepoInterface.get_local_branch staticmethod function (repo, branch)
+opal_server.git_fetcher:RepoInterface.has_remote_branch staticmethod function (repo, branch, remote)
+opal_server.git_fetcher:RepoInterface.verify_found_repo_matches_remote staticmethod function (repo, expected_remote_url)
+opal_server.git_fetcher:SOURCE_ID_RE attribute
+opal_server.git_fetcher:SourceBackoff class ()
+opal_server.git_fetcher:SourceBackoff.__init__ function (consecutive_failures, next_attempt_at, last_error)
+opal_server.git_fetcher:SourceBackoff.consecutive_failures attribute
+opal_server.git_fetcher:SourceBackoff.last_error attribute
+opal_server.git_fetcher:SourceBackoff.next_attempt_at attribute
+opal_server.git_fetcher:SourceLookupTimeoutError class (TimeoutError)
+opal_server.git_fetcher:base_hash_not_reached function (repo, base_hash, head)
+opal_server.git_fetcher:carry_over_libgit2_host_keys function (clones_dir, host, port)
+opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=...)
+opal_server.git_fetcher:clear_hung_markers function (markers)
+opal_server.git_fetcher:cli_op_bound function (timeout)
+opal_server.git_fetcher:cli_ops_past_bound function (now=...)
+opal_server.git_fetcher:clone_landed function (git_dir)
+opal_server.git_fetcher:clone_says_it_landed function (git_dir)
+opal_server.git_fetcher:compute_clone_ids async function (sources)
+opal_server.git_fetcher:diff_base_commit function (repo, base_hash, head)
+opal_server.git_fetcher:drain_git_ops function (timeout)
+opal_server.git_fetcher:emit_sources_in_backoff attribute
+opal_server.git_fetcher:fetch_mark_after function (repo_path, branch, t)
+opal_server.git_fetcher:git_busy_count function ()
+opal_server.git_fetcher:git_op_bound function (key)
+opal_server.git_fetcher:git_op_in_flight function (key)
+opal_server.git_fetcher:hung_marker_dir function (repo_path)
+opal_server.git_fetcher:reclaim_clone_dir_unless_busy function (path)
+opal_server.git_fetcher:reclone_hung_enabled function ()
+opal_server.git_fetcher:reclone_hung_scope_clones function (base_dir, live_source_ids, required_source_ids=...)
+opal_server.git_fetcher:refuse_if_limited function (hosts, scope)
+opal_server.git_fetcher:remote_branch_commit function (repo, remote, branch)
+opal_server.git_fetcher:remove_clone_dir_exclusive async function (path)
+opal_server.git_fetcher:remove_gone_clone_lock_file function (path)
+opal_server.git_fetcher:remove_reflogs_left_set_aside function (base_dir)
+opal_server.git_fetcher:remove_stale_fetch_marks function (repo_path, branches, before)
+opal_server.git_fetcher:run_git_cli_op async function (op, *, timeout, busy_key, marker_dir=..., mark_when_hung=..., hosts=..., scope=..., slot_timeout=...)
+opal_server.git_fetcher:run_in_git_executor async function (func, *args, timeout, busy_key=..., **kwargs)
+opal_server.git_fetcher:scope_op_bound function (scope)
+opal_server.git_fetcher:share_host function (url)
+opal_server.git_fetcher:shutdown_git_executor function ()
+opal_server.git_fetcher:source_busy function (source_id)
+opal_server.git_fetcher:sweep_scope_clone_leftovers function (base_dir)
+opal_server.git_fetcher:wait_for_git_op_gone async function (key, timeout)
+opal_server.git_fetcher:wait_for_scope_op_end async function (scope, bound)
+opal_server.git_fetcher:wait_for_scope_op_gone async function (scope, timeout)
+opal_server.health module
+opal_server.health:HEARTBEAT_FILE_NAME attribute
+opal_server.health:LeaderHeartbeat class ()
+opal_server.health:LeaderHeartbeat.__init__ function ()
+opal_server.health:LeaderHeartbeat.beat function (number)
+opal_server.health:LeaderHeartbeat.note_attempt function (ok)
+opal_server.health:LeaderHeartbeat.run async function ()
+opal_server.health:WorkerHealth class ()
+opal_server.health:WorkerHealth.__init__ function (expects_scopes_leader=..., expects_backbone_subscription=..., started_at=..., backbone_subscribed=..., startup_passed=...)
+opal_server.health:WorkerHealth.backbone_subscribed attribute
+opal_server.health:WorkerHealth.expects_backbone_subscription attribute
+opal_server.health:WorkerHealth.expects_scopes_leader attribute
+opal_server.health:WorkerHealth.started_at attribute
+opal_server.health:WorkerHealth.startup_passed attribute
+opal_server.health:emit_repo_fetch_metrics function (base_dir)
+opal_server.health:heartbeat_path function (base_dir)
+opal_server.health:leader_heartbeat attribute
+opal_server.health:read_heartbeat_at function (base_dir)
+opal_server.health:register_health_routes function (app, server)
+opal_server.health:running_leader_heartbeat async function (*, enabled)
+opal_server.loadlimiting module
+opal_server.loadlimiting:PER_CALLER_LIMIT_SETTING attribute
+opal_server.loadlimiting:SHARED_LIMIT_SETTING attribute
+opal_server.loadlimiting:init_loadlimit_router function (loadlimit_notation, authenticator, per_token_notation=...)
+opal_server.loop_watchdog module
+opal_server.loop_watchdog:LAG_METRIC attribute
+opal_server.loop_watchdog:LoopWatchdog class ()
+opal_server.loop_watchdog:LoopWatchdog.__init__ function (dump_after)
+opal_server.loop_watchdog:LoopWatchdog.start function ()
+opal_server.loop_watchdog:LoopWatchdog.stop async function ()
+opal_server.loop_watchdog:MAX_BEAT_SECONDS attribute
+opal_server.loop_watchdog:MIN_DUMP_AFTER_SECONDS attribute
+opal_server.loop_watchdog:WARN_LAG_SECONDS attribute
+opal_server.main module
+opal_server.main:app attribute
+opal_server.main:create_app function (**kwargs)
+opal_server.metrics_setup module
+opal_server.metrics_setup:METRICS_NAMESPACE attribute
+opal_server.metrics_setup:STATSD_PORT attribute
+opal_server.metrics_setup:configure_server_metrics function ()
+opal_server.middleware module
+opal_server.middleware:RequestBodyLimitMiddleware class ()
+opal_server.middleware:RequestBodyLimitMiddleware.__call__ async function (scope, receive, send)
+opal_server.middleware:RequestBodyLimitMiddleware.__init__ function (app, max_body_bytes)
+opal_server.middleware:RequestBodyLimitMiddleware.app attribute
+opal_server.middleware:RequestBodyLimitMiddleware.max_body_bytes attribute
+opal_server.middleware:configure_request_body_limit function (app, max_body_bytes)
+opal_server.policy module
+opal_server.policy.bundles module
+opal_server.policy.bundles.api module
+opal_server.policy.bundles.api:PolicyPullAsker class ()
+opal_server.policy.bundles.api:PolicyPullAsker.__init__ function (publish)
+opal_server.policy.bundles.api:PolicyPullAsker.ask async function ()
+opal_server.policy.bundles.api:get_input_paths_or_throw async function (repo, paths=...)
+opal_server.policy.bundles.api:get_policy async function (*, repo, input_paths, base_hash=..., asker)
+opal_server.policy.bundles.api:get_repo async function ()
+opal_server.policy.bundles.api:normalize_path function (path)
+opal_server.policy.bundles.api:policy_pull_asker function (request)
+opal_server.policy.bundles.api:refuse_scoped_and_listener_tokens function (authenticator)
+opal_server.policy.bundles.api:router attribute
+opal_server.policy.watcher module
+opal_server.policy.watcher.callbacks module
+opal_server.policy.watcher.callbacks:create_policy_update function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
+opal_server.policy.watcher.callbacks:create_update_all_directories_in_repo function (old_commit, new_commit, file_extensions=..., bundle_ignore=..., predicate=...)
+opal_server.policy.watcher.callbacks:publications_of function (notification, topic_prefix=...)
+opal_server.policy.watcher.callbacks:publish_changed_directories async function (old_commit, new_commit, publisher, file_extensions=..., bundle_ignore=...)
+opal_server.policy.watcher.factory module
+opal_server.policy.watcher.factory:setup_watcher_task function (publisher, pubsub_endpoint, *, source_type=..., remote_source_url=..., clone_path_finder=..., branch_name=..., ssh_key=..., polling_interval=..., request_timeout=..., policy_bundle_token=..., policy_bundle_token_id=..., policy_bundle_server_type=..., policy_bundle_aws_region=..., extensions=..., bundle_ignore=...)
+opal_server.policy.watcher.task module
+opal_server.policy.watcher.task:BasePolicyWatcherTask class ()
+opal_server.policy.watcher.task:BasePolicyWatcherTask.__aenter__ async function ()
+opal_server.policy.watcher.task:BasePolicyWatcherTask.__aexit__ async function (exc_type, exc, tb)
+opal_server.policy.watcher.task:BasePolicyWatcherTask.__init__ function (pubsub_endpoint)
+opal_server.policy.watcher.task:BasePolicyWatcherTask.signal_stop function ()
+opal_server.policy.watcher.task:BasePolicyWatcherTask.start async function ()
+opal_server.policy.watcher.task:BasePolicyWatcherTask.stop async function ()
+opal_server.policy.watcher.task:BasePolicyWatcherTask.trigger async function (topic, data)
+opal_server.policy.watcher.task:BasePolicyWatcherTask.wait_until_should_stop function ()
+opal_server.policy.watcher.task:PolicyWatcherTask class (opal_server.policy.watcher.task.BasePolicyWatcherTask)
+opal_server.policy.watcher.task:PolicyWatcherTask.__init__ function (policy_source, *args, **kwargs)
+opal_server.policy.watcher.task:PolicyWatcherTask.start async function ()
+opal_server.policy.watcher.task:PolicyWatcherTask.stop async function ()
+opal_server.policy.watcher.task:PolicyWatcherTask.trigger async function (topic, data)
+opal_server.policy.webhook module
+opal_server.policy.webhook.api module
+opal_server.policy.webhook.api:get_webhook_router function (route_dependencies, git_changes, source_type, publish, webhook_config=...)
+opal_server.policy.webhook.api:init_git_webhook_router function (pubsub_endpoint, authenticator)
+opal_server.policy.webhook.api:is_matching_webhook_url function (input_url, urls, names)
+opal_server.policy.webhook.deps module
+opal_server.policy.webhook.deps:AUTH_FAILURE_WINDOW_SECONDS attribute
+opal_server.policy.webhook.deps:FirstAnswer class (typing.NamedTuple)
+opal_server.policy.webhook.deps:FirstAnswer.answer attribute required
+opal_server.policy.webhook.deps:GitChanges class (pydantic.BaseModel)
+opal_server.policy.webhook.deps:GitChanges.branch attribute
+opal_server.policy.webhook.deps:GitChanges.names attribute
+opal_server.policy.webhook.deps:GitChanges.urls attribute
+opal_server.policy.webhook.deps:REPEATED_DELIVERY_MAX_BODIES attribute
+opal_server.policy.webhook.deps:REPEATED_DELIVERY_WINDOW_SECONDS attribute
+opal_server.policy.webhook.deps:SignedDelivery class ()
+opal_server.policy.webhook.deps:SignedDelivery.__init__ function (accepted, body)
+opal_server.policy.webhook.deps:SignedDelivery.first_answer function ()
+opal_server.policy.webhook.deps:SignedDelivery.forget function ()
+opal_server.policy.webhook.deps:SignedDelivery.remember function (answer)
+opal_server.policy.webhook.deps:extracted_git_changes async function (request)
+opal_server.policy.webhook.deps:signed_delivery function (request)
+opal_server.policy.webhook.deps:validate_git_secret_or_throw attribute
+opal_server.policy.webhook.deps:validate_git_secret_or_throw_factory function (webhook_secret=..., webhook_params=..., failures_per_address=..., failures_total=..., clock=...)
+opal_server.publisher module
+opal_server.publisher:password_decodes_to_control_characters function (uri)
+opal_server.publisher:setup_broadcaster_keepalive_task function (publisher, time_interval, topic=...)
+opal_server.publisher:warn_on_unescaped_percent_in_uri function (uri)
+opal_server.pubsub module
+opal_server.pubsub:ClientInfo class (pydantic.BaseModel)
+opal_server.pubsub:ClientInfo.client_id attribute required
+opal_server.pubsub:ClientInfo.connect_time attribute required
+opal_server.pubsub:ClientInfo.query_params attribute required
+opal_server.pubsub:ClientInfo.refcount attribute
+opal_server.pubsub:ClientInfo.source_host attribute
+opal_server.pubsub:ClientInfo.source_port attribute
+opal_server.pubsub:ClientInfo.subscribed_topics attribute
+opal_server.pubsub:ClientTracker class ()
+opal_server.pubsub:ClientTracker.__init__ function ()
+opal_server.pubsub:ClientTracker.clients function ()
+opal_server.pubsub:ClientTracker.new_client function (source_host, source_port, query_params)
+opal_server.pubsub:ClientTracker.on_subscribe async function (_subscriber_id, topics)
+opal_server.pubsub:ClientTracker.on_unsubscribe async function (_subscriber_id, topics)
+opal_server.pubsub:NOTIFY_CHANNEL_CLOSED_METRIC attribute
+opal_server.pubsub:OPAL_CLIENT_INFO_CLIENT_ID attribute
+opal_server.pubsub:OPAL_CLIENT_INFO_PARAM_PREFIX attribute
+opal_server.pubsub:PubSub class ()
+opal_server.pubsub:PubSub.__init__ function (signer, broadcaster_uri=..., client_reply_timeout=..., client_max_pending=..., client_max_pending_bytes=...)
+opal_server.pubsub:PubSub.api_router attribute
+opal_server.pubsub:PubSub.broadcaster attribute
+opal_server.pubsub:PubSub.client_max_pending attribute
+opal_server.pubsub:PubSub.client_max_pending_bytes attribute
+opal_server.pubsub:PubSub.client_max_publish_bytes attribute
+opal_server.pubsub:PubSub.client_max_topic_length attribute
+opal_server.pubsub:PubSub.client_max_topics attribute
+opal_server.pubsub:PubSub.client_max_topics_per_subscribe attribute
+opal_server.pubsub:PubSub.client_reply_timeout attribute
+opal_server.pubsub:PubSub.client_tracker attribute
+opal_server.pubsub:PubSub.endpoint attribute
+opal_server.pubsub:PubSub.notifier attribute
+opal_server.pubsub:PubSub.pubsub_router attribute
+opal_server.pubsub:current_client attribute
+opal_server.pubsub:foreign_topics_for_log function (topics, allowed_scopes)
+opal_server.pubsub_resilience module
+opal_server.pubsub_resilience:FIRST_SUBSCRIPTION attribute
+opal_server.pubsub_resilience:FROZEN_PUBLISHES_METRIC attribute
+opal_server.pubsub_resilience:FreezablePubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
+opal_server.pubsub_resilience:FreezablePubSubEndpoint.__init__ function (*args, freeze_on_disconnect=..., freeze_exempt_topics=..., **kwargs)
+opal_server.pubsub_resilience:FreezablePubSubEndpoint.notify attribute
+opal_server.pubsub_resilience:FreezablePubSubEndpoint.publish async function (topics, data=...)
+opal_server.pubsub_resilience:FreezablePubSubEndpoint.would_freeze function (topics)
+opal_server.pubsub_resilience:MIN_HELD_SUBSCRIPTION_SECONDS attribute
+opal_server.pubsub_resilience:NEW_BROADCAST attribute
+opal_server.pubsub_resilience:POSTGRES_NOTIFY_MAX_BYTES attribute
+opal_server.pubsub_resilience:ReconnectCallback attribute
+opal_server.pubsub_resilience:ReconnectingBroadcaster class (fastapi_websocket_pubsub.EventBroadcaster)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.__broadcast_notifications__ async function (subscription, data)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.__init__ function (*args, reconnect_max_retries=..., reconnect_backoff_min=..., reconnect_backoff_max=..., replay_buffer_size=..., replay_buffer_max_bytes=..., resync_settle_seconds=..., **kwargs)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.__read_notifications__ async function ()
+opal_server.pubsub_resilience:ReconnectingBroadcaster.add_reconnect_listener function (listener)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.backbone_gap_generation function ()
+opal_server.pubsub_resilience:ReconnectingBroadcaster.is_in_backbone_gap function ()
+opal_server.pubsub_resilience:ReconnectingBroadcaster.is_reader_healthy function ()
+opal_server.pubsub_resilience:ReconnectingBroadcaster.set_give_up_callback function (callback)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.set_reconnect_callback function (callback)
+opal_server.pubsub_resilience:ReconnectingBroadcaster.start_reader_task async function ()
+opal_server.pubsub_resilience:SafeConnectionManager class (fastapi_websocket_rpc.connection_manager.ConnectionManager)
+opal_server.pubsub_resilience:SafeConnectionManager.close_all_staggered async function (min_interval=..., max_interval=...)
+opal_server.pubsub_resilience:SafeConnectionManager.connect async function (websocket)
+opal_server.pubsub_resilience:SafeConnectionManager.disconnect function (websocket)
+opal_server.pubsub_resilience:TOPICS_SHOWN attribute
+opal_server.pubsub_resilience:TOPIC_CHARS_SHOWN attribute
+opal_server.pubsub_resilience:backbone_is_postgres function (uri)
+opal_server.pubsub_resilience:frozen_publish_kind function (topics)
+opal_server.pubsub_resilience:is_transport_error function (error)
+opal_server.pubsub_resilience:topic_for_log function (topic)
+opal_server.pubsub_resilience:topics_for_log function (topics)
+opal_server.redis_utils module
+opal_server.redis_utils:RedisDB class ()
+opal_server.redis_utils:RedisDB.__init__ function (redis_url)
+opal_server.redis_utils:RedisDB.close async function ()
+opal_server.redis_utils:RedisDB.delete async function (key)
+opal_server.redis_utils:RedisDB.get async function (key)
+opal_server.redis_utils:RedisDB.get_many async function (keys)
+opal_server.redis_utils:RedisDB.redis_connection attribute
+opal_server.redis_utils:RedisDB.replace_many async function (replacements)
+opal_server.redis_utils:RedisDB.scan async function (pattern)
+opal_server.redis_utils:RedisDB.scan_keys async function (pattern, count)
+opal_server.redis_utils:RedisDB.set async function (key, value)
+opal_server.redis_utils:RedisDB.set_text async function (key, value)
+opal_server.redis_utils:Replacement attribute
+opal_server.scopes module
+opal_server.scopes.api module
+opal_server.scopes.api:init_scope_router function (scopes, authenticator, pubsub_endpoint, scopes_service)
+opal_server.scopes.api:verify_branch_or_throw function (scope_in)
+opal_server.scopes.api:verify_private_key function (private_key, key_format)
+opal_server.scopes.api:verify_private_key_or_throw function (scope_in)
+opal_server.scopes.api:verify_source_auth_or_throw function (scope_in)
+opal_server.scopes.api:verify_source_url_or_throw function (scope_in)
+opal_server.scopes.api:warn_of_an_unused_ssh_key function (scope_in)
+opal_server.scopes.loader module
+opal_server.scopes.loader:DEFAULT_SCOPE_ID attribute
+opal_server.scopes.loader:load_scopes async function (repo)
+opal_server.scopes.missing_scope module
+opal_server.scopes.missing_scope:MISSING_SCOPE_METRIC attribute
+opal_server.scopes.missing_scope:MissingScopeMode class (enum.StrEnum)
+opal_server.scopes.missing_scope:MissingScopeMode.default attribute
+opal_server.scopes.missing_scope:MissingScopeMode.not_found attribute
+opal_server.scopes.missing_scope:MissingScopeReporter class ()
+opal_server.scopes.missing_scope:MissingScopeReporter.__init__ function ()
+opal_server.scopes.missing_scope:MissingScopeReporter.report function (scope_id, route)
+opal_server.scopes.missing_scope:WEBHOOK_METRIC attribute
+opal_server.scopes.missing_scope:missing_scope_mode function ()
+opal_server.scopes.missing_scope:validate_missing_scope_settings function ()
+opal_server.scopes.orphans module
+opal_server.scopes.orphans:OrphanCloneSweeper class ()
+opal_server.scopes.orphans:OrphanCloneSweeper.__init__ function (base_dir, scopes, *, clock=..., wall_clock=...)
+opal_server.scopes.orphans:OrphanCloneSweeper.run async function ()
+opal_server.scopes.orphans:OrphanCloneSweeper.sweep_once async function (interval)
+opal_server.scopes.orphans:SweepOutcome class ()
+opal_server.scopes.orphans:SweepOutcome.__init__ function (outcome, counted=..., unused=..., removed=..., failed=..., busy=..., used_again=..., waiting=..., marks_removed=..., lock_files_removed=...)
+opal_server.scopes.orphans:SweepOutcome.busy attribute
+opal_server.scopes.orphans:SweepOutcome.counted attribute
+opal_server.scopes.orphans:SweepOutcome.failed attribute
+opal_server.scopes.orphans:SweepOutcome.lock_files_removed attribute
+opal_server.scopes.orphans:SweepOutcome.marks_removed attribute
+opal_server.scopes.orphans:SweepOutcome.outcome attribute
+opal_server.scopes.orphans:SweepOutcome.removed attribute
+opal_server.scopes.orphans:SweepOutcome.unused attribute
+opal_server.scopes.orphans:SweepOutcome.used_again attribute
+opal_server.scopes.orphans:SweepOutcome.waiting attribute
+opal_server.scopes.orphans:orphan_sweep_interval function ()
+opal_server.scopes.orphans:orphan_sweep_max_share function ()
+opal_server.scopes.purge module
+opal_server.scopes.purge:LeaderScopePurger class ()
+opal_server.scopes.purge:LeaderScopePurger.__init__ function (base_dir, scopes, pubsub_endpoint, forget_scope=...)
+opal_server.scopes.purge:LeaderScopePurger.handle async function (_subscription, data)
+opal_server.scopes.purge:LeaderScopePurger.purge_source_if_unshared async function (cmd)
+opal_server.scopes.purge:LeaderScopePurger.signal_stop function ()
+opal_server.scopes.purge:LeaderScopePurger.stop async function ()
+opal_server.scopes.purge:ScopePurgeCommand class (pydantic.BaseModel)
+opal_server.scopes.purge:ScopePurgeCommand.clone_path attribute required
+opal_server.scopes.purge:ScopePurgeCommand.confirmed attribute
+opal_server.scopes.purge:ScopePurgeCommand.reason attribute required
+opal_server.scopes.purge:ScopePurgeCommand.scope_id attribute required
+opal_server.scopes.purge:ScopePurgeCommand.source_id attribute required
+opal_server.scopes.purge:confined_clone_path function (base_dir, source_id)
+opal_server.scopes.purge:find_scope_sharing_source async function (scopes, source_id)
+opal_server.scopes.purge:handle_purge_message async function (_subscription, data)
+opal_server.scopes.purge:purge_local_memory function (source_id, clone_path)
+opal_server.scopes.purge:subscribe_worker_purge_handler async function (endpoint)
+opal_server.scopes.readiness module
+opal_server.scopes.readiness:RequiredClonesLatch class ()
+opal_server.scopes.readiness:RequiredClonesLatch.__init__ function ()
+opal_server.scopes.readiness:RequiredClonesLatch.log_missing function (missing)
+opal_server.scopes.readiness:RequiredClonesLatch.missing function (base_dir)
+opal_server.scopes.readiness:RequiredClonesLatch.note_stored_sources function (scopes_with_ids)
+opal_server.scopes.readiness:clones_on_disk_of function (clones, url)
+opal_server.scopes.readiness:required_clones attribute
+opal_server.scopes.readiness:required_source_ids function (scopes_with_ids)
+opal_server.scopes.readiness:validate_required_repos function ()
+opal_server.scopes.readiness:warn_unmatched_required_repos function (scopes)
+opal_server.scopes.record_encryption module
+opal_server.scopes.record_encryption:ENVELOPE_VERSION attribute
+opal_server.scopes.record_encryption:KEY_SETTING attribute
+opal_server.scopes.record_encryption:OLD_KEYS_SETTING attribute
+opal_server.scopes.record_encryption:RecordKeys class ()
+opal_server.scopes.record_encryption:RecordKeys.__init__ function (key, old_keys)
+opal_server.scopes.record_encryption:RecordKeys.from_settings classmethod function ()
+opal_server.scopes.record_encryption:RecordKeys.open function (scope_id, stored)
+opal_server.scopes.record_encryption:RecordKeys.rewrite function (scope_id, stored)
+opal_server.scopes.record_encryption:RecordKeys.seal function (scope_id, record)
+opal_server.scopes.record_encryption:RecordKeys.sealing_key_id attribute
+opal_server.scopes.record_encryption:ScopeRecordError class (Exception)
+opal_server.scopes.record_encryption:ScopeRecordError.__init__ function (scope_id, key_id, reason)
+opal_server.scopes.record_encryption:ScopeRecordError.key_id attribute
+opal_server.scopes.record_encryption:ScopeRecordError.scope_id attribute
+opal_server.scopes.record_encryption:StoredValue attribute
+opal_server.scopes.record_encryption:UnknownRecordKeyError class (opal_server.scopes.record_encryption.ScopeRecordError)
+opal_server.scopes.record_encryption:validate_record_key_settings function ()
+opal_server.scopes.scope_repository module
+opal_server.scopes.scope_repository:ResealPlan class ()
+opal_server.scopes.scope_repository:ResealPlan.__init__ function (rewrites=..., unknown_keys=..., unopened=...)
+opal_server.scopes.scope_repository:ResealPlan.rewrites attribute
+opal_server.scopes.scope_repository:ResealPlan.unknown_keys attribute
+opal_server.scopes.scope_repository:ResealPlan.unopened attribute
+opal_server.scopes.scope_repository:ScopeNotFoundError class (Exception)
+opal_server.scopes.scope_repository:ScopeNotFoundError.__init__ function (scope_id)
+opal_server.scopes.scope_repository:ScopeNotFoundError.__str__ function ()
+opal_server.scopes.scope_repository:ScopeRepository class ()
+opal_server.scopes.scope_repository:ScopeRepository.__init__ function (redis_db)
+opal_server.scopes.scope_repository:ScopeRepository.all async function ()
+opal_server.scopes.scope_repository:ScopeRepository.apply_reseal async function (plan)
+opal_server.scopes.scope_repository:ScopeRepository.db attribute
+opal_server.scopes.scope_repository:ScopeRepository.delete async function (scope_id)
+opal_server.scopes.scope_repository:ScopeRepository.get async function (scope_id)
+opal_server.scopes.scope_repository:ScopeRepository.get_many async function (scope_ids)
+opal_server.scopes.scope_repository:ScopeRepository.ids async function ()
+opal_server.scopes.scope_repository:ScopeRepository.plan_reseal async function ()
+opal_server.scopes.scope_repository:ScopeRepository.put async function (scope)
+opal_server.scopes.scope_repository:ScopeRepository.sealing_key_id attribute
+opal_server.scopes.scope_repository:reseal_at_start async function (repository, *, refuse)
+opal_server.scopes.service module
+opal_server.scopes.service:NewCommitsCallbacks class (opal_server.git_fetcher.PolicyFetcherCallbacks)
+opal_server.scopes.service:NewCommitsCallbacks.__init__ function (base_dir, scope_id, source, pubsub_endpoint, *, notify_all=...)
+opal_server.scopes.service:NewCommitsCallbacks.on_update async function (old_head, head)
+opal_server.scopes.service:NewCommitsCallbacks.told attribute
+opal_server.scopes.service:NewCommitsCallbacks.trigger_notification async function (notification)
+opal_server.scopes.service:ScopesService class ()
+opal_server.scopes.service:ScopesService.__init__ function (base_dir, scopes, pubsub_endpoint)
+opal_server.scopes.service:ScopesService.delete_scope async function (scope_id)
+opal_server.scopes.service:ScopesService.forget_scope function (scope_id)
+opal_server.scopes.service:ScopesService.stop async function ()
+opal_server.scopes.service:ScopesService.sync_scope async function (*, scope_id=..., scope=..., hinted_hash=..., force_fetch=..., notify_on_changes=..., req_time=..., honor_backoff=..., notify_all=..., expected_source_id=..., fresh_within=...)
+opal_server.scopes.service:ScopesService.sync_scopes async function (*, only_poll_updates=..., notify_on_changes=..., honor_backoff=..., run_due_repacks=...)
+opal_server.scopes.service:is_rego_source_file function (f, extensions=...)
+opal_server.scopes.source_url module
+opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
+opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute
+opal_server.scopes.source_url:ALLOW_LOCAL_SOURCES_SETTING attribute
+opal_server.scopes.source_url:HOST_PATTERN_PROBLEM attribute
+opal_server.scopes.source_url:HostLookupError class (Exception)
+opal_server.scopes.source_url:HostLookupError.__init__ function (host, error)
+opal_server.scopes.source_url:HostLookupError.error attribute
+opal_server.scopes.source_url:HostLookupError.host attribute
+opal_server.scopes.source_url:ResolvedHosts class ()
+opal_server.scopes.source_url:ResolvedHosts.__init__ function (addresses=...)
+opal_server.scopes.source_url:ResolvedHosts.addresses attribute
+opal_server.scopes.source_url:ScopeSourceRefusedError class (Exception)
+opal_server.scopes.source_url:SourceKind class (enum.Enum)
+opal_server.scopes.source_url:SourceKind.LOCAL attribute
+opal_server.scopes.source_url:SourceKind.REMOTE attribute
+opal_server.scopes.source_url:SourceKind.UNSUPPORTED attribute
+opal_server.scopes.source_url:SourceUrl class ()
+opal_server.scopes.source_url:SourceUrl.__init__ function (kind, host=..., problem=...)
+opal_server.scopes.source_url:SourceUrl.host attribute
+opal_server.scopes.source_url:SourceUrl.kind attribute
+opal_server.scopes.source_url:SourceUrl.problem attribute
+opal_server.scopes.source_url:allowed_hosts function ()
+opal_server.scopes.source_url:check_stored_source function (url)
+opal_server.scopes.source_url:checks_redirects function (url)
+opal_server.scopes.source_url:classify_source_url function (url)
+opal_server.scopes.source_url:connect_address function (url, resolved=...)
+opal_server.scopes.source_url:follow_no_redirects function (url)
+opal_server.scopes.source_url:holds_host_pattern function (host)
+opal_server.scopes.source_url:is_policy_repo_url function (url)
+opal_server.scopes.source_url:local_source_allowed function (url)
+opal_server.scopes.source_url:pinned_http_addresses function (url, resolved=...)
+opal_server.scopes.source_url:source_host function (url)
+opal_server.scopes.source_url:source_url_refusal function (url)
+opal_server.scopes.source_url:validate_source_url_settings function ()
+opal_server.scopes.task module
+opal_server.scopes.task:ScopesPolicyWatcherTask class (opal_server.policy.watcher.task.BasePolicyWatcherTask)
+opal_server.scopes.task:ScopesPolicyWatcherTask.__init__ function (*args, **kwargs)
+opal_server.scopes.task:ScopesPolicyWatcherTask.preload_scopes staticmethod function ()
+opal_server.scopes.task:ScopesPolicyWatcherTask.start async function ()
+opal_server.scopes.task:ScopesPolicyWatcherTask.stop async function ()
+opal_server.scopes.task:ScopesPolicyWatcherTask.trigger async function (topic, data)
+opal_server.security module
+opal_server.security.api module
+opal_server.security.api:RESERVED_CLAIMS attribute
+opal_server.security.api:init_security_router function (signer, authenticator)
+opal_server.security.jwks module
+opal_server.security.jwks:JwksStaticEndpoint class ()
+opal_server.security.jwks:JwksStaticEndpoint.__init__ function (signer, jwks_url, jwks_static_dir)
+opal_server.security.jwks:JwksStaticEndpoint.configure_app function (app)
+opal_server.server module
+opal_server.server:OpalServer class ()
+opal_server.server:OpalServer.__init__ function (*, init_policy_watcher=..., policy_remote_url=..., init_publisher=..., data_sources_config=..., broadcaster_uri=..., signer=..., enable_jwks_endpoint=..., jwks_url=..., jwks_static_dir=..., master_token=..., loadlimit_notation=..., loadlimit_per_token_notation=...)
+opal_server.server:OpalServer.app attribute
+opal_server.server:OpalServer.broadcast_keepalive attribute
+opal_server.server:OpalServer.broadcast_listening_context attribute
+opal_server.server:OpalServer.broadcaster_uri attribute
+opal_server.server:OpalServer.data_sources_config attribute
+opal_server.server:OpalServer.health attribute
+opal_server.server:OpalServer.jwks_endpoint attribute
+opal_server.server:OpalServer.leadership_lock attribute
+opal_server.server:OpalServer.loadlimit_notation attribute
+opal_server.server:OpalServer.loadlimit_per_token_notation attribute
+opal_server.server:OpalServer.master_token attribute
+opal_server.server:OpalServer.opal_statistics attribute
+opal_server.server:OpalServer.publisher attribute
+opal_server.server:OpalServer.pubsub attribute
+opal_server.server:OpalServer.signer attribute
+opal_server.server:OpalServer.start_server_background_tasks async function ()
+opal_server.server:OpalServer.stop_server_background_tasks async function ()
+opal_server.server:OpalServer.watcher attribute
+opal_server.server:RPC_LIBRARY_LOGGER_NAME attribute
+opal_server.server:configure_rpc_library_logs function ()
+opal_server.startup_checks module
+opal_server.startup_checks:WEBHOOK_SECRET_MIN_CHARS attribute
+opal_server.startup_checks:check_scopes_settings function ()
+opal_server.startup_checks:check_webhook_secret function ()
+opal_server.startup_checks:policy_repo_ssh_refusal function (*, init_policy_watcher)
+opal_server.startup_checks:refuse_to_start_on_policy_repo_ssh function (*, init_policy_watcher)
+opal_server.startup_checks:refuse_to_start_on_webhook_secret function ()
+opal_server.startup_checks:scopes_settings_refusal function ()
+opal_server.startup_checks:server_start_refusal function ()
+opal_server.startup_checks:webhook_secret_refusal function ()
+opal_server.statistics module
+opal_server.statistics:ChannelStats class (pydantic.BaseModel)
+opal_server.statistics:ChannelStats.client_id attribute required
+opal_server.statistics:ChannelStats.reporter attribute
+opal_server.statistics:ChannelStats.rpc_id attribute required
+opal_server.statistics:ChannelStats.topics attribute required
+opal_server.statistics:MAX_TIME_TO_WAIT attribute
+opal_server.statistics:MIN_TIME_TO_WAIT attribute
+opal_server.statistics:OpalStatistics class ()
+opal_server.statistics:OpalStatistics.__init__ function (endpoint)
+opal_server.statistics:OpalStatistics.remove_client async function (rpc_id, _topics, *, publish=...)
+opal_server.statistics:OpalStatistics.run async function ()
+opal_server.statistics:OpalStatistics.state attribute
+opal_server.statistics:OpalStatistics.state_brief attribute
+opal_server.statistics:OpalStatistics.stop async function ()
+opal_server.statistics:PROBLEMS_LISTED attribute
+opal_server.statistics:RECORD_OVERHEAD_BYTES attribute
+opal_server.statistics:SLEEP_TIME_FOR_BROADCASTER_READER_TO_START attribute
+opal_server.statistics:ServerKeepalive class (pydantic.BaseModel)
+opal_server.statistics:ServerKeepalive.worker_id attribute required
+opal_server.statistics:ServerStats class (pydantic.BaseModel)
+opal_server.statistics:ServerStats.clients attribute required
+opal_server.statistics:ServerStats.servers attribute required
+opal_server.statistics:ServerStats.uptime attribute required
+opal_server.statistics:ServerStats.version attribute required
+opal_server.statistics:ServerStatsBrief class (pydantic.BaseModel)
+opal_server.statistics:ServerStatsBrief.client_count attribute required
+opal_server.statistics:ServerStatsBrief.server_count attribute required
+opal_server.statistics:ServerStatsBrief.uptime attribute required
+opal_server.statistics:ServerStatsBrief.version attribute required
+opal_server.statistics:SyncRequest class (pydantic.BaseModel)
+opal_server.statistics:SyncRequest.requesting_worker_id attribute required
+opal_server.statistics:SyncResponse class (pydantic.BaseModel)
+opal_server.statistics:SyncResponse.clients attribute required
+opal_server.statistics:SyncResponse.requesting_worker_id attribute required
+opal_server.statistics:SyncResponse.rpc_id_to_client_id attribute required
+opal_server.statistics:WHERE_CHARS_SHOWN attribute
+opal_server.statistics:held_bytes function (stats)
+opal_server.statistics:init_statistics_router function (stats, authenticator)
+opal_server.statistics:logger attribute

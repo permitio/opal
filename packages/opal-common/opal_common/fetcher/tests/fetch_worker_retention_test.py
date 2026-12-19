@@ -11,9 +11,10 @@ process restart. This test fails if that cleanup is removed.
 import asyncio
 import gc
 import weakref
+from typing import Never, override
 
 import pytest
-from opal_common.fetcher import FetchingEngine
+from opal_common.fetcher import FetchEvent, FetchingEngine
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 
 
@@ -22,21 +23,27 @@ class _Payload:
 
 
 class _SentinelProvider(BaseFetchProvider):
-    async def _fetch_(self):
+    @override
+    async def _fetch_(self) -> _Payload:
         return _Payload()
 
-    async def _process_(self, data):
+    @override
+    async def _process_(self, data: _Payload) -> _Payload:
         return data
 
 
-async def _worker_idle(engine: FetchingEngine):
-    """Wait until the engine's worker has handled every event: it reports the
-    last one done and blocks on the next ``queue.get()`` in one loop turn."""
-    await asyncio.wait_for(engine._queue.join(), 30)
+async def _worker_idle(engine: FetchingEngine) -> None:
+    """Wait until the engine's worker has handled every event.
+
+    It reports the last one done and blocks on the next ``queue.get()`` in one loop turn.
+    """
+    queue = engine._queue
+    assert queue is not None
+    await asyncio.wait_for(queue.join(), 30)
 
 
 @pytest.mark.asyncio
-async def test_idle_worker_does_not_retain_last_payload():
+async def test_idle_worker_does_not_retain_last_payload() -> None:
     async with FetchingEngine(worker_count=1) as engine:
         engine.register.register_fetcher("SentinelProvider", _SentinelProvider)
 
@@ -65,25 +72,24 @@ async def test_idle_worker_does_not_retain_last_payload():
 
 
 @pytest.mark.asyncio
-async def test_worker_releases_the_payload_when_the_callback_fails():
-    failures = []
-    refs = []
+async def test_worker_releases_the_payload_when_the_callback_fails() -> None:
+    failures: list[tuple[type[Exception], str]] = []
+    refs: list[weakref.ref[object]] = []
 
-    async def on_failure(error, event):
+    async def on_failure(error: Exception, event: FetchEvent) -> None:
         failures.append((type(error), event.url))
 
-    async def failing_callback(answer):
+    async def failing_callback(answer: object) -> Never:
         refs.append(weakref.ref(answer))
         # pytest keeps the failure's log record, whose traceback holds this frame.
         del answer
-        raise RuntimeError("callback failed")
+        msg = "callback failed"
+        raise RuntimeError(msg)
 
     async with FetchingEngine(worker_count=1) as engine:
         engine.register.register_fetcher("SentinelProvider", _SentinelProvider)
         engine.register_failure_handler(on_failure)
-        await engine.queue_url(
-            "sentinel://x", failing_callback, fetcher="SentinelProvider"
-        )
+        await engine.queue_url("sentinel://x", failing_callback, fetcher="SentinelProvider")
         await _worker_idle(engine)
         assert failures == [(RuntimeError, "sentinel://x")]
 

@@ -1,12 +1,12 @@
-"""Broadcasts that failed to reach the backbone before the broadcaster's
-listener first subscribed to it.
+"""Broadcasts that failed to reach the backbone before the listener first subscribed to it.
 
-A server shares each publish with the other workers and servers through the
-backbone. A publish made while the backbone cannot be reached yet, such as a
-data update published right after start while the listener is still
-connecting, is kept in the replay buffer. Once the listener first subscribes,
-the buffer is replayed as after a gap: after the same settle wait, oldest
-first, within the buffer's bounds. The resync that follows a gap (every
+These are the broadcasts that failed before the broadcaster's listener first
+subscribed to the backbone. A server shares each publish with the other
+workers and servers through the backbone. A publish made while the backbone
+cannot be reached yet, such as a data update published right after start
+while the listener is still connecting, is kept in the replay buffer. Once
+the listener first subscribes, the buffer is replayed as after a gap: after
+the same settle wait, oldest first, within the buffer's bounds. The resync that follows a gap (every
 client of the worker reconnects) does not run: run on a first subscription,
 it would loop.
 
@@ -17,21 +17,16 @@ contacted.
 import asyncio
 import json
 import time
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
-from typing import AsyncIterator, List, Tuple
+from typing import Any, NoReturn, Self, cast
 
 import pytest
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
-
-# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
-# delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
 
 # Longer than any wait a test expects to end.
 TIMEOUT = 30.0
@@ -48,13 +43,13 @@ class _Backbone:
     until it is set again.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.down = True
         self.opened = asyncio.Event()
         self.publishes_go = asyncio.Event()
         self.publishes_go.set()
-        self.drops: asyncio.Queue = asyncio.Queue()
-        self.published: List[dict] = []
+        self.drops: asyncio.Queue[None] = asyncio.Queue()
+        self.published: list[dict[str, Any]] = []
         self.subscriptions = 0
 
     def open(self) -> None:
@@ -65,20 +60,18 @@ class _Backbone:
         """End the listener's subscription, as a lost connection does."""
         await self.drops.put(None)
 
-    def channel(self, _url: str) -> "_Channel":
+    def channel(self, _url: str) -> _Channel:
         return _Channel(self)
 
-    def numbers(self) -> List[int]:
-        """The numbers of the broadcasts that reached the backbone, in
-        order."""
+    def numbers(self) -> list[int]:
+        """The numbers of the broadcasts that reached the backbone, in order."""
         return [note["data"]["n"] for note in self.published]
 
 
 class _Channel:
-    """A connection to the backbone: the listener's, or the one a publish or
-    a replay opens."""
+    """A connection to the backbone: the listener's, or the one a publish or a replay opens."""
 
-    def __init__(self, backbone: _Backbone):
+    def __init__(self, backbone: _Backbone) -> None:
         self._backbone = backbone
 
     async def connect(self) -> None:
@@ -88,44 +81,50 @@ class _Channel:
         return None
 
     @asynccontextmanager
-    async def subscribe(self, channel: str) -> AsyncIterator["_Subscriber"]:
+    async def subscribe(
+        self,
+        channel: str,
+    ) -> AsyncGenerator[_Subscriber]:
+        del channel  # the broadcaster passes channel= by keyword; the backbone has one channel
         self._backbone.subscriptions += 1
         yield _Subscriber(self._backbone)
 
-    async def __aenter__(self) -> "_Channel":
+    async def __aenter__(self) -> Self:
         if self._backbone.down:
-            raise ConnectionError("backbone is down")
+            msg = "backbone is down"
+            raise ConnectionError(msg)
         return self
 
-    async def __aexit__(self, *exc) -> bool:
+    async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def publish(self, channel: str, message: str) -> None:
+    async def publish(self, _channel: str, message: str) -> None:
         await self._backbone.publishes_go.wait()
         self._backbone.published.append(json.loads(message))
 
 
 class _Subscriber:
-    """The listener's subscription: it reads no broadcast, and ends at the
-    backbone's next drop."""
+    """The listener's subscription: it reads no broadcast, and ends at the backbone's next drop."""
 
-    def __init__(self, backbone: _Backbone):
+    def __init__(self, backbone: _Backbone) -> None:
         self._backbone = backbone
 
-    def __aiter__(self) -> "_Subscriber":
+    def __aiter__(self) -> _Subscriber:
         return self
 
-    async def __anext__(self):
+    async def __anext__(self) -> NoReturn:
         await self._backbone.drops.get()
         raise StopAsyncIteration
 
 
 def _server(
-    monkeypatch, backbone: _Backbone, **settings
-) -> Tuple[PubSub, ReconnectingBroadcaster]:
-    """A server and its broadcaster, which uses ``backbone``, with no backoff
-    between the listener's attempts and no settle wait, unless ``settings``
-    (server settings by name) say otherwise."""
+    monkeypatch: pytest.MonkeyPatch, backbone: _Backbone, **settings: Any
+) -> tuple[PubSub, ReconnectingBroadcaster]:
+    """A server and its broadcaster, which uses ``backbone``.
+
+    With no backoff between the listener's attempts and no settle wait,
+    unless ``settings`` (server settings by name) say otherwise.
+    """
     config = {
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS": 0.0,
         "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS": 0.0,
@@ -143,13 +142,14 @@ def _server(
     return pubsub, broadcaster
 
 
-def _count_resyncs(monkeypatch, broadcaster: ReconnectingBroadcaster) -> List[None]:
-    """Record each run of the broadcaster's resync hooks
-    (``_fire_reconnect``), which still run."""
-    runs: List[None] = []
+def _count_resyncs(
+    monkeypatch: pytest.MonkeyPatch, broadcaster: ReconnectingBroadcaster
+) -> list[None]:
+    """Record each run of the broadcaster's resync hooks (``_fire_reconnect``), which still run."""
+    runs: list[None] = []
     fire_reconnect = broadcaster._fire_reconnect
 
-    async def counted():
+    async def counted() -> None:
         runs.append(None)
         await fire_reconnect()
 
@@ -158,9 +158,8 @@ def _count_resyncs(monkeypatch, broadcaster: ReconnectingBroadcaster) -> List[No
 
 
 @asynccontextmanager
-async def _listening(broadcaster: ReconnectingBroadcaster) -> AsyncIterator[None]:
-    """The broadcaster's listener running, as on a server worker, until the
-    block ends."""
+async def _listening(broadcaster: ReconnectingBroadcaster) -> AsyncGenerator[None]:
+    """The broadcaster's listener running, as on a server worker, until the block ends."""
     async with broadcaster.get_listening_context():
         listener = broadcaster.get_reader_task()
         yield
@@ -168,7 +167,7 @@ async def _listening(broadcaster: ReconnectingBroadcaster) -> AsyncIterator[None
         await listener
 
 
-def _data(number: int, pad: int = 0) -> dict:
+def _data(number: int, pad: int = 0) -> dict[str, int | str]:
     return {"n": number, "pad": "x" * pad}
 
 
@@ -177,9 +176,9 @@ async def _publish(pubsub: PubSub, number: int, pad: int = 0) -> None:
     await pubsub.endpoint.publish(["policy_data"], _data(number, pad))
 
 
-def _held(broadcaster: ReconnectingBroadcaster) -> List[int]:
+def _held(broadcaster: ReconnectingBroadcaster) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [data["n"] for _, data in broadcaster._outbound_buffer]
+    return [cast(dict[str, int], data)["n"] for _, data in broadcaster._outbound_buffer]
 
 
 async def _subscribed(backbone: _Backbone, times: int = 1) -> None:
@@ -191,24 +190,24 @@ async def _subscribed(backbone: _Backbone, times: int = 1) -> None:
 
 
 async def _recovered(broadcaster: ReconnectingBroadcaster) -> None:
-    """Wait for the replay or recovery the last subscription started, if it
-    started one."""
+    """Wait for the replay or recovery the last subscription started, if it started one."""
     recovery = broadcaster._recovery_task
     if recovery is not None:
         await asyncio.wait_for(recovery, TIMEOUT)
 
 
-def _replayed_lines(logs) -> List[str]:
+def _replayed_lines(logs: CapturedRecords) -> list[str]:
     return [r["message"] for r in starting_with(logs.deployed, "Replay")]
 
 
 @pytest.mark.asyncio
 async def test_publishes_held_before_the_first_subscription_reach_the_backbone_once(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Three publishes fail while the listener is still connecting at start.
-    Once it subscribes, each reaches the backbone once, oldest first, and no
-    client is made to reconnect.
+
+    Once it subscribes, each reaches the backbone once, oldest first, and no client is made to
+    reconnect.
 
     Mutation: replaying only after a gap leaves the three in the buffer, and
     the backbone gets none of them.
@@ -230,17 +229,24 @@ async def test_publishes_held_before_the_first_subscription_reach_the_backbone_o
             assert resyncs == []
     assert _replayed_lines(logs) == [
         "Replaying 3 buffered broadcast(s) after the listener's first subscription",
-        "Replayed 3 of 3 buffered broadcasts after the listener's first "
-        "subscription: 0 failed (kept for the next replay), 0 dropped (0 by "
-        "the full buffer, 0 failed with no room left to keep them, 0 not "
-        "serializable, 0 refused by the backbone)",
+        (
+            "Replayed 3 of 3 buffered broadcasts after the listener's first "
+            "subscription: 0 failed (kept for the next replay), 0 dropped (0 by "
+            "the full buffer, 0 failed with no room left to keep them, 0 not "
+            "serializable, 0 refused by the backbone)"
+        ),
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_first_subscription_with_nothing_held_starts_no_replay(monkeypatch):
-    """Mutation: starting a replay whatever the buffer holds starts a
-    recovery task that pins the listener."""
+async def test_a_first_subscription_with_nothing_held_starts_no_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first subscription with nothing held starts no replay.
+
+    Mutation: starting a replay whatever the buffer holds starts a
+    recovery task that pins the listener.
+    """
     backbone = _Backbone()
     _, broadcaster = _server(monkeypatch, backbone)
     resyncs = _count_resyncs(monkeypatch, broadcaster)
@@ -263,10 +269,15 @@ async def test_a_first_subscription_with_nothing_held_starts_no_replay(monkeypat
         pytest.param({"BROADCAST_REPLAY_BUFFER_MAX_BYTES": 5000}, id="byte bound"),
     ],
 )
-async def test_the_first_replay_sends_what_the_buffer_bounds_kept(monkeypatch, bound):
-    """Six publishes fail before the first subscription into a buffer that
+async def test_the_first_replay_sends_what_the_buffer_bounds_kept(
+    monkeypatch: pytest.MonkeyPatch, bound: dict[str, int]
+) -> None:
+    """The first replay sends what the buffer's bounds kept, and counts what they dropped.
+
+    Six publishes fail before the first subscription into a buffer that
     keeps four of them: the two oldest are dropped, the newest four are
-    replayed, and the replay's line counts the two dropped."""
+    replayed, and the replay's line counts the two dropped.
+    """
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone, **bound)
     with capture_records() as logs:
@@ -288,10 +299,13 @@ async def test_the_first_replay_sends_what_the_buffer_bounds_kept(monkeypatch, b
 
 
 @pytest.mark.asyncio
-async def test_a_gap_during_the_first_replay_is_recovered_with_a_resync(monkeypatch):
-    """The subscription is lost and made again while the first replay is
-    still sending. The replay finishes, then runs once more as a gap's
-    recovery: the clients are made to reconnect once.
+async def test_a_gap_during_the_first_replay_is_recovered_with_a_resync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The subscription is lost and made again while the first replay is still sending.
+
+    The replay finishes, then runs once more as a gap's recovery: the clients are made to reconnect
+    once.
 
     Mutation: letting the first replay end without looking for a gap that
     came meanwhile loses that gap's resync.
@@ -318,7 +332,7 @@ async def test_a_gap_during_the_first_replay_is_recovered_with_a_resync(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_a_later_gap_is_recovered_with_one_resync(monkeypatch):
+async def test_a_later_gap_is_recovered_with_one_resync(monkeypatch: pytest.MonkeyPatch) -> None:
     """A first replay runs no resync; a gap after it still does, once."""
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone)
@@ -339,8 +353,12 @@ async def test_a_later_gap_is_recovered_with_one_resync(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_first_subscription_during_a_recovery_asks_for_no_resync(monkeypatch):
-    """A recovery is still running when the listener first subscribes with
+async def test_a_first_subscription_during_a_recovery_asks_for_no_resync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first subscription during a recovery starts no second one and asks for no rerun.
+
+    A recovery is still running when the listener first subscribes with
     broadcasts held: no second recovery starts beside it, and none is asked
     to rerun, as a rerun resyncs. The held broadcasts wait for the next
     replay.
@@ -350,7 +368,11 @@ async def test_a_first_subscription_during_a_recovery_asks_for_no_resync(monkeyp
     backbone = _Backbone()
     pubsub, broadcaster = _server(monkeypatch, backbone)
     running = asyncio.Event()
-    in_flight = asyncio.create_task(running.wait())
+
+    async def _until_running() -> None:
+        await running.wait()
+
+    in_flight = asyncio.create_task(_until_running())
     broadcaster._recovery_task = in_flight
     async with _listening(broadcaster):
         await _publish(pubsub, 1)

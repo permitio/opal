@@ -2,7 +2,7 @@
 # prek-count.test.sh runs .github/scripts/prek-count.sh with a fake prek, given through PREK, that
 # prints the hook lines and exits with the code each case sets, and checks prek-count's exit code:
 # 0 when EXPECTED_HOOKS hooks passed or had nothing to check, 1 when a hook failed, 2 when the
-# check did not run or the count is off. The pre-commit job of .github/workflows/pre-commit.yml
+# check did not run or the count is off. The pre-commit job of .github/workflows/tests.yml
 # runs it. The fake prek stays in a temporary directory under RUNNER_TEMP (or TMPDIR).
 #
 # Exit codes: 0 when every case gave the exit code it wants; 1 otherwise, with each failing case's

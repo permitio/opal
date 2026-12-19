@@ -9,8 +9,11 @@ attribute that Python 3.12 took off the standard library's wrapper.
 """
 
 import json
+from pathlib import Path
+from typing import override
 
 import pytest
+from aiofiles.threadpool.text import AsyncTextIOWrapper
 from opal_client.client import OpalClient
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -19,12 +22,13 @@ EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]
 
 
 class ExportingStore(BasePolicyStoreClient):
-    async def full_export(self, writer) -> None:
+    @override
+    async def full_export(self, writer: AsyncTextIOWrapper) -> None:
         await writer.write(json.dumps(EXPORT))
 
 
 @pytest.mark.asyncio
-async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path):
+async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path: Path) -> None:
     backup = tmp_path / "backup" / "opa_backup.json"
     client = OpalClient(
         policy_store=ExportingStore(),

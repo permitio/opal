@@ -1,14 +1,17 @@
-"""What CI pulls is pinned: every third-party image of the stacks that CI runs and every
-service image of a workflow is a version tag with its index digest, both Dockerfiles that build
-OPAL's images name one Dockerfile frontend by its version and digest, no image build takes
-layers from a published image, and no workflow downloads OPA outside .github/binaries.lock.
+"""What CI pulls is pinned, by version and digest.
 
-A tag alone can be pushed again, so the same run could pull other bytes tomorrow. With the
-digest the tag says which version it is, and the digest is what Docker pulls.
+Every third-party image of the stacks that CI runs and every service image of a workflow is a
+version tag with its index digest. Both Dockerfiles that build OPAL's images name one Dockerfile
+frontend by its version and digest. No image build takes layers from a published image, and no
+workflow downloads OPA outside .github/binaries.lock.
+
+A tag alone can be pushed again, so the same run could pull other bytes tomorrow. With the digest
+the tag says which version it is, and the digest is what Docker pulls.
 """
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -47,14 +50,13 @@ FRONTEND_SYNTAX = re.compile(
 FRONTEND_FLOOR = (1, 27, 1)
 
 
-def load(path: Path) -> dict:
+def load(path: Path) -> dict[str, Any]:
     return yaml.safe_load(path.read_text())
 
 
 def third_party_compose_images() -> list[tuple[str, str, str]]:
-    """Each image: of a service of the CI compose files that is not OPAL's
-    own, as (file, service, image)."""
-    found = []
+    """Each third-party image of a service of the CI compose files, as (file, service, image)."""
+    found: list[tuple[str, str, str]] = []
     for relative in CI_COMPOSE_FILES:
         for service, spec in load(ROOT / relative)["services"].items():
             image = spec.get("image")
@@ -64,9 +66,8 @@ def third_party_compose_images() -> list[tuple[str, str, str]]:
 
 
 def workflow_service_images() -> list[tuple[str, str, str]]:
-    """Each image a workflow job runs as a service or as its container, as
-    (workflow, job and service, image)."""
-    found = []
+    """Each service or container image of a workflow job, as (workflow, job and service, image)."""
+    found: list[tuple[str, str, str]] = []
     for path in WORKFLOW_FILES:
         for job_id, job in load(path)["jobs"].items():
             for service, spec in (job.get("services") or {}).items():
@@ -95,13 +96,11 @@ def frontend_line(relative: str) -> str:
 def frontend_version(line: str) -> tuple[int, ...]:
     """The frontend version of a syntax line that pins a version tag by its digest."""
     match = FRONTEND_SYNTAX.match(line)
-    assert match, (
-        f"{line!r} is not # syntax=docker/dockerfile:<version>@sha256:<64 hex digits>"
-    )
+    assert match, f"{line!r} is not # syntax=docker/dockerfile:<version>@sha256:<64 hex digits>"
     return tuple(int(part) for part in match["version"].split("."))
 
 
-def test_finds_the_images():
+def test_finds_the_images() -> None:
     compose = third_party_compose_images()
     files = {relative for relative, _, _ in compose}
 
@@ -119,7 +118,7 @@ def test_finds_the_images():
         for relative, service, image in third_party_compose_images()
     ],
 )
-def test_a_ci_stack_pulls_a_version_by_its_digest(image):
+def test_a_ci_stack_pulls_a_version_by_its_digest(image: str) -> None:
     assert_pinned(image)
 
 
@@ -130,9 +129,8 @@ def test_a_ci_stack_pulls_a_version_by_its_digest(image):
         for workflow, service, image in workflow_service_images()
     ],
 )
-def test_a_workflow_service_pulls_a_version_by_its_digest(image):
-    """Dependabot does not update a service image of a workflow, so its
-    digest moves by hand."""
+def test_a_workflow_service_pulls_a_version_by_its_digest(image: str) -> None:
+    """Dependabot does not update a service image of a workflow, so its digest moves by hand."""
     assert_pinned(image)
 
 
@@ -147,13 +145,13 @@ def test_a_workflow_service_pulls_a_version_by_its_digest(image):
         "redis@sha256:" + "a" * 64,
     ],
 )
-def test_a_floating_or_undigested_image_is_not_pinned(image):
+def test_a_floating_or_undigested_image_is_not_pinned(image: str) -> None:
     with pytest.raises(AssertionError):
         assert_pinned(image)
 
 
 @pytest.mark.parametrize("relative", FRONTEND_DOCKERFILES)
-def test_a_dockerfile_pins_a_frontend_of_1_27_1_or_later(relative):
+def test_a_dockerfile_pins_a_frontend_of_1_27_1_or_later(relative: str) -> None:
     version = frontend_version(frontend_line(relative))
 
     assert version >= FRONTEND_FLOOR, (
@@ -162,7 +160,7 @@ def test_a_dockerfile_pins_a_frontend_of_1_27_1_or_later(relative):
     )
 
 
-def test_both_dockerfiles_pin_the_same_frontend():
+def test_both_dockerfiles_pin_the_same_frontend() -> None:
     lines = {relative: frontend_line(relative) for relative in FRONTEND_DOCKERFILES}
 
     assert len(set(lines.values())) == 1, (
@@ -183,7 +181,7 @@ def test_both_dockerfiles_pin_the_same_frontend():
         "FROM cgr.dev/chainguard/wolfi-base:latest@sha256:" + "a" * 64,
     ],
 )
-def test_a_floating_or_undigested_frontend_is_not_pinned(line):
+def test_a_floating_or_undigested_frontend_is_not_pinned(line: str) -> None:
     with pytest.raises(AssertionError):
         frontend_version(line)
 
@@ -200,15 +198,14 @@ def test_a_floating_or_undigested_frontend_is_not_pinned(line):
         pytest.param("2", True, id="2"),
     ],
 )
-def test_the_floor_is_1_27_1(tag, meets_floor):
+def test_the_floor_is_1_27_1(tag: str, *, meets_floor: bool) -> None:
     line = f"# syntax=docker/dockerfile:{tag}@sha256:" + "a" * 64
 
     assert (frontend_version(line) >= FRONTEND_FLOOR) is meets_floor
 
 
-def build_steps() -> list[tuple[str, str, dict]]:
-    """Each step of every workflow that builds an image with
-    docker/build-push-action, as (workflow, job, the step's with:)."""
+def build_steps() -> list[tuple[str, str, dict[str, Any]]]:
+    """Each docker/build-push-action step of every workflow, as (workflow, job, with:)."""
     return [
         (path.name, job_id, step.get("with") or {})
         for path in WORKFLOW_FILES
@@ -218,9 +215,11 @@ def build_steps() -> list[tuple[str, str, dict]]:
     ]
 
 
-def test_no_image_build_takes_layers_from_a_published_image():
-    """A pull request's build must not import layers from an image on a
-    registry: what it tests is what its own Dockerfile builds."""
+def test_no_image_build_takes_layers_from_a_published_image() -> None:
+    """A pull request's build must not import layers from a registry image.
+
+    What it tests is what its own Dockerfile builds.
+    """
     assert build_steps(), "no workflow builds with docker/build-push-action"
     from_registry = [
         (workflow, job)
@@ -232,7 +231,9 @@ def test_no_image_build_takes_layers_from_a_published_image():
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-def test_no_workflow_downloads_opa_from_its_website(path):
-    """OPA comes from .github/binaries.lock, through fetch-tool.sh, which
-    checks the sha256 before it installs."""
+def test_no_workflow_downloads_opa_from_its_website(path: Path) -> None:
+    """OPA comes from .github/binaries.lock, through fetch-tool.sh.
+
+    fetch-tool.sh checks the sha256 before it installs.
+    """
     assert "openpolicyagent.org" not in path.read_text()

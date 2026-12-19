@@ -2,23 +2,29 @@
 
 import asyncio
 import random
-from typing import Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, override
 
 import websockets
 from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
 from opal_client.config import opal_client_config
-from opal_client.logger import logger
 from opal_common.http_utils import redact_url
+from opal_common.logger import logger
 from tenacity import RetryCallState, retry_if_exception, wait_random_exponential
+
+# what the pub/sub library calls on each connection (with the client and the
+# connection's channel) and on each disconnection (with the channel)
+PubSubConnectCallback = Callable[[PubSubClient, RpcChannel], Awaitable[None]]
+PubSubDisconnectCallback = Callable[[RpcChannel], Awaitable[None]]
 
 HANDSHAKE_REFUSED_STATUSES = (401, 403)
 # the close code a websocket endpoint sends for a message over its size limit
 CLOSE_MESSAGE_TOO_BIG = 1009
 
 
-def handshake_refused_status(error: BaseException) -> Optional[int]:
+def handshake_refused_status(error: BaseException) -> int | None:
     """The HTTP status of a refused websocket handshake (401 or 403), or None.
 
     websockets >= 14 raises ``InvalidStatus`` with the status on its
@@ -27,7 +33,9 @@ def handshake_refused_status(error: BaseException) -> Optional[int]:
     """
     response = getattr(error, "response", error)
     status = getattr(response, "status_code", None)
-    return status if status in HANDSHAKE_REFUSED_STATUSES else None
+    if isinstance(status, int) and status in HANDSHAKE_REFUSED_STATUSES:
+        return status
+    return None
 
 
 def _retry_on_errors_only(error: BaseException) -> bool:
@@ -35,7 +43,7 @@ def _retry_on_errors_only(error: BaseException) -> bool:
     return isinstance(error, Exception)
 
 
-def pubsub_retry_config(server_url: str) -> dict:
+def pubsub_retry_config(server_url: str) -> dict[str, Any]:
     """Tenacity arguments for the connection attempts of a pub/sub client.
 
     Every failed attempt, a refused handshake (401/403) included, is retried
@@ -53,7 +61,12 @@ def pubsub_retry_config(server_url: str) -> dict:
     """
 
     def log_refusal(retry_state: RetryCallState) -> None:
-        status = handshake_refused_status(retry_state.outcome.exception())
+        # tenacity sets both before it calls before_sleep
+        outcome, next_action = retry_state.outcome, retry_state.next_action
+        if outcome is None or next_action is None:
+            return
+        error = outcome.exception()
+        status = None if error is None else handshake_refused_status(error)
         if status is None:
             return
         logger.warning(
@@ -62,7 +75,7 @@ def pubsub_retry_config(server_url: str) -> dict:
             "this server: not expired, not revoked, signed with the server's key.",
             url=redact_url(server_url),
             status=status,
-            wait=retry_state.next_action.sleep,
+            wait=next_action.sleep,
         )
 
     return {
@@ -74,12 +87,21 @@ def pubsub_retry_config(server_url: str) -> dict:
 
 
 class _PubSubWebSocketHandler(WebSocketsClientHandler):
-    """The RPC library's websocket handler, logging a message it drops for
-    size."""
+    """The RPC library's websocket handler, logging a message it drops for size."""
 
-    async def recv(self):
+    @override
+    async def recv(self) -> str | bytes | None:
+        """Returns the next message, or None once the connection is closed.
+
+        Raises:
+            RuntimeError: if the handler has not connected.
+        """
+        websocket = self._websocket
+        if websocket is None:
+            msg = "Websocket connect() must be called before."
+            raise RuntimeError(msg)
         try:
-            return await self._websocket.recv()
+            return await websocket.recv()
         except websockets.exceptions.ConnectionClosed as closed:
             if closed.sent is not None and closed.sent.code == CLOSE_MESSAGE_TOO_BIG:
                 logger.warning(
@@ -97,7 +119,7 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
             return None
 
 
-def pubsub_connect_kwargs() -> dict:
+def pubsub_connect_kwargs() -> dict[str, Any]:
     """Websocket arguments for a pub/sub client's connections to the server.
 
     Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
@@ -113,9 +135,7 @@ def pubsub_connect_kwargs() -> dict:
     }
 
 
-async def wait_before_reconnect_reload(
-    stopping: asyncio.Event, channel: RpcChannel
-) -> bool:
+async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChannel) -> bool:
     """Waits a random time before the full reload that follows a reconnect.
 
     The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS
@@ -139,7 +159,7 @@ async def wait_before_reconnect_reload(
     """
     max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
     if max_delay > 0 and not stopping.is_set():
-        delay = random.uniform(0, max_delay)
+        delay = random.uniform(0, max_delay)  # noqa: S311  # jitter, not cryptography
         logger.info(
             "Reconnected to the server; reloading in {delay:.1f}s "
             "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
@@ -157,10 +177,11 @@ async def wait_before_reconnect_reload(
             stopped.cancel()
             closed.cancel()
         if channel.isClosed() and not stopping.is_set():
-            raise ConnectionError(
+            msg = (
                 "The server closed the connection before the reload that follows "
                 "a reconnect; connecting again"
             )
+            raise ConnectionError(msg)
     return not stopping.is_set()
 
 
@@ -171,7 +192,8 @@ class OpalPubSubClient(PubSubClient):
     and tries again, so cancelling the task that runs it did not stop it.
     """
 
-    async def run(self, uri, wait_on_reader=True):
+    @override
+    async def run(self, uri: str, wait_on_reader: bool = True) -> None:
         """Runs the client as ``PubSubClient.run`` does until cancelled.
 
         On cancellation it sets the disconnect signal (as ``disconnect``

@@ -1,4 +1,6 @@
-"""The orphan sweep: the scopes leader removes the clone directories in BASE_DIR's
+"""The orphan sweep: the scopes leader removes the clone directories no stored scope uses.
+
+The orphan sweep: the scopes leader removes the clone directories in BASE_DIR's
 git_sources that no stored scope uses, two sightings an interval apart, never
 more than OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE of them, never through a symlink,
 and never while a git op, a repack or a delete holds the clone.
@@ -8,6 +10,7 @@ has a test that fails with that guard alone removed.
 """
 
 import asyncio
+import datetime as dt
 import errno
 import fcntl
 import math
@@ -17,9 +20,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Never, cast, override
 
 import pygit2
 import pytest
@@ -56,19 +60,21 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes import orphans
 from opal_server.scopes.orphans import (
     OrphanCloneSweeper,
+    SweepOutcome,
     orphan_sweep_interval,
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
+from redis.asyncio import Redis
 
 INTERVAL = 60.0
 _TOKEN_URL = "https://git.example/org/policy.git"
 _OTHER_TOKEN_URL = "https://git.example/org/other.git"
 
 
-def _scope(scope_id: str, url: Optional[str] = None, branch: str = "main") -> Scope:
+def _scope(scope_id: str, url: str | None = None, branch: str = "main") -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -81,9 +87,12 @@ def _scope(scope_id: str, url: Optional[str] = None, branch: str = "main") -> Sc
 
 
 def _token_scope(scope_id: str, token: str, url: str = _TOKEN_URL) -> Scope:
-    """A scope whose source carries a token: each token has a clone of its own
+    """A scope whose source carries a token, which has a clone of its own.
+
+    A scope whose source carries a token: each token has a clone of its own
     (OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS), so a rotated token leaves the
-    old one used by no scope."""
+    old one used by no scope.
+    """
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -100,16 +109,19 @@ def _source_id(scope: Scope) -> str:
 
 
 class FakeStore:
-    """A ScopeRepository: ids() lists the keys, all() reads the records, get()
-    reads one and get_many() several."""
+    """A ScopeRepository stand-in over a dict of scopes.
+
+    A ScopeRepository: ids() lists the keys, all() reads the records, get()
+    reads one and get_many() several.
+    """
 
     def __init__(self, scopes: Iterable[Scope] = ()) -> None:
-        self.scopes: Dict[str, Scope] = {s.scope_id: s for s in scopes}
-        self.not_returned: Set[str] = set()  # all() skips these records
-        self.not_listed: Set[str] = set()  # ids() skips these keys
-        self.error: Optional[Exception] = None
-        self.get_error: Optional[Exception] = None
-        self.reads: List[str] = []
+        self.scopes: dict[str, Scope] = {s.scope_id: s for s in scopes}
+        self.not_returned: set[str] = set()  # all() skips these records
+        self.not_listed: set[str] = set()  # ids() skips these keys
+        self.error: Exception | None = None
+        self.get_error: Exception | None = None
+        self.reads: list[str] = []
         self.full_reads = 0  # all() calls
 
     def put(self, scope: Scope) -> None:
@@ -118,13 +130,13 @@ class FakeStore:
     def remove(self, scope_id: str) -> None:
         self.scopes.pop(scope_id, None)
 
-    async def ids(self) -> List[str]:
+    async def ids(self) -> list[str]:
         await asyncio.sleep(0)
         if self.error is not None:
             raise self.error
         return sorted(i for i in self.scopes if i not in self.not_listed)
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         await asyncio.sleep(0)
         self.full_reads += 1
         if self.error is not None:
@@ -140,7 +152,7 @@ class FakeStore:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def get_many(self, scope_ids: Sequence[str]) -> Dict[str, Scope]:
+    async def get_many(self, scope_ids: Sequence[str]) -> dict[str, Scope]:
         await asyncio.sleep(0)
         self.reads.extend(scope_ids)
         if self.get_error is not None:
@@ -160,15 +172,16 @@ class Clock:
 
 
 class _ReadTimeout:
-    """SCOPES_STORE_READ_TIMEOUT, a minute: it runs out when a read that never
-    answers calls ``run_out``, and not because the machine was slow."""
+    """SCOPES_STORE_READ_TIMEOUT, a minute, which runs out only when a test says so.
+
+    SCOPES_STORE_READ_TIMEOUT, a minute: it runs out when a read that never
+    answers calls ``run_out``, and not because the machine was slow.
+    """
 
     _SECONDS = 60.0
 
-    def __init__(self, monkeypatch) -> None:
-        monkeypatch.setattr(
-            opal_server_config, "SCOPES_STORE_READ_TIMEOUT", self._SECONDS
-        )
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", self._SECONDS)
         self._clock = LoopClock()
 
     async def run_out(self) -> None:
@@ -181,7 +194,7 @@ class _ReadTimeout:
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch, tmp_path):
+def _settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", 0.5)
@@ -189,7 +202,7 @@ def _settings(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _clean_caches():
+def _clean_caches() -> Iterator[None]:
     caches = (
         GitPolicyFetcher.repos,
         GitPolicyFetcher.repos_last_fetched,
@@ -208,8 +221,8 @@ def _clean_caches():
 
 
 @pytest.fixture(autouse=True)
-def sent(monkeypatch):
-    seen: List[tuple] = []
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
+    seen: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         metrics,
         "increment",
@@ -224,8 +237,8 @@ def sent(monkeypatch):
 
 
 @pytest.fixture
-def logs():
-    lines: List[tuple] = []
+def logs() -> Iterator[list[tuple[str, str]]]:
+    lines: list[tuple[str, str]] = []
     sink = logger.add(
         lambda m: lines.append((m.record["level"].name, m.record["message"])),
         level="DEBUG",
@@ -235,7 +248,7 @@ def logs():
 
 
 @pytest.fixture
-def clones(tmp_path) -> Path:
+def clones(tmp_path: Path) -> Path:
     path = GitPolicyFetcher.base_dir(tmp_path)
     path.mkdir()
     return path
@@ -254,24 +267,33 @@ def _make_clone(clones: Path, source_id: str) -> Path:
     return path
 
 
-def _sweeper(tmp_path: Path, store: FakeStore, clock: Clock, **kwargs):
-    return OrphanCloneSweeper(tmp_path, store, clock=clock, **kwargs)
+def _sweeper(
+    tmp_path: Path, store: FakeStore | ScopeRepository, clock: Clock, **kwargs: Any
+) -> OrphanCloneSweeper:
+    return OrphanCloneSweeper(tmp_path, cast(ScopeRepository, store), clock=clock, **kwargs)
 
 
-def _on_disk(clones: Path) -> Set[str]:
+def _on_disk(clones: Path) -> set[str]:
     return {e.name for e in os.scandir(clones)}
 
 
-async def _two_sightings(sweeper, clock: Clock):
+async def _two_sightings(
+    sweeper: OrphanCloneSweeper, clock: Clock
+) -> tuple[SweepOutcome, SweepOutcome]:
     first = await sweeper.sweep_once(INTERVAL)
     clock.advance(INTERVAL)
     second = await sweeper.sweep_once(INTERVAL)
     return first, second
 
 
-def _live_and_orphans(clones: Path, live: int, unused: int, prefix: str = "s"):
-    """``live`` stored scopes with a clone each, and ``unused`` clones of
-    scopes that are not stored."""
+def _live_and_orphans(
+    clones: Path, live: int, unused: int, prefix: str = "s"
+) -> tuple[FakeStore, list[str], list[str]]:
+    """``live`` stored scopes with a clone each, and ``unused`` clones of scopes not stored.
+
+    ``live`` stored scopes with a clone each, and ``unused`` clones of
+    scopes that are not stored.
+    """
     scopes = [_scope(f"{prefix}-live-{i}") for i in range(live)]
     for scope in scopes:
         _make_clone(clones, _source_id(scope))
@@ -286,16 +308,18 @@ def _live_and_orphans(clones: Path, live: int, unused: int, prefix: str = "s"):
 
 @pytest.mark.asyncio
 async def test_an_unused_clone_goes_after_two_sightings_an_interval_apart(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
 
     first, second = await _two_sightings(sweeper, clock)
 
-    assert first.outcome == "nothing" and first.removed == 0
+    assert first.outcome == "nothing"
+    assert first.removed == 0
     assert (first.counted, first.unused, first.waiting) == (2, 1, 1)
-    assert second.outcome == "removed" and second.removed == 1
+    assert second.outcome == "removed"
+    assert second.removed == 1
     assert second.waiting == 0
     assert not (clones / orphan).exists()
     assert (clones / live[0]).is_dir()
@@ -303,10 +327,9 @@ async def test_an_unused_clone_goes_after_two_sightings_an_interval_apart(
 
 @pytest.mark.asyncio
 async def test_the_clone_a_rotated_token_left_goes_at_the_second_look(
-    tmp_path, clones, clock
-):
-    """Tenant-a's token was rotated: its new clone is used, the old one by no
-    scope.
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """Tenant-a's token was rotated: its new clone is used, the old one by no scope.
 
     The first look only sees it; the look an interval later removes it.
     """
@@ -331,14 +354,15 @@ async def test_the_clone_a_rotated_token_left_goes_at_the_second_look(
 
     assert (second.outcome, second.removed) == ("removed", 1)
     assert not old_dir.exists()
-    assert new_dir.exists() and other_dir.exists()
+    assert new_dir.exists()
+    assert other_dir.exists()
     assert _source_id(old) not in GitPolicyFetcher.repo_locks
 
 
 @pytest.mark.asyncio
 async def test_a_second_sighting_inside_the_interval_removes_nothing(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -346,14 +370,17 @@ async def test_a_second_sighting_inside_the_interval_removes_nothing(
 
     outcome = await sweeper.sweep_once(INTERVAL)
 
-    assert outcome.outcome == "nothing" and outcome.removed == 0
+    assert outcome.outcome == "nothing"
+    assert outcome.removed == 0
     assert (clones / orphan).is_dir()
     clock.advance(0.001)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
 
 
 @pytest.mark.asyncio
-async def test_a_clone_seen_live_between_sightings_is_kept(tmp_path, clones, clock):
+async def test_a_clone_seen_live_between_sightings_is_kept(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     comeback = _scope("comeback")
     path = _make_clone(clones, _source_id(comeback))
@@ -367,30 +394,37 @@ async def test_a_clone_seen_live_between_sightings_is_kept(tmp_path, clones, clo
 
     third = await sweeper.sweep_once(INTERVAL)  # unused again: a first sighting
 
-    assert third.removed == 0 and path.is_dir()
+    assert third.removed == 0
+    assert path.is_dir()
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
     assert not path.exists()
 
 
 @pytest.mark.asyncio
-async def test_a_new_sweeper_starts_over(tmp_path, clones, clock):
-    """A restart or a new leader: what the old one saw is gone with it, which
-    delays a removal and never hastens one."""
+async def test_a_new_sweeper_starts_over(tmp_path: Path, clones: Path, clock: Clock) -> None:
+    """A new sweeper starts over: what the old one saw is gone with it.
+
+    A restart or a new leader: what the old one saw is gone with it, which
+    delays a removal and never hastens one.
+    """
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
     clock.advance(INTERVAL)
 
     outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
 
-    assert outcome.removed == 0 and (clones / orphan).is_dir()
+    assert outcome.removed == 0
+    assert (clones / orphan).is_dir()
 
 
 @pytest.mark.asyncio
 async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
-    tmp_path, clones, clock
-):
-    """A look counts as waiting each unused clone it first saw less than an
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """A look counts as waiting each unused clone it first saw less than an interval before.
+
+    A look counts as waiting each unused clone it first saw less than an
     interval before, whatever the clock reads: here a monotonic clock near 0,
     as a host that just booted has. A clone seen an interval or more after
     its first sighting is due, not waiting.
@@ -416,31 +450,36 @@ async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
         (1, 1),
         (0, 1),
     ]
-    assert not (clones / first).exists() and not second.exists()
+    assert not (clones / first).exists()
+    assert not second.exists()
 
 
 @pytest.mark.asyncio
-async def test_a_stored_scope_not_on_git_uses_no_clone(tmp_path, clones, clock):
-    """A scope whose policy is not on git has no clone: the look skips it, and
+async def test_a_stored_scope_not_on_git_uses_no_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """A stored scope whose policy is not on git uses no clone.
+
+    A scope whose policy is not on git has no clone: the look skips it, and
     the orphan beside the live clone still goes. Scope.policy admits only
     GitPolicyScopeSource today; model_construct builds a scope on the base
-    source type, as one of a later non-git type would be."""
+    source type, as one of a later non-git type would be.
+    """
     store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     policy = BasePolicyScopeSource(
         source_type="bundle",
         url="https://bundles.example/p",
         auth=NoAuthData(auth_type="none"),
     )
-    store.put(
-        Scope.model_construct(scope_id="s-bundle", policy=policy, data={"entries": []})
-    )
+    store.put(Scope.model_construct(scope_id="s-bundle", policy=policy, data={"entries": []}))
     sweeper = _sweeper(tmp_path, store, clock)
 
     first, second = await _two_sightings(sweeper, clock)
 
     assert (first.counted, first.unused) == (2, 1)
     assert second.removed == 1
-    assert not (clones / orphan).exists() and (clones / live[0]).is_dir()
+    assert not (clones / orphan).exists()
+    assert (clones / live[0]).is_dir()
 
 
 # --- the share guard ------------------------------------------------------------
@@ -448,8 +487,12 @@ async def test_a_stored_scope_not_on_git_uses_no_clone(tmp_path, clones, clock):
 
 @pytest.mark.asyncio
 async def test_more_unused_than_the_max_share_is_refused(
-    tmp_path, clones, clock, sent, logs
-):
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    sent: list[tuple[object, ...]],
+    logs: list[tuple[str, str]],
+) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=3)
     sweeper = _sweeper(tmp_path, store, clock)
 
@@ -463,29 +506,35 @@ async def test_more_unused_than_the_max_share_is_refused(
     assert any(level == "WARNING" and "refused" in m for level, m in logs)
     assert any(
         level == "INFO"
-        and m.startswith(
-            "Orphan sweep: 5 clone dirs, 3 unused, 0 removed, outcome refused"
-        )
+        and m.startswith("Orphan sweep: 5 clone dirs, 3 unused, 0 removed, outcome refused")
         for level, m in logs
     )
 
 
 @pytest.mark.asyncio
-async def test_a_share_equal_to_the_max_is_allowed(tmp_path, clones, clock):
+async def test_a_share_equal_to_the_max_is_allowed(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     sweeper = _sweeper(tmp_path, store, clock)
 
     _, second = await _two_sightings(sweeper, clock)
 
-    assert second.outcome == "removed" and second.removed == 2
+    assert second.outcome == "removed"
+    assert second.removed == 2
     assert not any((clones / s).exists() for s in orphaned)
 
 
 @pytest.mark.asyncio
-async def test_an_empty_store_is_refused(tmp_path, clones, clock, monkeypatch):
-    """A wiped store, or a server pointed at another one, looks the same as a
+async def test_an_empty_store_is_refused(
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty store is refused: nothing goes until a person raises the share.
+
+    A wiped store, or a server pointed at another one, looks the same as a
     store whose scopes were all deleted: nothing goes until a person raises
-    the share."""
+    the share.
+    """
     _, live, orphaned = _live_and_orphans(clones, live=2, unused=1)
     sweeper = _sweeper(tmp_path, FakeStore(), clock)
 
@@ -503,7 +552,9 @@ async def test_an_empty_store_is_refused(tmp_path, clones, clock, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_sweep_forgets_its_sightings(tmp_path, clones, clock):
+async def test_a_refused_sweep_forgets_its_sightings(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)  # first sighting of the orphan
@@ -518,15 +569,19 @@ async def test_a_refused_sweep_forgets_its_sightings(tmp_path, clones, clock):
 
     after = await sweeper.sweep_once(INTERVAL)
 
-    assert after.outcome == "nothing" and (clones / orphan).is_dir()
+    assert after.outcome == "nothing"
+    assert (clones / orphan).is_dir()
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
 
 
 @pytest.mark.asyncio
-async def test_junk_names_are_not_counted(tmp_path, clones, clock):
-    """Only real directories named like a clone are counted, so junk cannot buy
-    headroom under the share."""
+async def test_junk_names_are_not_counted(tmp_path: Path, clones: Path, clock: Clock) -> None:
+    """Only real directories named like a clone are counted.
+
+    Only real directories named like a clone are counted, so junk cannot buy
+    headroom under the share.
+    """
     store, live, orphaned = _live_and_orphans(clones, live=1, unused=2)
     junk = [
         "notaclone",
@@ -545,7 +600,8 @@ async def test_junk_names_are_not_counted(tmp_path, clones, clock):
 
     first, second = await _two_sightings(sweeper, clock)
 
-    assert first.counted == 3 and first.unused == 2
+    assert first.counted == 3
+    assert first.unused == 2
     assert second.outcome == "refused"
     assert all((clones / name).is_dir() for name in junk)
     assert (clones / ("b" * 64 + "-0")).is_file()
@@ -554,8 +610,8 @@ async def test_junk_names_are_not_counted(tmp_path, clones, clock):
 
 @pytest.mark.asyncio
 async def test_a_symlink_named_like_a_clone_is_never_removed_or_counted(
-    tmp_path, clones, clock, logs
-):
+    tmp_path: Path, clones: Path, clock: Clock, logs: list[tuple[str, str]]
+) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     target = tmp_path / "elsewhere"
     (target / ".git").mkdir(parents=True)
@@ -568,13 +624,13 @@ async def test_a_symlink_named_like_a_clone_is_never_removed_or_counted(
 
     assert first.counted == second.counted == 1
     assert second.removed == 0
-    assert link.is_symlink() and (target / "keep-me").is_file()
+    assert link.is_symlink()
+    assert (target / "keep-me").is_file()
     assert any("symlink" in m for _, m in logs)
 
 
-def test_the_reclaim_never_follows_a_symlink(tmp_path, clones):
-    """A directory swapped for a symlink after the listing is not removed, nor
-    what it points at."""
+def test_the_reclaim_never_follows_a_symlink(tmp_path: Path, clones: Path) -> None:
+    """A directory swapped for a symlink after the listing is not removed, nor what it points at."""
     target = tmp_path / "elsewhere"
     target.mkdir()
     (target / "keep-me").write_text("data outside the clones")
@@ -584,13 +640,14 @@ def test_the_reclaim_never_follows_a_symlink(tmp_path, clones):
     with pytest.raises(NotADirectoryError):
         reclaim_clone_dir_unless_busy(str(link))
 
-    assert link.is_symlink() and (target / "keep-me").is_file()
+    assert link.is_symlink()
+    assert (target / "keep-me").is_file()
 
 
 @pytest.mark.asyncio
 async def test_the_clones_of_required_repos_are_kept(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     url = "https://git.example/required.git"
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
@@ -606,14 +663,15 @@ async def test_the_clones_of_required_repos_are_kept(
 
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_other_shard_dirs_of_a_repository_go(
-    tmp_path, clones, clock
-):
-    """N1: a repository has one clone (shard 0), so the other shard dirs an
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """The shard dirs an earlier release made beside a repository's one clone go.
+
+    N1: a repository has one clone (shard 0), so the other shard dirs an
     earlier release made (OPAL_SCOPES_REPO_CLONES_SHARDS above 1) are used by
-    no scope."""
-    scopes = [
-        _scope(f"shard-{i}", url="https://git.example/root.git") for i in range(3)
-    ]
+    no scope.
+    """
+    scopes = [_scope(f"shard-{i}", url="https://git.example/root.git") for i in range(3)]
     base = GitPolicyFetcher.repo_hash("https://git.example/root.git")
     for index in range(3):
         _make_clone(clones, f"{base}-{index}")
@@ -626,13 +684,14 @@ async def test_an_earlier_release_s_other_shard_dirs_of_a_repository_go(
 
     assert second.removed == 2
     assert _on_disk(clones) >= {f"{base}-0"} | {_source_id(s) for s in others}
-    assert not (clones / f"{base}-1").exists() and not (clones / f"{base}-2").exists()
+    assert not (clones / f"{base}-1").exists()
+    assert not (clones / f"{base}-2").exists()
 
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_and_other_base_dir_files_are_never_touched(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, _ = _live_and_orphans(clones, live=1, unused=1)
     heartbeat = tmp_path / HEARTBEAT_FILE_NAME
     heartbeat.write_text('{"pid": 1, "at": 0}')
@@ -651,7 +710,9 @@ async def test_the_heartbeat_and_other_base_dir_files_are_never_touched(
 
 
 @pytest.mark.asyncio
-async def test_a_store_error_decides_nothing(tmp_path, clones, clock, sent):
+async def test_a_store_error_decides_nothing(
+    tmp_path: Path, clones: Path, clock: Clock, sent: list[tuple[object, ...]]
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -660,7 +721,8 @@ async def test_a_store_error_decides_nothing(tmp_path, clones, clock, sent):
 
     failed = await sweeper.sweep_once(INTERVAL)
 
-    assert failed.outcome == "store_error" and (clones / orphan).is_dir()
+    assert failed.outcome == "store_error"
+    assert (clones / orphan).is_dir()
     assert failed.counted == 2
     assert (
         "count",
@@ -675,9 +737,14 @@ async def test_a_store_error_decides_nothing(tmp_path, clones, clock, sent):
 
 
 @pytest.mark.asyncio
-async def test_a_look_counts_nothing_it_did_not_do(tmp_path, clones, clock):
-    """A look at no clone, and one that a store error stops, report 0 for each
-    thing they did not do."""
+async def test_a_look_counts_nothing_it_did_not_do(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """A look reports 0 for each thing it did not do.
+
+    A look at no clone, and one that a store error stops, report 0 for each
+    thing they did not do.
+    """
     empty = await _sweeper(tmp_path, FakeStore(), clock).sweep_once(INTERVAL)
     store, _, _ = _live_and_orphans(clones, live=1, unused=1)
     store.error = ConnectionError("store down")
@@ -699,7 +766,9 @@ async def test_a_look_counts_nothing_it_did_not_do(tmp_path, clones, clock):
 
 
 @pytest.mark.asyncio
-async def test_a_record_that_does_not_parse_decides_nothing(tmp_path, clones, clock):
+async def test_a_record_that_does_not_parse_decides_nothing(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -712,10 +781,13 @@ async def test_a_record_that_does_not_parse_decides_nothing(tmp_path, clones, cl
 
 @pytest.mark.asyncio
 async def test_a_scope_listed_by_key_but_not_returned_stops_the_sweep(
-    tmp_path, clones, clock, sent
-):
-    """ids() lists its key, all() does not return its record, and a read of
-    it finds it: the listing was incomplete, so nothing is decided."""
+    tmp_path: Path, clones: Path, clock: Clock, sent: list[tuple[object, ...]]
+) -> None:
+    """A scope listed by key but not returned by all() stops the sweep.
+
+    ids() lists its key, all() does not return its record, and a read of
+    it finds it: the listing was incomplete, so nothing is decided.
+    """
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     hidden = _scope("hidden")
     path = _make_clone(clones, _source_id(hidden))
@@ -726,7 +798,8 @@ async def test_a_scope_listed_by_key_but_not_returned_stops_the_sweep(
     first, second = await _two_sightings(sweeper, clock)
 
     assert first.outcome == second.outcome == "store_inconsistent"
-    assert path.is_dir() and store.reads == ["hidden", "hidden"]
+    assert path.is_dir()
+    assert store.reads == ["hidden", "hidden"]
     assert (
         "count",
         "opal_server.scopes.orphan_sweep",
@@ -740,13 +813,16 @@ async def test_a_scope_listed_by_key_but_not_returned_stops_the_sweep(
 @pytest.mark.parametrize("failed", ["the listing", "a listed scope"])
 @pytest.mark.asyncio
 async def test_a_store_error_is_logged_with_its_message(
-    tmp_path, clones, clock, logs, failed
-):
-    """A listing that fails, or a read of a scope listed by key but missing
+    tmp_path: Path, clones: Path, clock: Clock, logs: list[tuple[str, str]], failed: str
+) -> None:
+    """A store error is logged with its message at every look, and the orphan stays.
+
+    A listing that fails, or a read of a scope listed by key but missing
     from the records, is a store_error at every look, and the orphan stays.
 
     From redis-py 7.2 on, a Redis error's repr is its kind and class alone
-    (``network:ConnectionError``), without the message."""
+    (``network:ConnectionError``), without the message.
+    """
     error = redis.exceptions.ConnectionError("Connection closed by server.")
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     if failed == "the listing":
@@ -772,12 +848,21 @@ async def test_a_store_error_is_logged_with_its_message(
 @pytest.mark.parametrize("hung", ["ids", "all", "get"])
 @pytest.mark.asyncio
 async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
-    tmp_path, clones, clock, monkeypatch, logs, hung
-):
-    """A read that never answers (a connection left half-open after a
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    logs: list[tuple[str, str]],
+    hung: str,
+) -> None:
+    """The look's own read of the store is bounded by SCOPES_STORE_READ_TIMEOUT.
+
+    A read that never answers (a connection left half-open after a
     failover: the Redis client has no socket timeout) ends the look as a
     store_error once SCOPES_STORE_READ_TIMEOUT runs out, and the next look
-    reads again."""
+    reads again.
+    """
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     if hung == "get":
@@ -786,7 +871,7 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
     sweeper = _sweeper(tmp_path, store, clock)
     real = getattr(store, hung)
 
-    async def never_answers(*args):
+    async def never_answers(*_args: Any) -> None:
         await read_timeout.run_out()
 
     monkeypatch.setattr(store, hung, never_answers)
@@ -794,12 +879,10 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
     async with read_timeout.guard():
         outcome = await sweeper.sweep_once(INTERVAL)
 
-    assert outcome.outcome == "store_error" and outcome.counted == 2
+    assert outcome.outcome == "store_error"
+    assert outcome.counted == 2
     assert (clones / orphan).is_dir()
-    assert any(
-        level == "WARNING" and "took more than 60.0s" in message
-        for level, message in logs
-    )
+    assert any(level == "WARNING" and "took more than 60.0s" in message for level, message in logs)
     monkeypatch.setattr(store, hung, real)
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).outcome != "store_error"
@@ -807,15 +890,19 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
 
 @pytest.mark.asyncio
 async def test_as_many_listed_scopes_as_the_reads_allow_are_each_read(
-    tmp_path, clones, clock
-):
-    """Up to _MAX_LISTING_GAP_READS scopes listed by key and missing from the
-    records are read one by one; deleted meanwhile, they count as deleted."""
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """Scopes listed by key and missing from the records are read one by one, up to a limit.
+
+    Up to _MAX_LISTING_GAP_READS scopes listed by key and missing from the
+    records are read one by one; deleted meanwhile, they count as deleted.
+    """
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     gap = {f"deleted-{i}" for i in range(orphans._MAX_LISTING_GAP_READS)}
 
     class DeletedBetweenReads(FakeStore):
-        async def ids(self):
+        @override
+        async def ids(self) -> list[str]:
             return sorted(set(await super().ids()) | gap)
 
     racing = DeletedBetweenReads(store.scopes.values())
@@ -823,14 +910,15 @@ async def test_as_many_listed_scopes_as_the_reads_allow_are_each_read(
 
     _, second = await _two_sightings(sweeper, clock)
 
-    assert second.outcome == "removed" and not (clones / orphan).exists()
+    assert second.outcome == "removed"
+    assert not (clones / orphan).exists()
     assert set(racing.reads) == gap
 
 
 @pytest.mark.asyncio
 async def test_many_listed_scopes_not_returned_stop_the_sweep_without_reads(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     for i in range(orphans._MAX_LISTING_GAP_READS + 1):
         store.put(_scope(f"gap-{i}"))
@@ -840,15 +928,19 @@ async def test_many_listed_scopes_not_returned_stop_the_sweep_without_reads(
     first, second = await _two_sightings(sweeper, clock)
 
     assert first.outcome == second.outcome == "store_inconsistent"
-    assert store.reads == [] and (clones / orphan).is_dir()
+    assert store.reads == []
+    assert (clones / orphan).is_dir()
 
 
 @pytest.mark.asyncio
 async def test_an_evicted_record_counts_as_deleted_after_two_sightings(
-    tmp_path, clones, clock
-):
-    """A record gone from the store (evicted, lost in a restore) is listed by
-    neither ids() nor all(): its clone goes like a deleted scope's."""
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """An evicted record counts as deleted, and its clone goes after two sightings.
+
+    A record gone from the store (evicted, lost in a restore) is listed by
+    neither ids() nor all(): its clone goes like a deleted scope's.
+    """
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     evicted = _scope("evicted")
     path = _make_clone(clones, _source_id(evicted))
@@ -866,8 +958,8 @@ async def test_an_evicted_record_counts_as_deleted_after_two_sightings(
 
 @pytest.mark.asyncio
 async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_nothing(
-    tmp_path, clock, sent, monkeypatch
-):
+    tmp_path: Path, clock: Clock, sent: list[tuple[object, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = FakeStore([_scope("live")])
     sweeper = _sweeper(tmp_path, store, clock)
     # no git_sources yet
@@ -880,7 +972,9 @@ async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_not
     await sweeper.sweep_once(INTERVAL)
     real_scandir = os.scandir
 
-    def unreadable(path=".", *args):
+    def unreadable(
+        path: int | str | os.PathLike[str] = ".", *args: Any
+    ) -> Iterator[os.DirEntry[str]]:
         if isinstance(path, (str, os.PathLike)) and Path(path) == clones:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return real_scandir(path, *args)
@@ -903,14 +997,16 @@ async def test_a_missing_clones_dir_is_nothing_and_an_unreadable_one_decides_not
 
 
 @pytest.mark.asyncio
-async def test_a_busy_lock_source_skips_the_clone(tmp_path, clones, clock):
+async def test_a_busy_lock_source_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     clock.advance(INTERVAL)
     held, release = asyncio.Event(), asyncio.Event()
 
-    async def hold():
+    async def hold() -> None:
         async with GitPolicyFetcher.lock_source(orphan):
             held.set()
             await release.wait()
@@ -923,15 +1019,16 @@ async def test_a_busy_lock_source_skips_the_clone(tmp_path, clones, clock):
         release.set()
         await holder
 
-    assert busy.removed == 0 and busy.busy == 1 and (clones / orphan).is_dir()
+    assert busy.removed == 0
+    assert busy.busy == 1
+    assert (clones / orphan).is_dir()
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
 
 
 @pytest.mark.asyncio
-async def test_a_lock_source_with_a_task_queued_for_it_is_busy():
-    """Released with a task still queued for it, the lock is busy: the queued
-    task takes it next.
+async def test_a_lock_source_with_a_task_queued_for_it_is_busy() -> None:
+    """Released with a task still queued for it, the lock is busy: the queued task takes it next.
 
     A waiter that was cancelled does not count. (Checked
     on source_busy itself: the look's own awaits let the waiter run.)
@@ -943,7 +1040,8 @@ async def test_a_lock_source_with_a_task_queued_for_it_is_busy():
     await asyncio.sleep(0)
     lock.release()  # the waiter is woken, but has not run yet
 
-    assert not lock.locked() and source_busy(source_id)
+    assert not lock.locked()
+    assert source_busy(source_id)
 
     await waiter
     cancelled = asyncio.create_task(lock.acquire())
@@ -956,7 +1054,9 @@ async def test_a_lock_source_with_a_task_queued_for_it_is_busy():
 
 
 @pytest.mark.asyncio
-async def test_an_in_flight_git_op_skips_the_clone(tmp_path, clones, clock):
+async def test_an_in_flight_git_op_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -967,11 +1067,15 @@ async def test_an_in_flight_git_op_skips_the_clone(tmp_path, clones, clock):
     finally:
         _mark_git_op_done(orphan)
 
-    assert busy.removed == 0 and busy.busy == 1 and (clones / orphan).is_dir()
+    assert busy.removed == 0
+    assert busy.busy == 1
+    assert (clones / orphan).is_dir()
 
 
 @pytest.mark.asyncio
-async def test_a_held_repack_lock_skips_the_clone(tmp_path, clones, clock):
+async def test_a_held_repack_lock_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -983,16 +1087,20 @@ async def test_a_held_repack_lock_skips_the_clone(tmp_path, clones, clock):
     finally:
         _drop_repack_lock(fd)
 
-    assert busy.removed == 0 and busy.busy == 1 and (clones / orphan).is_dir()
+    assert busy.removed == 0
+    assert busy.busy == 1
+    assert (clones / orphan).is_dir()
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
 
 
 @pytest.mark.asyncio
 async def test_while_a_repack_runs_a_look_reads_the_store_for_16_clones_at_most(
-    tmp_path, clones, clock
-):
-    """Each clone a look tries to remove costs a read of the whole store under
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """While a repack runs, a look reads the store for 16 clones at most.
+
+    Each clone a look tries to remove costs a read of the whole store under
     its lock_source, and while a repack holds the repack lock, one for every
     clone of the pod, every one of them is refused after that read. The
     clones tried count toward the 16 a look, whatever comes of them, so a
@@ -1023,8 +1131,8 @@ async def test_while_a_repack_runs_a_look_reads_the_store_for_16_clones_at_most(
 
 @pytest.mark.asyncio
 async def test_a_clone_this_process_holds_does_not_use_the_budget(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """Kept before any read of the store: a git op of it still runs here.
 
     Mutation: counting it toward the 16 removes 15.
@@ -1045,7 +1153,9 @@ async def test_a_clone_this_process_holds_does_not_use_the_budget(
 
 
 @pytest.mark.asyncio
-async def test_a_held_clone_lock_skips_the_clone(tmp_path, clones, clock):
+async def test_a_held_clone_lock_skips_the_clone(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -1057,25 +1167,36 @@ async def test_a_held_clone_lock_skips_the_clone(tmp_path, clones, clock):
     finally:
         git_cli.drop_clone_lock(fd)
 
-    assert busy.removed == 0 and busy.busy == 1 and (clones / orphan).is_dir()
+    assert busy.removed == 0
+    assert busy.busy == 1
+    assert (clones / orphan).is_dir()
     assert git_cli.clone_lock_path(clones / orphan).exists()
 
 
 @pytest.mark.parametrize("which", ["repack", "clone"])
 @pytest.mark.asyncio
 async def test_a_lock_that_cannot_be_taken_keeps_the_clone_and_backs_off(
-    tmp_path, clones, clock, monkeypatch, which, logs
-):
-    """Flock failing (ENOLCK, an NFS mount without local_lock=flock): never
-    removed without its locks, with the git command-line fetch on or off."""
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    which: str,
+    logs: list[tuple[str, str]],
+) -> None:
+    """A lock that cannot be taken keeps the clone, and the sweep backs off.
+
+    Flock failing (ENOLCK, an NFS mount without local_lock=flock): never
+    removed without its locks, with the git command-line fetch on or off.
+    """
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     clock.advance(INTERVAL)
     real_flock = fcntl.flock
-    clones_ino = os.stat(clones).st_ino
+    clones_ino = (await asyncio.to_thread(clones.stat)).st_ino
 
-    def failing(fd, op):
+    def failing(fd: int, op: int) -> None:
         is_repack = os.fstat(fd).st_ino == clones_ino
         if is_repack == (which == "repack"):
             raise OSError(errno.ENOLCK, "No locks available")
@@ -1085,7 +1206,8 @@ async def test_a_lock_that_cannot_be_taken_keeps_the_clone_and_backs_off(
 
     failed = await sweeper.sweep_once(INTERVAL)
 
-    assert failed.removed == 0 and failed.failed == 1
+    assert failed.removed == 0
+    assert failed.failed == 1
     assert (clones / orphan).is_dir()
     assert any(level == "WARNING" and orphan in m for level, m in logs)
     clock.advance(INTERVAL)
@@ -1100,15 +1222,20 @@ async def test_a_lock_that_cannot_be_taken_keeps_the_clone_and_backs_off(
 
 @pytest.mark.asyncio
 async def test_a_failed_removal_backs_off_doubling_from_the_interval(
-    tmp_path, clones, clock, sent, monkeypatch
-):
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    sent: list[tuple[object, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
-    real_rmtree = shutil.rmtree
-    attempts: List[float] = []
+    # The real rmtree, given whatever its caller passed.
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
+    attempts: list[float] = []
 
-    def failing(path, *args, **kwargs):
+    def failing(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path).name == orphan:
             attempts.append(clock.now)
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
@@ -1127,14 +1254,15 @@ async def test_a_failed_removal_backs_off_doubling_from_the_interval(
 
 @pytest.mark.asyncio
 async def test_a_clone_in_backoff_does_not_use_the_budget(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store, _, (stuck,) = _live_and_orphans(clones, live=20, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
-    real_rmtree = shutil.rmtree
+    # The real rmtree, given whatever its caller passed.
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
 
-    def failing(path, *args, **kwargs):
+    def failing(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path).name == stuck:
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
         return real_rmtree(path, *args, **kwargs)
@@ -1160,8 +1288,8 @@ async def test_a_clone_in_backoff_does_not_use_the_budget(
 
 @pytest.mark.asyncio
 async def test_at_most_16_removals_per_sweep_the_longest_unused_first(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, older = _live_and_orphans(clones, live=20, unused=8, prefix="a")
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -1183,15 +1311,15 @@ async def test_at_most_16_removals_per_sweep_the_longest_unused_first(
 
 @pytest.mark.asyncio
 async def test_a_clone_removed_by_someone_else_meanwhile_is_not_counted(
-    tmp_path, clones, clock, monkeypatch
-):
-    store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _, (_orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
     clock.advance(INTERVAL)
     real = git_fetcher_module.reclaim_clone_dir_unless_busy
 
-    def removed_first(path):
+    def removed_first(path: str) -> bool | None:
         shutil.rmtree(path)  # the DELETE floor of another worker, say
         return real(path)
 
@@ -1199,7 +1327,8 @@ async def test_a_clone_removed_by_someone_else_meanwhile_is_not_counted(
 
     outcome = await sweeper.sweep_once(INTERVAL)
 
-    assert outcome.removed == 0 and outcome.failed == 0
+    assert outcome.removed == 0
+    assert outcome.failed == 0
     assert outcome.outcome == "nothing"
 
 
@@ -1208,8 +1337,8 @@ async def test_a_clone_removed_by_someone_else_meanwhile_is_not_counted(
 
 @pytest.mark.asyncio
 async def test_hung_markers_clone_dirs_and_lock_file_go_with_the_clone(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """What is the clone's own goes with it.
 
     The SSH host keys recorded for its host stay: every clone of that
@@ -1220,7 +1349,7 @@ async def test_hung_markers_clone_dirs_and_lock_file_go_with_the_clone(
     host_keys = git_cli.host_key_record(clones, "git.example", 22)
     host_keys.write_text("git.example ssh-ed25519 AAAA\n")
 
-    def beside(source_id: str) -> List[Path]:
+    def beside(source_id: str) -> list[Path]:
         markers = clones / f"{source_id}.hung"
         markers.mkdir()
         (markers / "host-1-0-abcd").write_text("")
@@ -1244,23 +1373,23 @@ async def test_hung_markers_clone_dirs_and_lock_file_go_with_the_clone(
 
 @pytest.mark.asyncio
 async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
-    freed: List[str] = []
+    freed: list[str] = []
 
     class Handle:
-        def __init__(self, name):
+        def __init__(self, name: str) -> None:
             self._name = name
 
-        def free(self):
+        def free(self) -> None:
             freed.append(self._name)
 
     for source_id in (orphan, live[0]):
         path = str(clones / source_id)
-        GitPolicyFetcher.repos[path] = Handle(source_id)
-        GitPolicyFetcher.repos_last_fetched[source_id] = object()
-        GitPolicyFetcher.pending_branches[source_id] = {"main"}
+        GitPolicyFetcher.repos[path] = cast(pygit2.Repository, Handle(source_id))
+        GitPolicyFetcher.repos_last_fetched[source_id] = cast(dt.datetime, object())
+        GitPolicyFetcher.pending_branches[source_id] = {"main": 1}
         GitPolicyFetcher.fetch_failures[source_id] = 3
         _repacks_due[source_id] = _DueRepack(
             source_id=source_id, repo_path=path, scope_id="s", url="u"
@@ -1276,29 +1405,35 @@ async def test_the_reclaim_drops_this_process_s_caches_of_the_clone(
         GitPolicyFetcher.fetch_failures,
         _repacks_due,
     ):
-        assert orphan not in cache and live[0] in cache
+        assert orphan not in cache
+        assert live[0] in cache
     assert str(clones / live[0]) in GitPolicyFetcher.repos
 
 
 @pytest.mark.asyncio
 async def test_the_repo_locks_entry_is_popped_on_every_exit(
-    tmp_path, clones, clock, monkeypatch
-):
-    """Invariant I4: no repo_locks entry is left for a source no scope uses,
-    whether the clone went, was busy in another process, or failed."""
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No repo_locks entry is left for a source no scope uses, whatever the removal's outcome.
+
+    Invariant I4: no repo_locks entry is left for a source no scope uses,
+    whether the clone went, was busy in another process, or failed.
+    """
     store, _, orphaned = _live_and_orphans(clones, live=3, unused=3)
-    removed, busy, failing = sorted(orphaned)
+    _removed, busy, failing = sorted(orphaned)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
-    real_rmtree = shutil.rmtree
+    # The real rmtree, given whatever its caller passed.
+    real_rmtree = cast(Callable[..., None], shutil.rmtree)
 
-    def rmtree(path, *args, **kwargs):
+    def rmtree(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path).name == failing:
             raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
         return real_rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", rmtree)
     fd = git_cli.take_clone_lock(clones / busy)
+    assert fd is not None, "the busy clone's lock was held already"
     clock.advance(INTERVAL)
     try:
         outcome = await sweeper.sweep_once(INTERVAL)
@@ -1310,7 +1445,9 @@ async def test_the_repo_locks_entry_is_popped_on_every_exit(
 
 
 @pytest.mark.asyncio
-async def test_a_live_sibling_s_lock_entry_survives(tmp_path, clones, clock):
+async def test_a_live_sibling_s_lock_entry_survives(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, live, _ = _live_and_orphans(clones, live=1, unused=1)
     lock = GitPolicyFetcher.repo_locks.setdefault(live[0], asyncio.Lock())
     sweeper = _sweeper(tmp_path, store, clock)
@@ -1320,9 +1457,10 @@ async def test_a_live_sibling_s_lock_entry_survives(tmp_path, clones, clock):
     assert GitPolicyFetcher.repo_locks.get(live[0]) is lock
 
 
-def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones):
+def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones: Path) -> None:
     path = _make_clone(clones, "d" * 64 + "-0")
     fd = git_cli.take_clone_lock(path)
+    assert fd is not None, "the clone's lock was held already"
     try:
         assert reclaim_clone_dir_unless_busy(str(path)) is False
     finally:
@@ -1330,20 +1468,21 @@ def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones):
     assert path.is_dir()
 
     assert reclaim_clone_dir_unless_busy(str(path)) is True
-    assert not path.exists() and not git_cli.clone_lock_path(path).exists()
+    assert not path.exists()
+    assert not git_cli.clone_lock_path(path).exists()
 
     assert reclaim_clone_dir_unless_busy(str(path)) is None
     assert not git_cli.clone_lock_path(path).exists()
 
 
 def test_a_lock_file_that_cannot_be_unlinked_is_logged_and_the_clone_still_goes(
-    clones, monkeypatch, logs
-):
+    clones: Path, monkeypatch: pytest.MonkeyPatch, logs: list[tuple[str, str]]
+) -> None:
     path = _make_clone(clones, "e" * 64 + "-0")
     lock = git_cli.clone_lock_path(path)
     real_unlink = Path.unlink
 
-    def unlink(self, missing_ok=False):
+    def unlink(self: Path, *, missing_ok: bool = False) -> None:
         if self == lock:
             raise PermissionError(errno.EACCES, "Permission denied", str(self))
         return real_unlink(self, missing_ok=missing_ok)
@@ -1352,7 +1491,8 @@ def test_a_lock_file_that_cannot_be_unlinked_is_logged_and_the_clone_still_goes(
 
     assert reclaim_clone_dir_unless_busy(str(path)) is True
 
-    assert not path.exists() and lock.exists()
+    assert not path.exists()
+    assert lock.exists()
     assert any(level == "WARNING" and str(lock) in m for level, m in logs)
 
 
@@ -1367,11 +1507,12 @@ def _lock_of(clones: Path, source_id: str, record: str = "") -> Path:
 
 @pytest.mark.asyncio
 async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
-    tmp_path, clones, clock
-):
-    """At the first look, with no second sighting: a clone that is gone needs
-    no lock file. One whose lock a git op holds, the lock file of a clone that
-    is there, and a name that is no clone's stay.
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """At the first look, with no second sighting: a clone that is gone needs no lock file.
+
+    One whose lock a git op holds, the lock file of a clone that is there, and a name that is no
+    clone's stay.
 
     Mutation: skipping lock files, as the listing of clones does, keeps them
     all; removing one whose lock is held removes it under a running git op.
@@ -1391,12 +1532,16 @@ async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
 
     assert outcome.lock_files_removed == 1
     assert not gone.exists()
-    assert held.exists() and live_lock.exists() and stray.exists()
+    assert held.exists()
+    assert live_lock.exists()
+    assert stray.exists()
     assert (clones / live[0]).is_dir()
 
 
-def test_a_lock_file_goes_only_while_its_clone_is_gone(clones):
-    """Read again under the lock: a clone made since the look listed it keeps
+def test_a_lock_file_goes_only_while_its_clone_is_gone(clones: Path) -> None:
+    """A lock file goes only while its clone is gone, read again under the lock.
+
+    Read again under the lock: a clone made since the look listed it keeps
     its lock file, and one gone already is not made again.
 
     Mutation: dropping either check removes a live clone's lock file, or
@@ -1417,11 +1562,14 @@ def test_a_lock_file_goes_only_while_its_clone_is_gone(clones):
 @pytest.mark.parametrize("store_state", ["no_clone_left", "store_down"])
 @pytest.mark.asyncio
 async def test_lock_files_of_clones_that_are_gone_go_whatever_the_store_says(
-    tmp_path, clones, clock, store_state
-):
-    """A lock file says nothing about whether a scope uses its clone, and the
+    tmp_path: Path, clones: Path, clock: Clock, store_state: str
+) -> None:
+    """Lock files of clones that are gone go, whatever the store says.
+
+    A lock file says nothing about whether a scope uses its clone, and the
     next op on the clone makes a new one: neither a look with no clone left
-    nor one the store stops keeps it."""
+    nor one the store stops keeps it.
+    """
     if store_state == "no_clone_left":
         store = FakeStore()
     else:
@@ -1431,13 +1579,14 @@ async def test_lock_files_of_clones_that_are_gone_go_whatever_the_store_says(
 
     outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
 
-    assert outcome.lock_files_removed == 1 and not gone.exists()
+    assert outcome.lock_files_removed == 1
+    assert not gone.exists()
 
 
 @pytest.mark.asyncio
 async def test_the_lock_file_of_a_source_this_process_holds_stays(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """A sync of this process about to clone it would find the lock taken."""
     source_id = "c" * 64 + "-0"
     lock = _lock_of(clones, source_id)
@@ -1448,7 +1597,8 @@ async def test_the_lock_file_of_a_source_this_process_holds_stays(
     finally:
         _mark_git_op_done(source_id)
 
-    assert held.lock_files_removed == 0 and lock.exists()
+    assert held.lock_files_removed == 0
+    assert lock.exists()
     assert (await sweeper.sweep_once(INTERVAL)).lock_files_removed == 1
     assert not lock.exists()
     assert source_id not in GitPolicyFetcher.repo_locks
@@ -1456,9 +1606,11 @@ async def test_the_lock_file_of_a_source_this_process_holds_stays(
 
 @pytest.mark.asyncio
 async def test_a_dead_op_s_record_goes_once_what_it_left_is_gone(
-    tmp_path, clones, clock, monkeypatch
-):
-    """A lock file recording an op whose process died stays while what it left
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dead op's record goes once what it left beside the clone is gone.
+
+    A lock file recording an op whose process died stays while what it left
     beside the clone stays, and goes with it.
 
     Mutation: removing it first strands that directory with no record.
@@ -1469,14 +1621,16 @@ async def test_a_dead_op_s_record_goes_once_what_it_left_is_gone(
     (left / ".git").mkdir(parents=True)
     sweeper = _sweeper(tmp_path, FakeStore(), clock)
     real = git_cli.remove_dead_op_leftovers
-    monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", lambda path: False)
+    monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", lambda _path: False)
 
     kept = await sweeper.sweep_once(INTERVAL)
 
-    assert kept.lock_files_removed == 0 and lock.read_text() == "4194303\n"
+    assert kept.lock_files_removed == 0
+    assert lock.read_text() == "4194303\n"
     monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", real)
     assert (await sweeper.sweep_once(INTERVAL)).lock_files_removed == 1
-    assert not left.exists() and not lock.exists()
+    assert not left.exists()
+    assert not lock.exists()
 
 
 # A git op of another process: it holds a clone's lock, its pid recorded in
@@ -1498,9 +1652,11 @@ _OP_OF_ANOTHER_PROCESS = textwrap.dedent(
 
 @pytest.mark.asyncio
 async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
-    tmp_path, clones, clock
-):
-    """A clone that a git op of another process is making has no directory at
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """A clone being made keeps its lock file, its record and its directory while its op runs.
+
+    A clone that a git op of another process is making has no directory at
     its path yet: git clones into one beside it, under the clone's lock. No
     look removes that lock file, its record or that directory while the op
     holds the lock. Once the op's process is gone, the next look removes what
@@ -1516,7 +1672,8 @@ async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
     (being_made / ".git").mkdir(parents=True)
     lock = git_cli.clone_lock_path(path)
     sweeper = _sweeper(tmp_path, FakeStore([scope]), clock)
-    op = subprocess.Popen(
+    # This Python, on the test's own script; the loop may wait on it.
+    op = subprocess.Popen(  # noqa: ASYNC220
         [sys.executable, "-c", _OP_OF_ANOTHER_PROCESS, str(path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -1531,35 +1688,44 @@ async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
 
         assert [outcome.lock_files_removed for outcome in held] == [0, 0]
         assert lock.read_text() == f"{op.pid}\n"
-        assert being_made.is_dir() and not path.exists()
+        assert being_made.is_dir()
+        assert not path.exists()
     finally:
         op.kill()
         op.communicate()
 
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).lock_files_removed == 1
-    assert not being_made.exists() and not lock.exists()
+    assert not being_made.exists()
+    assert not lock.exists()
 
 
 @pytest.mark.asyncio
 async def test_a_lock_file_that_cannot_be_locked_or_removed_is_logged_and_stays(
-    tmp_path, clones, clock, monkeypatch, logs
-):
-    """Flock failing (ENOLCK), or the removal refused: the lock file stays,
-    and the look goes on to the clones."""
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    logs: list[tuple[str, str]],
+) -> None:
+    """A lock file that cannot be locked or removed is logged and stays.
+
+    Flock failing (ENOLCK), or the removal refused: the lock file stays,
+    and the look goes on to the clones.
+    """
     flocked = _lock_of(clones, "e" * 64 + "-0")
     refused = _lock_of(clones, "f" * 64 + "-0")
     real_flock = fcntl.flock
-    flocked_ino = os.stat(flocked).st_ino
+    flocked_ino = (await asyncio.to_thread(flocked.stat)).st_ino
 
-    def flock(fd, op):
+    def flock(fd: int, op: int) -> None:
         if os.fstat(fd).st_ino == flocked_ino:
             raise OSError(errno.ENOLCK, "No locks available")
         return real_flock(fd, op)
 
     real_remove = Path.unlink
 
-    def remove(self, missing_ok=False):
+    def remove(self: Path, *, missing_ok: bool = False) -> None:
         if self == refused:
             raise PermissionError(errno.EACCES, "Permission denied", str(self))
         return real_remove(self, missing_ok=missing_ok)
@@ -1570,8 +1736,10 @@ async def test_a_lock_file_that_cannot_be_locked_or_removed_is_logged_and_stays(
 
     outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
 
-    assert outcome.lock_files_removed == 0 and outcome.counted == 1
-    assert flocked.exists() and refused.exists()
+    assert outcome.lock_files_removed == 0
+    assert outcome.counted == 1
+    assert flocked.exists()
+    assert refused.exists()
     for lock in (flocked, refused):
         assert any(level == "WARNING" and str(lock) in m for level, m in logs)
 
@@ -1593,7 +1761,9 @@ def _mark(marks: Path, name: str, mtime: float) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_stale_fetch_marks_go_and_the_others_stay(tmp_path, clones, clock):
+async def test_stale_fetch_marks_go_and_the_others_stay(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     """G3a's marks: one file per branch ever fetched.
 
     The sweep removes the marks of branches no stored scope of the clone
@@ -1621,11 +1791,14 @@ async def test_stale_fetch_marks_go_and_the_others_stay(tmp_path, clones, clock)
     outcome = await sweeper.sweep_once(INTERVAL)
 
     assert outcome.marks_removed == 3
-    assert all(p.exists() for p in kept) and not any(p.exists() for p in gone)
+    assert all(p.exists() for p in kept)
+    assert not any(p.exists() for p in gone)
 
 
 @pytest.mark.asyncio
-async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock):
+async def test_fetch_marks_of_a_busy_clone_are_left(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scope = _scope("a")
     clone = _make_clone(clones, _source_id(scope))
     stale = _mark(_marks(clone), _fetch_mark_name("gone"), 1.0)
@@ -1635,11 +1808,12 @@ async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock):
         busy = await sweeper.sweep_once(INTERVAL)
     finally:
         _mark_git_op_done(_source_id(scope))
-    assert busy.marks_removed == 0 and stale.exists()
+    assert busy.marks_removed == 0
+    assert stale.exists()
 
     held, release = asyncio.Event(), asyncio.Event()
 
-    async def hold():
+    async def hold() -> None:
         async with GitPolicyFetcher.lock_source(_source_id(scope)):
             held.set()
             await release.wait()
@@ -1651,7 +1825,8 @@ async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock):
     finally:
         release.set()
         await holder
-    assert locked.marks_removed == 0 and stale.exists()
+    assert locked.marks_removed == 0
+    assert stale.exists()
     GitPolicyFetcher.repo_locks.clear()  # the holder's
 
     assert (await sweeper.sweep_once(INTERVAL)).marks_removed == 1
@@ -1660,8 +1835,8 @@ async def test_fetch_marks_of_a_busy_clone_are_left(tmp_path, clones, clock):
 
 @pytest.mark.asyncio
 async def test_no_fetch_mark_goes_when_the_sweep_decides_nothing(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scope = _scope("a")
     clone = _make_clone(clones, _source_id(scope))
     stale = _mark(_marks(clone), _fetch_mark_name("gone"), 1.0)
@@ -1673,8 +1848,10 @@ async def test_no_fetch_mark_goes_when_the_sweep_decides_nothing(
     assert stale.exists()
 
 
-def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones):
-    """A narrow fetch that failed at the remote writes <hash>.failed for each
+def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones: Path) -> None:
+    """Failed marks and dead temp files go with the marks of untracked branches.
+
+    A narrow fetch that failed at the remote writes <hash>.failed for each
     branch it asked for, and a mark writer that died leaves its temp file:
     the sweep removes those of untracked branches, and every temp file older
     than a minute at its read of the store, tracked or not. A tracked
@@ -1709,9 +1886,12 @@ def test_failed_marks_and_dead_temp_files_go_with_the_branch_marks(clones):
     assert [p.name for p in kept if not p.exists()] == []
 
 
-def test_a_live_mark_writer_s_temp_file_is_left(clones):
-    """A temp file made less than a minute before the sweep read the store may
-    be a live writer's, about to be renamed into place."""
+def test_a_live_mark_writer_s_temp_file_is_left(clones: Path) -> None:
+    """A temp file made less than a minute before the sweep read the store is left.
+
+    A temp file made less than a minute before the sweep read the store may
+    be a live writer's, about to be renamed into place.
+    """
     clone = _make_clone(clones, "f" * 64 + "-3")
     temp = _mark(_marks(clone), f".{_fetch_mark_name('gone')}.ab12cd34", 1.0)
     made = temp.stat().st_ctime
@@ -1720,7 +1900,7 @@ def test_a_live_mark_writer_s_temp_file_is_left(clones):
     assert temp.exists()
 
 
-def test_fetch_marks_through_a_symlink_are_left(tmp_path, clones):
+def test_fetch_marks_through_a_symlink_are_left(tmp_path: Path, clones: Path) -> None:
     clone = _make_clone(clones, "f" * 64 + "-0")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1731,9 +1911,8 @@ def test_fetch_marks_through_a_symlink_are_left(tmp_path, clones):
     assert stale.exists()
 
 
-def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones):
-    """A directory, or a symlink to a file elsewhere, named like a stale mark
-    is not a mark."""
+def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path: Path, clones: Path) -> None:
+    """A directory, or a symlink to a file elsewhere, named like a stale mark is not a mark."""
     clone = _make_clone(clones, "f" * 64 + "-4")
     marks = _marks(clone)
     outside = _mark(tmp_path, "outside", 1.0)
@@ -1744,10 +1923,12 @@ def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones):
     os.utime(directory, (1.0, 1.0))
 
     assert remove_stale_fetch_marks(clone, set(), 1e12) == 0
-    assert linked.is_symlink() and directory.is_dir() and outside.exists()
+    assert linked.is_symlink()
+    assert directory.is_dir()
+    assert outside.exists()
 
 
-def test_no_marks_directory_removes_nothing(clones):
+def test_no_marks_directory_removes_nothing(clones: Path) -> None:
     clone = _make_clone(clones, "f" * 64 + "-1")
     assert remove_stale_fetch_marks(clone, {"main"}, 1e12) == 0
 
@@ -1757,26 +1938,22 @@ def test_no_marks_directory_removes_nothing(clones):
 
 @pytest.mark.asyncio
 async def test_metrics_and_the_heartbeat_line_name_the_outcome(
-    tmp_path, clones, clock, sent, logs
-):
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    sent: list[tuple[object, ...]],
+    logs: list[tuple[str, str]],
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
 
     await _two_sightings(sweeper, clock)
 
-    assert (
-        sent.count(("count", "opal_server.scopes.orphan_sweep", {"outcome": "nothing"}))
-        == 1
-    )
-    assert (
-        sent.count(("count", "opal_server.scopes.orphan_sweep", {"outcome": "removed"}))
-        == 1
-    )
+    assert sent.count(("count", "opal_server.scopes.orphan_sweep", {"outcome": "nothing"})) == 1
+    assert sent.count(("count", "opal_server.scopes.orphan_sweep", {"outcome": "removed"})) == 1
     assert sent.count(("count", "opal_server.scopes.orphan_clone_removed", None)) == 1
     assert ("gauge", "opal_server.scopes.orphan_clone_dirs", 1, None) in sent
-    heartbeats = [
-        m for level, m in logs if level == "INFO" and m.startswith("Orphan sweep: ")
-    ]
+    heartbeats = [m for level, m in logs if level == "INFO" and m.startswith("Orphan sweep: ")]
     assert heartbeats[0].startswith(
         "Orphan sweep: 2 clone dirs, 1 unused, 0 removed, outcome nothing"
     )
@@ -1788,7 +1965,7 @@ async def test_metrics_and_the_heartbeat_line_name_the_outcome(
 
 
 @pytest.mark.parametrize(
-    "value, expected",
+    ("value", "expected"),
     [
         (0.0, 0.0),
         (-5.0, 0.0),
@@ -1800,16 +1977,19 @@ async def test_metrics_and_the_heartbeat_line_name_the_outcome(
     ],
 )
 def test_the_interval_reads_off_unless_positive_and_finite(
-    monkeypatch, value, expected
-):
-    """A value that is no number, which only an assignment at runtime can
-    give (the environment's is parsed at import), reads off too."""
+    monkeypatch: pytest.MonkeyPatch, value: object, expected: float
+) -> None:
+    """A value that is no number reads off too.
+
+    A value that is no number, which only an assignment at runtime can
+    give (the environment's is parsed at import), reads off too.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", value)
     assert orphan_sweep_interval() == expected
 
 
 @pytest.mark.parametrize(
-    "value, expected",
+    ("value", "expected"),
     [
         (0.5, 0.5),
         (-1.0, 0.0),
@@ -1820,14 +2000,18 @@ def test_the_interval_reads_off_unless_positive_and_finite(
         (None, 0.0),
     ],
 )
-def test_the_max_share_is_clamped_and_nan_refuses(monkeypatch, value, expected):
-    """A value that is no number, which only an assignment at runtime can
-    give, refuses as nan does."""
+def test_the_max_share_is_clamped_and_nan_refuses(
+    monkeypatch: pytest.MonkeyPatch, value: object, expected: float
+) -> None:
+    """A value that is no number refuses as nan does.
+
+    A value that is no number, which only an assignment at runtime can give, refuses as nan does.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", value)
     assert orphan_sweep_max_share() == expected
 
 
-def test_the_sweep_is_on_by_default_with_half_the_clones_allowed_unused():
+def test_the_sweep_is_on_by_default_with_half_the_clones_allowed_unused() -> None:
     entries = opal_server_config.entries
 
     assert entries["SCOPES_ORPHAN_SWEEP_INTERVAL"].default == 600.0
@@ -1835,22 +2019,28 @@ def test_the_sweep_is_on_by_default_with_half_the_clones_allowed_unused():
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_looks_once_an_interval(tmp_path, monkeypatch):
-    """The first look an interval after the start, then one each interval; a
-    look that fails is logged and the sweep goes on."""
+async def test_the_sweep_looks_once_an_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep looks once an interval, and goes on after a look that fails.
+
+    The first look an interval after the start, then one each interval; a
+    look that fails is logged and the sweep goes on.
+    """
     loop = asyncio.get_running_loop()
-    looks = []
+    looks: list[tuple[float, float]] = []
     looked_four_times = asyncio.Event()
 
-    async def _look(interval):
+    async def _look(interval: float) -> None:
         looks.append((loop.time() - started, interval))
         if len(looks) == 2:
-            raise RuntimeError("a look that fails")
+            msg = "a look that fails"
+            raise RuntimeError(msg)
         if len(looks) == 4:
             looked_four_times.set()
 
     with idle_clock.driving():
-        sweeper = OrphanCloneSweeper(tmp_path, FakeStore(), clock=loop.time)
+        sweeper = OrphanCloneSweeper(tmp_path, cast(ScopeRepository, FakeStore()), clock=loop.time)
         monkeypatch.setattr(sweeper, "sweep_once", _look)
         started = loop.time()
         running = asyncio.ensure_future(sweeper.run())
@@ -1867,20 +2057,24 @@ async def test_the_sweep_looks_once_an_interval(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_survives_a_sweep_that_raises(tmp_path, logs, monkeypatch):
+async def test_run_survives_a_sweep_that_raises(
+    tmp_path: Path, logs: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0.01)
     loop = asyncio.get_running_loop()
-    calls: List[int] = []
+    calls: list[int] = []
 
     class Raising(OrphanCloneSweeper):
-        async def sweep_once(self, interval):
+        @override
+        async def sweep_once(self, interval: float) -> Never:
             calls.append(1)
             if len(calls) == 1:
-                raise RuntimeError("a bug")
+                msg = "a bug"
+                raise RuntimeError(msg)
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await Raising(tmp_path, FakeStore(), clock=loop.time).run()
+        await Raising(tmp_path, cast(ScopeRepository, FakeStore()), clock=loop.time).run()
 
     assert len(calls) == 2
     assert any(level == "ERROR" and "Orphan sweep" in m for level, m in logs)
@@ -1890,16 +2084,20 @@ async def test_run_survives_a_sweep_that_raises(tmp_path, logs, monkeypatch):
 
 
 class _Repointing(FakeStore):
-    """All() returns what its scan read, and, once armed, the scope ``back`` is
-    stored (a PUT repointing it onto the orphan clone, or creating it there)
-    right after the scan passed its key."""
+    """A store that, once armed, stores scope ``back`` right after all()'s scan passed its key.
 
-    def __init__(self, scopes, back):
+    All() returns what its scan read, and, once armed, the scope ``back`` is
+    stored (a PUT repointing it onto the orphan clone, or creating it there)
+    right after the scan passed its key.
+    """
+
+    def __init__(self, scopes: Iterable[Scope], back: Scope) -> None:
         super().__init__(scopes)
         self.back = back
         self.armed = False
 
-    async def all(self):
+    @override
+    async def all(self) -> list[Scope]:
         snapshot = await super().all()
         if self.armed:
             self.armed = False
@@ -1909,8 +2107,8 @@ class _Repointing(FakeStore):
 
 @pytest.mark.asyncio
 async def test_a_scope_repointed_onto_an_orphan_during_the_look_keeps_it(
-    tmp_path, clones, clock, logs
-):
+    tmp_path: Path, clones: Path, clock: Clock, logs: list[tuple[str, str]]
+) -> None:
     live = _scope("live")
     _make_clone(clones, _source_id(live))
     away = _scope("s", url="https://git.example/elsewhere.git")
@@ -1924,7 +2122,8 @@ async def test_a_scope_repointed_onto_an_orphan_during_the_look_keeps_it(
 
     second = await sweeper.sweep_once(INTERVAL)
 
-    assert second.removed == 0 and second.used_again == 1
+    assert second.removed == 0
+    assert second.used_again == 1
     assert path.is_dir()
     assert any("used by scope s" in m for _, m in logs)
     clock.advance(INTERVAL)
@@ -1933,20 +2132,19 @@ async def test_a_scope_repointed_onto_an_orphan_during_the_look_keeps_it(
 
 @pytest.mark.asyncio
 async def test_a_scope_stored_on_an_orphan_while_an_earlier_one_goes_keeps_it(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     first, second_orphan = sorted(orphaned)
     comeback = next(
         _scope("comeback", url=f"https://git.example/s-gone-{i}.git")
         for i in range(2)
-        if _source_id(_scope("x", url=f"https://git.example/s-gone-{i}.git"))
-        == second_orphan
+        if _source_id(_scope("x", url=f"https://git.example/s-gone-{i}.git")) == second_orphan
     )
     real = orphans.reclaim_clone_dir_unless_busy
-    calls: List[str] = []
+    calls: list[str] = []
 
-    def reclaim(path):
+    def reclaim(path: str) -> bool | None:
         calls.append(path)
         if len(calls) == 1:
             store.put(comeback)  # while the first rmtree runs
@@ -1959,7 +2157,8 @@ async def test_a_scope_stored_on_an_orphan_while_an_earlier_one_goes_keeps_it(
 
     assert calls == [str(clones / first)]
     assert (outcome.removed, outcome.used_again) == (1, 1)
-    assert (clones / second_orphan).is_dir() and not (clones / first).exists()
+    assert (clones / second_orphan).is_dir()
+    assert not (clones / first).exists()
 
 
 def _write_scope_ref(clone: Path, scope_id: str, *, packed: bool) -> None:
@@ -1967,7 +2166,7 @@ def _write_scope_ref(clone: Path, scope_id: str, *, packed: bool) -> None:
     if not pygit2.reference_is_valid_name(f"refs/heads/{name}"):
         name = f"scopes/{scope_id.encode().hex()}"
     if packed:
-        with open(clone / ".git" / "packed-refs", "a") as f:
+        with (clone / ".git" / "packed-refs").open("a") as f:
             f.write(f"{'1' * 40} refs/heads/{name}\n")
         return
     ref = clone / ".git" / "refs" / "heads" / name
@@ -1978,11 +2177,15 @@ def _write_scope_ref(clone: Path, scope_id: str, *, packed: bool) -> None:
 @pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
 @pytest.mark.parametrize("scope_id", ["hidden", "hidden one"], ids=["plain", "hex"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("sent")
 async def test_a_scope_the_listings_miss_but_the_clone_s_branch_names_stops_the_look(
-    tmp_path, clones, clock, sent, packed, scope_id
-):
-    """Listed by neither ids() nor all(), yet stored: a get() of the scope id
-    the clone's own branch names finds it, so the listing is incomplete."""
+    tmp_path: Path, clones: Path, clock: Clock, *, packed: bool, scope_id: str
+) -> None:
+    """A scope the listings miss but the clone's branches name stops the look.
+
+    Listed by neither ids() nor all(), yet stored: a get() of the scope id
+    the clone's own branch names finds it, so the listing is incomplete.
+    """
     store, _, _ = _live_and_orphans(clones, live=1, unused=0)
     hidden = _scope(scope_id)
     path = _make_clone(clones, _source_id(hidden))
@@ -1995,15 +2198,17 @@ async def test_a_scope_the_listings_miss_but_the_clone_s_branch_names_stops_the_
     first, second = await _two_sightings(sweeper, clock)
 
     assert first.outcome == "nothing"
-    assert second.outcome == "store_inconsistent" and second.removed == 0
-    assert path.is_dir() and scope_id in store.reads
+    assert second.outcome == "store_inconsistent"
+    assert second.removed == 0
+    assert path.is_dir()
+    assert scope_id in store.reads
     assert not GitPolicyFetcher.repo_locks
 
 
 @pytest.mark.asyncio
 async def test_branches_of_scopes_deleted_or_moved_elsewhere_do_not_keep_a_clone(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     live = _scope("live")
     _make_clone(clones, _source_id(live))
     moved = _scope("moved", url="https://git.example/new-home.git")
@@ -2016,22 +2221,26 @@ async def test_branches_of_scopes_deleted_or_moved_elsewhere_do_not_keep_a_clone
 
     _, second = await _two_sightings(sweeper, clock)
 
-    assert second.removed == 1 and not orphan.exists()
+    assert second.removed == 1
+    assert not orphan.exists()
     assert store.reads == ["gone"]  # moved's record came with the fresh listing
 
 
 @pytest.mark.asyncio
 async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
-    tmp_path, clones, clock, monkeypatch
-):
-    """The read before a removal reads the scopes the clone's branches name in
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clone whose branches name hundreds of deleted scopes goes within the read timeout.
+
+    The read before a removal reads the scopes the clone's branches name in
     a few round trips, so a clone with hundreds of branches of deleted
     scopes goes within SCOPES_STORE_READ_TIMEOUT. Scaled down: 800 branches,
     a 1 ms round trip and 0.5s, as thousands of branches against a Redis a
     few ms away run out of the 10s default.
 
     Mutation: a GET per named scope runs out of time at every look, and the
-    clone is never removed."""
+    clone is never removed.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.5)
     live = _scope("live")
     _make_clone(clones, _source_id(live))
@@ -2041,22 +2250,26 @@ async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
     redis = _Redis(latency=0.001)
     redis.values[b"permit.io/Scope:live"] = live.model_dump_json().encode()
     db = RedisDB("redis://localhost:1")
-    db._redis = redis
+    db._redis = cast(Redis, redis)
     sweeper = _sweeper(tmp_path, ScopeRepository(db), clock)
 
     _, second = await _two_sightings(sweeper, clock)
 
     gets = redis.calls.count("GET")
     assert second.outcome == "removed", f"{second.outcome} after {gets} GETs"
-    assert second.removed == 1 and not orphan.exists()
+    assert second.removed == 1
+    assert not orphan.exists()
 
 
 @pytest.mark.asyncio
 async def test_a_store_error_before_a_removal_keeps_the_clone(
-    tmp_path, clones, clock, monkeypatch
-):
-    """The read before the second removal fails: that clone stays, the look
-    stops as store_error, and it still reports the removal it made."""
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store error before a removal keeps that clone and stops the look.
+
+    The read before the second removal fails: that clone stays, the look
+    stops as store_error, and it still reports the removal it made.
+    """
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     first, second = sorted(orphaned)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -2065,11 +2278,12 @@ async def test_a_store_error_before_a_removal_keeps_the_clone(
     reads = 0
     real_all = store.all
 
-    async def failing_third_read():
+    async def failing_third_read() -> list[Scope]:
         nonlocal reads
         reads += 1
         if reads == 3:
-            raise ConnectionError("store down")
+            msg = "store down"
+            raise ConnectionError(msg)
         return await real_all()
 
     monkeypatch.setattr(store, "all", failing_third_read)
@@ -2078,14 +2292,15 @@ async def test_a_store_error_before_a_removal_keeps_the_clone(
 
     assert outcome.outcome == "store_error"
     assert (outcome.counted, outcome.unused, outcome.removed) == (4, 2, 1)
-    assert not (clones / first).exists() and (clones / second).is_dir()
+    assert not (clones / first).exists()
+    assert (clones / second).is_dir()
     assert not GitPolicyFetcher.repo_locks
 
 
 @pytest.mark.asyncio
 async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
@@ -2094,7 +2309,7 @@ async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
     reads = 0
     real_all = store.all
 
-    async def hanging_second_read():
+    async def hanging_second_read() -> list[Scope]:
         nonlocal reads
         reads += 1
         if reads == 2:
@@ -2106,30 +2321,41 @@ async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
     async with read_timeout.guard():
         outcome = await sweeper.sweep_once(INTERVAL)
 
-    assert outcome.outcome == "store_error" and (clones / orphan).is_dir()
+    assert outcome.outcome == "store_error"
+    assert (clones / orphan).is_dir()
     assert not GitPolicyFetcher.repo_locks
 
 
 @pytest.mark.parametrize("read", ["hangs", "fails"])
 @pytest.mark.asyncio
 async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
-    tmp_path, clones, clock, monkeypatch, logs, read
-):
-    """The read back of a scope a branch of the first clone tried names
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    logs: list[tuple[str, str]],
+    read: str,
+) -> None:
+    """A clone whose read before removal fails waits, and the other unused clones go.
+
+    The read back of a scope a branch of the first clone tried names
     hangs or fails: that look ends as store_error, naming the clone. The
     clone then waits like one that could not be removed, one interval, then
-    two, while the other unused clones keep their sightings and go."""
+    two, while the other unused clones keep their sightings and go.
+    """
     read_timeout = _ReadTimeout(monkeypatch)
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     stuck, other = sorted(orphaned)  # same first sighting: stuck is tried first
     _write_scope_ref(clones / stuck, "deleted-long-ago", packed=False)
     real_get_many = store.get_many
 
-    async def get_many(scope_ids):
+    async def get_many(scope_ids: Sequence[str]) -> dict[str, Scope]:
         if "deleted-long-ago" in scope_ids:
             if read == "hangs":
                 await read_timeout.run_out()
-            raise ConnectionError("store down")
+            msg = "store down"
+            raise ConnectionError(msg)
         return await real_get_many(scope_ids)
 
     monkeypatch.setattr(store, "get_many", get_many)
@@ -2147,7 +2373,8 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
         "store_error",
         "removed",
     ]
-    assert not (clones / other).exists() and (clones / stuck).is_dir()
+    assert not (clones / other).exists()
+    assert (clones / stuck).is_dir()
     assert any(
         level == "WARNING" and f"before removing scope clone {stuck}" in message
         for level, message in logs
@@ -2158,11 +2385,17 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
 # --- required clones and a wiped store ------------------------------------------
 
 
-@pytest.mark.parametrize("required, others", [(1, 1), (2, 2), (3, 1)])
+@pytest.mark.parametrize(("required", "others"), [(1, 1), (2, 2), (3, 1)])
 @pytest.mark.asyncio
 async def test_a_wiped_store_is_refused_whatever_the_required_clones(
-    tmp_path, clones, clock, monkeypatch, required, others
-):
+    tmp_path: Path,
+    clones: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    required: int,
+    others: int,
+) -> None:
     urls = [f"https://git.example/required-{i}.git" for i in range(required)]
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", urls)
     for url in urls:
@@ -2181,8 +2414,8 @@ async def test_a_wiped_store_is_refused_whatever_the_required_clones(
 
 @pytest.mark.asyncio
 async def test_a_wiped_store_with_only_required_clones_is_refused(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     url = "https://git.example/required.git"
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
     (required,) = GitPolicyFetcher.repo_source_ids(url)
@@ -2190,13 +2423,14 @@ async def test_a_wiped_store_with_only_required_clones_is_refused(
 
     outcome = await _sweeper(tmp_path, FakeStore(), clock).sweep_once(INTERVAL)
 
-    assert outcome.outcome == "refused" and (clones / required).is_dir()
+    assert outcome.outcome == "refused"
+    assert (clones / required).is_dir()
 
 
 @pytest.mark.asyncio
 async def test_required_clones_count_on_neither_side_of_the_share(
-    tmp_path, clones, clock, monkeypatch
-):
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     urls = [f"https://git.example/required-{i}.git" for i in range(3)]
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", urls)
     for url in urls:
@@ -2215,9 +2449,11 @@ async def test_required_clones_count_on_neither_side_of_the_share(
 
 @pytest.mark.asyncio
 async def test_a_required_repository_keeps_the_clones_readiness_waits_for(
-    tmp_path, clones, clock, monkeypatch
-):
-    """Readiness waits for the clones the stored scopes on a required URL use,
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A required repository keeps the clones readiness waits for.
+
+    Readiness waits for the clones the stored scopes on a required URL use,
     one per set of credentials (scopes.readiness): those stay.
 
     The clone a rotated token left on that URL is one no scope uses, and
@@ -2226,9 +2462,7 @@ async def test_a_required_repository_keeps_the_clones_readiness_waits_for(
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_TOKEN_URL])
     old, new = _token_scope("tenant-a", "t-old"), _token_scope("tenant-a", "t-new")
-    others = [
-        _token_scope(f"tenant-{i}", f"t-{i}", url=_OTHER_TOKEN_URL) for i in range(3)
-    ]
+    others = [_token_scope(f"tenant-{i}", f"t-{i}", url=_OTHER_TOKEN_URL) for i in range(3)]
     by_url = _make_clone(clones, GitPolicyFetcher.repo_source_ids(_TOKEN_URL)[0])
     old_dir = _make_clone(clones, _source_id(old))
     new_dir = _make_clone(clones, _source_id(new))
@@ -2238,15 +2472,19 @@ async def test_a_required_repository_keeps_the_clones_readiness_waits_for(
     _, second = await _two_sightings(sweeper, clock)
 
     assert second.removed == 2
-    assert not old_dir.exists() and not by_url.exists()
-    assert new_dir.exists() and all(d.exists() for d in other_dirs)
+    assert not old_dir.exists()
+    assert not by_url.exists()
+    assert new_dir.exists()
+    assert all(d.exists() for d in other_dirs)
 
 
 @pytest.mark.asyncio
 async def test_a_required_repository_not_cloned_yet_counts_on_neither_side(
-    tmp_path, clones, clock, monkeypatch
-):
-    """A required URL no stored scope uses, whose clone is not on disk (no
+    tmp_path: Path, clones: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A required repository not cloned yet counts on neither side of the share.
+
+    A required URL no stored scope uses, whose clone is not on disk (no
     sync has made it yet): what is judged is the clones counted on disk, so
     the clone it will have neither tips the share nor is looked at, and the
     orphan beside the used clone goes.
@@ -2257,9 +2495,7 @@ async def test_a_required_repository_not_cloned_yet_counts_on_neither_side(
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_TOKEN_URL])
     used = _token_scope("tenant-b", "t-b", url=_OTHER_TOKEN_URL)
     _make_clone(clones, _source_id(used))
-    orphan = _make_clone(
-        clones, _source_id(_token_scope("tenant-c", "t-c", url=_OTHER_TOKEN_URL))
-    )
+    orphan = _make_clone(clones, _source_id(_token_scope("tenant-c", "t-c", url=_OTHER_TOKEN_URL)))
     sweeper = _sweeper(tmp_path, FakeStore([used]), clock)
 
     first, second = await _two_sightings(sweeper, clock)
@@ -2273,7 +2509,7 @@ async def test_a_required_repository_not_cloned_yet_counts_on_neither_side(
 # --- after a refusal: a store being refilled -------------------------------------
 
 
-def _refilling(clones: Path, total: int):
+def _refilling(clones: Path, total: int) -> tuple[list[Scope], FakeStore]:
     scopes = [_scope(f"r-{i}") for i in range(total)]
     for scope in scopes:
         _make_clone(clones, _source_id(scope))
@@ -2282,8 +2518,8 @@ def _refilling(clones: Path, total: int):
 
 @pytest.mark.asyncio
 async def test_after_a_refusal_a_store_being_refilled_loses_no_clone(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scopes, store = _refilling(clones, 10)
     sweeper = _sweeper(tmp_path, store, clock)
     outcomes = []
@@ -2300,8 +2536,8 @@ async def test_after_a_refusal_a_store_being_refilled_loses_no_clone(
 
 @pytest.mark.asyncio
 async def test_after_a_refusal_two_looks_with_the_store_not_growing_remove(
-    tmp_path, clones, clock
-):
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     scopes, store = _refilling(clones, 10)
     sweeper = _sweeper(tmp_path, store, clock)
     removed = []
@@ -2315,7 +2551,9 @@ async def test_after_a_refusal_two_looks_with_the_store_not_growing_remove(
 
 
 @pytest.mark.asyncio
-async def test_with_no_refusal_a_growing_store_still_reclaims(tmp_path, clones, clock):
+async def test_with_no_refusal_a_growing_store_still_reclaims(
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
     store, _, (orphan,) = _live_and_orphans(clones, live=2, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -2330,10 +2568,13 @@ async def test_with_no_refusal_a_growing_store_still_reclaims(tmp_path, clones, 
 
 @pytest.mark.asyncio
 async def test_once_the_store_stopped_growing_a_growing_store_reclaims_again(
-    tmp_path, clones, clock
-):
-    """The refill rule ends with the first pair of looks that found the store
-    no bigger: later growth no longer holds removals back."""
+    tmp_path: Path, clones: Path, clock: Clock
+) -> None:
+    """Once the store stopped growing, removals go on again.
+
+    The refill rule ends with the first pair of looks that found the store
+    no bigger: later growth no longer holds removals back.
+    """
     scopes, store = _refilling(clones, 4)
     sweeper = _sweeper(tmp_path, store, clock)
     for restored in (0, 4, 4):  # refused, then two looks no bigger
@@ -2350,4 +2591,5 @@ async def test_once_the_store_stopped_growing_a_growing_store_reclaims_again(
         removed.append((await sweeper.sweep_once(INTERVAL)).removed)
         clock.advance(INTERVAL)
 
-    assert removed == [0, 1] and not orphan.exists()
+    assert removed == [0, 1]
+    assert not orphan.exists()

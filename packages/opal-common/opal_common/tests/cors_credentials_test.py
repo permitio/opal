@@ -10,6 +10,7 @@ and credentials allowed, as before. The answers of the server's 500 handler
 follow the same rule.
 """
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -19,23 +20,24 @@ from opal_common.middleware import configure_middleware
 SITE = "https://site.example"
 
 
-def _client(monkeypatch, origins) -> TestClient:
+def _client(monkeypatch: pytest.MonkeyPatch, origins: list[str]) -> TestClient:
     monkeypatch.setattr(opal_common_config, "ALLOWED_ORIGINS", origins)
     app = FastAPI()
     configure_middleware(app)
 
-    @app.get("/ok")
-    async def ok():
+    @app.get("/ok", response_model=None)
+    async def ok() -> dict[str, str]:
         return {}
 
     @app.get("/fails")
-    async def fails():
-        raise RuntimeError("boom")
+    async def fails() -> None:
+        msg = "boom"
+        raise RuntimeError(msg)
 
     return TestClient(app, raise_server_exceptions=False)
 
 
-def _preflight(client: TestClient, origin: str = SITE):
+def _preflight(client: TestClient, origin: str = SITE) -> httpx2.Response:
     return client.options(
         "/ok",
         headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
@@ -43,7 +45,9 @@ def _preflight(client: TestClient, origin: str = SITE):
 
 
 @pytest.mark.parametrize("cookie", [False, True], ids=["no cookie", "cookie"])
-def test_with_any_origin_allowed_credentials_are_not(monkeypatch, cookie):
+def test_with_any_origin_allowed_credentials_are_not(
+    monkeypatch: pytest.MonkeyPatch, *, cookie: bool
+) -> None:
     client = _client(monkeypatch, ["*"])
     headers = {"Origin": SITE}
     if cookie:
@@ -55,7 +59,9 @@ def test_with_any_origin_allowed_credentials_are_not(monkeypatch, cookie):
 
 
 @pytest.mark.parametrize("origins", [["*"], [SITE, "*"]], ids=["*", "list with *"])
-def test_the_500_answer_with_any_origin_allows_no_credentials(monkeypatch, origins):
+def test_the_500_answer_with_any_origin_allows_no_credentials(
+    monkeypatch: pytest.MonkeyPatch, origins: list[str]
+) -> None:
     client = _client(monkeypatch, origins)
 
     response = client.get("/fails", headers={"Origin": SITE, "Cookie": "s=1"})
@@ -65,7 +71,7 @@ def test_the_500_answer_with_any_origin_allows_no_credentials(monkeypatch, origi
     assert "access-control-allow-credentials" not in response.headers
 
 
-def test_listed_origins_keep_credentials(monkeypatch):
+def test_listed_origins_keep_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, [SITE])
 
     for response in (
@@ -77,7 +83,7 @@ def test_listed_origins_keep_credentials(monkeypatch):
         assert response.headers["access-control-allow-credentials"] == "true"
 
 
-def test_an_origin_not_listed_gets_no_cors_headers(monkeypatch):
+def test_an_origin_not_listed_gets_no_cors_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(monkeypatch, [SITE])
 
     response = client.get("/ok", headers={"Origin": "https://other.example"})

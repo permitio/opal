@@ -1,5 +1,6 @@
-"""The monitoring page lists every DogStatsD metric and event the OPAL packages
-send, and no other, with the type and the tags the code sends it with.
+"""The monitoring page lists every DogStatsD metric and event the OPAL packages send, and no other.
+
+It gives each with the type and the tags the code sends it with.
 
 An operator learns a metric's name, type and tags from the page's metric tables
 (`| Metric | Type | Tags | What it counts |`), and an event's title and tags from
@@ -21,11 +22,13 @@ tags at run time in _TAGS_BUILT_AT_RUN_TIME.
 import ast
 import inspect
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, override
 
 import opal_server
+import pytest
 from opal_common.monitoring import metrics
 from opal_server.git_fetcher import _emit_repack_attempt
 from opal_server.tests.conftest import require_in_checkout
@@ -83,8 +86,10 @@ _TAGS_BUILT_AT_RUN_TIME = {
 
 @dataclass
 class _Sent:
-    """What the code sends under one name: the types of its calls, and the
-    tag names of all of them together."""
+    """What the code sends under one name.
+
+    That is the types of its calls, and the tag names of all of them together.
+    """
 
     kinds: set[str] = field(default_factory=set)
     tags: set[str] = field(default_factory=set)
@@ -112,24 +117,32 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
     return constants
 
 
+def _bind_import_from(node: ast.ImportFrom, modules: set[str], functions: dict[str, str]) -> None:
+    """Add the facade names a ``from ... import`` binds to ``modules`` and ``functions``."""
+    if node.module == _FACADE_PACKAGE:
+        for alias in node.names:
+            if alias.name == "metrics":
+                modules.add(alias.asname or alias.name)
+    elif node.module == _FACADE_MODULE:
+        for alias in node.names:
+            if alias.name in _FACADE_FUNCTIONS:
+                functions[alias.asname or alias.name] = alias.name
+
+
 def _facade_bindings(tree: ast.Module) -> tuple[set[str], dict[str, str]]:
-    """The expressions that name the metrics module in this file, and the local
-    names bound to its functions (with the function each names), whatever form
-    its import takes."""
+    """The expressions naming the metrics module in this file, and the names of its functions.
+
+    The local names bound to its functions come with the function each names,
+    whatever form its import takes.
+    """
     modules = {_FACADE_MODULE}
     functions: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == _FACADE_PACKAGE:
-            for alias in node.names:
-                if alias.name == "metrics":
-                    modules.add(alias.asname or alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module == _FACADE_MODULE:
-            for alias in node.names:
-                if alias.name in _FACADE_FUNCTIONS:
-                    functions[alias.asname or alias.name] = alias.name
+        if isinstance(node, ast.ImportFrom):
+            _bind_import_from(node, modules, functions)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == _FACADE_MODULE and alias.asname:
+                if alias.name == _FACADE_MODULE and alias.asname is not None:
                     modules.add(alias.asname)
     return modules, functions
 
@@ -148,20 +161,25 @@ def _argument(call: ast.Call, position: int, keyword: str) -> ast.expr | None:
 
 
 def _tag_names(tags: ast.expr | None) -> frozenset[str] | None:
-    """The keys of a call's `tags` argument; None when the scan cannot read
-    them (not a dict literal with string keys)."""
+    """The keys of a call's `tags` argument.
+
+    None when the scan cannot read them (not a dict literal with string keys).
+    """
     if tags is None or (isinstance(tags, ast.Constant) and tags.value is None):
         return frozenset()
-    if isinstance(tags, ast.Dict) and all(
-        isinstance(key, ast.Constant) and isinstance(key.value, str)
-        for key in tags.keys
-    ):
-        return frozenset(key.value for key in tags.keys)
+    if isinstance(tags, ast.Dict):
+        names = [
+            key.value
+            for key in tags.keys
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        ]
+        if len(names) == len(tags.keys):
+            return frozenset(names)
     return None
 
 
 class _MetricCalls(ast.NodeVisitor):
-    def __init__(self, tree: ast.Module, where: str):
+    def __init__(self, tree: ast.Module, where: str) -> None:
         self._constants = _module_constants(tree)
         self._modules, self._functions = _facade_bindings(tree)
         self._where = where
@@ -175,17 +193,19 @@ class _MetricCalls(ast.NodeVisitor):
         self.generic_visit(node)
         self._enclosing.pop()
 
-    visit_FunctionDef = _visit_function
-    visit_AsyncFunctionDef = _visit_function
+    @override
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    @override
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
 
     def _facade_function(self, call: ast.Call) -> str | None:
         """The facade function the call sends through, if it is one."""
         func = call.func
         if isinstance(func, ast.Attribute):
-            if (
-                func.attr in _FACADE_FUNCTIONS
-                and ast.unparse(func.value) in self._modules
-            ):
+            if func.attr in _FACADE_FUNCTIONS and ast.unparse(func.value) in self._modules:
                 return func.attr
             return None
         if isinstance(func, ast.Name):
@@ -200,6 +220,7 @@ class _MetricCalls(ast.NodeVisitor):
             return self._constants.get(name.id)
         return None
 
+    @override
     def visit_Call(self, node: ast.Call) -> None:
         function = self._facade_function(node)
         if function is not None:
@@ -220,9 +241,11 @@ class _MetricCalls(ast.NodeVisitor):
 
 @dataclass
 class _Scan:
-    """What the packages' code sends, by metric name, with the
-    "<file>:<function>" of each call whose name, or whose tags, are built at
-    run time."""
+    """What the packages' code sends, by metric name.
+
+    With the "<file>:<function>" of each call whose name, or whose tags, are
+    built at run time.
+    """
 
     sent: dict[str, _Sent] = field(default_factory=dict)
     built_at_run_time: set[str] = field(default_factory=set)
@@ -254,8 +277,10 @@ class _Row:
 
 
 def _metric_rows(mdx: str) -> dict[str, _Row]:
-    """The rows of the page's metric and event tables, by each name in their
-    first column, with their Type (`event` in an event table) and Tags cells."""
+    """The rows of the page's metric and event tables, by each name in their first column.
+
+    Each comes with its Type (`event` in an event table) and Tags cells.
+    """
     rows: dict[str, _Row] = {}
     header: list[str] | None = None
     for line in mdx.splitlines():
@@ -266,7 +291,7 @@ def _metric_rows(mdx: str) -> dict[str, _Row]:
         if cells[0] in _TABLE_KINDS:
             header = cells
         elif header is not None:
-            named = dict(zip(header, cells))
+            named = dict(zip(header, cells, strict=False))
             kind = _TABLE_KINDS[header[0]] or named.get("Type", "")
             for name in re.findall(r"`([^`]+)`", cells[0]):
                 rows[name] = _Row(kind, named.get("Tags", ""))
@@ -279,11 +304,14 @@ def _documented_metrics(mdx: str) -> set[str]:
 
 
 def _documented_tags(name: str, rows: dict[str, _Row]) -> set[str]:
-    """The tag names a row's Tags cell gives: the name each `<br/>`-separated
-    part starts with, and those of the row an `as for `<metric>`` names."""
+    """The tag names a row's Tags cell gives.
+
+    That is the name each `<br/>`-separated part starts with, and those of the
+    row an `as for `<metric>`` names.
+    """
     tags: set[str] = set()
-    for part in rows[name].tags.split("<br/>"):
-        part = part.strip()
+    for cell_part in rows[name].tags.split("<br/>"):
+        part = cell_part.strip()
         same_as = re.fullmatch(r"as for `([^`]+)`", part)
         if same_as:
             short = same_as.group(1)
@@ -307,7 +335,7 @@ def _sent_metrics() -> dict[str, _Sent]:
     return sent
 
 
-def test_every_name_built_at_run_time_is_listed():
+def test_every_name_built_at_run_time_is_listed() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().built_at_run_time
     unlisted = sorted(built_at_run_time - _BUILT_AT_RUN_TIME.keys())
@@ -323,20 +351,25 @@ def test_every_name_built_at_run_time_is_listed():
     )
 
 
-def _recording(sent: dict, function: str, kind: str):
+def _recording(
+    sent: dict[str, tuple[str, frozenset[str]]], function: str, kind: str
+) -> Callable[..., None]:
     signature = inspect.signature(getattr(metrics, function))
     name = _parameters(function)[0]
 
-    def send(*args, **kwargs):
+    def send(*args: Any, **kwargs: Any) -> None:
         call = signature.bind(*args, **kwargs).arguments
         sent[call[name]] = (kind, frozenset(call.get("tags") or ()))
 
     return send
 
 
-def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
-    """_BUILT_AT_RUN_TIME is written by hand: a name the function stopped
-    sending would keep its row on the page, and pass the tests above."""
+def test_the_repack_names_built_at_run_time_are_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """_BUILT_AT_RUN_TIME, written by hand, matches what the repack function sends.
+
+    A name the function stopped sending would keep its row on the page, and
+    pass the tests above.
+    """
     sent: dict[str, tuple[str, frozenset[str]]] = {}
     for function, kind in _FACADE_FUNCTIONS.items():
         monkeypatch.setattr(metrics, function, _recording(sent, function, kind))
@@ -348,7 +381,7 @@ def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
     assert sent == listed
 
 
-def test_every_call_with_tags_built_at_run_time_is_listed():
+def test_every_call_with_tags_built_at_run_time_is_listed() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().tags_built_at_run_time
     unlisted = sorted(built_at_run_time - _TAGS_BUILT_AT_RUN_TIME.keys())
@@ -364,7 +397,7 @@ def test_every_call_with_tags_built_at_run_time_is_listed():
     )
 
 
-def test_every_metric_sent_has_a_row_on_the_monitoring_page():
+def test_every_metric_sent_has_a_row_on_the_monitoring_page() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     missing = sorted(_sent_metrics().keys() - _documented_metrics(_MDX.read_text()))
     assert not missing, (
@@ -374,7 +407,7 @@ def test_every_metric_sent_has_a_row_on_the_monitoring_page():
     )
 
 
-def test_every_metric_on_the_monitoring_page_is_sent():
+def test_every_metric_on_the_monitoring_page_is_sent() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     stale = sorted(_documented_metrics(_MDX.read_text()) - _sent_metrics().keys())
     assert not stale, (
@@ -383,7 +416,7 @@ def test_every_metric_on_the_monitoring_page_is_sent():
     )
 
 
-def test_each_row_gives_the_type_and_tags_the_code_sends():
+def test_each_row_gives_the_type_and_tags_the_code_sends() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     rows = _metric_rows(_MDX.read_text())
     wrong = []
@@ -391,14 +424,10 @@ def test_each_row_gives_the_type_and_tags_the_code_sends():
         if name not in rows:
             continue
         if sent.kinds != {rows[name].kind}:
-            wrong.append(
-                f"`{name}`: Type `{rows[name].kind}`, sent as {sorted(sent.kinds)}"
-            )
+            wrong.append(f"`{name}`: Type `{rows[name].kind}`, sent as {sorted(sent.kinds)}")
         documented = _documented_tags(name, rows)
         if sent.tags != documented:
-            wrong.append(
-                f"`{name}`: Tags {sorted(documented)}, sent with {sorted(sent.tags)}"
-            )
+            wrong.append(f"`{name}`: Tags {sorted(documented)}, sent with {sorted(sent.tags)}")
     assert not wrong, (
         f"{len(wrong)} rows of {_MDX.name} give another type or other tags than "
         f"the code sends: {wrong}. Make the row say what the code sends."

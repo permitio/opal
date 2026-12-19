@@ -1,9 +1,10 @@
-"""Tests of .github/scripts/redis-paths-changed.sh, which tells the E2E job of
-tests.yml whether a pull request changes the Redis code, so that the job runs
-the E2E suite on a Redis broadcaster as well.
+"""Tests of .github/scripts/redis-paths-changed.sh.
 
-Each test makes a throwaway repository with a master branch and a pull request
-branch off it, and runs the script on the two the way the job does.
+It tells the E2E job of tests.yml whether a pull request changes the Redis code, so that the job
+runs the E2E suite on a Redis broadcaster as well.
+
+Each test makes a throwaway repository with a master branch and a pull request branch off it, and
+runs the script on the two the way the job does.
 """
 
 import os
@@ -11,20 +12,13 @@ import subprocess
 
 import pytest
 
+from conftest import ScriptRun, ThrowawayRepo
+
 SCRIPT = ".github/scripts/redis-paths-changed.sh"
 SERVER = "packages/opal-server/opal_server"
-SERVER_REQUIREMENTS = "packages/opal-server/requirements.txt"
-SHARED_REQUIREMENTS = "packages/requirements.txt"
-IMAGE_LOCK = "docker/lock/requirements.txt"
-REDIS_PIN = "redis==4.6.0 \\\n    --hash=sha256:aaaa\n    # via -r requirements.txt\n"
-REQUESTS_PIN = "requests==2.34.2 \\\n    --hash=sha256:bbbb\n"
-BROADCASTER_PIN = "permit-broadcaster==0.2.7 \\\n    --hash=sha256:cccc\n"
-PUBSUB_PIN = "fastapi-websocket-pubsub==1.0.1 \\\n    --hash=sha256:dddd\n"
-# A library that permit-broadcaster requires: the lock names permit-broadcaster in its "via" line.
-ASYNCPG_PIN = (
-    "asyncpg==0.30.0 \\\n    --hash=sha256:eeee\n    # via permit-broadcaster\n"
-)
-LOCK = REDIS_PIN + REQUESTS_PIN + BROADCASTER_PIN + PUBSUB_PIN + ASYNCPG_PIN
+SERVER_PYPROJECT = "packages/opal-server/pyproject.toml"
+COMMON_PYPROJECT = "packages/opal-common/pyproject.toml"
+UV_LOCK = "uv.lock"
 SUITE_CONFTEST = (
     'CHOICES = ("postgres", "redis")\n'
     'if broadcaster == "redis":\n'
@@ -33,12 +27,42 @@ SUITE_CONFTEST = (
 )
 
 
-class Repository:
-    """A throwaway repository: the script, the Redis code, a server module,
-    the docs, the E2E suite's modules and the requirements, committed on
-    master, with the branch pr checked out from it."""
+def locked(name: str, version: str) -> str:
+    """A package of uv.lock, which names the package in its file's URL, beside the version."""
+    file = f"{name.replace('-', '_')}-{version}.tar.gz"
+    return (
+        f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+        f'sdist = {{ url = "https://files.pythonhosted.org/packages/{file}" }}\n\n'
+    )
 
-    def __init__(self, repo) -> None:
+
+def lock(**versions: str) -> str:
+    """A uv.lock of the packages below, at these versions unless the call names another."""
+    pins = {
+        "asyncpg": "0.30.0",
+        "fastapi_websocket_pubsub": "1.0.1",
+        "permit_broadcaster": "0.2.7",
+        "redis": "4.6.0",
+        "requests": "2.34.2",
+    }
+    return "".join(
+        locked(name.replace("_", "-"), version) for name, version in (pins | versions).items()
+    )
+
+
+def pyproject(*dependencies: str) -> str:
+    lines = "".join(f'    "{dependency}",\n' for dependency in dependencies)
+    return f"[project]\ndependencies = [\n{lines}]\n"
+
+
+class Repository:
+    """A throwaway repository with the script and the code it reads.
+
+    The script, the Redis code, a server module, the docs, the E2E suite's modules and the
+    packages' requirements, committed on master, with the branch pr checked out from it.
+    """
+
+    def __init__(self, repo: ThrowawayRepo) -> None:
         self.repo = repo
         repo.copy(SCRIPT)
         for name in (
@@ -52,13 +76,11 @@ class Repository:
         repo.write(f"{SERVER}/server.py", "SERVER = 1\n")
         repo.write("documentation/docs/index.mdx", "# OPAL\n")
         repo.write(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.7\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.7"),
         )
-        repo.write(
-            SHARED_REQUIREMENTS, "fastapi_websocket_pubsub[postgres]>=1.0.1,<2\n"
-        )
-        repo.write(IMAGE_LOCK, LOCK)
+        repo.write(COMMON_PYPROJECT, pyproject("fastapi_websocket_pubsub[postgres]>=1.0.1,<2"))
+        repo.write(UV_LOCK, lock())
         repo.write("app-tests/docker-compose.yml", "services: {}\n")
         repo.write("app-tests/conftest.py", SUITE_CONFTEST)
         repo.write("app-tests/git-leak/conftest.py", 'REDIS = "redis://redis:6379"\n')
@@ -78,7 +100,7 @@ class Repository:
             "GIT_COMMITTER_EMAIL": "t@example.invalid",
         }
         return subprocess.run(
-            ["git", *args],
+            ["git", *args],  # noqa: S607 -- git is the test's own command, found on PATH
             cwd=self.repo.root,
             env=env,
             capture_output=True,
@@ -96,19 +118,19 @@ class Repository:
         self.repo.write(path, text)
         self.commit(f"change {path}")
 
-    def run(self, *args: str):
+    def run(self, *args: str) -> ScriptRun:
         return self.repo.run(SCRIPT, *args)
 
-    def run_on_the_pull_request(self):
+    def run_on_the_pull_request(self) -> ScriptRun:
         return self.run("master", "pr")
 
 
 @pytest.fixture
-def repository(throwaway_repo):
+def repository(throwaway_repo: ThrowawayRepo) -> Repository:
     return Repository(throwaway_repo)
 
 
-def test_a_change_to_the_redis_broadcaster_says_yes(repository):
+def test_a_change_to_the_redis_broadcaster_says_yes(repository: Repository) -> None:
     repository.change(f"{SERVER}/broadcast_redis.py", "NAME = 'changed'\n")
 
     result = repository.run_on_the_pull_request()
@@ -118,7 +140,7 @@ def test_a_change_to_the_redis_broadcaster_says_yes(repository):
     assert f"{SERVER}/broadcast_redis.py" in result.stderr
 
 
-def test_a_docs_only_change_says_no(repository):
+def test_a_docs_only_change_says_no(repository: Repository) -> None:
     repository.change("documentation/docs/index.mdx", "# OPAL, changed\n")
 
     result = repository.run_on_the_pull_request()
@@ -139,7 +161,7 @@ def test_a_docs_only_change_says_no(repository):
         "app-tests/docker-compose-redis.yml",
     ],
 )
-def test_each_file_of_the_redis_code_says_yes(repository, path):
+def test_each_file_of_the_redis_code_says_yes(repository: Repository, path: str) -> None:
     repository.change(path, "changed: true\n")
 
     result = repository.run_on_the_pull_request()
@@ -147,7 +169,7 @@ def test_each_file_of_the_redis_code_says_yes(repository, path):
     assert result.stdout == "changed=true\n", result.output
 
 
-def test_another_server_module_says_no(repository):
+def test_another_server_module_says_no(repository: Repository) -> None:
     repository.change(f"{SERVER}/server.py", "SERVER = 2\n")
 
     result = repository.run_on_the_pull_request()
@@ -155,7 +177,7 @@ def test_another_server_module_says_no(repository):
     assert result.stdout == "changed=false\n", result.output
 
 
-def test_moving_the_redis_broadcaster_away_says_yes(repository):
+def test_moving_the_redis_broadcaster_away_says_yes(repository: Repository) -> None:
     repository.git("mv", f"{SERVER}/broadcast_redis.py", f"{SERVER}/broadcast_old.py")
     repository.commit("move")
 
@@ -168,41 +190,37 @@ def test_moving_the_redis_broadcaster_away_says_yes(repository):
     ("path", "text"),
     [
         pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.1,<5\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.1,<5", "permit-broadcaster[postgres]==0.2.7"),
             id="the server's redis range",
         ),
+        pytest.param(UV_LOCK, lock(redis="4.6.1"), id="the locked redis"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("redis==4.6.0", "redis==4.6.1"),
-            id="the images' redis pin",
+            "pyproject.toml",
+            pyproject("redis==4.6.1"),
+            id="a redis line of the root pyproject.toml",
         ),
         pytest.param(
-            "requirements.txt", "redis==4.6.1\n", id="a redis line in another file"
-        ),
-        pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.3,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.8\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.3,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.8"),
             id="the server's permit-broadcaster pin",
         ),
+        pytest.param(UV_LOCK, lock(permit_broadcaster="0.2.8"), id="the locked permit-broadcaster"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("permit-broadcaster==0.2.7", "permit-broadcaster==0.2.8"),
-            id="the images' permit-broadcaster pin",
-        ),
-        pytest.param(
-            SHARED_REQUIREMENTS,
-            "fastapi_websocket_pubsub[postgres]>=1.0.2,<2\n",
+            COMMON_PYPROJECT,
+            pyproject("fastapi_websocket_pubsub[postgres]>=1.0.2,<2"),
             id="the packages' fastapi_websocket_pubsub range",
         ),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("pubsub==1.0.1", "pubsub==1.0.2"),
-            id="the images' fastapi-websocket-pubsub pin",
+            UV_LOCK,
+            lock(fastapi_websocket_pubsub="1.0.2"),
+            id="the locked fastapi-websocket-pubsub",
         ),
     ],
 )
-def test_a_redis_line_of_the_requirements_says_yes(repository, path, text):
+def test_a_redis_line_of_the_requirements_says_yes(
+    repository: Repository, path: str, text: str
+) -> None:
     repository.change(path, text)
 
     result = repository.run_on_the_pull_request()
@@ -215,23 +233,19 @@ def test_a_redis_line_of_the_requirements_says_yes(repository, path, text):
     ("path", "text"),
     [
         pytest.param(
-            SERVER_REQUIREMENTS,
-            "click>=8.1.4,<9\nredis>=4.6.0,<5\npermit-broadcaster[postgres]==0.2.7\n",
+            SERVER_PYPROJECT,
+            pyproject("click>=8.1.4,<9", "redis>=4.6.0,<5", "permit-broadcaster[postgres]==0.2.7"),
             id="the server's click range",
         ),
+        pytest.param(UV_LOCK, lock(requests="2.35.0"), id="the locked requests"),
         pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("2.34.2", "2.35.0"),
-            id="the images' requests pin",
-        ),
-        pytest.param(
-            IMAGE_LOCK,
-            LOCK.replace("asyncpg==0.30.0", "asyncpg==0.31.0"),
-            id="a pin whose unchanged via line names permit-broadcaster",
+            UV_LOCK, lock(asyncpg="0.31.0"), id="a library that permit-broadcaster requires"
         ),
     ],
 )
-def test_another_line_of_the_requirements_says_no(repository, path, text):
+def test_another_line_of_the_requirements_says_no(
+    repository: Repository, path: str, text: str
+) -> None:
     repository.change(path, text)
 
     result = repository.run_on_the_pull_request()
@@ -239,9 +253,12 @@ def test_another_line_of_the_requirements_says_no(repository, path, text):
     assert result.stdout == "changed=false\n", result.output
 
 
-def test_a_redis_line_of_the_e2e_suite_says_yes(repository):
-    """The Redis lane's own lines in the suite, such as its readiness check in
-    stack.py and the compose file conftest.py adds for --broadcaster=redis."""
+def test_a_redis_line_of_the_e2e_suite_says_yes(repository: Repository) -> None:
+    """The Redis lane's own lines in the suite.
+
+    Such as its readiness check in stack.py and the compose file conftest.py adds for
+    --broadcaster=redis.
+    """
     repository.change(
         "app-tests/stack.py", 'BROADCASTER_READY = {"redis": ("redis-cli", "ping")}\n'
     )
@@ -252,7 +269,7 @@ def test_a_redis_line_of_the_e2e_suite_says_yes(repository):
     assert "app-tests/stack.py" in result.stderr
 
 
-def test_another_line_of_the_e2e_suite_says_no(repository):
+def test_another_line_of_the_e2e_suite_says_no(repository: Repository) -> None:
     repository.change(
         "app-tests/conftest.py", SUITE_CONFTEST.replace("TIMEOUT = 60", "TIMEOUT = 90")
     )
@@ -262,21 +279,23 @@ def test_another_line_of_the_e2e_suite_says_no(repository):
     assert result.stdout == "changed=false\n", result.output
 
 
-def test_a_redis_line_of_the_scope_bed_says_no(repository):
-    """app-tests/git-leak runs in a job of its own, which the Redis lane of
-    the E2E suite does not cover."""
-    repository.change(
-        "app-tests/git-leak/conftest.py", 'REDIS = "redis://other:6379"\n'
-    )
+def test_a_redis_line_of_the_scope_bed_says_no(repository: Repository) -> None:
+    """app-tests/git-leak runs in a job of its own.
+
+    The Redis lane of the E2E suite does not cover it.
+    """
+    repository.change("app-tests/git-leak/conftest.py", 'REDIS = "redis://other:6379"\n')
 
     result = repository.run_on_the_pull_request()
 
     assert result.stdout == "changed=false\n", result.output
 
 
-def test_counts_only_what_the_pull_request_changes(repository):
-    """A Redis change that reached master after the branch point is not the
-    pull request's: the diff starts at the merge base, as GitHub's does."""
+def test_counts_only_what_the_pull_request_changes(repository: Repository) -> None:
+    """A Redis change that reached master after the branch point is not the pull request's.
+
+    The diff starts at the merge base, as GitHub's does.
+    """
     repository.change("documentation/docs/index.mdx", "# OPAL, changed\n")
     repository.git("checkout", "-q", "master")
     repository.change(f"{SERVER}/broadcast_redis.py", "NAME = 'on master'\n")
@@ -290,7 +309,7 @@ def test_counts_only_what_the_pull_request_changes(repository):
 @pytest.mark.parametrize(
     "args", [(), ("master",), ("master", "pr", "extra")], ids=["none", "one", "three"]
 )
-def test_wrong_arguments_fail_with_the_usage(repository, args):
+def test_wrong_arguments_fail_with_the_usage(repository: Repository, args: tuple[str, ...]) -> None:
     result = repository.run(*args)
 
     assert result.returncode == 2, result.output
@@ -298,7 +317,7 @@ def test_wrong_arguments_fail_with_the_usage(repository, args):
     assert "usage: redis-paths-changed.sh <base> <head>" in result.stderr
 
 
-def test_a_commit_git_does_not_have_fails_and_names_it(repository):
+def test_a_commit_git_does_not_have_fails_and_names_it(repository: Repository) -> None:
     missing = "0" * 40
 
     result = repository.run(missing, "pr")
@@ -309,8 +328,8 @@ def test_a_commit_git_does_not_have_fails_and_names_it(repository):
     assert "fetch-depth: 0" in result.stderr
 
 
-def test_a_revision_that_looks_like_an_option_fails(repository):
-    """git would read it as an option, so the script refuses it first."""
+def test_a_revision_that_looks_like_an_option_fails(repository: Repository) -> None:
+    """Git would read it as an option, so the script refuses it first."""
     result = repository.run("--output=x", "pr")
 
     assert result.returncode == 2, result.output
@@ -318,7 +337,7 @@ def test_a_revision_that_looks_like_an_option_fails(repository):
     assert '"--output=x" is an option, not a commit' in result.stderr
 
 
-def test_commits_with_no_merge_base_fail(repository):
+def test_commits_with_no_merge_base_fail(repository: Repository) -> None:
     repository.git("checkout", "-q", "--orphan", "other")
     repository.commit("unrelated")
 

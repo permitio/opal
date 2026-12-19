@@ -1,5 +1,6 @@
-"""A scope's branch whose history was rewritten (a force push) is logged and
-counted, as the policy repository's branch is.
+"""A scope's branch whose history was rewritten (a force push) is logged and counted.
+
+It is logged and counted as the policy repository's branch is.
 
 The policy repository's tracker logs a WARNING and counts
 ``opal_server.policy_repo.history_rewritten`` when a fetch brings a head that
@@ -13,14 +14,15 @@ Real git: a bare remote the test pushes to, and a scope fetcher syncing it
 (git_repack_test's _ScopeRepo).
 """
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import override
 
 import pygit2
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.tests.git_repack_test import _SIG, _ScopeRepo
@@ -29,7 +31,7 @@ _METRIC = "opal_server.policy_repo.history_rewritten"
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state(monkeypatch):
+def _clean_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No repack due from another test's clones, and no cached handle kept."""
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     GitPolicyFetcher.reset_caches()
@@ -38,12 +40,12 @@ def _clean_fetcher_state(monkeypatch):
 
 
 @pytest.fixture
-def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] | None]]:
     """The history_rewritten counts sent through the metrics facade."""
-    calls: List[Tuple[str, Optional[dict]]] = []
+    calls: list[tuple[str, dict[str, str] | None]] = []
     real = metrics.increment
 
-    def _increment(name, tags=None):
+    def _increment(name: str, tags: dict[str, str] | None = None) -> None:
         if name == _METRIC:
             calls.append((name, tags))
         else:
@@ -53,7 +55,7 @@ def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
     return calls
 
 
-def _rewritten(captured) -> List[str]:
+def _rewritten(captured: CapturedRecords) -> list[str]:
     return [
         r["message"]
         for r in captured.deployed
@@ -61,13 +63,11 @@ def _rewritten(captured) -> List[str]:
     ]
 
 
-def _commit_on(scope: _ScopeRepo, content: str, parents: list) -> pygit2.Oid:
+def _commit_on(scope: _ScopeRepo, content: str, parents: list[pygit2.Oid]) -> pygit2.Oid:
     """A commit in the scope's remote that no branch names yet."""
     remote = scope.remote
     builder = remote.TreeBuilder()
-    builder.insert(
-        "policy.rego", remote.create_blob(content.encode()), pygit2.enums.FileMode.BLOB
-    )
+    builder.insert("policy.rego", remote.create_blob(content.encode()), pygit2.enums.FileMode.BLOB)
     return remote.create_commit(None, _SIG, _SIG, content, builder.write(), parents)
 
 
@@ -81,13 +81,19 @@ def _local_head(scope: _ScopeRepo) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_commit", [True, False], ids=["replaced", "dropped"])
-async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_commit):
-    """A force push that replaces the scope's head with a new commit on an
+async def test_a_force_push_is_logged_and_counted_once(
+    tmp_path: Path, counted: list[tuple[str, dict[str, str] | None]], *, new_commit: bool
+) -> None:
+    """A force push of the scope's branch is followed, logged once, and counted once.
+
+    A force push that replaces the scope's head with a new commit on an
     earlier one, or drops it: the scope follows the new head, one WARNING
-    names the scope and both heads, and the rewrite is counted once."""
+    names the scope and both heads, and the rewrite is counted once.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()  # the clone
     base = scope.tip
+    assert base is not None
     old_tip = await scope.push_and_sync()
     if new_commit:
         new_tip = str(scope.force_push(onto=base))
@@ -103,7 +109,8 @@ async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_co
     lines = _rewritten(captured)
     assert len(lines) == 1, lines
     assert lines[0].startswith("Scope s1: "), lines[0]
-    assert old_tip in lines[0] and new_tip in lines[0], lines[0]
+    assert old_tip in lines[0], lines[0]
+    assert new_tip in lines[0], lines[0]
     assert counted == [(_METRIC, {"repo": "scope"})]
 
     with capture_records() as captured:
@@ -114,7 +121,9 @@ async def test_a_force_push_is_logged_and_counted_once(tmp_path, counted, new_co
 
 
 @pytest.mark.asyncio
-async def test_pushes_that_follow_the_head_are_no_rewrite(tmp_path, counted):
+async def test_pushes_that_follow_the_head_are_no_rewrite(
+    tmp_path: Path, counted: list[tuple[str, dict[str, str] | None]]
+) -> None:
     scope = _ScopeRepo(tmp_path, "s1")
 
     with capture_records() as captured:
@@ -127,13 +136,15 @@ async def test_pushes_that_follow_the_head_are_no_rewrite(tmp_path, counted):
     assert counted == []
 
 
-def _fetcher_on(scope: _ScopeRepo, branch: str) -> Tuple[GitPolicyFetcher, list]:
-    """A fetcher for the same scope on another branch of its repository: the
-    sync of a repoint."""
-    notified: list = []
+def _fetcher_on(
+    scope: _ScopeRepo, branch: str
+) -> tuple[GitPolicyFetcher, list[tuple[str | None, str]]]:
+    """A fetcher for the same scope on another branch of its repository: the sync of a repoint."""
+    notified: list[tuple[str | None, str]] = []
 
     class _Recorder(PolicyFetcherCallbacks):
-        async def on_update(self, old_head, head):
+        @override
+        async def on_update(self, old_head: str | None, head: str) -> None:
             notified.append((old_head, head))
 
     fetcher = GitPolicyFetcher(
@@ -152,10 +163,15 @@ def _fetcher_on(scope: _ScopeRepo, branch: str) -> Tuple[GitPolicyFetcher, list]
 
 
 @pytest.mark.asyncio
-async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted):
-    """The scope's local branch holds the head of the branch it was on; the
+async def test_a_move_to_another_branch_is_no_rewrite(
+    tmp_path: Path, counted: list[tuple[str, dict[str, str] | None]]
+) -> None:
+    """The first sync on a scope's new branch is no rewrite; a force push of that branch later is.
+
+    The scope's local branch holds the head of the branch it was on; the
     first sync on its new branch moves it to a head that does not follow
-    that one, and is no rewrite. A force push of the new branch later is."""
+    that one.
+    """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.sync()
     master_tip = await scope.push_and_sync()
@@ -184,9 +200,11 @@ async def test_a_move_to_another_branch_is_no_rewrite(tmp_path, counted):
 
 @pytest.mark.asyncio
 async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(
-    tmp_path, counted
-):
-    """A local branch naming a commit the clone does not have (a damaged
+    tmp_path: Path, counted: list[tuple[str, dict[str, str] | None]]
+) -> None:
+    """A local branch naming a commit the clone lacks is logged at WARNING and counted as nothing.
+
+    A local branch naming a commit the clone does not have (a damaged
     clone): whether the branch was rewritten cannot be told. The sync logs
     that at WARNING, counts nothing, and still moves the scope on.
 
@@ -212,5 +230,6 @@ async def test_an_old_head_the_clone_cannot_read_is_reported_and_passed(
         if r["level"].name == "WARNING" and r["message"].startswith("Scope s1: ")
     ]
     assert line.startswith("Scope s1: could not tell whether"), line
-    assert missing in line and new_tip in line, line
+    assert missing in line, line
+    assert new_tip in line, line
     assert counted == []

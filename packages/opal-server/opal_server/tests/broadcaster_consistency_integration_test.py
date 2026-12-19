@@ -10,10 +10,14 @@ be guaranteed.
 """
 
 import asyncio
+import contextlib
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any, Self
 
 import pytest
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
+from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
@@ -26,99 +30,101 @@ _CLOSED = object()
 
 
 class _Event:
-    def __init__(self, message):
+    def __init__(self, message: str) -> None:
         self.message = message
 
 
 class InMemoryBackbone:
-    """A tiny stand-in for the broadcaster.Broadcast backbone, shared by all
-    channel instances.
+    """A tiny stand-in for the broadcaster.Broadcast backbone, shared by all channel instances.
 
     Like Postgres LISTEN/NOTIFY: a publish only reaches peers that are
     subscribed at that moment; nothing is queued for absent peers.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.faulted = False
-        self._subscribers = {}  # channel -> set[asyncio.Queue]
+        self._subscribers: dict[str, set[asyncio.Queue[object]]] = {}
 
-    def factory(self, _url):
+    def factory(self, _url: str) -> _Channel:
         return _Channel(self)
 
-    def subscriber_count(self, channel=CHANNEL):
+    def subscriber_count(self, channel: str = CHANNEL) -> int:
         return len(self._subscribers.get(channel, ()))
 
-    def fault(self):
+    def fault(self) -> None:
         self.faulted = True
         for queues in self._subscribers.values():
             for queue in list(queues):
                 queue.put_nowait(_CLOSED)
 
-    def recover(self):
+    def recover(self) -> None:
         self.faulted = False
 
-    def _subscribe(self, channel, queue):
+    def _subscribe(self, channel: str, queue: asyncio.Queue[object]) -> None:
         self._subscribers.setdefault(channel, set()).add(queue)
 
-    def _unsubscribe(self, channel, queue):
+    def _unsubscribe(self, channel: str, queue: asyncio.Queue[object]) -> None:
         self._subscribers.get(channel, set()).discard(queue)
 
-    def _deliver(self, channel, message):
+    def _deliver(self, channel: str, message: str) -> None:
         for queue in list(self._subscribers.get(channel, ())):
             queue.put_nowait(_Event(message))
 
 
 class _Channel:
-    def __init__(self, bus):
+    def __init__(self, bus: InMemoryBackbone) -> None:
         self._bus = bus
 
-    async def connect(self):
+    async def connect(self) -> None:
         if self._bus.faulted:
-            raise ConnectionError("backbone down")
+            msg = "backbone down"
+            raise ConnectionError(msg)
 
-    async def disconnect(self):
+    async def disconnect(self) -> None:
         pass
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         if self._bus.faulted:
-            raise ConnectionError("backbone down")
+            msg = "backbone down"
+            raise ConnectionError(msg)
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def publish(self, channel, message):
+    async def publish(self, channel: str, message: str) -> None:
         if self._bus.faulted:
-            raise ConnectionError("backbone down")
+            msg = "backbone down"
+            raise ConnectionError(msg)
         self._bus._deliver(channel, message)
 
-    def subscribe(self, channel):
+    def subscribe(self, channel: str) -> _Subscription:
         return _Subscription(self._bus, channel)
 
 
 class _Subscription:
-    def __init__(self, bus, channel):
+    def __init__(self, bus: InMemoryBackbone, channel: str) -> None:
         self._bus = bus
         self._channel = channel
-        self._queue = asyncio.Queue()
+        self._queue: asyncio.Queue[object] = asyncio.Queue()
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> _Subscriber:
         self._bus._subscribe(self._channel, self._queue)
         return _Subscriber(self._queue)
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: object) -> bool:
         self._bus._unsubscribe(self._channel, self._queue)
         return False
 
 
 class _Subscriber:
-    def __init__(self, queue):
+    def __init__(self, queue: asyncio.Queue[object]) -> None:
         self._queue = queue
 
-    def __aiter__(self):
+    def __aiter__(self) -> Self:
         return self
 
-    async def __anext__(self):
+    async def __anext__(self) -> object:
         item = await self._queue.get()
         if item is _CLOSED:
             raise StopAsyncIteration
@@ -126,10 +132,12 @@ class _Subscriber:
 
 
 class Instance:
-    """One server worker: its own notifier + reconnecting broadcaster + a recorder
-    standing in for 'the state this worker's clients would have received'."""
+    """One server worker: its own notifier, reconnecting broadcaster and a recorder.
 
-    def __init__(self, bus, name, **broadcaster_kwargs):
+    The recorder stands in for 'the state this worker's clients would have received'.
+    """
+
+    def __init__(self, bus: InMemoryBackbone, name: str, **broadcaster_kwargs: Any) -> None:
         self.name = name
         self.notifier = WebSocketRpcEventNotifier()
         self.broadcaster = ReconnectingBroadcaster(
@@ -141,12 +149,12 @@ class Instance:
             reconnect_backoff_max=0.02,
             **broadcaster_kwargs,
         )
-        self.store = []
-        self._reader = None
-        self._listen_ctx = None
+        self.store: list[tuple[str, object]] = []
+        self._reader: asyncio.Task[None] | None = None
+        self._listen_ctx: EventBroadcasterContextManager | None = None
 
-    async def start(self):
-        async def record(subscription, data):
+    async def start(self) -> None:
+        async def record(subscription: Subscription, data: object) -> None:
             self.store.append((subscription.topic, data))
 
         await self.notifier.subscribe(f"{self.name}-store", ALL_TOPICS, record)
@@ -155,42 +163,43 @@ class Instance:
         # Hold a listening context like a connected client would, so the reader is tied
         # to a non-zero listener count (as in production) and the recovery pin cannot
         # cancel it when that pin releases.
-        self._listen_ctx = self.broadcaster.get_listening_context()
-        await self._listen_ctx.__aenter__()
+        listen_ctx = self.broadcaster.get_listening_context()
+        self._listen_ctx = listen_ctx
+        await listen_ctx.__aenter__()
         self._reader = self.broadcaster.get_reader_task()
 
-    async def publish(self, topic, data):
+    async def publish(self, topic: str, data: object) -> None:
         await self.notifier.notify([topic], data, notifier_id=f"{self.name}-publisher")
 
-    async def stop(self):
+    async def stop(self) -> None:
         if self._listen_ctx is not None:
-            try:
+            with contextlib.suppress(Exception):
                 await self._listen_ctx.__aexit__(None, None, None)
-            except Exception:
-                pass
             self._listen_ctx = None
         if self._reader is not None:
             self._reader.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._reader
-            except asyncio.CancelledError, Exception:
-                pass
 
 
-async def _wait_for(predicate, timeout=30.0):
+async def _wait_for(predicate: Callable[[], object], within: float = 30.0) -> None:
     loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
+    deadline = loop.time() + within
     while loop.time() < deadline:
         if predicate():
             return
         await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
+    msg = "condition not met within timeout"
+    raise AssertionError(msg)
 
 
 @pytest.mark.asyncio
-async def test_instances_converge_after_backbone_outage():
-    """An update published while the backbone is DOWN must still reach the
-    other instance once the backbone recovers (replay buffer path)."""
+async def test_instances_converge_after_backbone_outage() -> None:
+    """An update published while the backbone is DOWN reaches the other instance later.
+
+    It must reach the other instance once the backbone recovers (replay
+    buffer path).
+    """
     bus = InMemoryBackbone()
     a = Instance(bus, "A", resync_settle_seconds=0.05, replay_buffer_size=100)
     b = Instance(bus, "B", resync_settle_seconds=0.05, replay_buffer_size=100)
@@ -228,9 +237,12 @@ async def test_instances_converge_after_backbone_outage():
 
 
 @pytest.mark.asyncio
-async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
-    """A second disconnect during the settle window must not spawn a second
-    concurrent recovery (which would corrupt the buffer / double-resync).
+async def test_resync_is_single_flight_across_a_flap_during_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second disconnect during the settle window spawns no second concurrent recovery.
+
+    A second concurrent recovery would corrupt the buffer / double-resync.
 
     Under the single-flight rerun semantics (F2) the second gap, landing while the
     first recovery is still in its settle sleep, requests exactly one rerun: the hook
@@ -239,17 +251,15 @@ async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
     """
     # The clock of the loop's sleeps and of the broadcaster's own readings.
     clock = LoopClock()
-    monkeypatch.setattr(
-        pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time)
-    )
+    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
     bus = InMemoryBackbone()
     # A settle that ends only once the test moves the clock past it, so the second
     # gap lands while the first recovery is still pending.
     settle = 3600
     a = Instance(bus, "A", resync_settle_seconds=settle, replay_buffer_size=100)
-    calls = []
+    calls: list[int] = []
 
-    async def on_reconnect():
+    async def on_reconnect() -> None:
         calls.append(1)
 
     a.broadcaster.set_reconnect_callback(on_reconnect)
@@ -275,7 +285,9 @@ async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
         # The rerun for the in-settle gap settles again, fires, and is the only one.
         await loop_turns()
         clock.advance(settle)
-        await _wait_for(a.broadcaster._recovery_task.done)
+        recovery = a.broadcaster._recovery_task
+        assert recovery is not None
+        await _wait_for(recovery.done)
         assert len(calls) == 2
         # The rerun flag is cleared once the recovery loop drains.
         assert a.broadcaster._recovery_rerun_requested is False

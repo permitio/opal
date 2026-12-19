@@ -1,5 +1,6 @@
-"""Public config reference must say exactly what config.py says for every
-SCOPES_* key: its section is the heading, the declared default and the
+"""Public config reference must say exactly what config.py says for every SCOPES_* key.
+
+Its section is the heading, the declared default and the
 description, and nothing else.
 
 OPAL_SCOPES_GIT_FETCH_TIMEOUT's description has now drifted twice
@@ -21,7 +22,7 @@ from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 _CONFIG_PY_PATH = Path(server_config_module.__file__)
 
 
-def _tracked_keys(_source_unused=None):
+def _tracked_keys() -> tuple[str, ...]:
     r"""Every SCOPES_* key the running config actually exposes.
 
     Derived, not hand-listed: the version before that carried a comment stating
@@ -48,17 +49,20 @@ _CONFIG_PY = _CONFIG_PY_PATH
 
 
 def _normalize(text: str) -> str:
-    """Collapse whitespace: config.py wraps its descriptions across source
-    lines, the .mdx keeps each on one line."""
+    """Collapse whitespace.
+
+    config.py wraps its descriptions across source lines, the .mdx keeps each
+    on one line.
+    """
     return " ".join(text.split())
 
 
 def _declared_description(source: str, key: str) -> str:
     decl = re.search(
-        r"\n    %s = confi\.\w+\(\n(.*?)\n    \)\n" % re.escape(key), source, re.S
+        rf"\n    {re.escape(key)}(?:: [^=\n]+)? = confi\.\w+\(\n(.*?)\n    \)\n", source, re.DOTALL
     )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
-    described = re.search(r"description=(.*)$", decl.group(1), re.S)
+    described = re.search(r"description=(.*)$", decl.group(1), re.DOTALL)
     assert described, f"{key} has no description= in {_CONFIG_PY.name}"
     # Concatenate the implicitly-joined string literals that make up the value.
     literals = re.findall(r'"((?:[^"\\]|\\.)*)"', described.group(1))
@@ -67,22 +71,23 @@ def _declared_description(source: str, key: str) -> str:
 
 
 def _declared_default(source: str, key: str) -> str:
-    """The default literal as written in config.py, rendered the way the docs
-    write it."""
+    """The default literal as written in config.py, rendered the way the docs write it."""
     decl = re.search(
-        r"\n    %s = confi\.(\w+)\(\n\s*\"%s\",\n(.*?)\n    \)\n"
-        % (re.escape(key), re.escape(key)),
+        rf"\n    {re.escape(key)}(?:: [^=\n]+)? = confi\.(\w+)\("
+        rf"\n\s*\"{re.escape(key)}\",\n(.*?)\n    \)\n",
         source,
-        re.S,
+        re.DOTALL,
     )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
     method, body = decl.group(1), decl.group(2)
+    # Both groups take part in every match; a str narrows the group's type.
+    assert isinstance(body, str)
     # The first non-comment line after the name is the default, but for a
     # choice, whose choices come first, the second.
     choices_to_skip = 1 if method == "choice" else 0
-    for line in body.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("description="):
+    for body_line in body.splitlines():
+        line = body_line.strip()
+        if not line or line.startswith(("#", "description=")):
             continue
         if choices_to_skip:
             choices_to_skip -= 1
@@ -93,20 +98,22 @@ def _declared_default(source: str, key: str) -> str:
         if len(literal) >= 2 and literal[0] == literal[-1] and literal[0] in "\"'":
             literal = literal[1:-1]
         return literal
-    raise AssertionError(f"could not find {key}'s default literal")
+    msg = f"could not find {key}'s default literal"
+    raise AssertionError(msg)
 
 
 def _section_for(mdx: str, key: str) -> str:
-    """The `#### OPAL_<key>` section only, so a description found under some
-    OTHER key's heading cannot satisfy this key's assertion."""
+    """The `#### OPAL_<key>` section only.
+
+    So a description found under some OTHER key's heading cannot satisfy this
+    key's assertion.
+    """
     # Anchored with the trailing newline: `#### OPAL_FOO` is a prefix of
     # `#### OPAL_FOO_BAR`, so an unanchored find() would happily hand back a
     # DIFFERENT key's section (and a renamed heading would still "exist").
     heading = f"#### OPAL_{key}\n"
     start = mdx.find(heading)
-    assert start != -1, (
-        f"OPAL_{key} has no `{heading}` section in {CONFIGURATION_MDX.name}"
-    )
+    assert start != -1, f"OPAL_{key} has no `{heading}` section in {CONFIGURATION_MDX.name}"
     nxt = mdx.find("\n#### ", start + 1)
     return mdx[start : nxt if nxt != -1 else len(mdx)]
 
@@ -114,8 +121,10 @@ def _section_for(mdx: str, key: str) -> str:
 _TRACKED_KEYS = _tracked_keys()
 
 
-def test_the_guard_derives_at_least_one_key():
-    """A guard that derives its own parameters can silently stop guarding: an
+def test_the_guard_derives_at_least_one_key() -> None:
+    """The drift guard derives at least one key, so it never silently stops guarding.
+
+    A guard that derives its own parameters can silently stop guarding: an
     empty list feeds @parametrize an empty set and pytest reports `1 skipped —
     got empty parameter set`, not a failure. Renaming the Confi handle inside
     the class (`confi.` -> `_confi.`) or moving the SCOPES_* keys to their own
@@ -134,7 +143,7 @@ def test_the_guard_derives_at_least_one_key():
 
 
 @pytest.mark.parametrize("key", _TRACKED_KEYS)
-def test_scopes_key_section_matches_config_py(key):
+def test_scopes_key_section_matches_config_py(key: str) -> None:
     require_in_checkout(CONFIGURATION_MDX)
 
     source = _CONFIG_PY.read_text()

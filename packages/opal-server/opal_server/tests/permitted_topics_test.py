@@ -1,5 +1,7 @@
-"""A token's ``permitted_topics`` claim limits the topics its data update may
-name, not who gets the update.
+"""A token's ``permitted_topics`` claim limits the topics of its data update, not who gets it.
+
+The claim limits the topics a token's data update may name, not who gets the
+update.
 
 POST /data/config refuses (401) an update that names a topic the claim does
 not list, and publishes nothing. An update on a topic the claim lists is
@@ -9,11 +11,14 @@ token permitted ``policy_data/users`` sends on ``policy_data/users``.
 """
 
 import asyncio
-from typing import Any, List, Tuple
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import TopicList
+from fastapi_websocket_pubsub.event_notifier import Subscription
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
@@ -28,35 +33,34 @@ from opal_server.tests.scoped_topic_subscriptions_test import TIMEOUT, _pubsub
 
 PERMITTED = _datasource(permitted_topics=["policy_data/users"])
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
-
 
 @pytest.fixture(autouse=True)
-def publish_within_the_request(monkeypatch):
-    """The route publishes in a task of its own; publish within the request
-    instead, so that an update that went out (or did not) is seen."""
+def publish_within_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish within the request, so that an update that went out (or did not) is seen.
 
-    async def publish_now(self, topics, data=None):
+    The route publishes in a task of its own.
+    """
+
+    async def publish_now(
+        self: ServerSideTopicPublisher, topics: TopicList, data: object = None
+    ) -> None:
         await self._publish_impl(topics, data)
 
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
 
 
-async def _post_to_a_subscriber(
-    topics: List[str], subscribed: str
-) -> Tuple[int, List[Any]]:
-    """POST /data/config an update with one entry on ``topics``, with a token
-    permitted only ``policy_data/users``, to a server where one subscriber
-    listens on ``subscribed``.
+async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int, list[Any]]:
+    """POST /data/config an update with one entry on ``topics``.
 
-    Returns the status and what it got.
+    The token is permitted only ``policy_data/users``, and the server has one
+    subscriber, listening on ``subscribed``.
+
+    Returns the status and what the subscriber got.
     """
     pubsub = _pubsub()
-    received: List[Any] = []
+    received: list[Any] = []
 
-    async def on_update(subscription, data):
+    async def on_update(_subscription: Subscription, data: object) -> None:
         received.append(data)
 
     await pubsub.endpoint.subscribe([subscribed], on_update)
@@ -65,7 +69,7 @@ async def _post_to_a_subscriber(
         init_data_updates_router(
             DataUpdatePublisher(ServerSideTopicPublisher(pubsub.endpoint)),
             ServerDataSourceConfig(config={"entries": []}),
-            _Authenticator(PERMITTED),
+            cast(JWTAuthenticator, _Authenticator(PERMITTED)),
         )
     )
     entry = {"url": "https://data.example.test/users", "dst_path": "/users"}
@@ -80,7 +84,7 @@ async def _post_to_a_subscriber(
 
 
 @pytest.mark.asyncio
-async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscribers():
+async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscribers() -> None:
     status, received = await asyncio.wait_for(
         _post_to_a_subscriber(["policy_data/users"], "policy_data"), TIMEOUT
     )
@@ -98,10 +102,8 @@ async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscriber
     [["policy_data"], ["other"], ["policy_data/users", "policy_data"]],
     ids=["the parent", "another topic", "the subtopic and the parent"],
 )
-async def test_a_topic_the_claim_does_not_list_is_refused(topics):
-    status, received = await asyncio.wait_for(
-        _post_to_a_subscriber(topics, "policy_data"), TIMEOUT
-    )
+async def test_a_topic_the_claim_does_not_list_is_refused(topics: list[str]) -> None:
+    status, received = await asyncio.wait_for(_post_to_a_subscriber(topics, "policy_data"), TIMEOUT)
 
     assert status == 401
     assert received == []

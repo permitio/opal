@@ -1,5 +1,6 @@
-"""Under gunicorn, a client setting a worker would refuse stops gunicorn's
-master before any worker exists: the refusal logged once, with no Traceback,
+"""Under gunicorn, a client setting a worker would refuse stops gunicorn's master.
+
+It stops it before any worker exists: the refusal logged once, with no Traceback,
 and exit code 3.
 
 ``scripts/gunicorn_conf.py`` (``when_ready``) runs in the master the checks
@@ -9,6 +10,8 @@ one's exit code. A settings model that takes no value it was given stops the
 master the same way. The client image installs opal-client without
 opal-server.
 """
+
+from pathlib import Path
 
 import pytest
 from opal_client.tests.gunicorn_unreadable_boolean_test import _without_opal_server
@@ -33,7 +36,7 @@ _GUNICORN = [
 
 
 @pytest.mark.parametrize(
-    "settings, refusal",
+    ("settings", "refusal"),
     [
         pytest.param({}, "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set", id="no key"),
         pytest.param(
@@ -44,11 +47,13 @@ _GUNICORN = [
     ],
 )
 def test_gunicorn_with_four_workers_logs_a_client_refusal_once(
-    settings, refusal, tmp_path
-):
-    """Mutation: without the client's checks in ``when_ready``, each of the
-    four workers logs the refusal; without the exit on the settings model's
-    error there, the master ends with a Traceback and exit code 1."""
+    settings: dict[str, str], refusal: str, tmp_path: Path
+) -> None:
+    """Mutation: without the client's checks in ``when_ready``, each of the four workers logs.
+
+    Each logs the refusal; without the exit on the settings model's error there, the master
+    ends with a Traceback and exit code 1.
+    """
     env = keyless_env(**settings)
     env["PYTHONPATH"] = _without_opal_server(tmp_path / "without-opal-server")
     bind = ["-b", f"127.0.0.1:{free_port()}", "opal_client.main:app"]

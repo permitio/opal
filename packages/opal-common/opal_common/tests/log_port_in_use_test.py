@@ -1,5 +1,6 @@
-"""With the default log module lists, a server or client that cannot bind its
-port logs why before it exits.
+"""A server or client that cannot bind its port logs why before it exits.
+
+This holds with the default log module lists.
 
 uvicorn logs the bind error from ``uvicorn.server`` and exits with code 3,
 the code a refused setting also exits with. ``configure_logs`` hands the
@@ -10,6 +11,7 @@ application start and stop, then exited 3 without a word about the port.
 
 import socket
 import textwrap
+from pathlib import Path
 
 from opal_common.tests.keyless_start import COLOUR, error_lines, keyless_env, run
 
@@ -32,7 +34,7 @@ PORT_IN_USE = textwrap.dedent(
 )
 
 
-def test_a_port_in_use_is_logged_before_the_exit(tmp_path):
+def test_a_port_in_use_is_logged_before_the_exit(tmp_path: Path) -> None:
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         held.listen()

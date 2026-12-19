@@ -1,5 +1,6 @@
-"""A boolean setting reads the usual spellings of true and false, in any case
-and with surrounding spaces. An empty value counts as unset.
+"""A boolean setting reads the usual spellings of true and false.
+
+It reads them in any case and with surrounding spaces. An empty value counts as unset.
 
 Any other value ends the process with an error that names the setting's
 environment variable and the accepted spellings, and the value unless the
@@ -13,7 +14,7 @@ from opal_common.confi import Confi, confi
 
 FAKE_KEY = "FAKE-KEY-123"
 # A typo of "true" that OPAL must refuse, not read as a default.
-TYPO = "ture"  # codespell:ignore ture
+TYPO = "ture"
 TRUE_VALUES = ["true", "1", "yes", "on", "t", "y"]
 FALSE_VALUES = ["false", "0", "no", "off", "f", "n"]
 NOT_BOOLEANS = [TYPO, "enabled", "disabled", "2", "-1", "truee", "o n", "'true'"]
@@ -29,33 +30,35 @@ class _FlagsConfig(Confi):
     SKIP_TOKEN_CHECK = confi.bool("SKIP_TOKEN_CHECK", False)
 
 
-def _load(monkeypatch, **env: str) -> _FlagsConfig:
+def _load(monkeypatch: pytest.MonkeyPatch, **env: str) -> _FlagsConfig:
     for key, value in env.items():
         monkeypatch.setenv(f"SAMPLE_{key}", value)
     return _FlagsConfig(prefix="SAMPLE_")
 
 
-def _load_error(monkeypatch, **env: str) -> str:
+def _load_error(monkeypatch: pytest.MonkeyPatch, **env: str) -> str:
     """The message of the error that ends the process on loading env."""
     with pytest.raises(SystemExit) as stopped:
         _load(monkeypatch, **env)
     return str(stopped.value)
 
 
-def _warnings(caplog):
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def _spellings(values):
+def _spellings(values: list[str]) -> list[str]:
     """Each value as given, in upper and title case, and padded with spaces."""
-    spellings = []
+    spellings: list[str] = []
     for value in values:
         spellings += [value, value.upper(), value.title(), f"  {value}\t"]
     return sorted(set(spellings))
 
 
 @pytest.mark.parametrize("value", _spellings(TRUE_VALUES))
-def test_true_spellings_turn_a_setting_on(monkeypatch, caplog, value):
+def test_true_spellings_turn_a_setting_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
     config = _load(monkeypatch, OFF_BY_DEFAULT=value)
 
     assert config.OFF_BY_DEFAULT is True
@@ -63,14 +66,18 @@ def test_true_spellings_turn_a_setting_on(monkeypatch, caplog, value):
 
 
 @pytest.mark.parametrize("value", _spellings(FALSE_VALUES))
-def test_false_spellings_turn_a_setting_off(monkeypatch, caplog, value):
+def test_false_spellings_turn_a_setting_off(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
     config = _load(monkeypatch, ON_BY_DEFAULT=value)
 
     assert config.ON_BY_DEFAULT is False
     assert _warnings(caplog) == []
 
 
-def test_a_typo_ends_the_process_with_an_error_naming_the_variable(monkeypatch, caplog):
+def test_a_typo_ends_the_process_with_an_error_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     message = _load_error(monkeypatch, ON_BY_DEFAULT=TYPO)
 
     assert "SAMPLE_ON_BY_DEFAULT" in message
@@ -80,14 +87,18 @@ def test_a_typo_ends_the_process_with_an_error_naming_the_variable(monkeypatch, 
 
 
 @pytest.mark.parametrize("value", NOT_BOOLEANS)
-def test_any_value_that_is_not_a_boolean_ends_the_process(monkeypatch, value):
+def test_any_value_that_is_not_a_boolean_ends_the_process(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
     message = _load_error(monkeypatch, OFF_BY_DEFAULT=value)
 
     assert "SAMPLE_OFF_BY_DEFAULT" in message
     assert repr(value) in message
 
 
-def test_the_error_is_one_line_naming_the_accepted_spellings(monkeypatch):
+def test_the_error_is_one_line_naming_the_accepted_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     message = _load_error(monkeypatch, OFF_BY_DEFAULT="enabled\nnext line")
 
     assert "\n" not in message
@@ -97,7 +108,9 @@ def test_the_error_is_one_line_naming_the_accepted_spellings(monkeypatch):
 
 
 @pytest.mark.parametrize("value", EMPTY_VALUES)
-def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
+def test_an_empty_value_gives_the_default(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
     config = _load(monkeypatch, OFF_BY_DEFAULT=value, ON_BY_DEFAULT=value)
 
     assert config.OFF_BY_DEFAULT is False
@@ -106,7 +119,9 @@ def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
 
 
 @pytest.mark.parametrize("name", ["FLAGGED_SENSITIVE", "SKIP_TOKEN_CHECK"])
-def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name):
+def test_the_error_leaves_out_a_sensitive_setting_s_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
     message = _load_error(monkeypatch, **{name: FAKE_KEY})
 
     assert f"SAMPLE_{name}" in message
@@ -116,8 +131,8 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
 
 
 def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(
-    monkeypatch, caplog
-):
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     for key in ["OFF_BY_DEFAULT", "ON_BY_DEFAULT"]:
         monkeypatch.delenv(f"SAMPLE_{key}", raising=False)
 

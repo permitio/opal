@@ -1,5 +1,5 @@
-"""Converts a semver version into a version for PyPI package
-https://peps.python.org/pep-0440/
+#!/usr/bin/env python3
+"""Converts a semver version into a version for PyPI package https://peps.python.org/pep-0440/.
 
 A semver prerelease will be converted into prerelease of PyPI.
 A semver build will be converted into a development part of PyPI

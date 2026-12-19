@@ -40,7 +40,7 @@ import socket
 import ssl
 import weakref
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, Optional
+from typing import TYPE_CHECKING, Any, override
 from urllib.parse import urlparse
 
 from broadcaster import Broadcast, Event
@@ -63,6 +63,11 @@ from redis.exceptions import AuthenticationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+    from redis.typing import EncodableT
+
 REDIS_SCHEMES = ("redis", "rediss")
 
 CONNECT_TIMEOUT_SECONDS = 10.0
@@ -80,10 +85,11 @@ RESUBSCRIBE_BACKOFF_MAX_SECONDS = 30.0
 
 
 def is_redis_url(url: str) -> bool:
+    """Whether ``url`` is a ``redis://`` or ``rediss://`` URL."""
     return urlparse(url).scheme in REDIS_SCHEMES
 
 
-def connection_options(url: str) -> Dict[str, Any]:
+def connection_options(url: str) -> dict[str, Any]:
     """The redis-py connection options for a broadcaster URL.
 
     The URL's own options (user, password, database and redis-py's query
@@ -96,10 +102,16 @@ def connection_options(url: str) -> Dict[str, Any]:
     nothing and reconnects nothing by itself (OPAL makes every reconnect
     itself), every connection speaks RESP2, and the timeouts, TCP keepalive,
     pool size and connection age are the backend's.
+
+    Args:
+        url: The broadcaster URL.
+
+    Returns:
+        The keyword arguments of a redis-py connection pool.
     """
-    options: Dict[str, Any] = dict(parse_url(url))
+    options: dict[str, Any] = dict(parse_url(url))
     password = urlparse(url).password
-    if password:
+    if password is not None and password != "":
         options["password"] = password
     options.pop("max_connections", None)
     if options.get("connection_class") is SSLConnection:
@@ -127,25 +139,32 @@ def connection_options(url: str) -> Dict[str, Any]:
     return options
 
 
-def _keepalive_options() -> Dict[int, int]:
+def _keepalive_options() -> dict[int, int]:
     # macOS names the idle timer TCP_KEEPALIVE.
-    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(
-        socket, "TCP_KEEPALIVE", None
-    )
-    options = {}
-    for option, value in (
-        (idle, KEEPALIVE_IDLE_SECONDS),
-        (getattr(socket, "TCP_KEEPINTVL", None), KEEPALIVE_INTERVAL_SECONDS),
-        (getattr(socket, "TCP_KEEPCNT", None), KEEPALIVE_PROBES),
-    ):
-        if option is not None:
-            options[option] = value
-    return options
+    idle = _socket_option("TCP_KEEPIDLE") or _socket_option("TCP_KEEPALIVE")
+    return {
+        option: value
+        for option, value in (
+            (idle, KEEPALIVE_IDLE_SECONDS),
+            (_socket_option("TCP_KEEPINTVL"), KEEPALIVE_INTERVAL_SECONDS),
+            (_socket_option("TCP_KEEPCNT"), KEEPALIVE_PROBES),
+        )
+        if option is not None
+    }
+
+
+def _socket_option(name: str) -> int | None:
+    """The ``socket`` module's constant ``name``, or None on a platform without it."""
+    option = getattr(socket, name, None)
+    return option if isinstance(option, int) else None
 
 
 @asynccontextmanager
-async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
+async def _time_limit(seconds: float, failure: str) -> AsyncGenerator[None]:
     """Run the block within ``seconds``.
+
+    Yields:
+        Nothing; the block runs.
 
     Raises:
         redis.exceptions.TimeoutError: the block, or a socket timeout inside
@@ -158,19 +177,23 @@ async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
         async with asyncio.timeout(seconds):
             yield
     except TimeoutError, RedisTimeoutError:
-        raise RedisTimeoutError(f"{failure} within {seconds:g} s") from None
+        msg = f"{failure} within {seconds:g} s"
+        raise RedisTimeoutError(msg) from None
     except RedisConnectionError as error:
         if isinstance(error.__context__, ssl.SSLError):
-            raise RedisConnectionError(
-                f"TLS with Redis failed: {error.__context__}"
-            ) from error
+            msg = f"TLS with Redis failed: {error.__context__}"
+            raise RedisConnectionError(msg) from error
         raise
 
 
 @asynccontextmanager
-async def _credentials_refused_explained() -> AsyncIterator[None]:
-    """Say, in the error of a connection Redis refuses for its credentials,
-    what the refusal means and where to fix it.
+async def _credentials_refused_explained() -> AsyncGenerator[None]:
+    """Explain a connection Redis refuses for its credentials.
+
+    The error says what the refusal means and where to fix it.
+
+    Yields:
+        Nothing; the block runs.
 
     Raises:
         redis.exceptions.AuthenticationError: Redis refused the URL's user
@@ -179,32 +202,33 @@ async def _credentials_refused_explained() -> AsyncIterator[None]:
     try:
         yield
     except AuthenticationError as error:
-        raise AuthenticationError(
+        msg = (
             f"Redis refused the credentials in OPAL_BROADCAST_URI ({error}): this "
             "worker is not subscribed to the broadcast channel, so it gets no other "
             "worker's updates until it authenticates. Check the user name and "
             "password in the URI; the password is sent as written, not "
             "percent-decoded"
-        ) from error
+        )
+        raise AuthenticationError(msg) from error
 
 
-_PoolsByUrl = Dict[str, ConnectionPool]
-_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _PoolsByUrl]" = (
+_PoolsByUrl = dict[str, ConnectionPool]
+_pools: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _PoolsByUrl] = (
     weakref.WeakKeyDictionary()
 )
 
 
-def _new_pool(options: Dict[str, Any]) -> ConnectionPool:
-    """A pool of at most ``POOL_MAX_CONNECTIONS``; with all of them in use, a
-    caller waits for one, within its own time limit."""
-    return _AgingConnectionPool(
-        max_connections=POOL_MAX_CONNECTIONS, timeout=None, **options
-    )
+def _new_pool(options: dict[str, Any]) -> ConnectionPool:
+    """A pool of at most ``POOL_MAX_CONNECTIONS``.
+
+    With all of them in use, a caller waits for one, within its own time
+    limit.
+    """
+    return _AgingConnectionPool(max_connections=POOL_MAX_CONNECTIONS, timeout=None, **options)
 
 
-def _shared_pool(url: str, options: Dict[str, Any]) -> ConnectionPool:
-    """The connection pool of every backend for ``url`` on the running event
-    loop."""
+def _shared_pool(url: str, options: dict[str, Any]) -> ConnectionPool:
+    """The connection pool of every backend for ``url`` on the running event loop."""
     pools = _pools.setdefault(asyncio.get_running_loop(), {})
     pool = pools.get(url)
     if pool is None:
@@ -214,8 +238,7 @@ def _shared_pool(url: str, options: Dict[str, Any]) -> ConnectionPool:
 
 
 class _AgingConnectionPool(BlockingConnectionPool):
-    """A pool that replaces a connection once it is
-    ``POOL_CONNECTION_MAX_AGE_SECONDS`` old.
+    """A pool that replaces a connection once it is ``POOL_CONNECTION_MAX_AGE_SECONDS`` old.
 
     TCP keepalive can hold a pooled connection open for good. After a
     failover that demotes the primary without closing its connections, a
@@ -226,7 +249,9 @@ class _AgingConnectionPool(BlockingConnectionPool):
     handed out once and kept, so it is never replaced this way.
     """
 
+    @override
     async def ensure_connection(self, connection: AbstractConnection) -> None:
+        """Replace ``connection`` when it is too old, then check it as redis-py does."""
         if (
             isinstance(connection, _AgedConnectionMixin)
             and connection.is_connected
@@ -236,17 +261,18 @@ class _AgingConnectionPool(BlockingConnectionPool):
         await super().ensure_connection(connection)
 
 
-class _AgedConnectionMixin:
-    """A connection that knows how long ago it connected, for
-    ``_AgingConnectionPool``."""
+class _AgedConnectionMixin(AbstractConnection):
+    """A connection that knows how long ago it connected, for ``_AgingConnectionPool``."""
 
     _connected_at = 0.0
 
+    @override
     async def on_connect_check_health(self, check_health: bool = True) -> None:
         self._connected_at = asyncio.get_running_loop().time()
         await super().on_connect_check_health(check_health=check_health)
 
     def age_seconds(self) -> float:
+        """How many seconds ago the connection connected."""
         return asyncio.get_running_loop().time() - self._connected_at
 
 
@@ -279,17 +305,17 @@ def check_redis_url(url: str) -> None:
     try:
         connection = _new_pool(options).make_connection()
     except TypeError as error:
-        raise ValueError(
+        msg = (
             f"OPAL_BROADCAST_URI has a query parameter the Redis client does not "
             f"accept: {error}. Remove it from the URI."
-        ) from None
+        )
+        raise ValueError(msg) from None
     if isinstance(connection, SSLConnection):
         try:
             context = connection.ssl_context.get()
         except (OSError, ValueError) as error:
-            raise ValueError(
-                f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}"
-            ) from None
+            msg = f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}"
+            raise ValueError(msg) from None
         if context.verify_mode == ssl.CERT_NONE or not context.check_hostname:
             logger.warning(
                 "OPAL_BROADCAST_URI turns TLS verification off (ssl_cert_reqs or "
@@ -313,17 +339,26 @@ class RedisBroadcastBackend(BroadcastBackend):
     without telling the subscribers, which then wait forever.
     """
 
-    def __init__(self, url: str, resubscribe: bool = False) -> None:
+    def __init__(self, url: str, *, resubscribe: bool = False) -> None:
+        """Make a backend for ``url``; it connects in ``connect``.
+
+        Args:
+            url: The broadcaster URL, ``redis://`` or ``rediss://``.
+            resubscribe: Whether a lost subscriber connection is reopened
+                and subscribed again by the backend.
+        """
         self._url = url
         self._options = connection_options(url)
         self._resubscribe = resubscribe
-        self._pool: Optional[ConnectionPool] = None
-        self._pubsub: Optional[PubSub] = None
-        self._channel: Optional[str] = None
+        self._pool: ConnectionPool | None = None
+        self._pubsub: PubSub | None = None
+        self._channel: str | None = None
         self._subscribed = asyncio.Event()
         self._lost = False
 
+    @override
     async def connect(self) -> None:
+        """Check that a pooled connection works, opening one when none is idle."""
         pool = _shared_pool(self._url, self._options)
         async with (
             _credentials_refused_explained(),
@@ -333,33 +368,47 @@ class RedisBroadcastBackend(BroadcastBackend):
             await pool.release(connection)
         self._pool = pool
 
+    @override
     async def disconnect(self) -> None:
-        """Close the subscriber connection; the pool's other connections stay
-        open for the next publish."""
+        """Close the subscriber connection.
+
+        The pool's other connections stay open for the next publish.
+        """
         pubsub, self._pubsub = self._pubsub, None
         if pubsub is not None:
             await _close(pubsub)
 
-    async def subscribe(self, channel: str) -> None:
+    @override
+    async def subscribe(self, group: str) -> None:
+        """Subscribe to the channel ``group`` and wait for Redis to confirm.
+
+        Raises:
+            RuntimeError: the backend is subscribed to a channel already.
+        """
         if self._channel is not None:
-            raise RuntimeError(
+            msg = (
                 f"The Redis broadcaster backend is already subscribed to "
                 f"'{self._channel}'; it serves one channel"
             )
-        self._channel = channel
+            raise RuntimeError(msg)
+        self._channel = group
         self._pubsub = await self._open_subscription()
         self._subscribed.set()
 
-    async def unsubscribe(self, channel: str) -> None:
-        """Do nothing: ``disconnect`` closes the subscriber connection, which
-        ends the subscription, and the library drops events for channels
-        nobody listens to."""
+    @override
+    async def unsubscribe(self, group: str) -> None:
+        """Do nothing.
 
-    async def publish(self, channel: str, message: Any) -> None:
+        ``disconnect`` closes the subscriber connection, which ends the
+        subscription, and the library drops events for channels nobody
+        listens to.
+        """
+
+    @override
+    async def publish(self, channel: str, message: EncodableT) -> None:
+        """Publish ``message`` on ``channel``, on a pooled connection."""
         client = Redis(connection_pool=self._pool)
-        async with _time_limit(
-            PUBLISH_TIMEOUT_SECONDS, "Redis did not complete a PUBLISH"
-        ):
+        async with _time_limit(PUBLISH_TIMEOUT_SECONDS, "Redis did not complete a PUBLISH"):
             try:
                 await client.publish(channel, message)
             except RedisConnectionError:
@@ -368,14 +417,18 @@ class RedisBroadcastBackend(BroadcastBackend):
                 # redis-py has closed it, so this try opens a fresh one.
                 await client.publish(channel, message)
 
-    async def next_published(self) -> Optional[Event]:
+    # The library's own listener takes None as the end of the subscription,
+    # though its base class leaves None out of the return type.
+    @override
+    async def next_published(self) -> Event | None:  # ty: ignore[incompatible-method-override]
+        """The next event published on the channel; None once the subscription ended."""
         await self._subscribed.wait()
         while not self._lost:
             try:
                 message = await self._next_message()
             except asyncio.CancelledError:
                 raise
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001  # it never raises (see the class)
                 logger.warning(
                     "Lost the Redis broadcaster's subscriber connection: {error}",
                     error=describe_error(error),
@@ -389,39 +442,51 @@ class RedisBroadcastBackend(BroadcastBackend):
                 return Event(channel=message["channel"], message=message["data"])
         return None
 
-    async def _next_message(self) -> Dict[str, Any]:
-        """The next message on the subscriber connection, PINGing Redis after
-        ``PING_INTERVAL_SECONDS`` of silence.
+    async def _next_message(self) -> dict[str, Any]:
+        """The next message on the subscriber connection.
+
+        Redis is PINGed after ``PING_INTERVAL_SECONDS`` of silence.
 
         Raises:
             redis.exceptions.TimeoutError: Redis did not answer the PING
                 within ``PING_TIMEOUT_SECONDS``.
+            redis.exceptions.ConnectionError: the backend has no subscriber
+                connection.
         """
-        message = await self._pubsub.get_message(timeout=PING_INTERVAL_SECONDS)
+        pubsub = self._pubsub
+        if pubsub is None:
+            msg = "The Redis broadcaster has no subscriber connection"
+            raise RedisConnectionError(msg)
+        message = await pubsub.get_message(timeout=PING_INTERVAL_SECONDS)
         if message is not None:
             return message
-        async with _time_limit(
-            PING_TIMEOUT_SECONDS, "Sending PING to Redis did not end"
-        ):
-            await self._pubsub.ping()
-        message = await self._pubsub.get_message(timeout=PING_TIMEOUT_SECONDS)
+        async with _time_limit(PING_TIMEOUT_SECONDS, "Sending PING to Redis did not end"):
+            await pubsub.ping()
+        message = await pubsub.get_message(timeout=PING_TIMEOUT_SECONDS)
         if message is None:
-            raise RedisTimeoutError(
-                f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s"
-            )
+            msg = f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s"
+            raise RedisTimeoutError(msg)
         return message
 
     async def _open_subscription(self) -> PubSub:
-        """Subscribe to the channel on a pooled connection and read Redis'
-        confirmation, so a subscription Redis refuses fails here, with its
-        reason."""
-        pubsub = PubSub(self._pool)
+        """Subscribe to the channel on a pooled connection and read Redis' confirmation.
+
+        A subscription Redis refuses fails here, with its reason.
+
+        Raises:
+            RuntimeError: the backend is not connected, or has no channel.
+        """
+        pool, channel = self._pool, self._channel
+        if pool is None or channel is None:
+            msg = "The Redis broadcaster backend subscribes only after connect and subscribe"
+            raise RuntimeError(msg)
+        pubsub = PubSub(pool)
         try:
             async with (
                 _credentials_refused_explained(),
                 _time_limit(CONNECT_TIMEOUT_SECONDS, "Redis did not confirm SUBSCRIBE"),
             ):
-                await pubsub.subscribe(self._channel)
+                await pubsub.subscribe(channel)
                 await pubsub.get_message(timeout=None)
         except BaseException:
             await _close(pubsub)
@@ -431,7 +496,8 @@ class RedisBroadcastBackend(BroadcastBackend):
     async def _subscribe_again(self) -> None:
         """Reconnect and subscribe again until it works, backing off."""
         pubsub, self._pubsub = self._pubsub, None
-        await _close(pubsub)
+        if pubsub is not None:
+            await _close(pubsub)
         attempt = 0
         while True:
             await asyncio.sleep(_resubscribe_backoff_seconds(attempt))
@@ -440,10 +506,9 @@ class RedisBroadcastBackend(BroadcastBackend):
                 self._pubsub = await self._open_subscription()
             except asyncio.CancelledError:
                 raise
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001  # it tries again until it works
                 logger.warning(
-                    "Redis broadcaster: subscribing again failed (attempt {attempt}): "
-                    "{error}",
+                    "Redis broadcaster: subscribing again failed (attempt {attempt}): {error}",
                     attempt=attempt,
                     error=describe_error(error),
                 )
@@ -457,8 +522,7 @@ class RedisBroadcastBackend(BroadcastBackend):
 
 
 async def _close(pubsub: PubSub) -> None:
-    """Close a subscriber connection that may already be broken, and return it
-    to the shared pool.
+    """Close a subscriber connection that may already be broken, and return it to the shared pool.
 
     The socket is closed without waiting for the peer: a graceful close (a
     TLS close_notify) can wait on a Redis that went silent, or be cancelled,
@@ -474,7 +538,7 @@ async def _close(pubsub: PubSub) -> None:
         await pubsub.aclose()
     except asyncio.CancelledError:
         raise
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001  # the connection is abandoned either way
         logger.debug(
             "Redis broadcaster: closing a subscriber connection failed: {error}",
             error=describe_error(error),
@@ -485,18 +549,18 @@ def _resubscribe_backoff_seconds(attempt: int) -> float:
     # The exponent stops growing long after the cap is reached, so an outage of
     # any length never overflows the float.
     base = min(
-        RESUBSCRIBE_BACKOFF_MIN_SECONDS * (2 ** min(attempt, 32)),
+        RESUBSCRIBE_BACKOFF_MIN_SECONDS * (2.0 ** min(attempt, 32)),
         RESUBSCRIBE_BACKOFF_MAX_SECONDS,
     )
     # Equal jitter, so the workers of a fleet do not reconnect in lockstep.
-    return base / 2 + random.uniform(0, base / 2)
+    return base / 2 + random.uniform(0, base / 2)  # noqa: S311  # a jitter, no secret
 
 
 class EndOnLossBroadcast(Broadcast):
-    """A ``broadcaster.Broadcast`` on OPAL's Redis backend for ``redis://`` and
-    ``rediss://`` URLs, whose subscription ends when its connection is lost.
+    """A ``broadcaster.Broadcast`` on OPAL's Redis backend for ``redis://`` and ``rediss://``.
 
-    Other schemes keep the library's backends.
+    Its subscription ends when its connection is lost. Other schemes keep
+    the library's backends.
     """
 
     _resubscribe = False
@@ -506,12 +570,14 @@ class EndOnLossBroadcast(Broadcast):
             super().__init__(url)
             return
         self._backend = RedisBroadcastBackend(url, resubscribe=self._resubscribe)
-        self._subscribers: Dict[str, Any] = {}
+        self._subscribers: dict[str, Any] = {}
 
 
 class ResubscribingBroadcast(EndOnLossBroadcast):
-    """Like ``EndOnLossBroadcast``, but a lost Redis connection is reopened and
-    subscribed again by the backend, for a reader that does not reconnect by
-    itself."""
+    """Like ``EndOnLossBroadcast``, but the backend reopens a lost Redis connection.
+
+    It subscribes again by itself, for a reader that does not reconnect by
+    itself.
+    """
 
     _resubscribe = True

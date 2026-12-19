@@ -1,14 +1,30 @@
+from typing import Any, override
+
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
-from opal_client.logger import logger
+from opal_common.logger import logger
 
 
 class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
-    """Use this methods class when the server uses
-    `TenantAwareRpcEventServerMethods`."""
+    """Use this methods class when the server uses `TenantAwareRpcEventServerMethods`."""
 
     TOPIC_SEPARATOR = "::"
 
-    async def notify(self, subscription=None, data=None):
+    @override
+    async def notify(  # noqa: ANN201  # the RPC library sends the return annotation to the server
+        self, subscription: dict[str, Any] | None = None, data: object = None
+    ):
+        """Triggers the subscription's topic, without the app id prefix, with the event's data.
+
+        Args:
+            subscription: the server's subscription the event matched; its ``topic`` is read.
+            data: the event's data.
+
+        Raises:
+            TypeError: if no subscription is given.
+        """
+        if subscription is None:
+            msg = "notify needs the subscription the event matched"
+            raise TypeError(msg)
         topic = subscription["topic"]
         # Log the topic only: ``data`` is the raw update, fetcher auth headers included.
         logger.info("Received notification of event: {topic}", topic=topic)

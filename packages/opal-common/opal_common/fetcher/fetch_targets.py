@@ -8,9 +8,10 @@ policy store (EntryFetchGuard).
 """
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
-from typing import FrozenSet, Iterable, Optional, Set, Tuple
+from collections.abc import Iterable  # noqa: TC003  # inspect.signature evaluates signatures at runtime
 from urllib.parse import urlsplit
 
 from opal_common.config import opal_common_config
@@ -38,20 +39,23 @@ _UNREADABLE_ADDRESS = (
 
 
 class FetchTargetRefusedError(ValueError):
-    """A fetch, or a redirect it was to follow, was refused before any request
-    was sent there (refused_host, EntryFetchGuard)."""
+    """A fetch, or a redirect it was to follow, was refused before any request was sent there.
+
+    (refused_host, EntryFetchGuard)
+    """
 
 
-def _ascii_host(host: str) -> Optional[str]:
+def _ascii_host(host: str) -> str | None:
     try:
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError:
         return None
 
 
-def canonical_host(host: str) -> Optional[str]:
-    """A host name or IP address in one spelling, so that two spellings of the
-    same host compare equal.
+def canonical_host(host: str) -> str | None:
+    """A host name or IP address in one spelling.
+
+    That way two spellings of the same host compare equal.
 
     Names are put in ASCII and lower case. IP addresses lose IPv6 brackets
     and take their compressed form (``0:0::1`` is ``::1``), and an
@@ -71,7 +75,7 @@ def canonical_host(host: str) -> Optional[str]:
     return str(address)
 
 
-def url_host(url: str) -> Optional[str]:
+def url_host(url: str) -> str | None:
     """The host a URL names, in canonical_host's spelling, or None.
 
     None when the URL names no host, or when aiohttp's parser (yarl) and
@@ -83,7 +87,7 @@ def url_host(url: str) -> Optional[str]:
         split_host = urlsplit(url).hostname
     except ValueError:
         return None
-    if not yarl_host or not split_host:
+    if yarl_host is None or yarl_host == "" or split_host is None or split_host == "":
         return None
     host = canonical_host(split_host)
     if host is None or host != canonical_host(yarl_host):
@@ -91,7 +95,7 @@ def url_host(url: str) -> Optional[str]:
     return host
 
 
-def refused_host(url: str) -> Optional[str]:
+def refused_host(url: str) -> str | None:
     """Why a data update may not fetch this URL's host, or None.
 
     Args:
@@ -113,9 +117,11 @@ def refused_host(url: str) -> Optional[str]:
     return f"host {host!r} is not in OPAL_DATA_UPDATE_ALLOWED_HOSTS"
 
 
-def refused_method(method: Optional[str]) -> Optional[str]:
-    """Why a data update may not fetch with this method (None meaning GET), or
-    None when OPAL_DATA_UPDATE_ALLOWED_METHODS is empty or lists it."""
+def refused_method(method: str | None) -> str | None:
+    """Why a data update may not fetch with this method (None meaning GET), or None.
+
+    None when OPAL_DATA_UPDATE_ALLOWED_METHODS is empty or lists it.
+    """
     allowed = opal_common_config.DATA_UPDATE_ALLOWED_METHODS
     if not allowed:
         return None
@@ -126,12 +132,12 @@ def refused_method(method: Optional[str]) -> Optional[str]:
 
 
 class EntryFetchGuard:
-    """Where a data source entry's fetch, or a callback a data update message
-    names, may not go, on top of OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on
-    the client's own machine or link (opal_common.local_addresses), unless
-    OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, and, whatever that says,
-    the policy store on its port, and a host written as an IPv6 address that
-    ipaddress cannot read, as which address it reaches cannot be told.
+    """Where a data source entry's fetch, or a callback a data update message names, may not go.
+
+    On top of OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on the client's own machine or link
+    (opal_common.local_addresses), unless OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, and,
+    whatever that says, the policy store on its port, and a host written as an IPv6 address
+    that ipaddress cannot read, as which address it reaches cannot be told.
 
     The data updater checks each entry's URL as written (refused_url): the
     policy store's host as written, or, for a policy store on this machine,
@@ -148,17 +154,17 @@ class EntryFetchGuard:
     """
 
     def __init__(self, policy_store_url: str) -> None:
-        """
+        """Reads the policy store's host and port from its URL.
+
         Args:
             policy_store_url: The client's OPAL_POLICY_STORE_URL.
         """
         self._store_host, self._store_port = _host_and_port(policy_store_url)
 
-    def refused_url(self, url: str) -> Optional[str]:
-        """Why a data source entry or a message's callback may not reach
-        ``url``, as written; None when it may.
+    def refused_url(self, url: str) -> str | None:
+        """Why a data source entry or a message's callback may not reach ``url``, as written.
 
-        Each host the URL parsers involved read in it (aiohttp's and the
+        None when it may. Each host the URL parsers involved read in it (aiohttp's and the
         standard library's) is checked, and the port each reads, a scheme's
         default included. A host written as an IPv6 address (with a colon)
         that ipaddress cannot read is always refused: a client or resolver
@@ -175,16 +181,11 @@ class EntryFetchGuard:
         if self._store_port in _ports_read(url):
             for host in hosts:
                 if self._is_store_host(host):
-                    return (
-                        f"host {host!r} and port {self._store_port} are {_POLICY_STORE}"
-                    )
+                    return f"host {host!r} and port {self._store_port} are {_POLICY_STORE}"
         return None
 
-    async def refused_addresses(
-        self, host: str, port: int, addresses: Iterable[str]
-    ) -> Optional[str]:
-        """Why a fetch may not connect to ``addresses`` on ``port``; None when
-        it may.
+    async def refused_addresses(self, host: str, port: int, addresses: Iterable[str]) -> str | None:
+        """Why a fetch may not connect to ``addresses`` on ``port``; None when it may.
 
         Only for a fetch on the policy store's port, the store's host is
         looked up when it is a name, through the event loop's resolver, at
@@ -208,6 +209,19 @@ class EntryFetchGuard:
         store_host = self._store_host
         if port != self._store_port or store_host is None:
             return None
+        return await self._store_refusal(host, port, store_host, found)
+
+    async def _store_refusal(
+        self, host: str, port: int, store_host: str, found: list[str]
+    ) -> str | None:
+        """Why ``found``, on the policy store's port, may not be reached; None when they may.
+
+        Args:
+            host: The host name that resolved to them, for the reason.
+            port: The port the fetch connects to: the policy store's.
+            store_host: The policy store's host.
+            found: The addresses ``host`` resolved to, as _bare writes them.
+        """
         try:
             store_addresses = await _addresses_of(store_host, port)
         except (OSError, UnicodeError) as error:
@@ -240,9 +254,11 @@ class EntryFetchGuard:
         return None
 
     def _is_store_host(self, host: str) -> bool:
-        """Whether ``host``, as written, is the policy store's host: the same
-        host, or, for a policy store on this machine, any host on this
-        machine or its link."""
+        """Whether ``host``, as written, is the policy store's host.
+
+        The same host, or, for a policy store on this machine, any host on this machine or its
+        link.
+        """
         if self._store_host is None:
             return False
         if host == self._store_host:
@@ -260,21 +276,18 @@ async def check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
             resolves to, on ``port``.
     """
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port, type=socket.SOCK_STREAM
-        )
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError, UnicodeError:
         return
-    refusal = await guard.refused_addresses(
-        host, port, [str(info[4][0]) for info in infos]
-    )
+    refusal = await guard.refused_addresses(host, port, [str(info[4][0]) for info in infos])
     if refusal is not None:
         raise FetchTargetRefusedError(refusal)
 
 
-async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
-    """``host`` itself when it is an IP address or a local name, else the
-    addresses it resolves to now, through the event loop's resolver.
+async def _addresses_of(host: str, port: int) -> frozenset[str]:
+    """``host`` itself when it is an IP address or a local name, else the addresses it resolves to.
+
+    It is looked up now, through the event loop's resolver.
 
     Raises:
         OSError: The lookup failed.
@@ -282,19 +295,17 @@ async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
     """
     if is_local_host(host) or _is_ip_address(host):
         return frozenset({host})
-    infos = await asyncio.get_running_loop().getaddrinfo(
-        host, port, type=socket.SOCK_STREAM
-    )
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return frozenset(_bare(str(info[4][0])) for info in infos)
 
 
 def _reaches_this_machine(address: str) -> bool:
-    """Whether ``address`` is on this machine: a local address, or one of
-    the machine's own (is_own_address, which raises OSError when it cannot
-    tell)."""
-    return is_local_host(address) or (
-        _is_ip_address(address) and is_own_address(address)
-    )
+    """Whether ``address`` is on this machine.
+
+    A local address, or one of the machine's own (is_own_address, which raises OSError when it
+    cannot tell).
+    """
+    return is_local_host(address) or (_is_ip_address(address) and is_own_address(address))
 
 
 def _is_ip_address(host: str) -> bool:
@@ -306,8 +317,10 @@ def _is_ip_address(host: str) -> bool:
 
 
 def _bare(host: str) -> str:
-    """``host`` as is_local_host takes it, in canonical_host's spelling:
-    lowercased, without brackets, a zone or a trailing dot."""
+    """``host`` as is_local_host takes it, in canonical_host's spelling.
+
+    Lowercased, without brackets, a zone or a trailing dot.
+    """
     host = host.strip().lower()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
@@ -315,29 +328,27 @@ def _bare(host: str) -> str:
     return canonical_host(host) or host
 
 
-def _hosts_read(url: str) -> Set[str]:
-    """The hosts aiohttp's URL parser (yarl) and the standard library's read
-    in ``url``, as _bare writes them."""
-    hosts = set()
-    try:
+def _hosts_read(url: str) -> set[str]:
+    """The hosts aiohttp's URL parser (yarl) and the standard library's read in ``url``.
+
+    As _bare writes them.
+    """
+    hosts: set[str | None] = set()
+    with contextlib.suppress(ValueError):
         hosts.add(URL(url).raw_host)
-    except ValueError:
-        pass
-    try:
+    with contextlib.suppress(ValueError):
         hosts.add(urlsplit(url).hostname)
-    except ValueError:
-        pass
-    return {_bare(host) for host in hosts if host}
+    return {_bare(host) for host in hosts if host is not None and host != ""}
 
 
-def _ports_read(url: str) -> Set[int]:
-    """The ports yarl and the standard library read in ``url``, a scheme's
-    default port when it names none."""
-    ports = set()
-    try:
+def _ports_read(url: str) -> set[int]:
+    """The ports yarl and the standard library read in ``url``.
+
+    A scheme's default port when it names none.
+    """
+    ports: set[int | None] = set()
+    with contextlib.suppress(ValueError):
         ports.add(URL(url).port)
-    except ValueError:
-        pass
     try:
         parts = urlsplit(url)
         ports.add(parts.port or _DEFAULT_PORTS.get(parts.scheme.lower()))
@@ -346,13 +357,15 @@ def _ports_read(url: str) -> Set[int]:
     return {port for port in ports if port is not None}
 
 
-def _host_and_port(url: str) -> Tuple[Optional[str], Optional[int]]:
-    """The host, as _bare writes it, and the port of ``url``; None for either
-    that it does not give."""
+def _host_and_port(url: str) -> tuple[str | None, int | None]:
+    """The host, as _bare writes it, and the port of ``url``.
+
+    None for either that it does not give.
+    """
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
     except ValueError:
         return None, None
     port = port or _DEFAULT_PORTS.get(parts.scheme.lower())
-    return (_bare(host) if host else None), port
+    return (_bare(host) if host is not None and host != "" else None), port

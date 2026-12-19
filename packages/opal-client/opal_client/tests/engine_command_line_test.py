@@ -1,18 +1,20 @@
-"""Credential values are masked in the command line logged for the inline
-engine, and left out of its options' validation errors."""
+"""Credential values are masked in the command line logged for the inline engine.
+
+They are also left out of its options' validation errors.
+"""
 
 import pytest
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.engine.runner import redact_engine_arguments
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 FAKE_KEY = "FAKE-KEY-123"
 
 
 @pytest.mark.parametrize(
-    "arguments,expected",
+    ("arguments", "expected"),
     [
-        (["-a", FAKE_KEY, "--addr", "0.0.0.0"], ["-a", "***", "--addr", "0.0.0.0"]),
+        (["-a", FAKE_KEY, "--addr", "0.0.0.0"], ["-a", "***", "--addr", "0.0.0.0"]),  # noqa: S104  # arguments to mask, not a bind
         (["--authentication", FAKE_KEY], ["--authentication", "***"]),
         (
             ["--api-token", FAKE_KEY, "--port", "1"],
@@ -37,12 +39,12 @@ FAKE_KEY = "FAKE-KEY-123"
         ),
     ],
 )
-def test_redact_engine_arguments(arguments, expected):
+def test_redact_engine_arguments(arguments: list[str], expected: list[str]) -> None:
     assert redact_engine_arguments(arguments) == expected
 
 
 @pytest.mark.parametrize(
-    "model,payload",
+    ("model", "payload"),
     [
         (
             CedarServerOptions,
@@ -52,7 +54,9 @@ def test_redact_engine_arguments(arguments, expected):
         (OpaServerOptions, {"log_level": FAKE_KEY}),
     ],
 )
-def test_engine_options_validation_error_omits_the_input(model, payload):
+def test_engine_options_validation_error_omits_the_input(
+    model: type[BaseModel], payload: dict[str, object]
+) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate(payload)
     assert FAKE_KEY in str(exc_info.value.errors(include_url=False))

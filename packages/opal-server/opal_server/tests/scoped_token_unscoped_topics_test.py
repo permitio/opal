@@ -1,5 +1,4 @@
-"""A token with an ``allowed_scopes`` claim may subscribe over ``/ws`` only to
-its scopes' topics.
+"""A token with an ``allowed_scopes`` claim may subscribe over ``/ws`` only to its scopes' topics.
 
 ``GET /data/config`` refuses such a token: it serves the server-wide data
 config, fetcher headers included, and the token is held to its scopes. The
@@ -13,6 +12,7 @@ tokens without the claim, and authentication off, are not affected.
 """
 
 import pytest
+from opal_common.authentication.types import JWTClaims
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -22,15 +22,12 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _peer,
     _publish,
     _pubsub,
+    _response,
     _serving,
     _subscribed,
     _token,
 )
 from opal_server.tests.server_topic_subscriptions_test import _refused_subscribe
-
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
 
 SCOPED_CLAIMS = [
     {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
@@ -45,20 +42,19 @@ UNSCOPED_TOPICS = ["policy_data", "policy:.", "policy:some/dir", "policy_data/us
 @pytest.mark.parametrize("claims", SCOPED_CLAIMS, ids=SCOPED_IDS)
 @pytest.mark.parametrize("topic", UNSCOPED_TOPICS)
 async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(
-    claims, topic
-):
+    claims: JWTClaims, topic: str
+) -> None:
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims)) as peer:
-            await _refused_subscribe(peer, [topic])
-            assert topic not in _subscribed(pubsub)
-            assert await peer.subscribe(A_DATA) is True
-            await _publish(pubsub, topic, A_DATA)
-            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+    async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
+        await _refused_subscribe(peer, [topic])
+        assert topic not in _subscribed(pubsub)
+        assert await peer.subscribe(A_DATA) is True
+        await _publish(pubsub, topic, A_DATA)
+        assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio
-async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole():
+async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole() -> None:
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _serving(_app(pubsub)) as host:
@@ -73,7 +69,7 @@ async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole():
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before():
+async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         token = _token(peer_type="client", allowed_scopes=["tenant-a"])
@@ -84,13 +80,15 @@ async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before():
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_still_publishes_its_statistics():
+async def test_a_scoped_client_still_publishes_its_statistics() -> None:
     pubsub = _pubsub()
     stats = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="datasource"), [stats]) as listener:
-            token = _token(peer_type="client", allowed_scopes=["tenant-a"])
-            async with _peer(host, token) as publisher:
-                accepted = await publisher.client.publish([stats], {"client_id": "c"})
-                assert accepted.result is True
-            assert await listener.topics_up_to(stats) == [stats]
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="datasource"), [stats]) as listener,
+    ):
+        token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+        async with _peer(host, token) as publisher:
+            accepted = _response(await publisher.client.publish([stats], {"client_id": "c"}))
+            assert accepted.result is True
+        assert await listener.topics_up_to(stats) == [stats]

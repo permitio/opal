@@ -1,5 +1,4 @@
-"""A server without ``OPAL_AUTH_PUBLIC_KEY`` says loudly that authentication is
-off.
+"""A server without ``OPAL_AUTH_PUBLIC_KEY`` says loudly that authentication is off.
 
 Without the key every route and ``/ws`` take requests without a token. A
 development setup runs that way with ``OPAL_AUTH_DISABLED=true``, without
@@ -11,7 +10,7 @@ unset ``OPAL_AUTH_DISABLED`` as well as to set the keys. With
 browser then lets any web page it opens use ``/ws``.
 """
 
-from typing import List
+from typing import Any
 
 import pytest
 from opal_common.config import opal_common_config
@@ -28,13 +27,13 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 def _startup_lines(
-    monkeypatch, with_keys: bool, starting: str = _AUTH_OFF
-) -> List[dict]:
-    """The startup records of a server built from its settings: the keys, or
-    no key and ``OPAL_AUTH_DISABLED``."""
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None
-    )
+    monkeypatch: pytest.MonkeyPatch, *, with_keys: bool, starting: str = _AUTH_OFF
+) -> list[dict[str, Any]]:
+    """The startup records starting with ``starting`` of a server built from its settings.
+
+    Its settings: the keys, or no key and ``OPAL_AUTH_DISABLED``.
+    """
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -53,8 +52,8 @@ def _startup_lines(
 
 
 def test_without_a_public_key_the_server_warns_that_authentication_is_off(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     [line] = _startup_lines(monkeypatch, with_keys=False)
     assert line["level"].name == "WARNING"
     assert "/ws" in line["message"]
@@ -66,13 +65,13 @@ def test_without_a_public_key_the_server_warns_that_authentication_is_off(
     ) in line["message"]
 
 
-def test_with_keys_there_is_no_such_warning(monkeypatch):
+def test_with_keys_there_is_no_such_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _startup_lines(monkeypatch, with_keys=True) == []
 
 
 def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", [])
     [line] = _startup_lines(monkeypatch, with_keys=False, starting=_NO_ORIGINS)
     assert line["level"].name == "WARNING"
@@ -81,12 +80,12 @@ def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
 
 
 @pytest.mark.parametrize(
-    "with_keys,origins",
+    ("with_keys", "origins"),
     [(False, ["https://admin.example.com"]), (True, [])],
     ids=["origins set", "authentication on"],
 )
 def test_with_keys_or_allowed_origins_there_is_no_origins_warning(
-    monkeypatch, with_keys, origins
-):
+    monkeypatch: pytest.MonkeyPatch, *, with_keys: bool, origins: list[str]
+) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", origins)
     assert _startup_lines(monkeypatch, with_keys=with_keys, starting=_NO_ORIGINS) == []

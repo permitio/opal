@@ -87,13 +87,9 @@ class MyModel(Confi):
     # delay loaded default-value string
     SHOUT = confi.delay("{MY_HERO} is over {POWER_LEVEL}")
     # delay loaded default-value function
-    EVENTS = confi.list(
-        "EVENTS", confi.delay(lambda MY_HERO="", SHOUT="": [MY_HERO, SHOUT])
-    )
+    EVENTS = confi.list("EVENTS", confi.delay(lambda MY_HERO="", SHOUT="": [MY_HERO, SHOUT]))
     # delay loaded whole entry
-    HAS_LONG_SHOUT = confi.delay(
-        lambda SHOUT="": confi.bool("HAS_LONG_SHOUT", len(SHOUT) > 12)
-    )
+    HAS_LONG_SHOUT = confi.delay(lambda SHOUT="": confi.bool("HAS_LONG_SHOUT", len(SHOUT) > 12))
 ```
 ## Confi cli parsing
 on-top of envars you can also use command line

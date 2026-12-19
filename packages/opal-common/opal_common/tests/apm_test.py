@@ -19,19 +19,19 @@ from opal_common.monitoring.apm import (
 )
 
 
-def _root(**tags):
+def _root(**tags: str) -> Span:
     span = Span("request", parent_id=None)
     for key, value in tags.items():
         span.set_tag(key, value)
     return span
 
 
-def _child(root):
+def _child(root: Span) -> Span:
     return Span("child", trace_id=root.trace_id, parent_id=root.span_id)
 
 
 @pytest.mark.parametrize(
-    "tags, dropped",
+    ("tags", "dropped"),
     [
         ({"http.route": "/"}, True),
         ({"http.route": "/data/config"}, False),
@@ -45,7 +45,7 @@ def _child(root):
         ({}, False),
     ],
 )
-def test_drop_root_path_traces(tags, dropped):
+def test_drop_root_path_traces(tags: dict[str, str], *, dropped: bool) -> None:
     root = _root(**tags)
     trace = [root, _child(root)]
     result = DropRootPathTraces().process_trace(trace)
@@ -54,7 +54,7 @@ def test_drop_root_path_traces(tags, dropped):
         assert result == trace
 
 
-def test_trace_without_a_root_is_kept():
+def test_trace_without_a_root_is_kept() -> None:
     orphan = Span("orphan", parent_id=12345)
     orphan.set_tag("http.route", "/")
     assert DropRootPathTraces().process_trace([orphan]) == [orphan]
@@ -79,13 +79,17 @@ _process = apm.DropRootPathTraces.process_trace
 def _spy(self, trace):
     result = _process(self, trace)
     root = next((s for s in trace if s.parent_id is None), None)
-    seen.append((root.get_tag("http.route") if root else None, [s.name for s in trace], result is None))
+    seen.append(
+        (root.get_tag("http.route") if root else None, [s.name for s in trace], result is None)
+    )
     return result
 apm.DropRootPathTraces.process_trace = _spy
 """
 
 
-def _run_child(code, operator_env=None):
+def _run_child(
+    code: str, operator_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     dropped = (WEBSOCKET_MESSAGES_ENV, LEGACY_WEBSOCKET_ENV, "DD_TRACE_ENABLED")
     env = {k: v for k, v in os.environ.items() if k not in dropped}
     env.update(_CHILD_ENV)
@@ -95,6 +99,7 @@ def _run_child(code, operator_env=None):
     env.update(operator_env or {})
     return subprocess.run(
         [sys.executable, "-c", code],
+        check=False,
         env=env,
         capture_output=True,
         text=True,
@@ -102,9 +107,8 @@ def _run_child(code, operator_env=None):
     )
 
 
-def test_configure_apm_runs_on_installed_ddtrace():
-    """configure_apm patches integrations process-wide, so it runs in a child
-    interpreter.
+def test_configure_apm_runs_on_installed_ddtrace() -> None:
+    """configure_apm patches integrations process-wide, so it runs in a child interpreter.
 
     The child serves requests through a FastAPI app built after
     configure_apm, so the patched integration code runs, and checks
@@ -140,7 +144,9 @@ def test_configure_apm_runs_on_installed_ddtrace():
         client = TestClient(app)
         assert client.get("/").status_code == 200
         assert client.get("/healthcheck").status_code == 200
-        others = [importlib.import_module(n) for n in ("redis", "asyncpg") if importlib.util.find_spec(n)]
+        others = [
+            importlib.import_module(n) for n in ("redis", "asyncpg") if importlib.util.find_spec(n)
+        ]
         for module in (fastapi, aiohttp, loguru, *others):
             assert getattr(module, "_datadog_patch", False), f"{module.__name__} was not patched"
         routes = [(route, dropped) for route, _, dropped in seen]
@@ -212,13 +218,17 @@ _OPERATOR = {
         "import ddtrace.auto",
         # opal-server's order: fastapi (and so the integrations) imported at module level,
         # configure_apm called later from OpalServer.__init__.
-        "import ddtrace.auto\nimport fastapi, starlette.applications, starlette.routing, ddtrace.contrib.asgi",
+        (
+            "import ddtrace.auto\n"
+            "import fastapi, starlette.applications, starlette.routing, ddtrace.contrib.asgi"
+        ),
     ],
     ids=["patch", "ddtrace-run", "ddtrace-run-imported-first"],
 )
-def test_websocket_message_tracing_keeps_the_3x_default(prelude, app_kind, operator):
-    """Ddtrace 4 traces every websocket message by default; OPAL's pub/sub runs
-    over websockets.
+def test_websocket_message_tracing_keeps_the_3x_default(
+    prelude: str, app_kind: str, operator: str
+) -> None:
+    """Ddtrace 4 traces every websocket message by default; OPAL's pub/sub runs over websockets.
 
     configure_apm keeps ddtrace 3's default (off) unless the operator
     set DD_TRACE_WEBSOCKET_MESSAGES_ENABLED or the older

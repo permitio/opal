@@ -1,19 +1,24 @@
+from typing import override
+
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
 from loguru import logger
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 
 
-class _RecordingEndpoint:
-    def __init__(self):
-        self.published = []
+class _RecordingEndpoint(PubSubEndpoint):
+    def __init__(self) -> None:
+        super().__init__()
+        self.published: list[tuple[TopicList | Topic, object]] = []
 
-    async def publish(self, topics, data=None):
+    @override
+    async def publish(self, topics: TopicList | Topic, data: object = None) -> None:
         self.published.append((topics, data))
 
 
 @pytest.mark.asyncio
-async def test_scoped_publish_line_is_debug_and_still_publishes():
+async def test_scoped_publish_line_is_debug_and_still_publishes() -> None:
     """'Publishing to topics' is DEBUG.
 
     For a policy push it repeated the push's one INFO line ("Triggering
@@ -23,7 +28,8 @@ async def test_scoped_publish_line_is_debug_and_still_publishes():
 
     with capture_records() as logs:
         logger.info("deployed-level control")
-        async with ScopedServerSideTopicPublisher(endpoint, "s1") as publisher:
+        scoped = ScopedServerSideTopicPublisher(endpoint, "s1")
+        async with scoped as publisher:
             await publisher.publish(["a", "b"], {"x": 1})
 
     assert endpoint.published == [(["s1:a", "s1:b"], {"x": 1})]

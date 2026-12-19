@@ -9,28 +9,15 @@
 Open Policy Administration Layer
 </h2>
 
-<a href="https://github.com/permitio/opal/actions?query=workflow%3ATests" target="_blank">
-    <img src="https://github.com/permitio/opal/workflows/Tests/badge.svg" alt="Tests">
-</a>
-<a href="https://pypi.org/project/opal-server/" target="_blank">
-    <img src="https://img.shields.io/pypi/v/opal-server?color=%2331C654&label=OPAL%20Server%20%28PyPi%29" alt="Package">
-</a>
-<a href="https://pypi.org/project/opal-client/" target="_blank">
-    <img src="https://img.shields.io/pypi/v/opal-client?color=%2331C654&label=OPAL%20Client%20%28PyPi%29" alt="Package">
-</a>
-<a href="https://pepy.tech/project/opal-server" target="_blank">
-    <img src="https://static.pepy.tech/personalized-badge/opal-client?period=total&units=international_system&left_color=black&right_color=blue&left_text=Downloads" alt="Downloads">
-</a>
-
-<a href="https://hub.docker.com/r/permitio/opal-server" target="_blank">
-    <img src="https://img.shields.io/docker/pulls/permitio/opal-client?label=Docker%20pulls" alt="Docker pulls">
-</a>
-
-<a href="https://bit.ly/permit-slack" target="_blank">
-    <img src="https://img.shields.io/badge/Slack%20Community-4A154B?logo=slack&logoColor=white" alt="Join our Slack!">
-</a>
-<a href="https://twitter.com/intent/follow?original_referer=https%3A%2F%2Fpublish.twitter.com%2F%3FbuttonType%3DFollowButton%26query%3Dhttps%253A%252F%252Ftwitter.com%252Fpermit_io%26widget%3DButton&ref_src=twsrc%5Etfw&region=follow_link&screen_name=permit_io&tw_p=followbutton"><img src="https://img.shields.io/twitter/follow/permit_io?label=Follow%20%40permit_io&style=social">
-</a>
+<p align="center">
+  <a href="https://github.com/permitio/opal/actions/workflows/tests.yml?query=branch%3Amaster"><img src="https://github.com/permitio/opal/actions/workflows/tests.yml/badge.svg?branch=master" alt="Tests"></a>
+  <a href="https://pypi.org/project/opal-server/"><img src="https://img.shields.io/pypi/v/opal-server?label=opal-server&color=31C654" alt="opal-server on PyPI"></a>
+  <a href="https://pypi.org/project/opal-client/"><img src="https://img.shields.io/pypi/v/opal-client?label=opal-client&color=31C654" alt="opal-client on PyPI"></a>
+  <a href="https://pepy.tech/projects/opal-client"><img src="https://img.shields.io/pepy/dt/opal-client?label=downloads&color=blue" alt="Downloads"></a>
+  <a href="https://hub.docker.com/r/permitio/opal-client"><img src="https://img.shields.io/docker/pulls/permitio/opal-client?label=docker%20pulls&color=blue" alt="Docker pulls"></a>
+  <a href="https://bit.ly/permit-slack"><img src="https://img.shields.io/badge/Slack-community-4A154B?logo=slack&logoColor=white" alt="Join our Slack"></a>
+  <a href="https://x.com/permit_io"><img src="https://img.shields.io/badge/follow-%40permit__io-000000?logo=x&logoColor=white" alt="Follow @permit_io on X"></a>
+</p>
 
 ## What is OPAL?
 
@@ -140,6 +127,22 @@ If you like our project, please consider giving us a ⭐️
 </br>
 
 [![Button][join-slack-link]][badge-slack-link] </br> [![Button][follow-twitter-link]][badge-twitter-link]
+
+## Quick start
+
+OPAL needs Python 3.14 for the packages, and Docker for the images. From a checkout, with
+[uv](https://docs.astral.sh/uv/) 0.13.4 or later:
+
+```bash
+uv sync --locked                  # install the three packages and the development tools
+uv run --locked opal-server --help
+uv run --locked opal-client --help
+uv run --locked pytest            # run the unit tests
+```
+
+The images are built with `docker build -t permitio/opal-server --target server -f docker/Dockerfile .`
+and the same with `--target client` and `permitio/opal-client`. See
+[CONTRIBUTING.md](CONTRIBUTING.md#development) for the full setup.
 
 ## Contributing to OPAL
 

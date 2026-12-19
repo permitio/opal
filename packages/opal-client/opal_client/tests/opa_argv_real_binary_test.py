@@ -19,6 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
+from pathlib import Path
 
 import pytest
 from opal_client.engine.options import (
@@ -33,10 +35,15 @@ from opal_client.engine.runner import OpaRunner
 PROBE_ADDR = "127.0.0.1:18181"
 
 
-def _find_opa():
+def _find_opa() -> str | None:
     for env_var in ("OPAL_TEST_OPA_BINARY", "OPAL_INLINE_OPA_EXEC_PATH"):
         candidate = os.environ.get(env_var)
-        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if (
+            candidate is not None
+            and candidate != ""
+            and Path(candidate).is_file()
+            and os.access(candidate, os.X_OK)
+        ):
             return candidate
     return shutil.which("opa")
 
@@ -53,15 +60,16 @@ requires_opa = pytest.mark.skipif(
 )
 
 
-def _run_opa(args) -> str:
+def _run_opa(args: Iterable[str]) -> str:
     """Start opa with these args and return its first output.
 
     A flag error makes opa exit immediately; a good argv starts the
     server, so the call is bounded by a timeout and the process killed
     either way.
     """
+    assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     proc = subprocess.Popen(
-        [OPA_BINARY] + list(args),
+        [OPA_BINARY, *list(args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -75,7 +83,7 @@ def _run_opa(args) -> str:
     return out or ""
 
 
-def _argv_for(options: OpaServerOptions):
+def _argv_for(options: OpaServerOptions) -> list[str]:
     """The production argv builder, not a replica of it."""
     args = OpaRunner(options=options).get_arguments()
     # point the probe at a port the suite does not otherwise use
@@ -96,7 +104,7 @@ OPTION_CASES = {
 
 @requires_opa
 @pytest.mark.parametrize("name", sorted(OPTION_CASES))
-def test_real_opa_accepts_generated_argv(name):
+def test_real_opa_accepts_generated_argv(name: str) -> None:
     """Opa must not reject any flag OPAL generates."""
     argv = _argv_for(OPTION_CASES[name])
 
@@ -113,7 +121,7 @@ def test_real_opa_accepts_generated_argv(name):
 
 
 @requires_opa
-def test_real_opa_rejects_the_regression_argv():
+def test_real_opa_rejects_the_regression_argv() -> None:
     """The control: prove the probe can actually tell the two apart.
 
     Without this, a probe that never detects anything would make every test

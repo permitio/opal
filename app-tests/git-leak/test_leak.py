@@ -1,12 +1,16 @@
 import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 import requests
-from helpers import gitea_repo_url, list_seeded_repos, server_log_count
+from helpers import OpalServerClient, gitea_repo_url, list_seeded_repos, server_log_count
 from invariants import source_id
 
 
-def _wait_until(predicate, timeout=30, interval=0.5):
+def _wait_until(
+    predicate: Callable[[], object], timeout: float = 30, interval: float = 0.5
+) -> bool:
     """Poll ``predicate`` until true or ``timeout`` elapses.
 
     The predicates here read ``/internal`` via ``opal.stats()``, which does
@@ -27,7 +31,7 @@ def _wait_until(predicate, timeout=30, interval=0.5):
     return False
 
 
-def _load_scopes(opal, prefix, names):
+def _load_scopes(opal: OpalServerClient, prefix: str, names: list[str]) -> dict[str, Any]:
     """PUT a scope per repo, then force a second sync so all three caches fill.
 
     The first sync of a fresh scope takes the clone path, which populates only
@@ -67,7 +71,7 @@ def _load_scopes(opal, prefix, names):
 
 
 @pytest.mark.timeout(900)
-def test_churn_releases_caches(opal, repo_count):
+def test_churn_releases_caches(opal: OpalServerClient, repo_count: int) -> None:
     """Create then delete many scopes; the three caches must return to empty.
 
     FAILS on this branch (without PR2): delete_scope never purges the
@@ -77,7 +81,8 @@ def test_churn_releases_caches(opal, repo_count):
     n = min(repo_count, 100)
     repos = list_seeded_repos(n)
     loaded = _load_scopes(opal, "churn", repos)
-    assert loaded["repo_locks"] >= n and loaded["repos"] >= n, loaded
+    assert loaded["repo_locks"] >= n, loaded
+    assert loaded["repos"] >= n, loaded
     rss_loaded = loaded["rss_kb"]
 
     for i in range(n):
@@ -88,7 +93,7 @@ def test_churn_releases_caches(opal, repo_count):
     # observation (and to avoid 3x the HTTP round-trips per iteration).
     def _all_caches_empty() -> bool:
         s = opal.stats(samples=1)
-        return s["repo_locks"] == 0 and s["repos"] == 0 and s["repos_last_fetched"] == 0
+        return all(s[key] == 0 for key in ("repo_locks", "repos", "repos_last_fetched"))
 
     released = _wait_until(_all_caches_empty, timeout=60)
     stats = opal.stats()
@@ -100,13 +105,12 @@ def test_churn_releases_caches(opal, repo_count):
     # the loaded peak — without false-failing on allocator slack once PR2 lands.
     rss_budget = rss_loaded + max(100_000, rss_loaded // 2)
     assert stats["rss_kb"] <= rss_budget, (
-        f"RSS ballooned across churn: {rss_loaded} -> {stats['rss_kb']} kb "
-        f"(budget {rss_budget})"
+        f"RSS ballooned across churn: {rss_loaded} -> {stats['rss_kb']} kb (budget {rss_budget})"
     )
 
 
 @pytest.mark.timeout(900)
-def test_repeat_sync_rss_stays_bounded(opal, repo_count):
+def test_repeat_sync_rss_stays_bounded(opal: OpalServerClient, repo_count: int) -> None:
     """Re-syncing the *same* scopes must not leak per-sync memory (RSS guard).
 
     Deliberately an **RSS** guard, not a cache-count leak gate. The clone caches
@@ -140,9 +144,11 @@ def test_repeat_sync_rss_stays_bounded(opal, repo_count):
 
 
 @pytest.mark.timeout(900)
-def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
-    """Deleting one of two scopes that share a repo URL must not purge the
-    shared cache entry or break the surviving scope.
+@pytest.mark.usefixtures("repo_count")
+def test_shared_repo_survives_sibling_scope_delete(opal: OpalServerClient) -> None:
+    """Deleting one of two scopes that share a repo URL must not purge the shared cache entry.
+
+    It must not break the surviving scope either.
 
     Guards PR2 against *over*-purging: the GitPolicyFetcher caches are keyed by
     repo URL (source_id), not scope_id, and sharing one policy repo across many
@@ -168,9 +174,7 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
 
     # sanity: the survivor serves *before* the sibling delete, so a failure
     # after it can only be caused by the delete
-    served = _wait_until(
-        lambda: opal.get_scope_policy("shared-b").status_code == 200, timeout=120
-    )
+    served = _wait_until(lambda: opal.get_scope_policy("shared-b").status_code == 200, timeout=120)
     assert served, "shared-b never served before the sibling delete"
 
     # A delete has two purges, the serving worker's and the leader's, and each logs
@@ -183,10 +187,12 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
     )
 
     stats = opal.stats()
-    assert stats["repo_locks"] >= 1 and stats["repos"] >= 1, (
+    over_purge = (
         f"deleting scope shared-a purged the cache entry still referenced by "
         f"shared-b (over-purge): {stats}"
     )
+    assert stats["repo_locks"] >= 1, over_purge
+    assert stats["repos"] >= 1, over_purge
     resp = opal.get_scope_policy("shared-b")
     assert resp.status_code == 200, (
         f"shared-b stopped serving after its sibling was deleted "
@@ -201,9 +207,10 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
 # I1 stays: the repoint path has no local floor, so the OLD source's clone dir
 # remains on disk: the orphan sweep is off in this bed.
 @pytest.mark.invariant_exempt("I1")
-def test_scope_repoint_releases_old_repo_cache(opal, repo_count):
-    """Re-pointing a scope to a new repo URL must drain the OLD URL's cache
-    entries once the new source has taken over serving.
+def test_scope_repoint_releases_old_repo_cache(opal: OpalServerClient, repo_count: int) -> None:
+    """Re-pointing a scope to a new repo URL must drain the OLD URL's cache entries.
+
+    They must drain once the new source has taken over serving.
 
     ``PUT /scopes`` is create-or-update, so PUT-ing an existing scope_id with a
     *different* repo URL orphans the old URL's cache entries unless the purge
@@ -238,9 +245,7 @@ def test_scope_repoint_releases_old_repo_cache(opal, repo_count):
     fetched = _wait_until(lambda: opal.stats()["repos"] >= 1, timeout=600)
     assert fetched, f"refresh never populated the initial repo: {opal.stats()}"
 
-    served = _wait_until(
-        lambda: opal.get_scope_policy("repoint").status_code == 200, timeout=120
-    )
+    served = _wait_until(lambda: opal.get_scope_policy("repoint").status_code == 200, timeout=120)
     assert served, "repo_a never served before the repoint"
 
     # NON-VACUITY: the final assertion is "old_sid is absent from the key

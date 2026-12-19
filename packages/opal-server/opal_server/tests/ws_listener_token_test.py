@@ -10,9 +10,11 @@ with 403, with scopes (``OPAL_SCOPES``) or without.
 
 import pytest
 import websockets
+from opal_common.authentication.types import JWTClaims
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
+from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
     BOTH_MODES,
     _app,
@@ -20,19 +22,16 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
-
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+from websockets.asyncio.client import ClientConnection
 
 
-async def _connect(host: str, token: str):
+async def _connect(host: str, token: str) -> ClientConnection:
     return await websockets.connect(
         f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
     )
 
 
-def _connections(pubsub) -> int:
+def _connections(pubsub: PubSub) -> int:
     return len(pubsub.endpoint.endpoint.manager.active_connections)
 
 
@@ -44,8 +43,8 @@ def _connections(pubsub) -> int:
     ids=["listener", "scoped listener"],
 )
 async def test_a_listener_token_is_refused_at_the_handshake(
-    monkeypatch, scopes, claims
-):
+    monkeypatch: pytest.MonkeyPatch, *, scopes: bool, claims: JWTClaims
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     with capture_records() as logs:

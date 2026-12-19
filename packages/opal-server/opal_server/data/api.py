@@ -1,6 +1,7 @@
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import RedirectResponse
 from opal_common.authentication.authz import (
     require_peer_type,
     restrict_optional_topics_to_publish,
@@ -18,18 +19,26 @@ from opal_common.schemas.data import (
 )
 from opal_common.schemas.security import PeerType
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.data.external_source import external_source_answer
 from opal_server.pubsub import foreign_topics_for_log
 
+if TYPE_CHECKING:
+    from opal_server.data.data_update_publisher import DataUpdatePublisher
 
-def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
+
+def _report_for_log(report: DataUpdateReport) -> dict[str, Any]:
     """Render a client's update report for logging.
 
     Drops each entry's ``config`` (fetcher auth headers) and ``data``
     (inline payload), passes each entry's ``url`` through ``redact_url``,
     and names only the keys of the report's ``user_data`` (as
     ``user_data_keys``): a client puts what it likes there.
+
+    Args:
+        report: The client's report.
+
+    Returns:
+        The report as plain types, for the log.
     """
     rendered = report.model_dump(
         exclude={
@@ -54,6 +63,11 @@ def _restrict_topics_to_allowed_scopes(
     (``<scope_id>:data:...`` or ``<scope_id>:policy:...``), as ``/ws`` holds
     the token and ``POST /scopes/{scope_id}/data/update`` holds it to the
     scope it names. A token without the claim is not limited here.
+
+    Args:
+        authenticator: The server's authenticator.
+        claims: The token's claims.
+        update: The data update.
 
     Raises:
         HTTPException: 403, before anything is published, when the claim is
@@ -92,17 +106,63 @@ def _restrict_topics_to_allowed_scopes(
     )
 
 
+def _refuse_listener_and_scoped_tokens(claims: JWTClaims) -> None:
+    """Refuse (403) the server-wide data config to a listener token and a scoped token.
+
+    Raises:
+        HTTPException: 403 for a listener token or a token with an ``allowed_scopes`` claim.
+    """
+    if claims.get("peer_type") == PeerType.listener:
+        logger.warning(
+            "Refused GET {route} to a listener token: a listener token is for "
+            "an opal-client's own API; use a client or datasource token",
+            route=opal_server_config.DATA_CONFIG_ROUTE,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "A listener token may not get the server-wide data config: use "
+                "a client or datasource token"
+            ),
+        )
+    if "allowed_scopes" in claims:
+        logger.warning(
+            "Refused GET {route} to a token with allowed_scopes {allowed_scopes!r}: "
+            "it serves the server-wide data config",
+            route=opal_server_config.DATA_CONFIG_ROUTE,
+            allowed_scopes=claims["allowed_scopes"],
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "A token with an 'allowed_scopes' claim may not get the "
+                "server-wide data config: get a scope's data config with "
+                "GET /scopes/{scope_id}/data"
+            ),
+        )
+
+
 def init_data_updates_router(
-    data_update_publisher: DataUpdatePublisher,
+    data_update_publisher: DataUpdatePublisher | None,
     data_sources_config: ServerDataSourceConfig,
     authenticator: JWTAuthenticator,
-):
+) -> APIRouter:
+    """Create the router of the server-wide data routes.
+
+    Args:
+        data_update_publisher: Publishes the data updates the routes take; None
+            for a server without a publisher, whose POST route then fails (500).
+        data_sources_config: The data config the routes serve.
+        authenticator: Authenticates the callers.
+
+    Returns:
+        The router.
+    """
     router = APIRouter()
 
-    @router.get(opal_server_config.ALL_DATA_ROUTE)
-    async def default_all_data():
-        """A fake data source configured to be fetched by the default data
-        source config.
+    @router.get(opal_server_config.ALL_DATA_ROUTE, response_model=None)
+    async def default_all_data() -> dict[str, Any]:
+        """A fake data source configured to be fetched by the default data source config.
 
         If the user deploying OPAL did not set DATA_CONFIG_SOURCES
         properly, OPAL clients will be hitting this route, which will
@@ -116,10 +176,10 @@ def init_data_updates_router(
     @router.post(
         opal_server_config.DATA_CALLBACK_DEFAULT_ROUTE,
         dependencies=[Depends(authenticator)],
+        response_model=None,
     )
-    async def log_client_update_report(report: DataUpdateReport):
-        """A data update callback to be called by the OPAL client after
-        completing an update.
+    async def log_client_update_report(report: DataUpdateReport) -> dict[str, Any]:
+        """A data update callback to be called by the OPAL client after completing an update.
 
         If the user deploying OPAL-client did not set
         OPAL_DEFAULT_UPDATE_CALLBACKS properly, this method will be
@@ -149,12 +209,14 @@ def init_data_updates_router(
         },
     )
     async def get_data_sources_config(
-        authorization: Optional[str] = Header(None),
-        claims: JWTClaims = Depends(authenticator),
-    ):
-        """Provides OPAL clients with their base data config, meaning from
-        where they should fetch a *complete* picture of the policy data they
-        need.
+        authorization: Annotated[str | None, Header()] = None,
+        *,
+        claims: Annotated[JWTClaims, Depends(authenticator)],
+    ) -> DataSourceConfig | RedirectResponse:
+        """Provides OPAL clients with their base data config.
+
+        That is from where they should fetch a *complete* picture of the
+        policy data they need.
 
         Clients will use this config to pull all data when they
         initially load and when they are reconnected to server after a
@@ -169,85 +231,60 @@ def init_data_updates_router(
         With authentication off the claims are empty, and nothing is
         refused.
         """
-        if claims.get("peer_type") == PeerType.listener:
-            logger.warning(
-                "Refused GET {route} to a listener token: a listener token is for "
-                "an opal-client's own API; use a client or datasource token",
-                route=opal_server_config.DATA_CONFIG_ROUTE,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "A listener token may not get the server-wide data config: use "
-                    "a client or datasource token"
-                ),
-            )
-        if "allowed_scopes" in claims:
-            logger.warning(
-                "Refused GET {route} to a token with allowed_scopes {allowed_scopes!r}: "
-                "it serves the server-wide data config",
-                route=opal_server_config.DATA_CONFIG_ROUTE,
-                allowed_scopes=claims["allowed_scopes"],
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "A token with an 'allowed_scopes' claim may not get the "
-                    "server-wide data config: get a scope's data config with "
-                    "GET /scopes/{scope_id}/data"
-                ),
-            )
+        _refuse_listener_and_scoped_tokens(claims)
         if data_sources_config.config is not None:
             logger.info("Serving source configuration")
             return data_sources_config.config
-        elif data_sources_config.external_source_url is not None:
+        if data_sources_config.external_source_url is not None:
             # The external source gets the client's token: in the redirect's
             # URL, or in a header when the server fetches the config itself.
             # With authentication on, the authenticator has already refused a
             # request without one; with it off, the client may send none.
             return await external_source_answer(
                 str(data_sources_config.external_source_url),
-                get_token_from_header(authorization),
+                None if authorization is None else get_token_from_header(authorization),
             )
-        else:
-            logger.error(
-                "data source configuration is invalid: neither an inline config "
-                "nor an external_source_url was provided"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Did not find a data source configuration!",
-            )
+        logger.error(
+            "data source configuration is invalid: neither an inline config "
+            "nor an external_source_url was provided"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Did not find a data source configuration!",
+        )
 
-    @router.post(opal_server_config.DATA_CONFIG_ROUTE)
+    @router.post(opal_server_config.DATA_CONFIG_ROUTE, response_model=None)
     async def publish_data_update_event(
-        update: DataUpdate, claims: JWTClaims = Depends(authenticator)
-    ):
-        """Provides data providers (i.e: one of the backend services owned by
-        whomever deployed OPAL) with the ability to push incremental policy
-        data updates to OPAL clients.
+        update: DataUpdate, claims: Annotated[JWTClaims, Depends(authenticator)]
+    ) -> dict[str, Any]:
+        """Lets data providers push incremental policy data updates to OPAL clients.
+
+        Data providers are e.g. one of the backend services owned by whomever
+        deployed OPAL.
 
         Each update contains instructions on:
         - how to fetch the data
         - where should OPAL client store the data in OPA document hierarchy
-        - what clients should receive the update (through topics, only clients subscribed to provided topics will be notified)
+        - what clients should receive the update (through topics, only clients
+          subscribed to provided topics will be notified)
 
         Answers ``{"status": "ok"}``, or ``{"status": "ok", "delivered": false}``
         while a broadcaster backbone gap freezes publishes
         (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got the update.
         """
         try:
-            require_peer_type(
-                authenticator, claims, PeerType.datasource
-            )  # may throw Unauthorized
+            require_peer_type(authenticator, claims, PeerType.datasource)  # may throw Unauthorized
             restrict_optional_topics_to_publish(
                 authenticator, claims, update
             )  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {repr(e)}")
+            logger.error("Unauthorized to publish update: {!r}", e)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 
+        if data_update_publisher is None:
+            msg = "The server publishes no data updates: OPAL_PUBLISHER_ENABLED is off"
+            raise RuntimeError(msg)
         frozen = data_update_publisher.would_freeze(update)
         await data_update_publisher.publish_data_updates(update)
         if frozen:

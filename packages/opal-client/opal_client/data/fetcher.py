@@ -1,21 +1,27 @@
 import asyncio
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Self
 
 from opal_client.config import opal_client_config
-from opal_client.policy_store.base_policy_store_client import JsonableValue
 from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
-from opal_common.fetcher.events import FetcherConfig
-from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import TracebackType
+
+    from opal_client.policy_store.base_policy_store_client import JsonableValue
+    from opal_common.fetcher.events import FetcherConfig
+    from opal_common.fetcher.fetch_targets import EntryFetchGuard
 
 
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, *, entry_guard: Optional[EntryFetchGuard] = None):
-        """
+    def __init__(self, *, entry_guard: EntryFetchGuard | None = None) -> None:
+        """Creates the fetching engine, retrying as OPAL_DATA_UPDATER_CONN_RETRY says.
+
         Args:
             entry_guard (EntryFetchGuard, optional): for a fetcher of data source
                 entries, or of the callbacks a data update message names, what
@@ -33,27 +39,39 @@ class DataFetcher:
             entry_guard=entry_guard,
         )
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         await self.start()
         return self
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         """Context handler to terminate internal tasks."""
         await self.stop()
 
-    async def start(self):
+    async def start(self) -> None:
+        """Starts the fetching engine's workers."""
         self._engine.start_workers()
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Release internal tasks and resources."""
         await self._engine.terminate_workers()
 
     async def handle_url(
-        self, url: str, config: dict, data: Optional[JsonableValue]
-    ) -> Optional[JsonableValue]:
+        self,
+        url: str | None,
+        config: FetcherConfig | dict[str, Any] | None,
+        data: JsonableValue | None,
+    ) -> JsonableValue | None:
         """Helper function wrapping self._engine.handle_url."""
         if data is not None:
-            logger.info("Data provided inline for url: {url}", url=redact_url(url))
+            logger.info(
+                "Data provided inline for url: {url}",
+                url=None if url is None else redact_url(url),
+            )
             return data
 
         if url is None:
@@ -63,17 +81,17 @@ class DataFetcher:
         logger.info("Fetching data from url: {url}", url=redact_url(url))
         try:
             # ask the engine to get our data
-            response = await self._engine.handle_url(url, config=config)
-            return response
-        except asyncio.TimeoutError:
+            return await self._engine.handle_url(url, config=config)
+        except TimeoutError:
             logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
             raise
 
     async def handle_urls(
-        self, urls: List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]
-    ) -> List[Tuple[str, FetcherConfig, Any]]:
-        """Fetch data for each given url with the (optional) fetching
-        configuration; return the resulting data mapped to each URL.
+        self, urls: Sequence[tuple[str, FetcherConfig, JsonableValue | None]]
+    ) -> list[tuple[str, FetcherConfig, Any]]:
+        """Fetch data for each given url with the (optional) fetching configuration.
+
+        Returns the resulting data mapped to each URL.
 
         Args:
             urls (List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]): Urls
@@ -82,7 +100,6 @@ class DataFetcher:
         Returns:
             List[Tuple[str,FetcherConfig, Any]]: urls mapped to their resulting fetched data
         """
-
         # tasks
         tasks = []
         # create a task for each url
@@ -92,10 +109,8 @@ class DataFetcher:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Map results with their matching urls and config
-        results_with_url_and_config = [
+        return [
             (url, config, result)
-            for (url, config, data), result in zip(urls, results)
-            if result is not None  # FIXME ignores None results
+            for (url, config, data), result in zip(urls, results, strict=False)
+            if result is not None  # a None result (no data and no url) is left out
         ]
-
-        return results_with_url_and_config

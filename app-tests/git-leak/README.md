@@ -52,8 +52,8 @@ Postgres and `blackhole` are internal to the compose network.
 ## Run
 ```bash
 cd app-tests/git-leak
-python -m pytest -v --boot-scopes=50              # full set
-python -m pytest test_leak.py -v --boot-scopes=20 # just the leak gates
+uv run --locked --group git-leak pytest -v --boot-scopes=50              # full set
+uv run --locked --group git-leak pytest test_leak.py -v --boot-scopes=20 # just the leak gates
 ```
 Useful flags: `--boot-scopes=N` (any N), `--keep-stack` (skip teardown),
 env `BOOT_TARGET_SECONDS=120` (tighten the boot gate), env
@@ -137,8 +137,8 @@ Notes on the guards:
   direction).
 
 ## Requires
-Docker + docker compose v2, plus host Python 3.14 with this directory's
-requirements: `python -m pip install --require-hashes -r requirements.txt`.
+Docker + docker compose v2, plus uv and host Python 3.14, with the git-leak group from the repository root:
+`uv sync --locked --group git-leak`.
 
 ## Notes
 - Auth is disabled in the stack: `OPAL_AUTH_PUBLIC_KEY` is left unset and

@@ -1,10 +1,13 @@
-"""Fixtures of the E2E suite: one compose stack for the whole run, with its
-policy repo on the stack's Gitea, or on github.com over SSH in the GitHub
-lane, and the servers' broadcast channel on Postgres, or on Redis in the Redis
-lane."""
+"""Fixtures of the E2E suite: one compose stack for the whole run.
+
+The stack has its policy repo on the stack's Gitea, or on github.com over SSH
+in the GitHub lane, and the servers' broadcast channel on Postgres, or on
+Redis in the Redis lane.
+"""
 
 import os
 from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from stack import (
@@ -52,15 +55,20 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     lane = config.getoption("--policy-repo")
-    if lane == "github" and not os.environ.get(DEPLOY_KEY_VARIABLE):
-        raise pytest.UsageError(
+    if lane == "github" and not os.environ.get(DEPLOY_KEY_VARIABLE, ""):
+        msg = (
             f"--policy-repo=github pushes to the policy repo on github.com: set "
             f"{DEPLOY_KEY_VARIABLE} to a deploy key with write access"
         )
+        raise pytest.UsageError(msg)
 
 
-def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
-    logs = config.stash.get(_COMPOSE_LOGS, None)
+def pytest_terminal_summary(
+    terminalreporter: pytest.TerminalReporter,
+    exitstatus: pytest.ExitCode,  # noqa: ARG001  # pytest's hook signature
+    config: pytest.Config,
+) -> None:
+    logs = config.stash.get(_COMPOSE_LOGS, "")
     if logs:
         terminalreporter.section("docker compose logs")
         terminalreporter.write(logs)
@@ -68,12 +76,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
 
 @pytest.fixture(scope="session")
 def lane(request: pytest.FixtureRequest) -> str:
-    return request.config.getoption("--policy-repo")
+    # The option's value is one of its str choices.
+    return cast(str, request.config.getoption("--policy-repo"))
 
 
 @pytest.fixture(scope="session")
 def broadcaster(request: pytest.FixtureRequest) -> str:
-    return request.config.getoption("--broadcaster")
+    # The option's value is one of its str choices.
+    return cast(str, request.config.getoption("--broadcaster"))
 
 
 @pytest.fixture(scope="session")
@@ -147,10 +157,15 @@ def policy_repo(
 
 @pytest.fixture(scope="session")
 def fleet(
-    compose: Compose, auth: OpalAuth, broadcaster: str, policy_repo: PolicyRepo
+    compose: Compose,
+    auth: OpalAuth,
+    broadcaster: str,
+    policy_repo: PolicyRepo,  # noqa: ARG001  # the stack starts once its policy repo exists
 ) -> Fleet:
-    """The whole stack, up once each client has connected to a server and
-    loaded the policy and the static data."""
+    """The whole stack, up once each client has connected to a server.
+
+    By then each client has also loaded the policy and the static data.
+    """
     compose("up", "--detach", "--wait", "--wait-timeout", "300")
     running = compose("ps", "--status", "running", "--format", "{{.Service}}")
     for service in ("opal_server", "opal_client"):

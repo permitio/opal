@@ -3,7 +3,7 @@ import time
 
 import pytest
 import requests
-from helpers import compose, gitea_repo_url, list_seeded_repos
+from helpers import OpalServerClient, compose, gitea_repo_url, list_seeded_repos
 
 
 @pytest.mark.timeout(2400)
@@ -11,7 +11,7 @@ from helpers import compose, gitea_repo_url, list_seeded_repos
 # fixture's before/after pid comparison spans two container generations —
 # same exemption every force-recreating test in test_boot_states.py carries.
 @pytest.mark.allow_worker_restart
-def test_boot_loads_all_scopes(opal, repo_count):
+def test_boot_loads_all_scopes(opal: OpalServerClient, repo_count: int) -> None:
     """Measure how long a fresh boot takes to *serve* all scope repos.
 
     On master boot-sync is serial and slow (the ~20-min problem at scale). PR1
@@ -39,7 +39,7 @@ def test_boot_loads_all_scopes(opal, repo_count):
     n = repo_count
     repos = list_seeded_repos(n)
     scope_ids = [f"boot-{i}" for i in range(n)]
-    for scope_id, name in zip(scope_ids, repos):
+    for scope_id, name in zip(scope_ids, repos, strict=False):
         opal.put_scope(scope_id, gitea_repo_url(name))
 
     # Start the clock at the recreate, not after wait_healthy: preload_scopes()
@@ -72,10 +72,7 @@ def test_boot_loads_all_scopes(opal, repo_count):
         time.sleep(2)
     elapsed = time.time() - start
 
-    BOOT_TARGET_SECONDS = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
-    print(
-        f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s "
-        f"(target {BOOT_TARGET_SECONDS}s)"
-    )
+    boot_target_seconds = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
+    print(f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {boot_target_seconds}s)")
     assert len(served) == n, f"only {len(served)}/{n} scopes served after boot"
-    assert elapsed < BOOT_TARGET_SECONDS, f"boot too slow: {elapsed:.1f}s"
+    assert elapsed < boot_target_seconds, f"boot too slow: {elapsed:.1f}s"

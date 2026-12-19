@@ -4,18 +4,19 @@
 # it, vuln.sh scans and decides on its own, and runs the same way on any clone. It needs the
 # network: it downloads uv, Trivy, the package metadata and the vulnerability database.
 #
-# opal-common, opal-client and opal-server read their install_requires from
-# packages/requirements.txt and packages/<pkg>/requirements.txt, and those ranges are what every
-# downstream install resolves. uv pip compile resolves the four files together for each Python the
-# packages and images support (CPython 3.14) on manylinux x86_64, from wheels only, into two trees
-# of exact pins, each the union of its Pythons' pins:
+# opal-common, opal-client and opal-server declare their dependency ranges in their pyproject.toml
+# files, and those ranges are what every downstream install resolves. package_ranges.py gathers
+# them, and uv pip compile resolves them together for each Python the packages and images support
+# (CPython 3.14) on manylinux x86_64, from wheels only, into two trees of exact pins, each the union
+# of its Pythons' pins:
 #
 #   floor    every direct requirement at the lowest version its range admits (lowest-direct)
 #   ceiling  every requirement at the newest version its range admits
 #
 # With --prepare, it only installs uv and Trivy with fetch-tool.sh and writes the trees as
-# <directory>/floor/requirements.txt and <directory>/ceiling/requirements.txt; the directory must
-# not exist. Without it, it writes them to a temporary directory and runs trivy.sh block on both,
+# <directory>/floor/requirements.txt, <directory>/ceiling/requirements.txt and
+# <directory>/lock/requirements.txt, the pins of uv.lock; the directory must
+# not exist. Without it, it writes them to a temporary directory and runs trivy.sh block on each,
 # which fails on a vulnerability of HIGH or CRITICAL severity that has a fixed version.
 #
 # Everything it prints is inside a stop-commands block, so that no tool output can issue a
@@ -57,16 +58,19 @@ else
   trees=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vuln.XXXXXX") ||
     fail "creating a temporary directory failed"
 fi
-mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories failed"
+mkdir -- "$trees/floor" "$trees/ceiling" "$trees/lock" || fail "creating the tree directories failed"
 
-files=(packages/requirements.txt packages/opal-common/requirements.txt
-  packages/opal-client/requirements.txt packages/opal-server/requirements.txt)
+ranges="$trees/ranges.in"
+python3 .github/scripts/package_ranges.py packages/opal-common/pyproject.toml \
+  packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml >"$ranges" ||
+  fail "reading the dependency ranges of the packages failed"
+files=("$ranges")
 pythons=(3.14)
 compile=(bin/uv pip compile --no-config --no-header --quiet --no-build
   --index-url https://pypi.org/simple --python-platform x86_64-manylinux_2_28)
 resolved="$trees/resolved"
 mkdir -- "$resolved" || fail "creating the resolution directory failed"
-echo "vuln: resolving the floor and the ceiling of ${files[*]} for Python ${pythons[*]}"
+echo "vuln: resolving the floor and the ceiling of the packages' ranges for Python ${pythons[*]}"
 for tree in floor ceiling; do
   options=()
   [[ $tree != floor ]] || options=(--resolution lowest-direct)
@@ -77,13 +81,17 @@ for tree in floor ceiling; do
   sort -u -- "$resolved/$tree"-*.txt >"$trees/$tree/requirements.txt" ||
     fail "writing the $tree failed"
 done
+# The lockfile: every pin uv.lock holds, for every group, which is what the repository's own
+# installs resolve. Its pins are exact, so it is scanned as it is.
+bin/uv export --locked --all-packages --all-groups --no-emit-workspace --no-hashes \
+  --format requirements-txt -o "$trees/lock/requirements.txt" || fail "exporting uv.lock failed"
 if [[ -n $prepare ]]; then
   echo "vuln: prepared uv, Trivy and the trees in $trees"
   exit 0
 fi
 
 worst=0
-for tree in floor ceiling; do
+for tree in floor ceiling lock; do
   echo "vuln: $tree"
   code=0
   .github/scripts/trivy.sh block "$trees/$tree/requirements.txt" || code=$?

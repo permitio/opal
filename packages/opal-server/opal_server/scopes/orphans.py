@@ -1,6 +1,7 @@
-"""The orphan sweep: every SCOPES_ORPHAN_SWEEP_INTERVAL seconds, the scopes
-leader removes the scope clones in BASE_DIR's git_sources that no stored
-scope uses.
+"""The orphan sweep: the scopes leader removes the clones no stored scope uses.
+
+Every SCOPES_ORPHAN_SWEEP_INTERVAL seconds, the scopes leader removes the
+scope clones in BASE_DIR's git_sources that no stored scope uses.
 
 A clone stops being used when its scopes are deleted while the purge
 broadcast is lost, when a scope's source moves to another URL, branch shard
@@ -71,14 +72,13 @@ import stat
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING
 
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
-from opal_common.schemas.scopes import Scope
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
@@ -91,6 +91,12 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.readiness import required_source_ids
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from opal_common.schemas.scopes import Scope
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 # Clones a look tries to remove, whatever comes of each: a look that finds
 # many clones unused at once spreads their removal over several. A try reads
@@ -157,14 +163,14 @@ class SweepOutcome:
     lock_files_removed: int = 0
 
 
-class _Undecided(Exception):
-    """A look that decides nothing more: ``outcome`` says why; ``counted``,
-    ``unused`` and ``removed`` what it had seen and done by then;
-    ``forget``, whether its sightings go with it."""
+class _UndecidedError(Exception):
+    """A look that decides nothing more.
 
-    def __init__(
-        self, outcome: str, why: str, unused: int = 0, *, forget: bool = True
-    ) -> None:
+    ``outcome`` says why; ``counted``, ``unused`` and ``removed`` what it had
+    seen and done by then; ``forget``, whether its sightings go with it.
+    """
+
+    def __init__(self, outcome: str, why: str, unused: int = 0, *, forget: bool = True) -> None:
         super().__init__(why)
         self.outcome = outcome
         self.counted = 0
@@ -179,15 +185,16 @@ class _Backoff:
     retry_at: float
 
 
-def _counted_clones(clones: Path) -> Tuple[Set[str], Set[str]]:
-    """The names like a source id in ``clones``: those of real directories, and
-    those of symlinks; none when ``clones`` is not there yet.
+def _counted_clones(clones: Path) -> tuple[set[str], set[str]]:
+    """The names like a source id in ``clones``: those of real directories, and of symlinks.
+
+    None when ``clones`` is not there yet.
 
     Raises:
         OSError: ``clones`` cannot be listed.
     """
-    found: Set[str] = set()
-    links: Set[str] = set()
+    found: set[str] = set()
+    links: set[str] = set()
     try:
         with os.scandir(clones) as entries:
             for entry in entries:
@@ -202,10 +209,11 @@ def _counted_clones(clones: Path) -> Tuple[Set[str], Set[str]]:
     return found, links
 
 
-def _gone_clones_with_lock_files(clones: Path) -> Set[str]:
-    """The source ids whose clone's lock file (git_cli.clone_lock_path) is in
-    ``clones`` while nothing there is named like the clone itself; none when
-    ``clones`` is not there yet.
+def _gone_clones_with_lock_files(clones: Path) -> set[str]:
+    """The source ids whose clone's lock file is in ``clones`` while the clone is not.
+
+    The lock file is git_cli.clone_lock_path's, and nothing there is named
+    like the clone itself; none when ``clones`` is not there yet.
 
     Raises:
         OSError: ``clones`` cannot be listed.
@@ -215,7 +223,7 @@ def _gone_clones_with_lock_files(clones: Path) -> Set[str]:
             names = {entry.name for entry in entries}
     except FileNotFoundError:
         return set()
-    gone: Set[str] = set()
+    gone: set[str] = set()
     for name in names:
         if not name.startswith("."):
             continue
@@ -227,25 +235,48 @@ def _gone_clones_with_lock_files(clones: Path) -> Set[str]:
     return gone
 
 
-def _clone_of(scope: Scope) -> Optional[str]:
+def _clone_of(scope: Scope) -> str | None:
     """The source id of the clone a scope uses; None for no git source."""
-    if not isinstance(scope.policy, GitPolicyScopeSource):
+    if not isinstance(scope.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
         return None
     return GitPolicyFetcher.source_id(scope.policy)
 
 
-def _scope_ids_in_clone(clone: Path) -> Set[str]:
-    """The scope ids the clone's local branches name, loose or packed: each as
-    written and, for a ``scopes-hex/`` branch or one whose name is hex, decoded
-    too.
+def _branches_by_clone(scopes: Sequence[Scope]) -> dict[str, set[str]]:
+    """The branches the stored scopes track in each clone they use, by source id."""
+    branches: dict[str, set[str]] = {}
+    for scope in scopes:
+        source_id = _clone_of(scope)
+        if source_id is not None:
+            branches.setdefault(source_id, set()).add(scope.policy.branch)
+    return branches
+
+
+def _scope_ids_in_clone(clone: Path) -> set[str]:
+    """The scope ids the clone's local branches name, loose or packed.
+
+    Each as written and, for a ``scopes-hex/`` branch or one whose name is
+    hex, decoded too.
 
     Nothing through a symlink; a clone whose refs cannot be read names
     none.
     """
     git_dir = clone / ".git"
-    names: Set[str] = set()
+    names = _packed_scope_branches(git_dir) | _loose_scope_branches(git_dir)
+    ids = set(names)
+    for name in names:
+        try:
+            ids.add(bytes.fromhex(name).decode("utf-8"))
+        except ValueError:
+            continue
+    return ids
+
+
+def _packed_scope_branches(git_dir: Path) -> set[str]:
+    """The names after a scope branch prefix of the clone's packed refs; none unreadable."""
+    names: set[str] = set()
     try:
-        with open(git_dir / "packed-refs", encoding="utf-8", errors="replace") as f:
+        with (git_dir / "packed-refs").open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 ref = line.rstrip("\n").partition(" ")[2]
                 for prefix in _SCOPE_BRANCH_PREFIXES:
@@ -253,6 +284,12 @@ def _scope_ids_in_clone(clone: Path) -> Set[str]:
                         names.add(ref[len(prefix) :])
     except OSError:
         pass
+    return names
+
+
+def _loose_scope_branches(git_dir: Path) -> set[str]:
+    """The names after a scope branch prefix of the clone's loose refs; none through a symlink."""
+    names: set[str] = set()
     for prefix in _SCOPE_BRANCH_PREFIXES:
         loose = git_dir / prefix.rstrip("/")
         try:
@@ -263,40 +300,35 @@ def _scope_ids_in_clone(clone: Path) -> Set[str]:
             continue
         for root, _, files in os.walk(loose, followlinks=False):
             for name in files:
-                names.add(os.path.relpath(os.path.join(root, name), loose))
-    ids = set(names)
-    for name in names:
-        try:
-            ids.add(bytes.fromhex(name).decode("utf-8"))
-        except ValueError:
-            continue
-    return ids
+                names.add(os.path.relpath(Path(root) / name, loose))
+    return names
 
 
-async def _bounded(read):
-    """``read`` bounded by SCOPES_STORE_READ_TIMEOUT (0 or less: no bound), as
-    every read of the store a look makes is: the Redis client has no socket
-    timeout, so a connection left half-open would otherwise hang the look,
-    and under a source's lock_source, that source too.
+async def _bounded[T](read: Awaitable[T]) -> T:
+    """``read`` bounded by SCOPES_STORE_READ_TIMEOUT (0 or less: no bound).
+
+    As every read of the store a look makes is: the Redis client has no
+    socket timeout, so a connection left half-open would otherwise hang the
+    look, and under a source's lock_source, that source too.
 
     Raises:
-        _Undecided: the read timed out.
+        _UndecidedError: the read timed out.
     """
     timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
     if timeout <= 0:
         return await read
     try:
         return await asyncio.wait_for(read, timeout=timeout)
-    except asyncio.TimeoutError:
-        raise _Undecided(
-            "store_error", f"reading the scopes took more than {timeout}s"
-        ) from None
+    except TimeoutError:
+        msg = "store_error"
+        raise _UndecidedError(msg, f"reading the scopes took more than {timeout}s") from None
 
 
-def _required_source_ids(scopes: Sequence[Scope]) -> Set[str]:
-    """The clones of SCOPES_READY_REQUIRED_REPOS that readiness waits for
-    (readiness.RequiredClonesLatch), kept whatever the store says: of each
-    required URL, the clones its stored scopes use (one per set of
+def _required_source_ids(scopes: Sequence[Scope]) -> set[str]:
+    """The clones of SCOPES_READY_REQUIRED_REPOS that readiness waits for.
+
+    As readiness.RequiredClonesLatch waits for them, kept whatever the store
+    says: of each required URL, the clones its stored scopes use (one per set of
     credentials), and while no stored scope uses it, the clones that sources
     without credentials use (GitPolicyFetcher.repo_source_ids).
 
@@ -309,19 +341,16 @@ def _required_source_ids(scopes: Sequence[Scope]) -> Set[str]:
     if not opal_server_config.SCOPES_READY_REQUIRED_REPOS:
         return set()
     stored = required_source_ids(
-        (scope, source_id)
-        for scope in scopes
-        if (source_id := _clone_of(scope)) is not None
+        (scope, source_id) for scope in scopes if (source_id := _clone_of(scope)) is not None
     )
-    kept: Set[str] = set()
+    kept: set[str] = set()
     for url in opal_server_config.SCOPES_READY_REQUIRED_REPOS:
         kept.update(stored.get(url) or GitPolicyFetcher.repo_source_ids(url))
     return kept
 
 
 class OrphanCloneSweeper:
-    """The leader's orphan sweep over BASE_DIR's git_sources (see the module
-    docstring).
+    """The leader's orphan sweep over BASE_DIR's git_sources (see the module docstring).
 
     Args:
         base_dir: BASE_DIR.
@@ -333,7 +362,7 @@ class OrphanCloneSweeper:
     def __init__(
         self,
         base_dir: Path,
-        scopes,
+        scopes: ScopeRepository,
         *,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -343,17 +372,18 @@ class OrphanCloneSweeper:
         self._clock = clock
         self._wall_clock = wall_clock
         # source id -> when a look first found it unused, since none found it used.
-        self._first_seen: Dict[str, float] = {}
-        self._backoff: Dict[str, _Backoff] = {}
+        self._first_seen: dict[str, float] = {}
+        self._backoff: dict[str, _Backoff] = {}
         # Symlinks named like a clone this sweeper warned about, once each.
-        self._links_warned: Set[str] = set()
+        self._links_warned: set[str] = set()
         # None, or since a refusal: -1 until a look is allowed again, then how
         # many scopes the last allowed look read.
-        self._refused_since: Optional[int] = None
+        self._refused_since: int | None = None
 
     async def run(self) -> None:
-        """Look every SCOPES_ORPHAN_SWEEP_INTERVAL seconds (on), the first one
-        an interval after the start, until cancelled.
+        """Look every SCOPES_ORPHAN_SWEEP_INTERVAL seconds (on), until cancelled.
+
+        The first one an interval after the start.
 
         A look that fails is logged and forgets every sighting.
         """
@@ -370,7 +400,7 @@ class OrphanCloneSweeper:
         while True:
             # A whole interval by the sightings' clock: a timer that fires a
             # little early would otherwise put every removal off by a look.
-            while (left := last + interval - self._clock()) > 0:
+            while (left := last + interval - self._clock()) > 0:  # noqa: ASYNC110  # a timed wait
                 await asyncio.sleep(left)
             last = self._clock()
             try:
@@ -386,11 +416,14 @@ class OrphanCloneSweeper:
             interval: Seconds between looks: the least time between a
                 clone's two sightings, and the unit of a failed removal's
                 wait.
+
+        Returns:
+            What the look did.
         """
         lock_files_removed = await self._remove_gone_lock_files()
         try:
             outcome = await self._look(interval)
-        except _Undecided as e:
+        except _UndecidedError as e:
             if e.forget:
                 self._first_seen.clear()
             outcome = SweepOutcome(
@@ -405,9 +438,7 @@ class OrphanCloneSweeper:
         else:
             metrics.gauge("opal_server.scopes.orphan_clone_dirs", outcome.unused)
         outcome = replace(outcome, lock_files_removed=lock_files_removed)
-        metrics.increment(
-            "opal_server.scopes.orphan_sweep", tags={"outcome": outcome.outcome}
-        )
+        metrics.increment("opal_server.scopes.orphan_sweep", tags={"outcome": outcome.outcome})
         logger.info(
             "Orphan sweep: {counted} clone dirs, {unused} unused, {removed} removed, "
             "outcome {outcome} ({failed} failed, {busy} kept busy, {used_again} used "
@@ -427,8 +458,9 @@ class OrphanCloneSweeper:
         return outcome
 
     async def _remove_gone_lock_files(self) -> int:
-        """Remove the lock files of the clones that are gone, whatever the
-        store says (see the module docstring); how many went.
+        """Remove the lock files of the clones that are gone, whatever the store says.
+
+        See the module docstring; returns how many went.
 
         One a task of this process holds (source_busy) is kept for the next
         look; each other one is removed under its lock_source, so that no
@@ -474,17 +506,7 @@ class OrphanCloneSweeper:
                     GitPolicyFetcher.repo_locks.pop(source_id, None)
 
     async def _look(self, interval: float) -> SweepOutcome:
-        try:
-            counted, links = await run_sync(_counted_clones, self._clones)
-        except OSError as e:
-            raise _Undecided("disk_error", f"cannot list {self._clones}: {e!r}")
-        for name in sorted(links - self._links_warned):
-            self._links_warned.add(name)
-            logger.warning(
-                "Orphan sweep: {path} is a symlink, not a scope clone: never "
-                "counted or removed",
-                path=str(self._clones / name),
-            )
+        counted = await self._list_clones()
         if not counted:
             self._first_seen.clear()
             self._backoff.clear()
@@ -492,14 +514,10 @@ class OrphanCloneSweeper:
         read_at = self._wall_clock()
         try:
             listed, scopes = await _bounded(self._read_scopes())
-        except _Undecided as e:
+        except _UndecidedError as e:
             e.counted = len(counted)
             raise
-        branches: Dict[str, Set[str]] = {}
-        for scope in scopes:
-            source_id = _clone_of(scope)
-            if source_id is not None:
-                branches.setdefault(source_id, set()).add(scope.policy.branch)
+        branches = _branches_by_clone(scopes)
         used = set(branches)
         # The required clones are kept whatever the store says, so they count
         # on neither side of the share: what is judged is what the store must
@@ -507,63 +525,19 @@ class OrphanCloneSweeper:
         judged = counted - _required_source_ids(scopes)
         unused = judged - used
         try:
-            self._refuse_unless_vouched(
-                listed, scopes, judged, unused, orphan_sweep_max_share()
-            )
-        except _Undecided as e:
+            self._refuse_unless_vouched(listed, scopes, judged, unused, orphan_sweep_max_share())
+        except _UndecidedError as e:
             e.counted = len(counted)
             raise
         now = self._clock()
-        for source_id in list(self._first_seen):
-            if source_id not in unused:
-                del self._first_seen[source_id]
-        for source_id in list(self._backoff):
-            if source_id not in unused:
-                del self._backoff[source_id]
-        if self._refused_since is not None:
-            # After a refusal the store may still be refilling: a clone goes
-            # only once two looks in a row found the store no bigger.
-            if self._refused_since < 0 or len(scopes) > self._refused_since:
-                self._first_seen.clear()
-                self._refused_since = len(scopes)
-            else:
-                self._refused_since = None
-        for source_id in unused:
-            self._first_seen.setdefault(source_id, now)
-        due = sorted(
-            (
-                source_id
-                for source_id, seen in self._first_seen.items()
-                if now - seen >= interval
-                and (
-                    source_id not in self._backoff
-                    or now >= self._backoff[source_id].retry_at
-                )
-            ),
-            key=lambda source_id: (self._first_seen[source_id], source_id),
-        )
+        self._note_unused(unused, len(scopes), now)
+        due = self._due(now, interval)
         waiting = sum(1 for s in unused if now - self._first_seen[s] < interval)
-        tally = {"removed": 0, "failed": 0, "busy": 0, "used": 0}
-        tried = 0
-        for source_id in due:
-            if tried >= _MAX_REMOVALS_PER_SWEEP:
-                break
-            if source_busy(source_id):
-                tally["busy"] += 1
-                self._kept_busy(source_id, "a sync, purge or git op of it runs")
-                continue
-            tried += 1
-            try:
-                result = await self._reclaim(source_id, now, interval)
-            except _Undecided as e:
-                e.counted, e.unused, e.removed = (
-                    len(counted),
-                    len(unused),
-                    tally["removed"],
-                )
-                raise
-            if result is not None:
-                tally[result] += 1
+        try:
+            tally = await self._remove_due(due, now, interval)
+        except _UndecidedError as e:
+            e.counted, e.unused = len(counted), len(unused)
+            raise
         marks = 0
         for source_id in sorted(counted & used):
             marks += await self._remove_stale_marks(
@@ -581,20 +555,102 @@ class OrphanCloneSweeper:
             marks_removed=marks,
         )
 
-    def _refuse_unless_vouched(
-        self,
-        listed: Set[str],
-        scopes: Sequence[Scope],
-        judged: Set[str],
-        unused: Set[str],
-        most: float,
-    ) -> None:
-        """Refuse the look when the store cannot vouch for its clones: it lists
-        no scope at all (unless the guard is off), or more than ``most`` of
-        the judged clones are unused.
+    async def _list_clones(self) -> set[str]:
+        """The clones in git_sources (_counted_clones); a symlink named like one is warned of once.
 
         Raises:
-            _Undecided: refused.
+            _UndecidedError: git_sources cannot be listed.
+        """
+        try:
+            counted, links = await run_sync(_counted_clones, self._clones)
+        except OSError as e:
+            msg = "disk_error"
+            raise _UndecidedError(msg, f"cannot list {self._clones}: {e!r}") from e
+        for name in sorted(links - self._links_warned):
+            self._links_warned.add(name)
+            logger.warning(
+                "Orphan sweep: {path} is a symlink, not a scope clone: never counted or removed",
+                path=str(self._clones / name),
+            )
+        return counted
+
+    def _note_unused(self, unused: set[str], stored: int, now: float) -> None:
+        """Date the first sighting of each of ``unused``, and forget the clones used again.
+
+        ``stored`` is how many scopes the look read; ``now`` the look's time.
+        """
+        for source_id in list(self._first_seen):
+            if source_id not in unused:
+                del self._first_seen[source_id]
+        for source_id in list(self._backoff):
+            if source_id not in unused:
+                del self._backoff[source_id]
+        if self._refused_since is not None:
+            # After a refusal the store may still be refilling: a clone goes
+            # only once two looks in a row found the store no bigger.
+            if self._refused_since < 0 or stored > self._refused_since:
+                self._first_seen.clear()
+                self._refused_since = stored
+            else:
+                self._refused_since = None
+        for source_id in unused:
+            self._first_seen.setdefault(source_id, now)
+
+    def _due(self, now: float, interval: float) -> list[str]:
+        """The clones unused for an interval and not waiting out a failure, longest first."""
+        return sorted(
+            (
+                source_id
+                for source_id, seen in self._first_seen.items()
+                if now - seen >= interval
+                and (source_id not in self._backoff or now >= self._backoff[source_id].retry_at)
+            ),
+            key=lambda source_id: (self._first_seen[source_id], source_id),
+        )
+
+    async def _remove_due(self, due: list[str], now: float, interval: float) -> dict[str, int]:
+        """Try to remove the first _MAX_REMOVALS_PER_SWEEP of ``due`` no task of this process holds.
+
+        Returns:
+            How many were "removed", "failed", "busy" and "used".
+
+        Raises:
+            _UndecidedError: as _reclaim does, with ``removed`` set.
+        """
+        tally: dict[str, int] = {"removed": 0, "failed": 0, "busy": 0, "used": 0}
+        tried = 0
+        for source_id in due:
+            if tried >= _MAX_REMOVALS_PER_SWEEP:
+                break
+            if source_busy(source_id):
+                tally["busy"] += 1
+                self._kept_busy(source_id, "a sync, purge or git op of it runs")
+                continue
+            tried += 1
+            try:
+                result = await self._reclaim(source_id, now, interval)
+            except _UndecidedError as e:
+                e.removed = tally["removed"]
+                raise
+            if result is not None:
+                tally[result] += 1
+        return tally
+
+    def _refuse_unless_vouched(
+        self,
+        listed: set[str],
+        scopes: Sequence[Scope],
+        judged: set[str],
+        unused: set[str],
+        most: float,
+    ) -> None:
+        """Refuse the look when the store cannot vouch for its clones.
+
+        That is when it lists no scope at all (unless the guard is off), or
+        more than ``most`` of the judged clones are unused.
+
+        Raises:
+            _UndecidedError: refused.
         """
         share = len(unused) / len(judged) if judged else 0.0
         if not listed and not scopes and most < 1.0:
@@ -612,77 +668,79 @@ class OrphanCloneSweeper:
             return
         self._refused_since = -1
         metrics.gauge("opal_server.scopes.orphan_clone_dirs", len(unused))
-        raise _Undecided(
-            "refused",
+        msg = "refused"
+        raise _UndecidedError(
+            msg,
             f"{why}. A store that lost its scopes, or a server pointed at another "
             "store, looks like this; once the store is right again, or with the "
             "setting raised when they really are unused, the sweep goes on",
             unused=len(unused),
         )
 
-    async def _read_scopes(self) -> Tuple[Set[str], Sequence[Scope]]:
-        """The scope ids the store's keys list, and every stored scope, once
-        the keys and the records agree.
+    async def _read_scopes(self) -> tuple[set[str], Sequence[Scope]]:
+        """The scope ids the store's keys list, and every stored scope, once they agree.
+
+        Once the keys and the records agree.
 
         Raises:
-            _Undecided: the store failed, or a listed scope reads back
+            _UndecidedError: the store failed, or a listed scope reads back
                 although the listing of the records missed it.
         """
         try:
             listed = set(await self._scopes.ids())
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading the scopes failed: {describe_error(e)}"
-            )
+            msg = "store_error"
+            raise _UndecidedError(msg, f"reading the scopes failed: {describe_error(e)}") from e
         missed = sorted(listed - {scope.scope_id for scope in scopes})
         if len(missed) > _MAX_LISTING_GAP_READS:
-            raise _Undecided(
-                "store_inconsistent",
-                f"{len(missed)} scopes listed by key are missing from the "
-                "listing of the records",
+            msg = "store_inconsistent"
+            raise _UndecidedError(
+                msg,
+                f"{len(missed)} scopes listed by key are missing from the listing of the records",
             )
         for scope_id in missed:
             if await self._get(scope_id) is not None:
-                raise _Undecided(
-                    "store_inconsistent",
-                    f"scope {scope_id} is stored, but the listing of the records "
-                    "missed it",
+                msg = "store_inconsistent"
+                raise _UndecidedError(
+                    msg,
+                    f"scope {scope_id} is stored, but the listing of the records missed it",
                 )
         return listed, scopes
 
-    async def _get(self, scope_id: str) -> Optional[Scope]:
+    async def _get(self, scope_id: str) -> Scope | None:
         """The stored scope ``scope_id``, None when there is none.
 
         Raises:
-            _Undecided: reading it failed.
+            _UndecidedError: reading it failed.
         """
         try:
             return await self._scopes.get(scope_id)
         except ScopeNotFoundError:
             return None
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading scope {scope_id} failed: {describe_error(e)}"
-            )
+            msg = "store_error"
+            raise _UndecidedError(
+                msg, f"reading scope {scope_id} failed: {describe_error(e)}"
+            ) from e
 
-    async def _user_of(self, source_id: str) -> Optional[str]:
-        """The id of a scope stored now whose clone ``source_id`` is: from a
-        fresh listing of the records, else (a scope that listing missed) from
-        the scope ids the clone's own branches name. For the holder of the
-        clone's lock_source, which every sync of it takes.
+    async def _user_of(self, source_id: str) -> str | None:
+        """The id of a scope stored now whose clone ``source_id`` is.
+
+        From a fresh listing of the records, else (a scope that listing
+        missed) from the scope ids the clone's own branches name. For the
+        holder of the clone's lock_source, which every sync of it takes.
 
         Raises:
-            _Undecided: the store failed, or a scope the clone's branches
+            _UndecidedError: the store failed, or a scope the clone's branches
                 name is stored and maps to it although the listing missed
                 it.
         """
         try:
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided(
-                "store_error", f"reading the scopes failed: {describe_error(e)}"
-            )
+            msg = "store_error"
+            raise _UndecidedError(msg, f"reading the scopes failed: {describe_error(e)}") from e
         for scope in scopes:
             if _clone_of(scope) == source_id:
                 return scope.scope_id
@@ -694,34 +752,35 @@ class OrphanCloneSweeper:
         try:
             found = await self._scopes.get_many(unlisted)
         except Exception as e:
-            raise _Undecided(
-                "store_error",
+            msg = "store_error"
+            raise _UndecidedError(
+                msg,
                 f"reading the {len(unlisted)} scopes the branches of scope clone "
                 f"{source_id} name failed: {describe_error(e)}",
-            )
+            ) from e
         for scope_id, scope in found.items():
             if _clone_of(scope) == source_id:
-                raise _Undecided(
-                    "store_inconsistent",
+                msg = "store_inconsistent"
+                raise _UndecidedError(
+                    msg,
                     f"scope {scope_id}, which a branch of scope clone {source_id} "
                     "names, is stored and uses it, but the listing of the store "
                     "missed it",
                 )
         return None
 
-    async def _reclaim(
-        self, source_id: str, now: float, interval: float
-    ) -> Optional[str]:
-        """Remove one unused clone that no task of this process holds
-        (source_busy): "removed", "busy", "failed", "used" (a scope stored
-        since the look uses it), or None when it was gone already.
+    async def _reclaim(self, source_id: str, now: float, interval: float) -> str | None:
+        """Remove one unused clone that no task of this process holds (source_busy).
+
+        Returns "removed", "busy", "failed", "used" (a scope stored since the
+        look uses it), or None when it was gone already.
 
         A read of the store that fails or runs out of time keeps the clone,
         which then waits like one that could not be removed; the other
         clones keep their sightings, as the look's own read went through.
 
         Raises:
-            _Undecided: the store read before the removal failed or was
+            _UndecidedError: the store read before the removal failed or was
                 incomplete.
         """
         path = str(self._clones / source_id)
@@ -735,12 +794,13 @@ class OrphanCloneSweeper:
             try:
                 try:
                     user = await _bounded(self._user_of(source_id))
-                except _Undecided as e:
+                except _UndecidedError as e:
                     if e.outcome != "store_error":
                         raise
                     wait = self._back_off(source_id, now, interval)[1]
-                    raise _Undecided(
-                        "store_error",
+                    msg = "store_error"
+                    raise _UndecidedError(
+                        msg,
                         f"before removing scope clone {source_id}, {e}; it is kept, "
                         f"and tried again in {wait:.0f}s",
                         forget=False,
@@ -792,15 +852,15 @@ class OrphanCloneSweeper:
         )
         return "busy"
 
-    def _back_off(
-        self, source_id: str, now: float, interval: float
-    ) -> Tuple[int, float]:
-        """Put off the clone's next try: one interval after its first failure
-        in a row, then two, four and so on; the failures so far, and the
-        wait."""
+    def _back_off(self, source_id: str, now: float, interval: float) -> tuple[int, float]:
+        """Put off the clone's next try: one interval after its first failure in a row.
+
+        Then two, four and so on; returns the failures so far, and the wait.
+        """
         entry = self._backoff.get(source_id)
         failures = 1 if entry is None else entry.failures + 1
-        wait = interval * min(2 ** (failures - 1), _MAX_BACKOFF_INTERVALS)
+        # 2 ** (failures - 1), as an int.
+        wait = interval * min(1 << (failures - 1), _MAX_BACKOFF_INTERVALS)
         self._backoff[source_id] = _Backoff(failures=failures, retry_at=now + wait)
         return failures, wait
 
@@ -817,11 +877,11 @@ class OrphanCloneSweeper:
         )
         return "failed"
 
-    async def _remove_stale_marks(
-        self, source_id: str, branches: Set[str], read_at: float
-    ) -> int:
-        """remove_stale_fetch_marks for one clone kept, under its lock_source;
-        0 while it is busy."""
+    async def _remove_stale_marks(self, source_id: str, branches: set[str], read_at: float) -> int:
+        """remove_stale_fetch_marks for one clone kept, under its lock_source.
+
+        0 while it is busy.
+        """
         if source_busy(source_id):
             return 0
         existed = source_id in GitPolicyFetcher.repo_locks
@@ -830,9 +890,7 @@ class OrphanCloneSweeper:
             try:
                 path = self._clones / source_id
                 try:
-                    removed = await run_sync(
-                        remove_stale_fetch_marks, path, branches, read_at
-                    )
+                    removed = await run_sync(remove_stale_fetch_marks, path, branches, read_at)
                 except OSError as e:
                     logger.warning(
                         "Orphan sweep: could not remove the stale fetch marks of "
@@ -846,8 +904,7 @@ class OrphanCloneSweeper:
                     GitPolicyFetcher.repo_locks.pop(source_id, None)
         if removed:
             logger.debug(
-                "Orphan sweep: removed {count} stale fetch marks of scope clone "
-                "{source_id}",
+                "Orphan sweep: removed {count} stale fetch marks of scope clone {source_id}",
                 count=removed,
                 source_id=source_id,
             )

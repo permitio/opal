@@ -8,6 +8,8 @@ concurrent triggers leave exactly one poller per periodic entry.
 """
 
 import asyncio
+from collections.abc import Iterable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -46,12 +48,12 @@ def _updater() -> DataUpdater:
     )
 
 
-def _running(tasks):
+def _running(tasks: Iterable[asyncio.Task[Any]]) -> list[asyncio.Task[Any]]:
     return [task for task in tasks if not task.done()]
 
 
 @pytest.mark.asyncio
-async def test_a_failed_config_fetch_leaves_polling_running():
+async def test_a_failed_config_fetch_leaves_polling_running() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -59,7 +61,7 @@ async def test_a_failed_config_fetch_leaves_polling_running():
     assert len(_running(pollers)) == 2
 
     updater.get_policy_data_config = AsyncMock(side_effect=OSError("server down"))
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="server down"):
         await updater.get_base_policy_data(data_fetch_reason="request from sdk")
     await asyncio.sleep(0)
 
@@ -69,7 +71,7 @@ async def test_a_failed_config_fetch_leaves_polling_running():
 
 
 @pytest.mark.asyncio
-async def test_a_successful_reload_replaces_the_pollers():
+async def test_a_successful_reload_replaces_the_pollers() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -84,13 +86,12 @@ async def test_a_successful_reload_replaces_the_pollers():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_reloads_leave_one_poller_per_entry():
-    """The config comes only once all three reloads have got as far as they can
-    without it."""
+async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
+    """The config comes only once all three reloads have got as far as they can without it."""
     updater = _updater()
     config_ready = asyncio.Event()
 
-    async def slow_config(url=None):
+    async def slow_config(*_args: object, **_kwargs: object) -> DataSourceConfig:
         await config_ready.wait()
         return PERIODIC_CONFIG
 
@@ -108,7 +109,7 @@ async def test_concurrent_reloads_leave_one_poller_per_entry():
     pollers = {
         task
         for task in asyncio.all_tasks()
-        if task.get_coro().__name__ == "repeated_call"
+        if getattr(task.get_coro(), "__name__", None) == "repeated_call"
     }
     assert pollers == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()
