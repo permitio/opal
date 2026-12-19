@@ -195,6 +195,7 @@ class HttpFetchProvider(BaseFetchProvider):
         super().__init__(event)
         self._session: httpx.AsyncClient | ClientSession | None = None
         self._resolver: _CheckedResolver | None = None
+        self._response: ClientResponse | None = None
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
@@ -256,6 +257,10 @@ class HttpFetchProvider(BaseFetchProvider):
         exc_val: BaseException | None = None,
         tb: TracebackType | None = None,
     ) -> None:
+        # a raw result (process_data=False), as of a callback, whose body has not all arrived:
+        # nobody can read it once the session ends
+        if self._response is not None and self._response.connection is not None:
+            self._response.release()
         await self._open_session.__aexit__(exc_type, exc_val, tb)
         if self._resolver is not None:
             await self._resolver.close()
@@ -323,9 +328,9 @@ class HttpFetchProvider(BaseFetchProvider):
                 await result.aclose()
             result.raise_for_status()
             return result
-        result = await self._aiohttp_fetch()
-        result.raise_for_status()
-        return result
+        self._response = await self._aiohttp_fetch()
+        self._response.raise_for_status()
+        return self._response
 
     async def _aiohttp_fetch(self) -> ClientResponse:
         """Sends the request with aiohttp, following redirects as aiohttp does.
