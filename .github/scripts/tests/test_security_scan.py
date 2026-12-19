@@ -74,6 +74,7 @@ echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 TRIVY = """\
 set -euo pipefail
 case $2 in
+image-arm64:permitio/opal-server:latest) key=image-opal-server-arm64 ;;
 image*:permitio/opal-server:latest) key=image-opal-server ;;
 image*:permitio/opal-client:latest) key=image-opal-client ;;
 */floor/requirements.txt) key=floor ;;
@@ -596,3 +597,64 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     (fetched,) = scan.fetched()
     assert f"/permitio/cedar-agent/{commit.group(1)}/Cargo.lock " in fetched
     assert row(scan.summary.read_text(), "Trivy", f"cedar-agent {tag.group(1)} crates")
+
+
+# A node stand-in for security-slack.ts that writes the report files and then fails the way the
+# real script does when Slack refuses the message.
+REFUSING_NODE = """\
+summary=''
+headline=''
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --summary-out) summary=$2 ;;
+    --headline-out) headline=$2 ;;
+  esac
+  shift
+done
+echo '## Security scan' >"$summary"
+echo 'no high/critical vulnerabilities found' >"$headline"
+echo 'security-slack: Slack refused the message' >&2
+exit 2
+"""
+
+
+def test_the_summary_is_printed_when_the_report_is_not_posted(scan: Scan) -> None:
+    """A report that Slack refuses still prints its summary, and the run fails."""
+    scan.repo.stub("node", REFUSING_NODE)
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 2, result.output
+    assert "## Security scan" in result.stdout
+    assert "## Security scan" in scan.summary.read_text()
+
+
+def test_the_report_annotations_are_read_as_commands_after_the_resume_line(scan: Scan) -> None:
+    """Workflow commands in the report's output run only after the scan's output resumes them.
+
+    A command that the report prints while the scan's output is stopped is printed as text.
+    """
+    scan.repo.stub(
+        "node",
+        REFUSING_NODE.replace(
+            "echo 'security-slack: Slack refused the message' >&2",
+            "echo '::notice title=Security report::posted'",
+        ),
+    )
+    result = scan.run(trufflehog="skip")
+
+    token = re.search(r"^::stop-commands::(\w+)$", result.stdout, re.MULTILINE)
+    assert token is not None, result.output
+    resume_at = result.stdout.index(f"::{token.group(1)}::")
+    assert result.stdout.index("::notice title=Security report::posted") > resume_at
+
+
+def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan) -> None:
+    """The image is incomplete, and the platform that scanned still reports what it found."""
+    scan.give("image-opal-server", [pyjwt()])
+    scan.fail("image-opal-server-arm64", "Trivy listed no package in permitio/opal-server:latest")
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 2, result.output
+    message = scan.posted()
+    assert "CVE-2026-1" in message
+    assert "did not complete: Trivy listed no package" in message

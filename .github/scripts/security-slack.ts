@@ -31,6 +31,7 @@ import {
   InputError,
   type Io,
   type Message,
+  PINGS,
   processIo,
   runStep,
   type SlackPayload,
@@ -42,6 +43,8 @@ export const SECRET_NAME = "SECURITY_SLACK_WEBHOOK_URL";
 /** The longest text a value is escaped to; the Slack payload check cuts a block that is longer. */
 const TEXT_MAX = 3000;
 const MAX_LISTED = 15;
+// The longest line of a list, so the blocks of a list stay within Slack's limit on their count.
+const MAX_LINE = 600;
 const MAX_SUMMARY_LISTED = 30;
 const MAX_TITLE = 120;
 const MAX_REASON = 300;
@@ -224,6 +227,13 @@ export interface Source {
 
 type JsonEntry = Readonly<Record<string, unknown>>;
 
+/** A findings file's entries; badLine is the number of the first line that is not JSON, or null. */
+interface Entries {
+  readonly findings: Finding[];
+  readonly secrets: Secret[];
+  readonly badLine: number | null;
+}
+
 export interface Report {
   readonly payload: SlackPayload;
   readonly summary: string;
@@ -305,7 +315,11 @@ function readText(path: string): string | null {
   }
 }
 
-/** Why a source did not complete: the last line of its log that names a cause. */
+/**
+ * Why a source did not complete. A failed target ends with a line that says it did not run, and
+ * the line before it is the cause, so that is taken first. Otherwise: the last line of the log
+ * that names a cause.
+ */
 function reasonOf(log: string | null): string {
   if (log === null) {
     return "it left no log";
@@ -314,6 +328,11 @@ function reasonOf(log: string | null): string {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
+  const ended = lines.findLastIndex((line) => line.endsWith("DID NOT RUN"));
+  const before = ended > 0 ? lines[ended - 1] : undefined;
+  if (before !== undefined && !NO_CAUSE.test(before)) {
+    return truncate(before.replace(SCRIPT_PREFIX, ""), MAX_REASON);
+  }
   const causes = lines.filter((line) => !NO_CAUSE.test(line));
   const last = causes.at(-1);
   if (last === undefined) {
@@ -370,6 +389,28 @@ function secretOf(entry: JsonEntry, info: SourceInfo): Secret {
   };
 }
 
+/** The findings and secrets of a source's findings file, up to its first line that is not JSON. */
+function readEntries(path: string, info: SourceInfo): Entries {
+  const findings: Finding[] = [];
+  const secrets: Secret[] = [];
+  const lines = (readText(path) ?? "").split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const entry = parseEntry(line);
+    if (entry === null) {
+      return { findings, secrets, badLine: index + 1 };
+    }
+    if (info.kind === "secrets" || info.kind === "verified") {
+      secrets.push(secretOf(entry, info));
+    } else {
+      findings.push(vulnerabilityOf(entry, info));
+    }
+  }
+  return { findings, secrets, badLine: null };
+}
+
 /** One source's result from the results directory. A broken result never reads as clean. */
 export function readSource(results: string, name: SourceName): Source {
   const info = SOURCES[name];
@@ -385,26 +426,14 @@ export function readSource(results: string, name: SourceName): Source {
   if (exitCode < 0 || exitCode > 3) {
     return { ...base, exitCode: 2, reason: `its exit code '${trimmedExit}' is not 0 to 3` };
   }
+  const { findings, secrets, badLine } = readEntries(join(results, `${name}.findings`), info);
   if (exitCode === 2) {
-    return { ...base, exitCode, reason: reasonOf(readText(join(results, `${name}.out`))) };
+    // A source that did not complete keeps the findings it reported; its reason says it is partial.
+    const reason = reasonOf(readText(join(results, `${name}.out`)));
+    return { ...base, exitCode, reason, findings, secrets };
   }
-  const findings: Finding[] = [];
-  const secrets: Secret[] = [];
-  const lines = (readText(join(results, `${name}.findings`)) ?? "").split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (line.trim() === "") {
-      continue;
-    }
-    const entry = parseEntry(line);
-    if (entry === null) {
-      const reason = `line ${index + 1} of its findings is not a JSON object`;
-      return { ...base, exitCode: 2, reason };
-    }
-    if (info.kind === "secrets" || info.kind === "verified") {
-      secrets.push(secretOf(entry, info));
-    } else {
-      findings.push(vulnerabilityOf(entry, info));
-    }
+  if (badLine !== null) {
+    return { ...base, exitCode: 2, reason: `line ${badLine} of its findings is not a JSON object` };
   }
   if (exitCode === 1 && findings.length === 0 && secrets.length === 0) {
     return { ...base, exitCode: 2, reason: "it reported findings but listed none" };
@@ -539,9 +568,13 @@ function mrkdwn(value: string): string {
   return escapeMrkdwn(value, TEXT_MAX);
 }
 
+/** A Slack link to an https URL. A URL with a broadcast mention is not linked, only labelled. */
 function slackLink(url: string, label: string): string {
   const safeLabel = mrkdwn(label).replaceAll("|", "¦");
-  return HTTPS_URL.test(url) ? `<${url}|${safeLabel}>` : safeLabel;
+  if (!HTTPS_URL.test(url) || PINGS.test(url)) {
+    return safeLabel;
+  }
+  return `<${url.replaceAll("&", "&amp;")}|${safeLabel}>`;
 }
 
 function markdownLink(url: string, label: string): string {
@@ -597,6 +630,26 @@ function capped(lines: readonly string[], limit: number, more: string): string[]
   return [...lines.slice(0, limit), more.replace("{}", String(lines.length - limit))];
 }
 
+/**
+ * Lines in section blocks of at most TEXT_MAX characters, under an optional title in the first
+ * block. A line is never split, so every line reaches Slack whole.
+ */
+function listBlocks(lines: readonly string[], title?: string): Block[] {
+  const blocks: Block[] = [];
+  let current: string[] = title === undefined ? [] : [title];
+  for (const line of lines.map((entry) => truncate(entry, MAX_LINE))) {
+    if (current.length > 0 && [...current, line].join("\n").length > TEXT_MAX) {
+      blocks.push(section(current.join("\n")));
+      current = [];
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(section(current.join("\n")));
+  }
+  return blocks;
+}
+
 function slackPayload(
   repo: string,
   runUrl: string,
@@ -616,17 +669,17 @@ function slackPayload(
         "gitleaks and TruffleHog: every secret that needs action is listed._",
     ),
   );
-  blocks.push(section(sources.map(slackSourceLine).join("\n")));
+  blocks.push(...listBlocks(sources.map(slackSourceLine)));
   const secrets = sources.flatMap((s) => s.secrets);
   const sortedSecrets = [...secrets].sort((a, b) => Number(b.verified) - Number(a.verified));
   if (sortedSecrets.length > 0) {
     const lines = capped(sortedSecrets.map(slackSecretLine), MAX_LISTED, "• …and {} more");
-    blocks.push(section(["*Secrets*", ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, "*Secrets*"));
   }
   const severe = findings.filter((f) => SEVERE.includes(f.severity));
   if (severe.length > 0) {
     const lines = capped(severe.map(slackFindingLine), MAX_LISTED, "• …and {} more (see the run)");
-    blocks.push(section(["*High / critical*", ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, "*High / critical*"));
   }
   const unscored = findings.filter((f) => f.severity === "unscored");
   if (unscored.length > 0) {
@@ -636,7 +689,7 @@ function slackPayload(
       MAX_LISTED,
       "• …and {} more (see the run)",
     );
-    blocks.push(section([title, ...lines].join("\n")));
+    blocks.push(...listBlocks(lines, title));
   }
   if (HTTPS_URL.test(runUrl)) {
     blocks.push(section(slackLink(runUrl, "Workflow run")));

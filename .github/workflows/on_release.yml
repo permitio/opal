@@ -98,7 +98,9 @@ jobs:
 
       - name: Read the pinned uv version
         id: uv-version
-        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -420,7 +422,9 @@ jobs:
 
       - name: Read the pinned uv version
         id: uv-version
-        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -510,7 +514,7 @@ jobs:
         run: |
           venv=$RUNNER_TEMP/venv
           python -m venv "$venv"
-          "$venv/bin/python" -m pip install --quiet pip==26.2.2
+          "$venv/bin/python" -m pip install --quiet pip==26.3.1
           "$venv/bin/pip" install "$PACKAGES"/opal-common/dist/*.whl \
             "$PACKAGES"/opal-client/dist/*.whl "$PACKAGES"/opal-server/dist/*.whl
           "$venv/bin/pip" check

@@ -297,6 +297,57 @@ describe("main", () => {
     expect(logs.join("\n")).toContain("Posted the security scan report to Slack.");
   });
 
+  it("names trivy's failure as the cause when the other platform of an image passed", async () => {
+    // The log of scan_image, as security-scan.sh writes it: trivy.sh's output on the failed pull
+    // for linux/amd64 (a fake trivy that exits 1), then its output for linux/arm64, which passed.
+    const trivyOut =
+      "fake trivy: scanning\n" +
+      "trivy: Trivy exited 1\n" +
+      "trivy: DID NOT RUN\n" +
+      "trivy: /tmp/requirements.txt: 2 packages, 2 pins; Trivy 0.70.2\n" +
+      "trivy: vulnerabilities: none; HIGH or CRITICAL with a fixed version: 0 (report)\n" +
+      "trivy: PASS\n";
+    result("image-opal-server", "2", { out: trivyOut });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["image-opal-server"]))).toBe(0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("did not complete: Trivy exited 1");
+    expect(posts[0]).not.toContain("did not complete: vulnerabilities");
+  });
+
+  it("posts every listed finding in blocks that fit Slack's text limit", async () => {
+    const title = `broken ${"w".repeat(110)}`;
+    const findings = Array.from({ length: MAX_LISTED_FOR_TEST + 4 }, (_, n) =>
+      finding({ id: `CVE-2026-${100 + n}`, title }),
+    );
+    result("floor", "1", { findings: lines(...findings) });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["floor"]))).toBe(0);
+    const message = JSON.parse(posts[0] ?? "") as { blocks: { text?: { text: string } }[] };
+    const texts = message.blocks.flatMap((block) => (block.text ? [block.text.text] : []));
+    expect(texts.every((text) => text.length <= 3000 && !text.includes("(truncated)"))).toBe(true);
+    const listed = texts
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.startsWith("• *high*"));
+    expect(listed).toHaveLength(MAX_LISTED_FOR_TEST);
+    expect(texts.some((text) => text.includes("• …and 4 more (see the run)"))).toBe(true);
+  });
+
+  it("posts a finding whose advisory URL has an ampersand or a broadcast mention", async () => {
+    result("floor", "1", {
+      findings: lines(
+        finding({ id: "CVE-2026-300", url: "https://avd.example/cve?a=1&b=2" }),
+        finding({ id: "CVE-2026-301", url: "https://avd.example/@here" }),
+      ),
+    });
+    const { io, posts } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });
+    expect(await main(io, args(["floor"]))).toBe(0);
+    expect(posts[0]).toContain("<https://avd.example/cve?a=1&amp;b=2|CVE-2026-300>");
+    expect(posts[0]).toContain("CVE-2026-301");
+    expect(posts[0]).not.toContain("avd.example/@here");
+  });
+
   it("returns 2 and names the argument when a source is unknown", async () => {
     result("floor", "0");
     const { io, logs } = recording({ ...RUNNER, SECURITY_SLACK_WEBHOOK_URL: WEBHOOK });

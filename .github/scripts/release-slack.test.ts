@@ -129,6 +129,14 @@ describe("readJobs", () => {
     expect(() => readJobs({ NEEDS: JSON.stringify(needs) })).toThrow(InputError);
   });
 
+  it("fails on a job in NEEDS that the notice does not list", () => {
+    const needs = JSON.parse(needsWith({})) as Record<string, unknown>;
+    needs["unlisted-job"] = { result: "success" };
+    expect(() => readJobs({ NEEDS: JSON.stringify(needs) })).toThrow(
+      "NEEDS has a result for unlisted-job, which the notice does not list.",
+    );
+  });
+
   it("fails on a result that is not a known one", () => {
     expect(() => readJobs({ NEEDS: needsWith({ verify: "exploded" }) })).toThrow(InputError);
   });

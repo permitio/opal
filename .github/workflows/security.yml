@@ -103,7 +103,7 @@ jobs:
           .github/scripts/fetch-tool.sh gitleaks
       - name: Scan the full history
         run: |
-          bin/gitleaks git --no-banner --exit-code 0 --config .gitleaks.toml \
+          bin/gitleaks git --no-banner --redact --exit-code 0 --config .gitleaks.toml \
             --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif" \
             --log-opts="--full-history --all" .
       - name: Upload the SARIF to code scanning

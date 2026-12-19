@@ -101,6 +101,12 @@ function readNeeds(env: Env): JsonObject {
 /** The result of each job notify waits for; a job missing from NEEDS is a bad input. */
 export function readJobs(env: Env): JobOutcome[] {
   const needs = readNeeds(env);
+  const listed = new Set<string>(REBUILD_JOBS);
+  for (const id of Object.keys(needs)) {
+    if (!listed.has(id)) {
+      throw new InputError(`NEEDS has a result for ${id}, which the notice does not list.`);
+    }
+  }
   return REBUILD_JOBS.map((id) => {
     const entry: unknown = needs[id];
     if (typeof entry !== "object" || entry === null || !("result" in entry)) {

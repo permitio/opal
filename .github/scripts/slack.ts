@@ -168,7 +168,7 @@ const OPEN_LINK_AT_END = /<[^>]*$/;
 const PART_ENTITY_AT_END = /&[a-z]*$/;
 const LINK = /^https:\/\/[^\s<>|]+(?:\|[^<>]+)?$/;
 const BARE_AMPERSAND = /&(?!(?:amp|lt|gt);)/;
-const PINGS = /@(?:channel|here|everyone)/i;
+export const PINGS = /@(?:channel|here|everyone)/i;
 
 /** The index of the `*` that opens bold text `line` leaves open, or -1. */
 function openBoldAt(line: string): number {
