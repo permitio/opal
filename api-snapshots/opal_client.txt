@@ -1,0 +1,496 @@
+opal_client module
+opal_client.callbacks module
+opal_client.callbacks.api module
+opal_client.callbacks.api:MASKED_HEADER_VALUE attribute
+opal_client.callbacks.api:init_callbacks_api function (authenticator, register)
+opal_client.callbacks.register module
+opal_client.callbacks.register:CallbackConfig attribute
+opal_client.callbacks.register:CallbacksRegister class ()
+opal_client.callbacks.register:CallbacksRegister.__init__ function (initial_callbacks=...)
+opal_client.callbacks.register:CallbacksRegister.all function ()
+opal_client.callbacks.register:CallbacksRegister.calc_hash function (url, config)
+opal_client.callbacks.register:CallbacksRegister.get function (key)
+opal_client.callbacks.register:CallbacksRegister.normalize_callbacks function (callbacks)
+opal_client.callbacks.register:CallbacksRegister.normalize_message_callbacks function (callbacks, guard)
+opal_client.callbacks.register:CallbacksRegister.put function (url, config=..., key=...)
+opal_client.callbacks.register:CallbacksRegister.remove function (key)
+opal_client.callbacks.register:MessageCallbacks class (typing.NamedTuple)
+opal_client.callbacks.register:MessageCallbacks.operators attribute required
+opal_client.callbacks.register:MessageCallbacks.publishers attribute required
+opal_client.callbacks.reporter module
+opal_client.callbacks.reporter:CallbacksReporter class ()
+opal_client.callbacks.reporter:CallbacksReporter.__init__ function (register, data_fetcher=..., message_fetcher=...)
+opal_client.callbacks.reporter:CallbacksReporter.report_update_results async function (report, extra_callbacks=..., operator_callbacks=...)
+opal_client.callbacks.reporter:CallbacksReporter.set_user_data_handler function (handler)
+opal_client.callbacks.reporter:CallbacksReporter.start async function ()
+opal_client.callbacks.reporter:CallbacksReporter.stop async function ()
+opal_client.callbacks.reporter:GetUserDataHandler attribute
+opal_client.callbacks.reporter:build_callback_payload function (report)
+opal_client.cli module
+opal_client.cli:app attribute
+opal_client.cli:cli function ()
+opal_client.cli:print_config function ()
+opal_client.cli:run function (engine_type=...)
+opal_client.client module
+opal_client.client:OpalClient class ()
+opal_client.client:OpalClient.__init__ function (policy_store_type=..., policy_store=..., data_updater=..., data_topics=..., policy_updater=..., inline_opa_enabled=..., inline_opa_options=..., inline_cedar_enabled=..., inline_cedar_options=..., verifier=..., store_backup_path=..., store_backup_interval=..., offline_mode_enabled=..., shard_id=..., on_data_updater_connect=..., on_data_updater_disconnect=..., on_policy_updater_connect=..., on_policy_updater_disconnect=...)
+opal_client.client:OpalClient.app attribute
+opal_client.client:OpalClient.backup_store async function ()
+opal_client.client:OpalClient.data_updater attribute
+opal_client.client:OpalClient.disable_opal_server_connectivity async function ()
+opal_client.client:OpalClient.enable_opal_server_connectivity async function ()
+opal_client.client:OpalClient.engine_runner attribute
+opal_client.client:OpalClient.launch_data_updater async function ()
+opal_client.client:OpalClient.launch_policy_store_dependent_tasks async function ()
+opal_client.client:OpalClient.launch_policy_updater async function ()
+opal_client.client:OpalClient.load_store_from_backup async function ()
+opal_client.client:OpalClient.maybe_init_healthcheck_policy async function ()
+opal_client.client:OpalClient.offline_mode_enabled attribute
+opal_client.client:OpalClient.opal_server_connectivity_disabled attribute
+opal_client.client:OpalClient.periodically_backup_store async function ()
+opal_client.client:OpalClient.policy_store attribute
+opal_client.client:OpalClient.policy_store_type attribute
+opal_client.client:OpalClient.policy_updater attribute
+opal_client.client:OpalClient.start_client_background_tasks async function ()
+opal_client.client:OpalClient.stop_client_background_tasks async function ()
+opal_client.client:OpalClient.store_backup_interval attribute
+opal_client.client:OpalClient.store_backup_path attribute
+opal_client.client:OpalClient.verifier attribute
+opal_client.client:RPC_LIBRARY_LOGGER_NAME attribute
+opal_client.client:configure_rpc_library_logs function ()
+opal_client.config module
+opal_client.config:ConnRetryOptions export
+opal_client.config:EngineLogFormat class (str, enum.Enum)
+opal_client.config:EngineLogFormat export
+opal_client.config:EngineLogFormat.FULL attribute
+opal_client.config:EngineLogFormat.HTTP attribute
+opal_client.config:EngineLogFormat.MINIMAL attribute
+opal_client.config:EngineLogFormat.NONE attribute
+opal_client.config:OpalClientConfig class (opal_common.confi.confi.Confi)
+opal_client.config:OpalClientConfig export
+opal_client.config:OpalClientConfig.ALLOWED_ORIGINS attribute
+opal_client.config:OpalClientConfig.API_DOCS_ENABLED attribute
+opal_client.config:OpalClientConfig.AUTH_REQUIRE_EXP attribute
+opal_client.config:OpalClientConfig.AUTH_REVOKED_TOKEN_IDS attribute
+opal_client.config:OpalClientConfig.CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY attribute
+opal_client.config:OpalClientConfig.CLIENT_API_SERVER_HOST attribute
+opal_client.config:OpalClientConfig.CLIENT_API_SERVER_PORT attribute
+opal_client.config:OpalClientConfig.CLIENT_API_SERVER_WORKER_COUNT attribute
+opal_client.config:OpalClientConfig.CLIENT_TOKEN attribute
+opal_client.config:OpalClientConfig.DATA_STORE_CONN_RETRY attribute
+opal_client.config:OpalClientConfig.DATA_TOPICS attribute
+opal_client.config:OpalClientConfig.DATA_UPDATER_CONN_RETRY attribute
+opal_client.config:OpalClientConfig.DATA_UPDATER_ENABLED attribute
+opal_client.config:OpalClientConfig.DATA_UPDATER_MAX_CONCURRENT_UPDATES attribute
+opal_client.config:OpalClientConfig.DATA_UPDATE_FETCH_PROVIDERS attribute
+opal_client.config:OpalClientConfig.DEFAULT_DATA_SOURCES_CONFIG_URL attribute
+opal_client.config:OpalClientConfig.DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED attribute
+opal_client.config:OpalClientConfig.DEFAULT_UPDATE_CALLBACKS attribute
+opal_client.config:OpalClientConfig.DEFAULT_UPDATE_CALLBACK_CONFIG attribute
+opal_client.config:OpalClientConfig.EXCLUDE_POLICY_STORE_SECRETS attribute
+opal_client.config:OpalClientConfig.HEALTH_REFLECTS_LAST_UPDATE attribute
+opal_client.config:OpalClientConfig.INLINE_CEDAR_CONFIG attribute
+opal_client.config:OpalClientConfig.INLINE_CEDAR_ENABLED attribute
+opal_client.config:OpalClientConfig.INLINE_CEDAR_EXEC_PATH attribute
+opal_client.config:OpalClientConfig.INLINE_CEDAR_LOG_FORMAT attribute
+opal_client.config:OpalClientConfig.INLINE_ENGINE_ENV_PASSTHROUGH attribute
+opal_client.config:OpalClientConfig.INLINE_OPA_CONFIG attribute
+opal_client.config:OpalClientConfig.INLINE_OPA_ENABLED attribute
+opal_client.config:OpalClientConfig.INLINE_OPA_EXEC_PATH attribute
+opal_client.config:OpalClientConfig.INLINE_OPA_LOG_FORMAT attribute
+opal_client.config:OpalClientConfig.KEEP_ALIVE_INTERVAL attribute
+opal_client.config:OpalClientConfig.NO_RPC_LOGS attribute
+opal_client.config:OpalClientConfig.OFFLINE_MODE_ENABLED attribute
+opal_client.config:OpalClientConfig.OPAL_CLIENT_STAT_ID attribute
+opal_client.config:OpalClientConfig.OPAL_WS_ROUTE attribute
+opal_client.config:OpalClientConfig.OPA_HEALTH_CHECK_POLICY_ENABLED attribute
+opal_client.config:OpalClientConfig.OPA_HEALTH_CHECK_POLICY_PATH attribute
+opal_client.config:OpalClientConfig.OPA_V0_COMPAT attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_AUTH_OAUTH_CLIENT_ID attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_AUTH_OAUTH_SERVER attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_AUTH_TOKEN attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_AUTH_TYPE attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_CONN_RETRY attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_KEEP_NULLS attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_ENABLED attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_POLICY_PATHS_TO_IGNORE attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CA attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CLIENT_CERT attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CLIENT_KEY attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_TYPE attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_URL attribute
+opal_client.config:OpalClientConfig.POLICY_SUBSCRIPTION_DIRS attribute
+opal_client.config:OpalClientConfig.POLICY_UPDATER_CONN_RETRY attribute
+opal_client.config:OpalClientConfig.POLICY_UPDATER_ENABLED attribute
+opal_client.config:OpalClientConfig.PUBSUB_MAX_MESSAGE_BYTES attribute
+opal_client.config:OpalClientConfig.READY_WAITS_FOR_ALL_DATA_SOURCES attribute
+opal_client.config:OpalClientConfig.RECONNECT_RELOAD_JITTER_SECONDS attribute
+opal_client.config:OpalClientConfig.SCOPE_ID attribute
+opal_client.config:OpalClientConfig.SERVER_PUBSUB_URL attribute
+opal_client.config:OpalClientConfig.SERVER_URL attribute
+opal_client.config:OpalClientConfig.SERVER_WS_URL attribute
+opal_client.config:OpalClientConfig.SHOULD_REPORT_ON_DATA_UPDATES attribute
+opal_client.config:OpalClientConfig.SPLIT_ROOT_DATA attribute
+opal_client.config:OpalClientConfig.STORE_BACKUP_INTERVAL attribute
+opal_client.config:OpalClientConfig.STORE_BACKUP_PATH attribute
+opal_client.config:OpalClientConfig.WAIT_ON_SERVER_LOAD attribute
+opal_client.config:OpalClientConfig.load_policy_store function ()
+opal_client.config:OpalClientConfig.on_load function ()
+opal_client.config:PolicyStoreAuth export
+opal_client.config:PolicyStoreTypes export
+opal_client.config:opal_client_config attribute
+opal_client.config:opal_client_config export
+opal_client.config:opal_common_config export
+opal_client.connectivity module
+opal_client.connectivity.api module
+opal_client.connectivity.api:ConnectivityActionResult class (pydantic.BaseModel)
+opal_client.connectivity.api:ConnectivityActionResult.status attribute required
+opal_client.connectivity.api:ConnectivityStatus class (pydantic.BaseModel)
+opal_client.connectivity.api:ConnectivityStatus.offline_mode_enabled attribute required
+opal_client.connectivity.api:ConnectivityStatus.opal_server_connectivity_disabled attribute required
+opal_client.connectivity.api:init_connectivity_router function (client, authenticator)
+opal_client.data module
+opal_client.data.api module
+opal_client.data.api:init_data_router function (data_updater)
+opal_client.data.dst_path module
+opal_client.data.dst_path:normalize_data_path function (path)
+opal_client.data.fetch_providers module
+opal_client.data.fetch_providers:DEFAULT_FETCH_PROVIDER attribute
+opal_client.data.fetch_providers:refused_fetch_provider function (config)
+opal_client.data.fetcher module
+opal_client.data.fetcher:DataFetcher class ()
+opal_client.data.fetcher:DataFetcher.__aenter__ async function ()
+opal_client.data.fetcher:DataFetcher.__aexit__ async function (exc_type, exc, tb)
+opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=...)
+opal_client.data.fetcher:DataFetcher.handle_url async function (url, config, data)
+opal_client.data.fetcher:DataFetcher.handle_urls async function (urls)
+opal_client.data.fetcher:DataFetcher.start async function ()
+opal_client.data.fetcher:DataFetcher.stop async function ()
+opal_client.data.rpc module
+opal_client.data.rpc:TenantAwareRpcEventClientMethods class (fastapi_websocket_pubsub.rpc_event_methods.RpcEventClientMethods)
+opal_client.data.rpc:TenantAwareRpcEventClientMethods.TOPIC_SEPARATOR attribute
+opal_client.data.rpc:TenantAwareRpcEventClientMethods.notify async function (subscription=..., data=...)
+opal_client.data.updater module
+opal_client.data.updater:DataUpdater class ()
+opal_client.data.updater:DataUpdater.__aenter__ async function ()
+opal_client.data.updater:DataUpdater.__aexit__ async function (exc_type, exc, tb)
+opal_client.data.updater:DataUpdater.__init__ function (token=..., pubsub_url=..., data_sources_config_url=..., fetch_on_connect=..., data_topics=..., policy_store=..., should_send_reports=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., shard_id=..., on_connect=..., on_disconnect=..., max_concurrent_data_updates=...)
+opal_client.data.updater:DataUpdater.calc_hash staticmethod function (data)
+opal_client.data.updater:DataUpdater.callbacks_reporter attribute
+opal_client.data.updater:DataUpdater.data_sources_loaded attribute
+opal_client.data.updater:DataUpdater.get_base_policy_data async function (config_url=..., data_fetch_reason=...)
+opal_client.data.updater:DataUpdater.get_policy_data_config async function (url=...)
+opal_client.data.updater:DataUpdater.on_connect async function (client, channel)
+opal_client.data.updater:DataUpdater.on_disconnect async function (channel)
+opal_client.data.updater:DataUpdater.reset function ()
+opal_client.data.updater:DataUpdater.start async function ()
+opal_client.data.updater:DataUpdater.stop async function ()
+opal_client.data.updater:DataUpdater.trigger_data_update async function (update)
+opal_client.data.updater:DataUpdater.wait_until_done async function ()
+opal_client.data.updater:REFETCH_WAIT_SECONDS attribute
+opal_client.engine module
+opal_client.engine.logger module
+opal_client.engine.logger:log_engine_output_opa async function (line, logs_format=...)
+opal_client.engine.logger:log_engine_output_simple async function (line)
+opal_client.engine.logger:log_entire_dict function (level, msg, log_line)
+opal_client.engine.logger:log_event_name function (level, msg)
+opal_client.engine.logger:log_formatted_http_details function (level, msg, log_line)
+opal_client.engine.logger:logging_level_from_string function (level)
+opal_client.engine.options module
+opal_client.engine.options:AuthenticationScheme class (str, enum.Enum)
+opal_client.engine.options:AuthenticationScheme.off attribute
+opal_client.engine.options:AuthenticationScheme.tls attribute
+opal_client.engine.options:AuthenticationScheme.token attribute
+opal_client.engine.options:AuthorizationScheme class (str, enum.Enum)
+opal_client.engine.options:AuthorizationScheme.basic attribute
+opal_client.engine.options:AuthorizationScheme.off attribute
+opal_client.engine.options:CedarServerOptions class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)
+opal_client.engine.options:CedarServerOptions.addr attribute
+opal_client.engine.options:CedarServerOptions.authentication attribute
+opal_client.engine.options:CedarServerOptions.authentication_token attribute
+opal_client.engine.options:CedarServerOptions.files attribute
+opal_client.engine.options:CedarServerOptions.get_args function ()
+opal_client.engine.options:CedarServerOptions.get_env function ()
+opal_client.engine.options:CedarServerOptions.model_config attribute
+opal_client.engine.options:CedarServerOptions.validate_authentication classmethod function (v)
+opal_client.engine.options:CedarServerOptions.validate_authentication_token classmethod function (v, info)
+opal_client.engine.options:HOST_ADDR_PATTERN attribute
+opal_client.engine.options:LogLevel class (str, enum.Enum)
+opal_client.engine.options:LogLevel.debug attribute
+opal_client.engine.options:LogLevel.error attribute
+opal_client.engine.options:LogLevel.info attribute
+opal_client.engine.options:OpaServerOptions class (pydantic.BaseModel)
+opal_client.engine.options:OpaServerOptions.addr attribute
+opal_client.engine.options:OpaServerOptions.authentication attribute
+opal_client.engine.options:OpaServerOptions.authorization attribute
+opal_client.engine.options:OpaServerOptions.config_file attribute
+opal_client.engine.options:OpaServerOptions.files attribute
+opal_client.engine.options:OpaServerOptions.get_cli_options_dict function ()
+opal_client.engine.options:OpaServerOptions.log_level attribute
+opal_client.engine.options:OpaServerOptions.model_config attribute
+opal_client.engine.options:OpaServerOptions.tls_ca_cert_file attribute
+opal_client.engine.options:OpaServerOptions.tls_cert_file attribute
+opal_client.engine.options:OpaServerOptions.tls_cert_refresh_period attribute
+opal_client.engine.options:OpaServerOptions.tls_private_key_file attribute
+opal_client.engine.options:OpaServerOptions.v0_compatible attribute
+opal_client.engine.runner module
+opal_client.engine.runner:AsyncCallback attribute
+opal_client.engine.runner:CedarRunner class (opal_client.engine.runner.PolicyEngineRunner)
+opal_client.engine.runner:CedarRunner.__init__ function (options=..., piped_logs_format=...)
+opal_client.engine.runner:CedarRunner.check_started_engine async function ()
+opal_client.engine.runner:CedarRunner.get_arguments function ()
+opal_client.engine.runner:CedarRunner.get_environment function ()
+opal_client.engine.runner:CedarRunner.get_executable_path function ()
+opal_client.engine.runner:CedarRunner.handle_log_line async function (line)
+opal_client.engine.runner:CedarRunner.health_check async function ()
+opal_client.engine.runner:CedarRunner.setup_cedar_runner staticmethod function (options=..., piped_logs_format=..., initial_start_callbacks=..., rehydration_callbacks=...)
+opal_client.engine.runner:EngineStartRefusedError class (Exception)
+opal_client.engine.runner:OpaRunner class (opal_client.engine.runner.PolicyEngineRunner)
+opal_client.engine.runner:OpaRunner.PANIC_DETECTION_SUBSTRINGS attribute
+opal_client.engine.runner:OpaRunner.__init__ function (options=..., piped_logs_format=...)
+opal_client.engine.runner:OpaRunner.get_arguments function ()
+opal_client.engine.runner:OpaRunner.get_executable_path function ()
+opal_client.engine.runner:OpaRunner.handle_log_line async function (line)
+opal_client.engine.runner:OpaRunner.health_check async function ()
+opal_client.engine.runner:OpaRunner.setup_opa_runner staticmethod function (options=..., piped_logs_format=..., initial_start_callbacks=..., rehydration_callbacks=...)
+opal_client.engine.runner:PolicyEngineRunner class (abc.ABC)
+opal_client.engine.runner:PolicyEngineRunner.__aenter__ async function ()
+opal_client.engine.runner:PolicyEngineRunner.__aexit__ async function (exc_type, exc, tb)
+opal_client.engine.runner:PolicyEngineRunner.__init__ function (piped_logs_format=...)
+opal_client.engine.runner:PolicyEngineRunner.check_started_engine async function ()
+opal_client.engine.runner:PolicyEngineRunner.get_arguments function ()
+opal_client.engine.runner:PolicyEngineRunner.get_environment function ()
+opal_client.engine.runner:PolicyEngineRunner.get_executable_path function ()
+opal_client.engine.runner:PolicyEngineRunner.handle_log_line async function (line)
+opal_client.engine.runner:PolicyEngineRunner.health_check async function ()
+opal_client.engine.runner:PolicyEngineRunner.pipe_logs async function ()
+opal_client.engine.runner:PolicyEngineRunner.register_process_initial_start_callbacks function (callbacks)
+opal_client.engine.runner:PolicyEngineRunner.register_process_restart_callbacks function (callbacks)
+opal_client.engine.runner:PolicyEngineRunner.start function ()
+opal_client.engine.runner:PolicyEngineRunner.stop async function ()
+opal_client.engine.runner:PolicyEngineRunner.wait_until_done async function ()
+opal_client.engine.runner:engine_environment function ()
+opal_client.engine.runner:listens_beyond_loopback function (addr)
+opal_client.engine.runner:redact_engine_arguments function (arguments)
+opal_client.limiter module
+opal_client.limiter:StartupLoadLimiter class ()
+opal_client.limiter:StartupLoadLimiter.__call__ function ()
+opal_client.limiter:StartupLoadLimiter.__init__ function (backend_url=..., token=...)
+opal_client.limiter:StartupLoadLimiter.wait_for_server_ready async function ()
+opal_client.logger module
+opal_client.logger:configure_logs export
+opal_client.logger:get_logger export
+opal_client.logger:logger export
+opal_client.logger:logs_configured export
+opal_client.main module
+opal_client.main:app attribute
+opal_client.main:client attribute
+opal_client.policy module
+opal_client.policy.api module
+opal_client.policy.api:init_policy_router function (policy_updater)
+opal_client.policy.fetcher module
+opal_client.policy.fetcher:PolicyFetcher class ()
+opal_client.policy.fetcher:PolicyFetcher.__init__ function (backend_url=..., token=...)
+opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (directories=..., base_hash=...)
+opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
+opal_client.policy.fetcher:force_valid_bundle function (bundle)
+opal_client.policy.options module
+opal_client.policy.options:ConnRetryOptions class (pydantic.BaseModel)
+opal_client.policy.options:ConnRetryOptions.attempts attribute
+opal_client.policy.options:ConnRetryOptions.max_wait attribute
+opal_client.policy.options:ConnRetryOptions.toTenacityConfig function ()
+opal_client.policy.options:ConnRetryOptions.wait_strategy attribute
+opal_client.policy.options:ConnRetryOptions.wait_time attribute
+opal_client.policy.options:WaitStrategy class (enum.StrEnum)
+opal_client.policy.options:WaitStrategy.exponential attribute
+opal_client.policy.options:WaitStrategy.fixed attribute
+opal_client.policy.options:WaitStrategy.random_exponential attribute
+opal_client.policy.topics module
+opal_client.policy.topics:default_subscribed_policy_directories function ()
+opal_client.policy.updater module
+opal_client.policy.updater:PolicyUpdater class ()
+opal_client.policy.updater:PolicyUpdater.__aenter__ async function ()
+opal_client.policy.updater:PolicyUpdater.__aexit__ async function (exc_type, exc, tb)
+opal_client.policy.updater:PolicyUpdater.__init__ function (token=..., pubsub_url=..., subscription_directories=..., policy_store=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., on_connect=..., on_disconnect=...)
+opal_client.policy.updater:PolicyUpdater.callbacks_reporter attribute
+opal_client.policy.updater:PolicyUpdater.handle_policy_updates async function ()
+opal_client.policy.updater:PolicyUpdater.reset function ()
+opal_client.policy.updater:PolicyUpdater.start async function ()
+opal_client.policy.updater:PolicyUpdater.stop async function ()
+opal_client.policy.updater:PolicyUpdater.topics attribute
+opal_client.policy.updater:PolicyUpdater.trigger_update_policy async function (directories=..., force_full_update=...)
+opal_client.policy.updater:PolicyUpdater.update_policy async function (directories, force_full_update)
+opal_client.policy.updater:PolicyUpdater.wait_until_done async function ()
+opal_client.policy_store module
+opal_client.policy_store.api module
+opal_client.policy_store.api:init_policy_store_router function (authenticator)
+opal_client.policy_store.base_policy_store_client module
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore class ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy async function (policy_id, transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_export async function (writer)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_import async function (reader)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data async function (path)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data_with_input async function (path, input)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy async function (policy_id)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy_module_ids async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy_version async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.init_healthcheck_policy async function (policy_id, policy_code)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.is_healthy async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.is_policy_ready async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.is_ready async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.log_transaction async function (transaction)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.set_policies async function (bundle, transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.set_policy async function (policy_id, policy_code, transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.start_liveness_probe async function ()
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.stop_liveness_probe async function ()
+opal_client.policy_store.base_policy_store_client:BasePolicyStoreClient class (opal_client.policy_store.base_policy_store_client.AbstractPolicyStore)
+opal_client.policy_store.base_policy_store_client:BasePolicyStoreClient.end_transaction async function (_exc_type=..., exc=..., _tb=..., *, transaction_id=..., actions=..., transaction_type=..., remotes_status=..., creation_time=...)
+opal_client.policy_store.base_policy_store_client:BasePolicyStoreClient.start_transaction async function (transaction_id=...)
+opal_client.policy_store.base_policy_store_client:BasePolicyStoreClient.transaction_context function (transaction_id, transaction_type)
+opal_client.policy_store.base_policy_store_client:PolicyStoreTransactionContextManager class (opal_client.policy_store.base_policy_store_client.AbstractPolicyStore)
+opal_client.policy_store.base_policy_store_client:PolicyStoreTransactionContextManager.__aenter__ async function ()
+opal_client.policy_store.base_policy_store_client:PolicyStoreTransactionContextManager.__aexit__ async function (exc_type, exc, tb)
+opal_client.policy_store.base_policy_store_client:PolicyStoreTransactionContextManager.__getattribute__ function (name)
+opal_client.policy_store.base_policy_store_client:PolicyStoreTransactionContextManager.__init__ function (policy_store, transaction_id=..., transaction_type=...)
+opal_client.policy_store.cedar_client module
+opal_client.policy_store.cedar_client:CedarClient class (opal_client.policy_store.liveness_probe.LivenessProbeMixin, opal_client.policy_store.base_policy_store_client.BasePolicyStoreClient)
+opal_client.policy_store.cedar_client:CedarClient.__init__ function (cedar_server_url=..., *, cedar_auth_token=..., auth_type=..., data_updater_enabled=..., policy_updater_enabled=...)
+opal_client.policy_store.cedar_client:CedarClient.delete_policy async function (policy_id, transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.full_export async function (writer)
+opal_client.policy_store.cedar_client:CedarClient.full_import async function (reader)
+opal_client.policy_store.cedar_client:CedarClient.get_data async function (path)
+opal_client.policy_store.cedar_client:CedarClient.get_policies async function ()
+opal_client.policy_store.cedar_client:CedarClient.get_policy async function (policy_id)
+opal_client.policy_store.cedar_client:CedarClient.get_policy_version async function ()
+opal_client.policy_store.cedar_client:CedarClient.is_healthy async function ()
+opal_client.policy_store.cedar_client:CedarClient.is_policy_ready async function ()
+opal_client.policy_store.cedar_client:CedarClient.is_ready async function ()
+opal_client.policy_store.cedar_client:CedarClient.log_transaction async function (transaction)
+opal_client.policy_store.cedar_client:CedarClient.set_policies async function (bundle, transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.set_policy async function (policy_id, policy_code, transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.liveness_probe module
+opal_client.policy_store.liveness_probe:LivenessProbeMixin class ()
+opal_client.policy_store.liveness_probe:LivenessProbeMixin.start_liveness_probe async function ()
+opal_client.policy_store.liveness_probe:LivenessProbeMixin.stop_liveness_probe async function ()
+opal_client.policy_store.mock_policy_store_client module
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient class (opal_client.policy_store.base_policy_store_client.BasePolicyStoreClient)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.__init__ function ()
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.delete_policy async function (policy_id, transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.get_data async function (path=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.get_data_with_input async function (path, input)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.get_policy async function (policy_id)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.get_policy_module_ids async function ()
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.get_policy_version async function ()
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.has_data_event attribute
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.init_healthcheck_policy async function (policy_id, policy_code, data_updater_enabled=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.is_healthy async function ()
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.log_transaction async function (transaction)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.patch_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.set_policies async function (bundle, transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.set_policy async function (policy_id, policy_code, transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.wait_for_data async function ()
+opal_client.policy_store.opa_client module
+opal_client.policy_store.opa_client:OpaClient class (opal_client.policy_store.liveness_probe.LivenessProbeMixin, opal_client.policy_store.base_policy_store_client.BasePolicyStoreClient)
+opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=..., *, opa_auth_token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., cache_policy_data=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
+opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.full_export async function (writer)
+opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
+opal_client.policy_store.opa_client:OpaClient.get_data async function (path)
+opal_client.policy_store.opa_client:OpaClient.get_data_with_input async function (path, input)
+opal_client.policy_store.opa_client:OpaClient.get_policies async function ()
+opal_client.policy_store.opa_client:OpaClient.get_policy async function (policy_id)
+opal_client.policy_store.opa_client:OpaClient.get_policy_module_ids async function ()
+opal_client.policy_store.opa_client:OpaClient.get_policy_version async function ()
+opal_client.policy_store.opa_client:OpaClient.init_healthcheck_policy async function (policy_id, policy_code)
+opal_client.policy_store.opa_client:OpaClient.is_healthy async function ()
+opal_client.policy_store.opa_client:OpaClient.is_policy_ready async function ()
+opal_client.policy_store.opa_client:OpaClient.is_ready async function ()
+opal_client.policy_store.opa_client:OpaClient.log_transaction async function (transaction)
+opal_client.policy_store.opa_client:OpaClient.patch_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.set_policies async function (bundle, transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.set_policy async function (policy_id, policy_code, transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaStaticDataCache class ()
+opal_client.policy_store.opa_client:OpaStaticDataCache.__init__ function ()
+opal_client.policy_store.opa_client:OpaStaticDataCache.delete function (path)
+opal_client.policy_store.opa_client:OpaStaticDataCache.get_data function ()
+opal_client.policy_store.opa_client:OpaStaticDataCache.patch function (path, data)
+opal_client.policy_store.opa_client:OpaStaticDataCache.set function (path, data)
+opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter class ()
+opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.__init__ function (policy_store, policy_id, policy_template)
+opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.persist async function (state)
+opal_client.policy_store.opa_client:OpaTransactionLogState class ()
+opal_client.policy_store.opa_client:OpaTransactionLogState.__init__ function (*, data_updater_enabled=..., policy_updater_enabled=...)
+opal_client.policy_store.opa_client:OpaTransactionLogState.engine_reachable attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.healthy attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.last_data_transaction attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.last_failed_data_transaction attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.last_failed_policy_transaction attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.last_policy_transaction attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.policy_ready attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.process_transaction function (transaction)
+opal_client.policy_store.opa_client:OpaTransactionLogState.ready attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.set_engine_reachable function (value)
+opal_client.policy_store.opa_client:OpaTransactionLogState.transaction_data_statistics attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.transaction_policy_statistics attribute
+opal_client.policy_store.opa_client:RETRY_CONFIG attribute
+opal_client.policy_store.opa_client:affects_transaction function (func)
+opal_client.policy_store.opa_client:fail_silently function (fallback=...)
+opal_client.policy_store.opa_client:proxy_response_unless_invalid async function (raw_response, accepted_status_codes)
+opal_client.policy_store.opa_client:should_ignore_path function (path, ignore_paths)
+opal_client.policy_store.policy_store_client_factory module
+opal_client.policy_store.policy_store_client_factory:DEFAULT_POLICY_STORE_GETTER attribute
+opal_client.policy_store.policy_store_client_factory:InvalidPolicyStoreTypeError class (Exception)
+opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory class ()
+opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.CACHE attribute
+opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.create classmethod function (store_type=..., url=..., *, save_to_cache=..., token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., offline_mode_enabled=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
+opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.get classmethod function (store_type=..., url=..., *, save_to_cache=..., token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=...)
+opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.get_cache_key staticmethod function (store_type, url, credentials)
+opal_client.policy_store.schemas module
+opal_client.policy_store.schemas:PolicyStoreAuth class (enum.Enum)
+opal_client.policy_store.schemas:PolicyStoreAuth.NONE attribute
+opal_client.policy_store.schemas:PolicyStoreAuth.OAUTH attribute
+opal_client.policy_store.schemas:PolicyStoreAuth.TLS attribute
+opal_client.policy_store.schemas:PolicyStoreAuth.TOKEN attribute
+opal_client.policy_store.schemas:PolicyStoreDetails class (pydantic.BaseModel)
+opal_client.policy_store.schemas:PolicyStoreDetails.auth_type attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.force_enum classmethod function (v)
+opal_client.policy_store.schemas:PolicyStoreDetails.model_config attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.oauth_client_id attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.oauth_client_secret attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.oauth_server attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.token attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.type attribute
+opal_client.policy_store.schemas:PolicyStoreDetails.url attribute required
+opal_client.policy_store.schemas:PolicyStoreTypes class (enum.Enum)
+opal_client.policy_store.schemas:PolicyStoreTypes.CEDAR attribute
+opal_client.policy_store.schemas:PolicyStoreTypes.MOCK attribute
+opal_client.policy_store.schemas:PolicyStoreTypes.OPA attribute
+opal_client.pubsub_connection module
+opal_client.pubsub_connection:CLOSE_MESSAGE_TOO_BIG attribute
+opal_client.pubsub_connection:HANDSHAKE_REFUSED_STATUSES attribute
+opal_client.pubsub_connection:OpalPubSubClient class (fastapi_websocket_pubsub.PubSubClient)
+opal_client.pubsub_connection:OpalPubSubClient.run async function (uri, wait_on_reader=...)
+opal_client.pubsub_connection:PubSubConnectCallback attribute
+opal_client.pubsub_connection:PubSubDisconnectCallback attribute
+opal_client.pubsub_connection:handshake_refused_status function (error)
+opal_client.pubsub_connection:pubsub_connect_kwargs function ()
+opal_client.pubsub_connection:pubsub_retry_config function (server_url)
+opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopping, channel)
+opal_client.utils module
+opal_client.utils:SslContextKwargs class (typing.TypedDict)
+opal_client.utils:SslContextKwargs.ssl attribute
+opal_client.utils:exclude_none_fields function (data)
+opal_client.utils:policy_store_json function (data)
+opal_client.utils:proxy_response async function (response)
+opal_client:OpalClient export

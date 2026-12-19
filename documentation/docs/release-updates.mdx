@@ -135,7 +135,7 @@ exceptions, parameters that must be passed by keyword, and more. See
 - **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
-- **Names in the Python packages that nothing in OPAL used.** Code that imports one of them must
+- **Names in the Python packages that nothing in OPAL uses.** Code that imports one of them must
   carry its own copy, and a call that passes one of the parameters must leave it out:
   - opal-common: `opal_common.topics.listener` (`TopicListener`, `TopicCallback`);
     `ClientSideTopicPublisher` in `opal_common.topics.publisher`; `Emport`, `PyFrame`,
@@ -143,7 +143,9 @@ exceptions, parameters that must be passed by keyword, and more. See
     `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue`, `T_result` and
     `P_args` in `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
     `ArrayAppendAction`; `BaseFetchingEngine.terminate_tasks`; `FetcherRegister.BASIC_CONFIG`;
-    confi's `Placeholder`; and the parameters `filterable_gen` of `CommitViewer.get_node`,
+    confi's `Placeholder`; `commit_local_git` and `validate_tar_or_throw` of
+    `TarFileToLocalGitExtractor`; `Formatter.limit_len` in `opal_common.logging_utils.formatter`;
+    `OpalCommonConfig.PROCESS_NAME`; and the parameters `filterable_gen` of `CommitViewer.get_node`,
     `ssh_key_file_path` of `RepoCloner` and `ignore` of
     `BundleUtils.sorted_policy_modules_to_load`.
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
@@ -151,7 +153,8 @@ exceptions, parameters that must be passed by keyword, and more. See
     `DATA_ACTIONS` of `OpaTransactionLogState`, `root_dir` in `opal_client.cli`, and the
     `creation_time` parameter of `PolicyStoreTransactionContextManager`.
   - opal-server: `ServerRole` in `opal_server.config`, `root_dir` in `opal_server.cli`,
-    `PolicyFetcher.fetch` in `opal_server.git_fetcher`, and the `excluded_scope_id` parameter of
+    `GitCallback` and `PolicyFetcher.fetch` in `opal_server.git_fetcher`,
+    `RedisDB.set_if_not_exists`, and the `excluded_scope_id` parameter of
     `find_scope_sharing_source` in `opal_server.scopes.purge`.
 
   For names that were renamed, or that must be imported from another module, see
@@ -482,6 +485,20 @@ names that are gone are under [Removed](#removed).
     `remote_name` and `liveness_probe` of `GitPolicyFetcher`, and all but `hinted_hash` of its
     `fetch_and_notify_on_changes`; all the parameters of `ScopesService.sync_scope` and
     `ScopesService.sync_scopes`; and `publish` of `OpalStatistics.remove_client`.
+- **Parameters that a call must pass.** Without them it raises `TypeError`.
+  - opal-common: `path`, the folder to extract into, is the first parameter of
+    `TarFileToLocalGitExtractor.extract_bundle_tar`, which used `local_clone_path`. A `mode` passed
+    by position is now taken as that folder: pass it by name.
+  - opal-client: `credentials` of `PolicyStoreClientFactory.get_cache_key`.
+  - opal-server: `loadlimit_notation` and `authenticator` of `init_loadlimit_router`, `stats` and
+    `authenticator` of `init_statistics_router`, and, in `opal_server.policy.bundles.api`, `repo`,
+    `input_paths` and `asker` of `get_policy` and `repo` of `get_input_paths_or_throw`.
+- **Functions to call without `await`.** `create_policy_update` and
+  `create_update_all_directories_in_repo` in `opal_server.policy.watcher.callbacks` are plain
+  functions. `get_repo` in `opal_server.policy.bundles.api` takes no parameters and yields the
+  repository: use it with FastAPI's `Depends`.
+- **`JWTVerifier.get_jwk` is gone, for `JWTSigner` too.** `get_jwks` returns the key set as a dict,
+  with the keys under `keys`.
 - **click 8.4.0 and typer 0.16.0, or later.** The packages no longer install next to an older one:
   see [Dependencies and images](#dependencies-and-images).
 - **The method that ends a policy store's transaction is `end_transaction`,** not

@@ -636,7 +636,8 @@ jobs:
           .github/scripts/tests/example-stack-check.test.sh
           .github/scripts/tests/commit-msg.test.sh
       # The pytest tests of the scripts in .github/scripts and of the workflows' facts, with the
-      # dev group's pytest and PyYAML. test_security_scan.py downloads gitleaks and TruffleHog.
+      # dev group's pytest, PyYAML and griffe. test_security_scan.py downloads gitleaks and
+      # TruffleHog.
       - name: Test the workflow scripts
         run: |
           uv run --locked pytest -c .github/scripts/tests/pytest.ini -p no:cacheprovider \

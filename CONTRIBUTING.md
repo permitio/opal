@@ -205,6 +205,12 @@ The unit tests of the workflow scripts in `.github/scripts` run with their own s
 uv run --locked pytest -c .github/scripts/tests/pytest.ini .github/scripts/tests
 ```
 
+The files in `api-snapshots/` list what outside code can import and call in the three packages, and one of these tests fails when a change to the code is not in them. This command rewrites them:
+```bash
+uv run --locked python .github/scripts/api_snapshot.py --write
+```
+A line that your PR removes or changes there can break code that uses the packages, so it needs an entry in the release notes, `documentation/docs/release-updates.mdx`.
+
 ### Running E2E Tests
 
 The E2E tests run OPAL Server and Client in a docker-compose environment and test the core features of OPAL.
