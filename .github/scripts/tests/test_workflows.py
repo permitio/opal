@@ -3437,3 +3437,15 @@ def test_a_failed_uv_version_read_stops_its_step() -> None:
             run,
             re.MULTILINE,
         ), name
+
+
+def test_the_history_scan_report_redacts_the_secrets_it_finds() -> None:
+    """The SARIF report is uploaded to code scanning, so a secret's text must not be in it."""
+    runs = [
+        run_of(step)
+        for step in steps_of(workflow_jobs("security.yml")["gitleaks-history"])
+        if "gitleaks git" in run_of(step)
+    ]
+
+    assert len(runs) == 1
+    assert "--redact" in shlex.split(runs[0].replace("\\\n", " "))
