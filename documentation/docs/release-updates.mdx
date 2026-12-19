@@ -852,6 +852,11 @@ names that are gone are under [Removed](#removed).
 - **`/ws` subscribes hold a topic once.** A pub/sub peer that subscribes to a topic it already
   holds keeps one subscription, so a publish on the topic reaches it once, and repeated
   subscribes use no memory.
+- **The inline Cedar agent gets its policy and data back after it restarts.** When the agent
+  exited and opal-client started it again, it stayed empty and denied every request: a later
+  policy commit brought only the files it changed, and the other policies came back only once
+  the client was restarted or told to fetch them all (`POST /policy-updater/trigger`). The
+  client now fetches the whole policy and data again by itself, as it does for the inline OPA.
 - **opal-client applies data updates that wait for the same path in the order they arrived.**
   An update that asked for the path while another released it could be written ahead of
   updates already waiting, and the policy store could keep an older value than the newest.

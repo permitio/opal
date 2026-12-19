@@ -309,6 +309,17 @@ class OpalClient:
             return
         await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
 
+    def _rehydration_callbacks(self) -> list[AsyncCallback]:
+        """What refills the inline engine after it restarts, which leaves it empty."""
+        callbacks: list[AsyncCallback] = []
+        if self.offline_mode_enabled:
+            callbacks.append(self.load_store_from_backup)
+        if self.policy_updater is not None and self.policy_updater:
+            callbacks.append(self._rehydrate_policy)
+        if self.data_updater is not None and self.data_updater:
+            callbacks.append(self._rehydrate_data)
+        return callbacks
+
     def _init_engine_runner(
         self,
         *,
@@ -319,21 +330,10 @@ class OpalClient:
     ) -> OpaRunner | CedarRunner | Literal[False]:
         if inline_opa_enabled and self.policy_store_type == PolicyStoreTypes.OPA:
             opa_options = inline_opa_options or opal_client_config.INLINE_OPA_CONFIG
-            rehydration_callbacks: list[AsyncCallback] = []
-
-            if self.offline_mode_enabled:
-                rehydration_callbacks.append(self.load_store_from_backup)
-
-            if self.policy_updater is not None and self.policy_updater:
-                rehydration_callbacks.append(self._rehydrate_policy)
-
-            if self.data_updater is not None and self.data_updater:
-                rehydration_callbacks.append(self._rehydrate_data)
-
             return OpaRunner.setup_opa_runner(
                 options=opa_options,
                 piped_logs_format=opal_client_config.INLINE_OPA_LOG_FORMAT,
-                rehydration_callbacks=rehydration_callbacks,
+                rehydration_callbacks=self._rehydration_callbacks(),
             )
 
         if inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
@@ -341,6 +341,7 @@ class OpalClient:
             return CedarRunner.setup_cedar_runner(
                 options=cedar_options,
                 piped_logs_format=opal_client_config.INLINE_CEDAR_LOG_FORMAT,
+                rehydration_callbacks=self._rehydration_callbacks(),
             )
 
         return False
