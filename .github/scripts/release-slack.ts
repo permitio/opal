@@ -44,6 +44,7 @@ export const SECRET_NAME = "SLACK_WEBHOOK_URL";
 /** The jobs notify waits for, in the order of its `needs`; the message names each by its id. */
 export const RELEASE_JOBS = [
   "version",
+  "dependency-audit",
   "build-images",
   "test-images",
   "build-packages",
@@ -165,6 +166,12 @@ function readNeeds(env: Env): JsonObject {
 /** The result of each job notify waits for; a job missing from NEEDS is a bad input. */
 export function readJobs(env: Env): JobOutcome[] {
   const needs = readNeeds(env);
+  const listed = new Set<string>(RELEASE_JOBS);
+  for (const id of Object.keys(needs)) {
+    if (!listed.has(id)) {
+      throw new InputError(`NEEDS has a result for ${id}, which the notice does not list.`);
+    }
+  }
   return RELEASE_JOBS.map((id) => {
     const entry: unknown = needs[id];
     if (typeof entry !== "object" || entry === null || !("result" in entry)) {

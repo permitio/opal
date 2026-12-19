@@ -60,6 +60,11 @@ describe("readJobs", () => {
     expect(() => readJobs(rebuildEnv({ NEEDS: "{" }))).toThrow(InputError);
     expect(() => readJobs(rebuildEnv({ NEEDS: "[]" }))).toThrow(InputError);
     expect(() => readJobs(rebuildEnv({ NEEDS: "{}" }))).toThrow("NEEDS has no result for the");
+    const needs = JSON.parse(needsWith({})) as Record<string, unknown>;
+    needs["unlisted-job"] = { result: "success" };
+    expect(() => readJobs(rebuildEnv({ NEEDS: JSON.stringify(needs) }))).toThrow(
+      "NEEDS has a result for unlisted-job, which the notice does not list.",
+    );
   });
 });
 

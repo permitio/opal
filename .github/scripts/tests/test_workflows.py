@@ -3456,3 +3456,30 @@ def test_the_release_installs_the_pip_the_image_group_pins() -> None:
     text = (WORKFLOWS / "on_release.yml").read_text(encoding="utf-8")
 
     assert re.findall(r"\bpip==([0-9][^\s\"]*)", text) == [group_pins("image")["pip"]]
+
+
+def ts_job_list(path: str, name: str) -> list[str]:
+    """The job ids of a list that a Slack notice's TypeScript exports, by its constant's name."""
+    source = (ROOT / ".github" / "scripts" / path).read_text(encoding="utf-8")
+    (body,) = re.findall(rf"export const {name} = \[(.*?)\] as const;", source, re.DOTALL)
+    return [str(job) for job in re.findall(r'"([a-z0-9-]+)"', body)]
+
+
+@pytest.mark.parametrize(
+    ("path", "constant", "workflow", "job"),
+    [
+        ("release-slack.ts", "RELEASE_JOBS", "on_release.yml", "notify"),
+        ("rebuild-slack.ts", "REBUILD_JOBS", "rebuild_images.yml", "notify"),
+    ],
+)
+def test_a_notice_lists_the_jobs_its_notify_job_needs(
+    path: str, constant: str, workflow: str, job: str
+) -> None:
+    """The notice reads one result per job, so its list must name each job the notify job needs.
+
+    A job that is added to the notify job's needs and not to the list makes the notice fail, and a
+    job on the list that the notify job does not need is never waited for.
+    """
+    needs = needs_of(workflow_jobs(workflow)[job])
+
+    assert sorted(ts_job_list(path, constant)) == sorted(needs)
