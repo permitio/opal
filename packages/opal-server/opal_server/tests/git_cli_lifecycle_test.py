@@ -36,7 +36,7 @@ from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
     SSHAuthData,
 )
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
@@ -1544,6 +1544,29 @@ def test_a_key_dir_the_sweep_cannot_lock_is_logged_and_left(
 
     assert (left / "id").exists()
     assert [m for m in warnings if str(left) in m and "leaving it" in m]
+
+
+def test_a_key_dir_that_cannot_be_removed_logs_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An op of an SSH source removes its key directory: one that stays logs no traceback."""
+    monkeypatch.setattr(git_cli, "_SHM", str(tmp_path))
+    monkeypatch.setattr(git_cli.tempfile, "tempdir", str(tmp_path))
+    left = tmp_path / f"opal-git-ssh-{_dead_pid()}-x1"
+    left.mkdir()
+    (left / "id").write_text("key")
+
+    def _refused(path: Path) -> Never:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(git_cli.shutil, "rmtree", _refused)
+
+    with capture_records() as records:
+        git_cli.remove_dead_key_dirs()
+
+    [record] = starting_with(records.deployed, f"Could not remove {left}")
+    assert (record["level"].name, record["exception"]) == ("ERROR", None)
+    assert "Permission denied" in record["message"]
 
 
 @pytest.fixture

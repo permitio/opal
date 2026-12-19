@@ -432,8 +432,10 @@ class PolicyEngineRunner(ABC):
                 )
                 await self.stop()
                 self._engine_failed.set()
-            except Exception as e:
-                logger.exception("Engine failed health check: {err}", err=e)
+            except Exception as e:  # noqa: BLE001  # logged; the engine is checked again at its next start
+                logger.error(  # noqa: TRY400  # repeats at each restart of the engine: one line per start
+                    "Engine failed health check: {err}", err=e
+                )
             else:
                 self._engine_ready.set()
                 # Now that the engine is confirmed healthy, run the

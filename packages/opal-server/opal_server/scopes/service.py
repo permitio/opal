@@ -311,11 +311,11 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         try:
             repo = git.Repo(self._scope_repo_dir)
         except git.GitError as exc:
-            logger.exception(
+            logger.error(  # noqa: TRY400  # a repoint's is retried every pass: one line per try
                 "Got exception for repo in path: {}, scope_id: {}, error: {}",
                 self._scope_repo_dir,
                 self._scope_id,
-                exc,  # noqa: TRY401  # keeps the logged text as it was
+                exc,
             )
             return None
 

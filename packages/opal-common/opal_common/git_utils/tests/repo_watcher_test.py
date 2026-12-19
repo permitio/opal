@@ -2,14 +2,16 @@ import asyncio
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 import pytest
 from git import Repo
 from git.objects import Commit
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
+from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
+from opal_common.tests.log_capture import capture_records, starting_with
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
@@ -182,6 +184,37 @@ async def test_repo_watcher_detect_new_commits_with_polling(
 
     # stops the watcher outstanding tasks
     await watcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_each_failed_poll_logs_one_line(tmp_path: Path) -> None:
+    """A source that stays down fails every poll: none of them logs a traceback."""
+    polled_twice = asyncio.Event()
+
+    class SourceThatIsDown(BasePolicySource):
+        polls = 0
+
+        @override
+        async def get_initial_policy_state_from_remote(self) -> None:
+            pass
+
+        @override
+        async def check_for_changes(self) -> None:
+            self.polls += 1
+            if self.polls == 2:
+                polled_twice.set()
+            msg = "the source is down"
+            raise ConnectionError(msg)
+
+    watcher = SourceThatIsDown("https://policy.example", tmp_path / "target", polling_interval=1)
+    with capture_records() as records:
+        await watcher.run()
+        await asyncio.wait_for(polled_twice.wait(), 10)
+        await watcher.stop()
+
+    failures = starting_with(records.deployed, "Error occurred during polling task")
+    assert [(f["level"].name, f["exception"]) for f in failures] == [("ERROR", None)] * 2
+    assert "the source is down" in failures[0]["message"]
 
 
 @pytest.mark.asyncio

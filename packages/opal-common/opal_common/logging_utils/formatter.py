@@ -3,6 +3,9 @@ from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from loguru import Record
+else:
+    # only loguru's type stub defines Record; inspect.signature evaluates signatures at runtime
+    Record = dict
 
 # A `{name}` field of a loguru format string, with or without a format spec;
 # `{{name}}` is literal text and `{extra[name]}` another field.

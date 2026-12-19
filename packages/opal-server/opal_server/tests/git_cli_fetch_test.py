@@ -1085,4 +1085,6 @@ async def test_a_fetch_whose_fetch_head_cannot_be_written_still_counts_as_one(
     assert succeeded
     assert started > before
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
-    assert [r["message"] for r in records if "FETCH_HEAD" in r["message"]]
+    [record] = [r for r in records if "FETCH_HEAD" in r["message"]]
+    # Every fetch logs it while the disk is full: no traceback each time.
+    assert record["exception"] is None
