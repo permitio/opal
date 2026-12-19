@@ -228,6 +228,8 @@ extend-ignore-re = ["[A-Za-z0-9+/]{40,}={0,2}"]
 [tool.typos.default.extend-identifiers]
 # pydantic's model_config key, as in ser_json_timedelta.
 ser_json_timedelta = "ser_json_timedelta"
+# The 0.9 name of end_transaction, which the release notes give.
+end_transcation = "end_transcation"
 
 [tool.typos.default.extend-words]
 # A module name (opal_common.logging_utils.thirdparty), not a misspelling.

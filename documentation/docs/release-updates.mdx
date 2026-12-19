@@ -482,12 +482,11 @@ names that are gone are under [Removed](#removed).
     `remote_name` and `liveness_probe` of `GitPolicyFetcher`, and all but `hinted_hash` of its
     `fetch_and_notify_on_changes`; all the parameters of `ScopesService.sync_scope` and
     `ScopesService.sync_scopes`; and `publish` of `OpalStatistics.remove_client`.
-- **click 8.4.0 or later.** opal-common and opal-server no longer install next to an older click:
+- **click 8.4.0 and typer 0.16.0, or later.** The packages no longer install next to an older one:
   see [Dependencies and images](#dependencies-and-images).
-- **The method that ends a policy store's transaction is `end_transaction`.** 0.9 misspelled its
-  name, with the second `a` and the `c` of "transaction" swapped. OPAL calls only the new name: a
-  store of your own that overrides the old one must rename its method, and its call through
-  `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
+- **The method that ends a policy store's transaction is `end_transaction`,** not
+  `end_transcation`. OPAL calls only the new name: a store of your own that overrides the old one
+  must rename its method, and its call through `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
   keyword, as 0.9 did. In `BasePolicyStoreClient` the first and the third are now named
   `_exc_type` and `_tb`, and the parameters after them must be passed by keyword.
 - **A store built on `LivenessProbeMixin` gets `value` by keyword.** Declare its method as
@@ -916,6 +915,8 @@ names that are gone are under [Removed](#removed).
 - **click 8.4.0 or later.** opal-common and opal-server require click 8.4.0 or later, below 9,
   where 0.9 took click 8.1.3 or later; opal-client gets it through opal-common. An environment that
   pins an older click must move it. The images ship click 8.5.1.
+- **typer 0.16.0 or later.** All three packages require typer 0.16.0 or later, below 1, where 0.9
+  took typer 0.4.1 or later: an older typer does not work with click 8.2 and later.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
