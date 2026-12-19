@@ -2,16 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any
 
 import loguru
 from loguru import logger
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
-
-T_result = TypeVar("T_result")
-P_args = ParamSpec("P_args")
 
 
 async def run_sync[**P_args, T_result](

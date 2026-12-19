@@ -1,12 +1,9 @@
-import logging
 import os
 from pathlib import Path
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
-
-logger = logging.getLogger("opal.authentication")
 
 
 def to_bytes(key: str, encoding: str = "utf-8") -> bytes:
