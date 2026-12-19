@@ -10,7 +10,9 @@ class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
     TOPIC_SEPARATOR = "::"
 
     @override
-    async def notify(self, subscription: dict[str, Any] | None = None, data: object = None) -> None:
+    async def notify(  # noqa: ANN201  # the RPC library sends the return annotation to the server
+        self, subscription: dict[str, Any] | None = None, data: object = None
+    ):
         """Triggers the subscription's topic, without the app id prefix, with the event's data.
 
         Args:
