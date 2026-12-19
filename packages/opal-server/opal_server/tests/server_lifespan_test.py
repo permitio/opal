@@ -5,13 +5,19 @@ and then the background tasks. Shutdown logs ``triggered shutdown event``,
 stops the background tasks and then the watchdog: also when the app stops on
 an error, and also when stopping the tasks fails. A startup that fails exits
 with status 1 and runs no shutdown step.
+
+One background task starts the worker's statistics. Nothing awaits it, so the
+server logs its failure.
 """
 
 import asyncio
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
 from opal_common.config import opal_common_config
-from opal_common.tests.log_capture import capture_records
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
@@ -52,12 +58,12 @@ class _Steps:
         self._take("stop tasks")
 
 
-def _server(monkeypatch: pytest.MonkeyPatch) -> OpalServer:
+def _server(monkeypatch: pytest.MonkeyPatch, *, init_publisher: bool = False) -> OpalServer:
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", True)
     return OpalServer(
         init_policy_watcher=False,
-        init_publisher=False,
+        init_publisher=init_publisher,
         broadcaster_uri=None,
         enable_jwks_endpoint=False,
         master_token="master",
@@ -122,3 +128,58 @@ async def test_a_startup_that_fails_exits_with_status_1_and_stops_nothing(
     assert exited.value.code == 1
     assert steps.taken == ["start watchdog"]
     assert "Exception while starting OPAL" in [r["message"] for r in logs.emitted]
+
+
+def _statistics_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> OpalServer:
+    """A server with statistics on, whose start takes a leadership lock of its own."""
+    monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
+    monkeypatch.setattr(opal_server_config, "LEADER_LOCK_FILE_PATH", str(tmp_path / "leader.lock"))
+    return _server(monkeypatch, init_publisher=True)
+
+
+@pytest.mark.asyncio
+async def test_statistics_that_fail_to_start_log_why(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _statistics_server(monkeypatch, tmp_path)
+    subscribing = asyncio.Event()
+    failure = RuntimeError("the endpoint broke")
+
+    async def refuse(*_args: object, **_kwargs: object) -> Never:
+        subscribing.set()
+        raise failure
+
+    monkeypatch.setattr(server.pubsub.endpoint, "subscribe", refuse)
+    with capture_records() as logs:
+        async with server.app.router.lifespan_context(server.app):
+            await asyncio.wait_for(subscribing.wait(), timeout=5)
+    [record] = starting_with(logs.emitted, "The statistics of this worker could not start")
+    assert record["level"].name == "ERROR"
+    assert record["exception"].value is failure
+
+
+@pytest.mark.asyncio
+async def test_statistics_cancelled_while_they_start_log_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A worker that stops soon after its start cancels the task: the event loop's teardown does."""
+    server = _statistics_server(monkeypatch, tmp_path)
+    subscribing = asyncio.Event()
+    loop_errors: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, error: loop_errors.append(error))
+
+    async def hang(*_args: object, **_kwargs: object) -> None:
+        subscribing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server.pubsub.endpoint, "subscribe", hang)
+    with capture_records() as logs:
+        async with server.app.router.lifespan_context(server.app):
+            await asyncio.wait_for(subscribing.wait(), timeout=5)
+            starting = server._statistics_task
+            assert starting is not None
+            starting.cancel()
+            await asyncio.wait([starting], timeout=5)
+    assert starting.cancelled()
+    assert loop_errors == []
+    assert [r["message"] for r in logs.emitted if r["exception"] is not None] == []
