@@ -219,12 +219,8 @@ respect-type-ignore-comments = false
 extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
 
 [tool.typos.default]
-# Base64 runs (PEM keys and certificates in tests) and lines that misspell on purpose
-# and already say so with a codespell:ignore marker: their letters are data, not prose.
-extend-ignore-re = [
-    "[A-Za-z0-9+/]{40,}={0,2}",
-    "(?Rm)^.*#\\s*codespell:ignore.*$",
-]
+# Base64 runs (PEM keys and certificates in tests): their letters are data, not prose.
+extend-ignore-re = ["[A-Za-z0-9+/]{40,}={0,2}"]
 
 [tool.typos.default.extend-identifiers]
 # pydantic's model_config key, as in ser_json_timedelta.

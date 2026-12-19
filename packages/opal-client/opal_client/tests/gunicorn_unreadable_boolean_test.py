@@ -46,7 +46,7 @@ def _without_opal_server(directory: Path) -> str:
 @pytest.mark.parametrize(
     ("image", "name", "value"),
     [
-        ("client image", "OPAL_AUTH_REQUIRE_EXP", "ture"),  # codespell:ignore ture
+        ("client image", "OPAL_AUTH_REQUIRE_EXP", "ture"),
         ("client image", "OPAL_INLINE_OPA_ENABLED", "maybe"),
         ("all packages", "OPAL_INLINE_OPA_ENABLED", "maybe"),
     ],

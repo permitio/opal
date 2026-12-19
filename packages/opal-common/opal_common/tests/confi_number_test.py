@@ -20,7 +20,7 @@ from opal_common.tests.keyless_start import print_config
 
 FAKE_KEY = "FAKE-KEY-123"
 # A typo of "true" that OPAL must refuse, not read as a default.
-TYPO = "ture"  # codespell:ignore ture
+TYPO = "ture"
 NOT_WHOLE_NUMBERS = ["six", "6.5", "6s", "1e3", "0x10", "'6'", "6,000", "nan"]
 NOT_NUMBERS = ["fast", "5s", "1,5", "'2.5'", "2.5.1", "e"]
 EMPTY_VALUES = ["", "   ", "\t"]
