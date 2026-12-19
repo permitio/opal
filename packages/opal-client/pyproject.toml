@@ -59,7 +59,7 @@ path = "hatch_readme.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["opal_client"]
-exclude = ["opal_client/**/tests/**", "opal_client/**/*_test.py", "opal_client/**/conftest.py", "opal_client/**/README.md", "opal_client/engine/healthcheck/example-transaction.json"]
+exclude = ["opal_client/**/tests/**", "opal_client/**/*_test.py", "opal_client/**/conftest.py", "opal_client/**/README.md"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/opal_client", "/hatch_readme.py", "/pyproject.toml"]
