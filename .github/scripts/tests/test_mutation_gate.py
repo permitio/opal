@@ -49,7 +49,7 @@ def labels(source: str, lines: set[int]) -> list[str]:
         ("packages/opal-server/conftest.py", False),
         ("packages/opal-server/hatch_readme.py", False),
         ("packages/opal-server/README.md", False),
-        ("packages/__packaging__.py", False),
+        ("packages/outside.py", False),
         ("packages/opal-server/opal_server/tests/fixtures/repo.py", False),
         ("scripts/check_trust_store.py", False),
     ],
@@ -697,14 +697,14 @@ def test_a_line_that_runs_at_import_is_tested_by_its_modules_tests(repository: R
 def test_the_full_run_skips_a_module_outside_a_package_and_reports_only(
     repository: Repository,
 ) -> None:
-    repository.repo.write("packages/__packaging__.py", "VERSION = (0, 0, 1)\n")
+    repository.repo.write("packages/outside.py", "VERSION = (0, 0, 1)\n")
     repository.change(CALC_HEAD, WEAK_TESTS)
 
     result = repository.run("--full")
 
     assert result.returncode == 0, result.output
     assert "mutation: 3 mutants in 2 files; running 3" in result.stdout
-    assert "__packaging__" not in result.stdout
+    assert "packages/outside.py" not in result.stdout
     assert "Score 33% (gate 80%): 1 killed, 2 survived" in result.stdout
     assert result.stdout.splitlines()[-1] == "mutation: PASS"
 

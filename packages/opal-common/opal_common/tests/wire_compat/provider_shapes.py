@@ -20,11 +20,8 @@ import warnings
 from collections.abc import Callable
 from typing import Any, cast
 
-import pydantic
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from pydantic import Field
-
-V1 = pydantic.VERSION.startswith("1.")
 
 
 def _ok(**extra: Any) -> dict[str, Any]:
@@ -338,7 +335,3 @@ def run_all() -> dict[str, dict[str, Any]]:
         except Exception as exc:
             out[name] = _broken(exc, "harness")
     return out
-
-
-def shape_names() -> list[str]:
-    return list(SHAPES)

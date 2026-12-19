@@ -28,7 +28,7 @@ MODULES = [
 WHEEL_METADATA = [
     "opal_common-0.0.0.dist-info/METADATA",
     "opal_common-0.0.0.dist-info/WHEEL",
-    "opal_common-0.0.0.dist-info/top_level.txt",
+    "opal_common-0.0.0.dist-info/licenses/LICENSE",
     "opal_common-0.0.0.dist-info/RECORD",
 ]
 SDIST_METADATA = [

@@ -132,13 +132,17 @@ print(json.dumps({"arms": clock.arms, "dumps": clock.dumps}))
 # block_the_loop stalls the watchdog's next beat, once: it arms the timer, then
 # blocks until a dump names it, or for 30 s when none does. The timer fires once
 # an arm, so it is armed with the stall already on the stack: a machine that
-# stops the child between a beat and the stall cannot use it up before.
+# stops the child between a beat and the stall cannot use it up before. Another
+# thread looks for the dump: faulthandler reads the stalled thread's frames
+# without stopping it, and can find them invalid while that thread runs Python.
 _BLOCK_THE_LOOP = r"""
 import faulthandler
 import sys
+import threading
 import time
 
 arm = faulthandler.dump_traceback_later
+dump_written = threading.Event()
 
 
 def wait_until(condition):
@@ -152,13 +156,19 @@ def wait_until(condition):
 
 def dumped():
     with open(sys.argv[1]) as stderr:
-        return " in block_the_loop" in stderr.read()
+        return " in block_the_loop\n" in stderr.read()
+
+
+def look_for_the_dump():
+    if wait_until(dumped):
+        dump_written.set()
 
 
 def block_the_loop(timeout, file):
     faulthandler.dump_traceback_later = arm
+    threading.Thread(target=look_for_the_dump, daemon=True).start()
     arm(timeout, file=file)
-    wait_until(dumped)
+    dump_written.wait(30)
 """
 
 _STALL_CHILD = (
@@ -183,21 +193,24 @@ asyncio.run(main())
 
 # A server built the way a worker builds it, run through its startup and
 # shutdown by TestClient. Its loop is stalled once its watchdog runs, and again
-# by a shutdown handler that runs after the server's own, while the loop still
-# runs: the loop's teardown cancels every task left, the watchdog's too. The
-# sleep on the loop after the first stall is longer than the watchdog's beat, so
-# its timer is armed again before the shutdown.
+# once the server's own lifespan has ended, while the loop still runs: the
+# loop's teardown cancels every task left, the watchdog's too. The second stall
+# wraps the lifespan, because FastAPI runs no shutdown handler of an app that has
+# one. The sleep on the loop after the first stall is longer than the watchdog's
+# beat, so its timer is armed again before the shutdown.
 _SERVER_CHILD = (
     _BLOCK_THE_LOOP
     + r"""
 import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi.testclient import TestClient
 from opal_server.server import OpalServer
 
 
-async def stall_after_the_servers_shutdown():
+def stall_after_the_servers_shutdown():
     time.sleep(1.0)
+    print("stalled after the shutdown")
 
 
 server = OpalServer(
@@ -206,15 +219,24 @@ server = OpalServer(
     broadcaster_uri=None,
     enable_jwks_endpoint=False,
 )
-server.app.router.add_event_handler("shutdown", stall_after_the_servers_shutdown)
+server_lifespan = server.app.router.lifespan_context
+
+
+@asynccontextmanager
+async def lifespan_then_stall(app):
+    async with server_lifespan(app):
+        yield
+    stall_after_the_servers_shutdown()
+
+
+server.app.router.lifespan_context = lifespan_then_stall
 with TestClient(server.app) as client:
     if not wait_until(lambda: server._loop_watchdog._task):
         sys.exit("the server did not start its event loop watchdog")
     faulthandler.dump_traceback_later = block_the_loop
-    if not wait_until(dumped):
+    if not dump_written.wait(30):
         sys.exit("no dump names the stall")
     client.portal.call(asyncio.sleep, 0.3)
-print("shut down")
 """
 )
 
@@ -427,7 +449,7 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path: 
         _child_env(OPAL_EVENT_LOOP_STALL_DUMP_SECONDS="0.3"),
     )
 
-    assert "shut down" in stdout
+    assert "stalled after the shutdown" in stdout
     assert len(_dumps_naming("block_the_loop", stderr)) == 1, stderr
     assert _dumps_naming("stall_after_the_servers_shutdown", stderr) == []
 

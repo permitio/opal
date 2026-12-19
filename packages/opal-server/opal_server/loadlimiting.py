@@ -115,8 +115,10 @@ def init_loadlimit_router(
     router = APIRouter(dependencies=[Depends(authenticator)])
     limiter = Limiter(key_func=_one_budget)
 
+    # The docstring is published in the OpenAPI schema. The limiter, not the endpoint,
+    # reads ``request`` and answers the 429.
     async def loadlimit(request: Request) -> None:
-        """Answer 200: the limiter, which reads ``request``, answers 429 past a limit."""
+        """Answers 200 when a client may connect now, and 429 past a rate limit."""
 
     endpoint = loadlimit
     # One limiter for both limits: slowapi checks a route's limits in the order

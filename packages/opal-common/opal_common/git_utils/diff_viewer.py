@@ -1,7 +1,7 @@
 from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates annotations
-from typing import TYPE_CHECKING, Self, cast
+from typing import Self, cast
 
 from git.diff import Diff, DiffIndex
 from git.objects import (  # noqa: TC002  # inspect.signature evaluates annotations
@@ -11,9 +11,6 @@ from git.objects import (  # noqa: TC002  # inspect.signature evaluates annotati
 from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.git_utils.commit_viewer import VersionedFile
 from opal_common.paths import PathUtils
-
-if TYPE_CHECKING:
-    from git import Repo
 
 DiffFilter = Callable[[Diff], bool]
 PathFilter = Callable[[Path], bool]
@@ -90,7 +87,6 @@ class DiffViewer:
         if old.repo != new.repo:
             msg = "you can only diff two commits from the same repo!"
             raise ValueError(msg)
-        self._repo: Repo = old.repo
         self._old = old
         self._new = new
         self._diffs: DiffIndex[Diff] = old.diff(new)

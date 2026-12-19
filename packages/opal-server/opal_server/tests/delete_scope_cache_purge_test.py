@@ -511,7 +511,7 @@ async def test_local_floor_keeps_the_clone_of_a_re_created_scope(tmp_path: Path)
     live scope's clone. Delete-then-re-create is a normal workflow — the bed has
     test_delete_recreate_storm.
 
-    Mutation: passing scope_id as excluded_scope_id to find_scope_sharing_source
+    Mutation: leaving the deleted scope_id out of find_scope_sharing_source's scan
     (what master did, and what this shipped as) fails here.
     """
     scope = _scope("only", "https://git/repo-a.git")

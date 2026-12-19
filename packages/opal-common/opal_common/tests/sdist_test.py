@@ -29,6 +29,7 @@ import pytest
 REPOSITORY = Path(__file__).resolve().parents[4]
 PACKAGES = REPOSITORY / "packages"
 PACKAGE_NAMES = ["opal-common", "opal-client", "opal-server"]
+SOURCE_URL = "https://github.com/permitio/opal"
 
 
 def _run(command: list[str], cwd: Path) -> None:
@@ -139,6 +140,13 @@ def test_a_wheel_builds_from_the_sdist_alone(
     names = _requirement_names(metadata)
     assert metadata["Name"] == package
     assert metadata["Requires-Python"] == _requires_python(package)
+    # What PyPI's page credits and links to; tools find the repository by these links.
+    assert metadata["Author"] == "Or Weis, Asaf Cohen"
+    assert metadata["Author-email"] == "or@permit.io"
+    assert metadata.get_all("Project-URL") == [
+        f"Homepage, {SOURCE_URL}",
+        f"Repository, {SOURCE_URL}",
+    ]
     # The package's own requirements, and the ones all three share.
     assert own in names
     assert {"fastapi", "pydantic", "idna"} <= names

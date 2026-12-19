@@ -3,7 +3,7 @@
 # exit code: 0 for a message without a Claude Code session link, also when the link is only below
 # the scissors line of `git commit --verbose`; 1 for a message with the link in any other line, a
 # line that starts with "#" included, with the line named in the output; 2 when the check cannot
-# run. The pre-commit job of .github/workflows/pre-commit.yml runs it. The messages stay in
+# run. The pre-commit job of .github/workflows/tests.yml runs it. The messages stay in
 # a temporary directory under RUNNER_TEMP (or TMPDIR).
 #
 # Exit codes: 0 when every case gave the exit code and the text it wants; 1 otherwise, with each

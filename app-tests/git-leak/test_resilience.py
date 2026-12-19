@@ -121,10 +121,10 @@ def test_server_recovers_after_postgres_bounce(
 
     Runs **2 workers** (via the ``opal_multiworker`` fixture) so the Postgres
     backbone is actually exercised: cross-worker fan-out only happens with >=2
-    workers (references/debug-pubsub.md §3-4). A single worker fans out
-    in-process and never touches the backbone, so it can't tell #915's in-place
-    reconnect from a plain worker respawn — which is why the previous
-    single-worker version of this test passed either way.
+    workers. A single worker fans out in-process and never touches the
+    backbone, so it can't tell #915's in-place reconnect from a plain worker
+    respawn — which is why the previous single-worker version of this test
+    passed either way.
 
     Guards the in-place reconnect (#915): on a backbone disconnect the reconnecting
     broadcaster recovers the reader in process (retry-forever by default), so the

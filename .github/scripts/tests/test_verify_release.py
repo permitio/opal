@@ -696,7 +696,7 @@ def test_wrong_arguments(verify: Verify, args: tuple[str, ...]) -> None:
 
 # Two entries of the SBOM BuildKit (syft) wrote for the Wolfi server image (docker buildx build
 # --sbom=true --target server, 527 packages), trimmed to the fields the check reads and a few
-# more: syft names the package as setup.py does, opal-common, read from its egg-info.
+# more: syft names the package by its installed metadata, opal-common, not by its module.
 BUILDKIT_SBOM_EXCERPT = {
     "SPDX": {
         "packages": [
@@ -711,12 +711,6 @@ BUILDKIT_SBOM_EXCERPT = {
                 "SPDXID": "SPDXRef-Package-python-opal-common-e5195126e8aec168",
                 "versionInfo": "0.0.0",
                 "downloadLocation": "NOASSERTION",
-                "sourceInfo": (
-                    "acquired package info from installed python package manifest file: "
-                    "/opt/venv/lib/python3.14/site-packages/opal_common-0.0.0-py3.14.egg-info/"
-                    "PKG-INFO, /opt/venv/lib/python3.14/site-packages/"
-                    "opal_common-0.0.0-py3.14.egg-info/top_level.txt"
-                ),
                 "externalRefs": [
                     {
                         "referenceCategory": "PACKAGE-MANAGER",

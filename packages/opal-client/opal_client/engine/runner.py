@@ -222,7 +222,6 @@ class PolicyEngineRunner(ABC):
         self,
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
     ) -> None:
-        self._stopped = False
         self._process: asyncio.subprocess.Process | None = None
         self._should_stop: asyncio.Event | None = None
         self._run_task: asyncio.Task[None] | None = None

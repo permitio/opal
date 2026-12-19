@@ -109,13 +109,12 @@ def opal_multiworker(
     The session stack is single-worker (the right call for the per-
     process cache drain assertions), but the Postgres broadcaster's
     cross-worker fan-out — the reason it is in this compose file at all
-    — is only exercised with >=2 workers (references/debug-pubsub.md
-    §3-4). This force-recreates opal_server with 2 workers for one test,
-    then restores the single-worker stack on teardown so the cache tests
-    keep their determinism. Each side starts from a clean slate: the
-    recreate wipes the container's on-disk clones, and clearing scopes
-    stops a leftover scope (whose clone is URL-keyed) from being re-
-    cloned on boot.
+    — is only exercised with >=2 workers. This force-recreates opal_server
+    with 2 workers for one test, then restores the single-worker stack on
+    teardown so the cache tests keep their determinism. Each side starts
+    from a clean slate: the recreate wipes the container's on-disk clones,
+    and clearing scopes stops a leftover scope (whose clone is URL-keyed)
+    from being re-cloned on boot.
     """
     os.environ["OPAL_TEST_WORKERS"] = "2"
     try:
