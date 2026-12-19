@@ -87,8 +87,8 @@ OUT_OF_BUILD_CONTEXT = [
     "packages/opal-server/opal_server/tests/credentials_helpers.py",
 ]
 
-# What a local build leaves in a checkout, which the build context must leave out too: pip
-# packages a build/lib left by an earlier build whole, modules since deleted included.
+# What a local build leaves in a checkout, one with the old setup.py included, which the build
+# context must leave out too: docker/Dockerfile copies packages/ whole.
 LOCAL_BUILD_LEFTOVERS = [
     "packages/opal-common/build/lib/opal_common/config.py",
     "packages/opal-server/build/lib/opal_server/credentials_store.py",
