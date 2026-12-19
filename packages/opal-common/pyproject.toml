@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # opal-common's own ranges.
     "aiohttp>=3.14.4,<4", # below 3.14.4: CVE-2026-69244, CVE-2026-111064, CVE-2026-123817 (and 50 more since 3.9.2)
-    "click>=8.1.3,<9",
+    "click>=8.4.0,<9", # below 8.4.0: click.ParamType[...] in confi.py fails at import
     "cryptography>=50.0.0", # below 50.0.0: CVE-2026-69247, CVE-2026-69248, CVE-2026-69249 (and older ones)
     "gitpython>=3.2.1,<4", # 3.2.0 and earlier: GHSA-83vg-56qc-22m7; 3.1.62 and earlier: GHSA-f9j4-qggq-h239 and 5 more
     "loguru>=0.6.0,<0.9", # opal_common.logging_utils.scrubbing uses two private loguru modules
@@ -41,7 +41,7 @@ dependencies = [
     "dnspython>=2.9.2", # not directly required (pydantic[email]); 2.8.0 and earlier: CVE-2026-114605; 2.9.1 and earlier: GHSA-vvf4-9x63-8xvv (CVE-2026-128089)
     # The ranges the three OPAL packages share, the same in each package's pyproject.toml.
     "idna>=3.15,<4", # below 3.15: CVE-2024-3651, CVE-2026-45409
-    "typer>=0.4.1,<1",
+    "typer>=0.16.0,<1", # below 0.16.0: the command line fails with the click that OPAL needs
     "fastapi>=0.135.0,<1",
     "fastapi_websocket_pubsub[postgres,kafka]>=1.0.1,<2",
     "fastapi_websocket_rpc>=0.1.29,<1",

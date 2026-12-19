@@ -25,6 +25,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 REPOSITORY = Path(__file__).resolve().parents[4]
 PACKAGES = REPOSITORY / "packages"
@@ -153,6 +154,32 @@ def test_a_wheel_builds_from_the_sdist_alone(
     if sibling is not None:
         assert sibling in _requirements(metadata)
     assert "OPAL" in metadata.get_payload()
+
+
+@pytest.mark.parametrize(
+    ("package", "dependency", "release"),
+    [
+        # click.ParamType takes a type argument from 8.4.0 on, and confi.py gives it one at import.
+        ("opal-common", "click", "8.3.1"),
+        ("opal-server", "click", "8.3.1"),
+        # With click 8.2 or later, typer before 0.16.0 fails to build or to describe the commands.
+        ("opal-common", "typer", "0.15.3"),
+        ("opal-client", "typer", "0.15.3"),
+        ("opal-server", "typer", "0.15.3"),
+    ],
+)
+def test_the_declared_range_leaves_out_a_release_opal_fails_with(
+    package: str, dependency: str, release: str
+) -> None:
+    """An installer that upgrades OPAL keeps an installed release that the range allows."""
+    project = tomllib.loads((PACKAGES / package / "pyproject.toml").read_text())
+    (declared,) = (
+        requirement
+        for requirement in map(Requirement, project["project"]["dependencies"])
+        if requirement.name == dependency
+    )
+
+    assert not declared.specifier.contains(release)
 
 
 def _packages_shipped(names: list[str], root: str) -> set[str]:

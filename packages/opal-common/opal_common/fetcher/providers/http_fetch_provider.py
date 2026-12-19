@@ -195,21 +195,21 @@ class HttpFetchProvider(BaseFetchProvider):
         super().__init__(event)
         self._session: httpx.AsyncClient | ClientSession | None = None
         self._resolver: _CheckedResolver | None = None
-        self._response: ClientResponse | None = None
+        self._aiohttp_response: ClientResponse | None = None
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
 
     @property
-    def _config(self) -> HttpFetcherConfig:
+    def _http_config(self) -> HttpFetcherConfig:
         """The event's HTTP config."""
         # __init__ gives an event without a config the default one, and
         # parse_event validates any other into an HttpFetcherConfig
         return cast("HttpFetcherConfig", self._event.config)
 
     @property
-    def _open_session(self) -> httpx.AsyncClient | ClientSession:
+    def _opened_session(self) -> httpx.AsyncClient | ClientSession:
         """The session __aenter__ opened."""
         # __aenter__ opens the session before any fetch, and before __aexit__
         return cast("httpx.AsyncClient | ClientSession", self._session)
@@ -223,8 +223,8 @@ class HttpFetchProvider(BaseFetchProvider):
     async def __aenter__(self) -> Self:
         headers: dict[Any, Any] = {}
         timeout = opal_common_config.HTTP_FETCHER_TIMEOUT
-        if self._config.headers is not None:
-            headers = self._config.headers
+        if self._http_config.headers is not None:
+            headers = self._http_config.headers
         if opal_common_config.HTTP_FETCHER_PROVIDER_CLIENT == "httpx":
             # httpx takes the ssl context per client, not per request; True is
             # httpx's default
@@ -259,9 +259,9 @@ class HttpFetchProvider(BaseFetchProvider):
     ) -> None:
         # a raw result (process_data=False), as of a callback, whose body has not all arrived:
         # nobody can read it once the session ends
-        if self._response is not None and self._response.connection is not None:
-            self._response.release()
-        await self._open_session.__aexit__(exc_type, exc_val, tb)
+        if self._aiohttp_response is not None and self._aiohttp_response.connection is not None:
+            self._aiohttp_response.release()
+        await self._opened_session.__aexit__(exc_type, exc_val, tb)
         if self._resolver is not None:
             await self._resolver.close()
 
@@ -313,24 +313,26 @@ class HttpFetchProvider(BaseFetchProvider):
 
     async def _send(self) -> ClientResponse | httpx.Response:
         self._check_entry_target(self._url)
-        session = self._open_session
+        session = self._opened_session
         if isinstance(session, httpx.AsyncClient):
-            data = self._config.data
+            data = self._http_config.data
             # httpx takes form fields as data= and a raw body (a callback's
             # report) as content=
             body = {"data": data} if isinstance(data, Mapping) else {"content": data}
             # streamed, so that _process_ can stop reading at the size limit
-            request = session.build_request(self._config.method.value.upper(), self._url, **body)
+            request = session.build_request(
+                self._http_config.method.value.upper(), self._url, **body
+            )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)
-            result = await session.send(request, stream=self._config.process_data)
+            result = await session.send(request, stream=self._http_config.process_data)
             if result.is_error:
                 await result.aclose()
             result.raise_for_status()
             return result
-        self._response = await self._aiohttp_fetch()
-        self._response.raise_for_status()
-        return self._response
+        self._aiohttp_response = await self._aiohttp_fetch()
+        self._aiohttp_response.raise_for_status()
+        return self._aiohttp_response
 
     async def _aiohttp_fetch(self) -> ClientResponse:
         """Sends the request with aiohttp, following redirects as aiohttp does.
@@ -343,13 +345,13 @@ class HttpFetchProvider(BaseFetchProvider):
 
         aiohttp would drop only Authorization and Cookie there.
         """
-        method = self._config.method
-        data = self._config.data
-        headers = self._config.headers or {}
+        method = self._http_config.method
+        data = self._http_config.data
+        headers = self._http_config.headers or {}
         url = URL(self._url)
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
-            http_method = self.match_http_method_from_type(self._open_session, method)
+            http_method = self.match_http_method_from_type(self._opened_session, method)
             proxy = _env_proxy(url)
             if self._resolver is not None:
                 self._resolver.checking = not proxy
@@ -437,7 +439,7 @@ class HttpFetchProvider(BaseFetchProvider):
             return data
 
         # if we are asked to process the data before we return it
-        if self._config.process_data:
-            return await self._response_to_data(data, is_json=self._config.is_json)
+        if self._http_config.process_data:
+            return await self._response_to_data(data, is_json=self._http_config.is_json)
         # return raw result
         return data
