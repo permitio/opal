@@ -13,7 +13,7 @@ Python 3.14, managed by uv. Run every command from the repository root.
 | Run the unit tests | `uv run --locked pytest` |
 | Run the workflow script tests | `uv run --locked pytest -c .github/scripts/tests/pytest.ini .github/scripts/tests` |
 | Lint and format | `uv run --locked ruff check` and `uv run --locked ruff format --check` |
-| Type check | `uv run --locked ty check` |
+| Type check | `uv run --locked --group release ty check` |
 | Spelling | `uv run --locked typos` |
 | Lock check | `uv lock --check` |
 | Every hook | `prek run --all-files` |
