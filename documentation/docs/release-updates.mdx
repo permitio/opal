@@ -931,6 +931,10 @@ names that are gone are under [Removed](#removed).
   [offline mode](/getting-started/configuration#opal_offline_mode_enabled) never wrote its policy
   store backup: it logged `failed to backup policy store` each time. The images ship tenacity
   9.2.1 and aiofiles 25.1.0.
+- **The repository has no `setup.py`, `requirements.txt` or `Makefile`.** Each package has a
+  `pyproject.toml`, and `uv.lock` at the root pins every dependency. A Dockerfile or script that
+  copies or installs from one of the old files must move: install the packages from PyPI, or run
+  `uv sync --locked` in a checkout. `CONTRIBUTING.md` lists the commands that build the images.
 - **click 8.4.0 or later.** opal-common and opal-server require click 8.4.0 or later, below 9,
   where 0.9 took click 8.1.3 or later; opal-client gets it through opal-common. An environment that
   pins an older click must move it. The images ship click 8.5.1.
