@@ -3,6 +3,9 @@
 Adding typing support and parsing with Pydantic and Enum.
 """
 
+# module_annotations_test evaluates the annotations of every function defined at module level,
+# and of every method of Confi.
+import builtins  # noqa: TC003  # see above
 import inspect
 import ipaddress
 import json
@@ -12,17 +15,15 @@ import os
 import re
 import string
 from collections import OrderedDict
-
-# module_annotations_test evaluates the annotations of every function defined at module level.
 from collections.abc import Callable, Sequence  # noqa: TC003  # see above
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast, overload, override
+from typing import Any, TypeVar, cast, overload, override
 
 import click
 from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
-from opal_common.authentication.types import PrivateKey, PublicKey
+from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
 from opal_common.confi.cli import get_cli_object_for_config_objects
 from opal_common.confi.types import (
     REDACTED,
@@ -36,12 +37,7 @@ from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.decorators import log_exception
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import BaseModel, ValidationError
-
-if TYPE_CHECKING:
-    import builtins
-
-    from opal_common.authentication.types import EncryptionKeyFormat
-    from typer import Typer
+from typer import Typer  # noqa: TC002  # see above
 
 
 def _absolute(path: str) -> str:

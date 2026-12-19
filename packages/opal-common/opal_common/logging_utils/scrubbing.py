@@ -1,4 +1,5 @@
 import contextlib
+import os  # noqa: TC003  # inspect.signature evaluates signatures at runtime
 import re
 import sys
 import traceback
@@ -8,9 +9,10 @@ from loguru import logger
 from opal_common.http_utils import redact_sensitive_text
 
 if TYPE_CHECKING:
-    import os
-
     from loguru import Message
+else:
+    # only loguru's type stub defines Message; inspect.signature evaluates signatures at runtime
+    Message = str
 
 #: C0 controls but the tab, DEL, C1 controls, and the Unicode line and
 #: paragraph separators: each can end a log line or drive a terminal.

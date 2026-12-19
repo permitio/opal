@@ -2,6 +2,9 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from loguru import Record
+else:
+    # only loguru's type stub defines Record; inspect.signature evaluates signatures at runtime
+    Record = dict
 
 
 class ModuleFilter:

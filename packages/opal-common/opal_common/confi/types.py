@@ -5,15 +5,12 @@ from annotationlib import Format
 # module_annotations_test evaluates ConfiEntry's annotations.
 from collections.abc import Callable  # noqa: TC003  # see above
 from enum import Enum
-from typing import TYPE_CHECKING, Any, override
+from typing import Any, Protocol, override
 
 import click
 from decouple import undefined
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import ValidationError
-
-if TYPE_CHECKING:
-    from opal_common.confi.confi import Confi
 
 #: Entry keys treated as sensitive even when not flagged ``sensitive=True``.
 SENSITIVE_KEY_PATTERN = re.compile(
@@ -159,6 +156,13 @@ class ConfiEntry:
         return res
 
 
+class _HasEntries(Protocol):
+    """What ConfiDelay reads of a Confi, whose module imports this one."""
+
+    @property
+    def entries(self) -> dict[str, ConfiEntry]: ...
+
+
 class ConfiDelay:
     """Delay loaded confi entry default values."""
 
@@ -172,7 +176,7 @@ class ConfiDelay:
         """The delayed value: a str to format, or a callable to call."""
         return self._value
 
-    def eval(self, config: Confi | None = None) -> object:
+    def eval(self, config: _HasEntries | None = None) -> object:
         """The value, formatted with or called with the loaded entries of ``config``.
 
         Args:
