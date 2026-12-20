@@ -116,8 +116,13 @@ async def opa_url(opa: FakeOpaData, monkeypatch: pytest.MonkeyPatch) -> AsyncIte
 
     # the store's own attempts, whose wait is set when its module is imported
     monkeypatch.setattr(OpaClient._store_data_files_at.retry, "wait", wait_none())
+
+    async def store_policy(_request: web.Request) -> web.Response:
+        return web.json_response({})
+
     app = web.Application()
     app.router.add_get("/v1/policies", no_policies)
+    app.router.add_put("/v1/policies/{name}", store_policy)
     opa.add_routes(app)
     async with TestServer(app) as server:
         yield str(server.make_url("")).rstrip("/")
@@ -380,21 +385,77 @@ async def test_a_full_bundle_leaves_what_the_client_did_not_write(
     assert opa.data == {"old": {"k": 1}, "x": {"k": 1}}
 
 
-@pytest.mark.asyncio
-async def test_a_full_bundle_replaces_the_files_of_a_backup(
-    opa: FakeOpaData, client: _Client, tmp_path: Path
-) -> None:
-    backup = tmp_path / "backup.json"
-    data = {"x": {"k": 1, "old": 1}, "users": {"bob": 1}}
-    backup.write_text(json.dumps({"policies": {}, "data": data}))
-    await client.load({"x/data.json": {"k": 2}})
+async def _restore(client: _Client, backup: Path, data: _Documents) -> None:
+    exported = {"policies": {"app.rego": "package app"}, "data": data}
+    backup.write_text(json.dumps(exported))  # noqa: ASYNC240  # a small local file
     async with aiofiles.open(backup) as reader:
         await client.store.full_import(reader)
+
+
+@pytest.mark.parametrize("keeps_copy", [True, False])
+@pytest.mark.asyncio
+async def test_a_full_bundle_replaces_the_files_of_a_backup(
+    opa: FakeOpaData, client: _Client, tmp_path: Path, *, keeps_copy: bool
+) -> None:
+    """Loaded at the client's start, or at any time by a client that keeps no copy of the data."""
+    if not keeps_copy:
+        client.store._policy_data_cache = None
+        await client.load({"x/data.json": {"k": 2}})
+    data = {"x": {"k": 1, "old": 1}, "users": {"bob": 1}}
+    await _restore(client, tmp_path / "backup.json", data)
     assert opa.data == data
 
     await client.load({"x/data.json": {"k": 3}})
 
     assert opa.data == {"x": {"k": 3}, "users": {"bob": 1}}
+
+
+@pytest.mark.asyncio
+async def test_an_opa_that_restarted_gets_the_data_the_client_wrote_since_the_backup(
+    opa: FakeOpaData, client: _Client, tmp_path: Path
+) -> None:
+    files = {"x/data.json": {"k": 1}}
+    await client.load(files)
+    await client.store.set_policy_data({"alice": "viewer"}, path="/users")
+    await client.store.set_policy_data({"bob": 1}, path="/x/roles")
+    newest = {"x": {"k": 1, "roles": {"bob": 1}}, "users": {"alice": "viewer"}}
+    assert opa.data == newest
+
+    opa.data = {}
+    await _restore(client, tmp_path / "backup.json", {"users": {"alice": "admin"}})
+    assert opa.data == newest
+    assert client.copy() == newest
+
+    # what the server sends then leaves the data of others, as before the restart
+    await client.load(files)
+    assert opa.data == newest
+
+
+@pytest.mark.asyncio
+async def test_a_restored_backup_does_not_bring_deleted_data_back(
+    opa: FakeOpaData, client: _Client, tmp_path: Path
+) -> None:
+    await client.store.set_policy_data({"alice": "admin"}, path="/users")
+    await client.store.delete_policy_data()
+
+    await _restore(client, tmp_path / "backup.json", {"users": {"alice": "admin"}})
+
+    assert opa.data == {}
+    assert client.copy() == {}
+
+
+@pytest.mark.asyncio
+async def test_data_written_while_the_policies_are_restored_is_kept(
+    monkeypatch: pytest.MonkeyPatch, opa: FakeOpaData, client: _Client, tmp_path: Path
+) -> None:
+    async def set_policy(**_policy: str) -> None:
+        await client.store.set_policy_data("viewer", path="/users/alice")
+
+    monkeypatch.setattr(client.store, "set_policy", set_policy)
+    await _restore(client, tmp_path / "backup.json", {"users": {"alice": "admin", "bob": "admin"}})
+
+    assert opa.data == {"users": {"alice": "viewer", "bob": "admin"}}
+    assert client.copy() == opa.data
 
 
 @pytest.mark.parametrize("fault", ["down", "lost"])

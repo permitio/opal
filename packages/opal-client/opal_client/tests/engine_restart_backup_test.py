@@ -198,7 +198,7 @@ async def client(
     running = asyncio.create_task(client.start_client_background_tasks())
 
     async def holds_the_backup() -> bool:
-        return await engine.data() == OLD["data"]
+        return await engine.data() == OLD["data"] and await engine.policies() == OLD["policies"]
 
     await _until(holds_the_backup)
     yield client

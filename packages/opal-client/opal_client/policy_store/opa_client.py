@@ -483,9 +483,12 @@ class OpaStaticDataCache:
 
     def __init__(self) -> None:
         self._root_data: dict[str, Any] = {}
+        #: Whether the client wrote to OPA yet, be it to delete all data.
+        self.is_written = False
 
     def set(self, path: str, data: object) -> None:
         """Write ``data`` at ``path`` of the copy, as OPA's PUT /v1/data does."""
+        self.is_written = True
         segments = list(parse_data_path(path))
         if not segments:
             assert isinstance(data, dict), ValueError("Setting root document must be a dict")  # noqa: S101  # existing guard, kept
@@ -502,6 +505,7 @@ class OpaStaticDataCache:
 
     def patch(self, path: str, actions: list[dict[str, Any]]) -> None:
         """Apply the JSON-patch ``actions``, as OPA was sent them, at ``path`` of the copy."""
+        self.is_written = True
         patch = jsonpatch.JsonPatch(
             [
                 {**action, "path": _json_pointer(parse_action_path(path, action["path"]))}
@@ -521,6 +525,7 @@ class OpaStaticDataCache:
 
     def delete(self, path: str) -> None:
         """Delete ``path`` from the copy, or all of it for the root."""
+        self.is_written = True
         keys = parse_data_path(path)
         if not keys:
             self._root_data = {}
@@ -1410,6 +1415,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
         import_data = json.loads(await reader.read())
 
+        # first, so that it does not replace what is written while the policies are
+        async with self._lock:
+            await self._restore_data(import_data["data"])
+
         await OpaClient._attempt_operations_with_postponed_failure_retry(
             [
                 functools.partial(self.set_policy, policy_id=module_id, policy_code=raw)
@@ -1417,7 +1426,17 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             ]
         )
 
-        async with self._lock:
-            await self.set_policy_data(import_data["data"])
+    @retry(**RETRY_CONFIG)
+    async def _restore_data(self, exported: JsonableValue) -> None:
+        """Replaces all data in OPA: with the client's copy, or ``exported`` if it has none yet.
+
+        The copy has what was written since the export, so an OPA that restarted gets that too.
+        """
+        async with self._lock_data(()):
+            copy = self._policy_data_cache
+            if copy is not None and copy.is_written:
+                await self._put_data("", copy.get_data())
+                return
+            await self._put_data("", policy_store_json(wrap_root_list(exported)))
             # what of it the data files wrote is not known
             self._data_files = StoredDataFiles()

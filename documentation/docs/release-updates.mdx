@@ -932,6 +932,10 @@ names that are gone are under [Removed](#removed).
 - **After the inline engine restarts in offline mode, the server's policy and data win over the
   backup.** The client loaded its backup and fetched from the server at the same time, so the older
   backup could overwrite what it had just fetched. It now loads the backup first and then fetches.
+- **An inline OPA that restarts in offline mode gets the newest data back, not the last backup's.** A
+  data update that the client had stored since the last backup, up to a minute before by default, was
+  undone by the restart. The client now loads only the policies from the backup file, and the data
+  from its own memory. When the client itself restarts, the file is still all there is.
 - **An engine restart no longer empties the offline backup.** A backup taken just after the inline
   engine restarted, or while OPA refused to list its policies, could replace a good one with one
   that has none. The client now keeps the last backup, with a WARNING or an ERROR, until the engine

@@ -353,8 +353,8 @@ class OpalClient:
     async def _rehydrate_store(self) -> None:
         """Refills the inline engine after it restarts, which leaves it empty.
 
-        The backup replaces all data in the engine and can be older than what the server
-        has, so policy and data are fetched only once it is loaded, or could not be.
+        Loading the backup replaces all data in the engine, by what can be older than what
+        the server has, so policy and data are fetched only once it is loaded, or could not be.
         """
         if self.offline_mode_enabled:
             await self.load_store_from_backup()
