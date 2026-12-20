@@ -83,11 +83,13 @@ def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     elsewhere: dict[str, str] = {}
     check = git_fetcher_module._check_before_op
 
-    def _check_before_op(url: str, clones_dir: Path | None) -> ResolvedHosts:
+    def _check_before_op(
+        url: str, clones_dir: Path | None, *, redirected: bool = False
+    ) -> ResolvedHosts:
         host = source_url.source_host(url)
         if host in ours:
             return ResolvedHosts({host: ("127.0.0.1",)})
-        return check(url, clones_dir)
+        return check(url, clones_dir, redirected=redirected)
 
     def _getaddrinfo(
         host: str, port: int | None, *args: Any, **kwargs: Any
@@ -317,6 +319,46 @@ async def test_a_redirect_to_a_private_address_is_refused(
     assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true" in message
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in message
     assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.parametrize("host", ["10.0.0.5", "inside.example.test"])
+@pytest.mark.parametrize("checked_by", ["the fetcher", "git_cli"])
+@pytest.mark.asyncio
+async def test_a_redirect_to_the_policy_repo_is_refused_as_to_any_private_address(
+    *,
+    checked_by: str,
+    host: str,
+    names: dict[str, str],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operator's own URL is taken for a source that names it, not for one led to it."""
+    policy_repo_url = f"http://{host}/policy.git"
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo_url)
+    names["inside.example.test"] = "172.16.0.9"
+    redirector.routes["/repo.git" + _SUFFIX] = policy_repo_url + _SUFFIX
+    url = f"http://src.example.test:{redirector.port}/repo.git"
+    clone = tmp_path / "clone"
+
+    if checked_by == "the fetcher":
+        cloning = _fetcher(tmp_path, url)._clone_measured()
+    else:
+        cloning = git_cli.cli_clone(
+            url,
+            clone,
+            _source(url),
+            remote="origin",
+            timeout=30.0,
+            resolved=ResolvedHosts({"src.example.test": ("127.0.0.1",)}),
+        )
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match=host) as refused:
+        await cloning
+
+    assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true" in str(refused.value)
+    assert not clone.exists()
 
 
 @pytest.mark.asyncio

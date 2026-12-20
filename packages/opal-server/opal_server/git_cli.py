@@ -1991,8 +1991,9 @@ async def cli_fetch(
             names to (check_stored_source), for git to connect to; without
             it, the name is resolved again here.
         check_hop: How a redirect's URL is checked before it is followed
-            (checks_redirects): as a stored source's, for the time left;
-            without it, check_stored_source off the event loop.
+            (checks_redirects): as a stored source's, POLICY_REPO_URL
+            included, for the time left; without it, check_stored_source off
+            the event loop.
         refspecs: The refspecs to fetch instead of the configured ones.
         negotiation_tips: Refs of the clone whose commits alone git tells
             the remote it has (``--negotiation-tip``); none: every ref. Each
@@ -2347,7 +2348,7 @@ async def _check_hop_here(
     *,
     timeout: float,  # noqa: ASYNC109  # CheckHop's argument: the time left, given back
 ) -> tuple[ResolvedHosts, float]:
-    return await _run_local(check_stored_source, url), timeout
+    return await _run_local(functools.partial(check_stored_source, url, redirected=True)), timeout
 
 
 def _time_left(

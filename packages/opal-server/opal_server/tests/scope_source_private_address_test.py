@@ -334,6 +334,19 @@ def test_the_policy_repo_url_is_not_checked_at_clone_time(
         assert check_stored_source(url) == ResolvedHosts()
 
 
+def test_git_connects_to_the_address_checked_where_a_redirect_leads_to_the_policy_repo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not to what its name resolves to by then, as for a source that names it."""
+    url = f"http://{_NAME}/policy.git"
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
+
+    checked = check_stored_source(url, redirected=True)
+
+    assert pinned_http_addresses(url, checked) == (_NAME, 80, ["8.8.4.4"])
+    assert pinned_http_addresses(url, check_stored_source(url)) is None
+
+
 # --- this server's own addresses -------------------------------------------------
 
 

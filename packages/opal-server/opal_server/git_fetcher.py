@@ -1925,10 +1925,12 @@ def _source_lookup_threads() -> ThreadPoolExecutor:
     return _source_lookups
 
 
-def _check_before_op(url: str, clones_dir: Path | None) -> ResolvedHosts:
+def _check_before_op(
+    url: str, clones_dir: Path | None, *, redirected: bool = False
+) -> ResolvedHosts:
     if clones_dir is not None:
         refuse_low_disk(clones_dir)
-    return check_stored_source(url)
+    return check_stored_source(url, redirected=redirected)
 
 
 async def check_source_off_loop(
@@ -1936,11 +1938,13 @@ async def check_source_off_loop(
     *,
     timeout: float,  # noqa: ASYNC109  # what is left of it is returned for the op itself
     clones_dir: Path | None = None,
+    redirected: bool = False,
 ) -> tuple[ResolvedHosts, float]:
     """Check a source on the lookup threads, within ``timeout``.
 
     On the lookup threads, within ``timeout`` (none when it is 0 or less, or
-    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source.
+    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source,
+    given ``redirected``.
     What it resolved, and what is left of ``timeout`` for the op itself.
 
     Raises:
@@ -1954,7 +1958,7 @@ async def check_source_off_loop(
     started = time.monotonic()
     check = asyncio.get_running_loop().run_in_executor(
         _source_lookup_threads(),
-        partial(_check_before_op, url, clones_dir),
+        partial(_check_before_op, url, clones_dir, redirected=redirected),
     )
     if not (timeout > 0 and math.isfinite(timeout)):
         return await check, timeout
@@ -6733,7 +6737,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
                     timeout=timeout,
                     resolved=resolved,
-                    check_hop=check_source_off_loop,
+                    check_hop=partial(check_source_off_loop, redirected=True),
                     **narrow,
                 ),
                 timeout=timeout,
@@ -6836,7 +6840,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     remote=self._remote,
                     timeout=timeout,
                     resolved=resolved,
-                    check_hop=check_source_off_loop,
+                    check_hop=partial(check_source_off_loop, redirected=True),
                 ),
                 timeout=timeout,
                 busy_key=self._source_id,

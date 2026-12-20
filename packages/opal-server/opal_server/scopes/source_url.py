@@ -432,7 +432,7 @@ def _allowed_hosts_refusal(source: SourceUrl) -> str | None:
     return None
 
 
-def check_stored_source(url: str) -> ResolvedHosts:
+def check_stored_source(url: str, *, redirected: bool = False) -> ResolvedHosts:
     """Check a stored scope's source at ``url`` before a clone or fetch of it.
 
     Refuses what source_url_refusal refuses, such as a source
@@ -442,12 +442,15 @@ def check_stored_source(url: str) -> ResolvedHosts:
     among others (_addresses_refusal): PUT looks no name up, and a name's DNS
     can change after it. One that has no address
     is refused where the op connects (pinned_http_addresses and
-    connect_address). POLICY_REPO_URL is not checked (is_policy_repo_url).
+    connect_address). POLICY_REPO_URL is not checked (is_policy_repo_url),
+    but where a redirect leads to it: the operator chose it for the scope that
+    names it, not for a source whose host answers with a redirect.
     Each name is looked up once; what it resolved to is returned, for the
     op to connect to.
 
     Args:
         url: The stored scope's policy source URL.
+        redirected: Whether ``url`` is where a redirect of that source leads.
 
     Returns:
         What each host name the op may connect to resolved to.
@@ -460,7 +463,7 @@ def check_stored_source(url: str) -> ResolvedHosts:
         OSError: as source_url_refusal says, also of an address a host name
             resolves to.
     """
-    if is_policy_repo_url(url):
+    if is_policy_repo_url(url) and not redirected:
         return ResolvedHosts()
     reason = source_url_refusal(url)
     if reason is not None:
@@ -738,7 +741,8 @@ def pinned_http_addresses(
     """The host name, port and addresses git is to connect to for an http(s) ``url``.
 
     For an http(s) ``url`` on a host name, while addresses are checked
-    (checks_addresses) and unless it is POLICY_REPO_URL: the host
+    (checks_addresses) and unless it is POLICY_REPO_URL and the op's check
+    looked nothing up for it: the host
     name as curl connects to it (percent-decoded, lowercased; ASCII, as
     classify_source_url refuses any other host; a trailing dot kept), the
     port, and the addresses that name resolves to, which git is to
@@ -760,7 +764,9 @@ def pinned_http_addresses(
         HostLookupError: without ``resolved``, the name could not be looked
             up (_resolved).
     """
-    if not checks_addresses() or is_policy_repo_url(url):
+    if not checks_addresses():
+        return None
+    if is_policy_repo_url(url) and not (resolved is not None and resolved.addresses):
         return None
     try:
         parts = urlsplit(url)
