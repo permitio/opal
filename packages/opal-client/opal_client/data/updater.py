@@ -621,26 +621,19 @@ class DataUpdater:
         if self._subscriber_task is not None:
             logger.debug("Cancelling DataUpdater subscriber task")
             self._subscriber_task.cancel()
-            try:
-                await self._subscriber_task
-            except asyncio.CancelledError as exc:
-                logger.debug(
-                    "DataUpdater subscriber task was force-cancelled: {exc}",
-                    exc=repr(exc),
-                )
+            # wait_until_done raises the error of one that failed
+            [outcome] = await asyncio.gather(self._subscriber_task, return_exceptions=True)
             self._subscriber_task = None
-            logger.debug("DataUpdater subscriber task was cancelled")
+            logger.debug("DataUpdater subscriber task ended: {outcome}", outcome=repr(outcome))
 
         # Stop the DataFetcher
         logger.debug("Stopping data fetcher")
         for fetcher in {self._data_fetcher, self._retry_fetcher}:
             await fetcher.stop()
 
-        # Stop the callbacks reporter
-        await self._callbacks_reporter.stop()
-
-        # Exit the TaskGroup context
+        # Wait for the updates and the reports that run: these need the callbacks reporter
         await self._tasks.shutdown()
+        await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
         """Blocks until the Pub/Sub subscriber task completes.

@@ -314,15 +314,10 @@ class PolicyUpdater:
         if self._subscriber_task is not None:
             logger.debug("Cancelling PolicyUpdater subscriber task")
             self._subscriber_task.cancel()
-            try:
-                await self._subscriber_task
-            except asyncio.CancelledError as exc:
-                logger.debug(
-                    "PolicyUpdater subscriber task was force-cancelled: {exc}",
-                    exc=repr(exc),
-                )
+            # wait_until_done raises the error of one that failed
+            [outcome] = await asyncio.gather(self._subscriber_task, return_exceptions=True)
             self._subscriber_task = None
-            logger.debug("PolicyUpdater subscriber task was cancelled")
+            logger.debug("PolicyUpdater subscriber task ended: {outcome}", outcome=repr(outcome))
 
         await self._data_fetcher.stop()
 
@@ -334,10 +329,9 @@ class PolicyUpdater:
             self._policy_update_task = None
         self._missed_fetch = None
 
-        # stop the callbacks reporter
-        await self._callbacks_reporter.stop()
-
+        # the reports that are sent need the callbacks reporter
         await self._tasks.shutdown()
+        await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
         """Waits until the pub/sub subscriber task ends."""

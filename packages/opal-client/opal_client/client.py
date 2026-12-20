@@ -179,9 +179,9 @@ class OpalClient:
             built_in=built_in_callback == opal_client_config.DEFAULT_UPDATE_CALLBACKS,
         )
 
-        self._startup_wait = None
-        if opal_client_config.WAIT_ON_SERVER_LOAD:
-            self._startup_wait = StartupLoadLimiter()
+        self._startup_wait = (
+            StartupLoadLimiter() if opal_client_config.WAIT_ON_SERVER_LOAD else None
+        )
 
         self.policy_updater = self._init_policy_updater(
             policy_updater,
@@ -236,6 +236,8 @@ class OpalClient:
         self.store_backup_interval = (
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
         )
+        # Set when the client is to stop, which ends a start that still runs
+        self._stop_requested = asyncio.Event()
         # Whether the backup was loaded into the inline engine since that started
         self._backup_loaded = False
         # Whether the client was ready before a restart of the inline engine
@@ -554,6 +556,7 @@ class OpalClient:
         """
 
         async def startup_event() -> None:
+            self._stop_requested.clear()
             self._start_background_task(self.start_client_background_tasks())
 
         async def shutdown_event() -> None:
@@ -610,6 +613,7 @@ class OpalClient:
     async def stop_client_background_tasks(self) -> None:
         """Stops all background tasks (called on shutdown event)."""
         logger.info("stopping background tasks...")
+        self._stop_requested.set()
 
         # stop the policy store's background liveness probe, if any
         try:
@@ -631,6 +635,11 @@ class OpalClient:
         # stopping updater tasks (each updater runs a pub/sub client)
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
         await self._stop_updaters()
+
+        # what is left: the periodic backup, and a start that did not get to its end
+        for task in self._background_tasks:
+            task.cancel()
+        await asyncio.gather(*self._background_tasks, return_exceptions=True)
 
     async def load_store_from_backup(self) -> bool:
         """Imports the backup file, if exists, to the policy store.
@@ -837,10 +846,16 @@ class OpalClient:
             )
             logger.exception("liveness probe start failure detail")
 
+        if self._stop_requested.is_set():
+            await self.policy_store.stop_liveness_probe()
+            return
+
         if self.offline_mode_enabled:
             # Immediately attempt loading from backup (waiting for failure loading from server
             # would delay availability)
             imported = await self.load_store_from_backup()
+            if self._stop_requested.is_set():
+                return
             self._start_background_task(self.periodically_backup_store())
 
             if self.opal_server_connectivity_disabled:

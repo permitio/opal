@@ -289,3 +289,16 @@ class OpalPubSubClient(PubSubClient):
             library_run.cancel()
             await asyncio.gather(library_run, return_exceptions=True)
             raise
+
+    @override
+    async def disconnect(self) -> None:
+        """Ends the connection and waits for it, also when the client was cancelled or failed.
+
+        The library's raises what the client's task ended with: for a client that was cancelled, a
+        CancelledError in the task that disconnects it.
+        """
+        self._init_event_objects()
+        self._disconnect_signal.set()
+        if self._run_task is not None:  # ty: ignore[redundant-condition-strict]  # None before the start, which the library does not annotate
+            await asyncio.gather(self._run_task, return_exceptions=True)
+        self._run_task = None  # ty: ignore[invalid-assignment]  # as the library's disconnect

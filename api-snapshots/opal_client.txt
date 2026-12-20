@@ -563,6 +563,7 @@ opal_client.pubsub_connection module
 opal_client.pubsub_connection:CLOSE_MESSAGE_TOO_BIG attribute
 opal_client.pubsub_connection:HANDSHAKE_REFUSED_STATUSES attribute
 opal_client.pubsub_connection:OpalPubSubClient class (fastapi_websocket_pubsub.PubSubClient)
+opal_client.pubsub_connection:OpalPubSubClient.disconnect async function ()
 opal_client.pubsub_connection:OpalPubSubClient.run async function (uri, wait_on_reader=...)
 opal_client.pubsub_connection:PubSubConnectCallback attribute
 opal_client.pubsub_connection:PubSubDisconnectCallback attribute
