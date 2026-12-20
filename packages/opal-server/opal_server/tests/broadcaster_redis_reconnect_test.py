@@ -12,6 +12,7 @@ client that does not speak RESP sends.
 import asyncio
 import datetime as dt
 import ipaddress
+import logging
 import re
 import socket
 import ssl
@@ -21,7 +22,7 @@ import warnings
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast, override
 
 import pytest
 from broadcaster import Broadcast
@@ -37,7 +38,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.authentication.signer import JWTSigner
 from opal_common.tests.keyless_start import free_port as _free_port
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_common.utils import get_authorization_header
@@ -50,6 +51,8 @@ from opal_server.broadcast_redis import (
     connection_options,
 )
 from opal_server.config import opal_server_config
+from opal_server.policy.watcher import task as watcher_task
+from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.conftest import TlsCert
@@ -64,6 +67,9 @@ from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from websockets.asyncio.client import connect
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub import Topic
 
 # Longer than any wait a test expects to end: a step still waiting by then is
 # stuck.
@@ -726,7 +732,7 @@ async def test_a_client_that_comes_while_redis_is_down_is_asked_to_come_back(
                         await asyncio.wait_for(peer.wait_closed(), STUCK_AFTER)
                     assert (peer.close_code, peer.close_reason) == (1013, BROADCASTER_DOWN)
 
-    lines = starting_with(logs.emitted, "Could not connect to the broadcaster")
+    lines = starting_with(logs.emitted, "Refused a /ws connection from 127.0.0.1")
     assert [line["level"].name for line in lines] == ["ERROR", "DEBUG", "DEBUG"]
     assert "ConnectionError: " in lines[0]["message"]
     # the server's own log, and the libraries'
@@ -794,6 +800,95 @@ async def test_a_listener_after_a_cancelled_start_starts_the_reader(
         fake.on_accept = "serve"
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1, within=5)
+
+
+class _Watcher(BasePolicyWatcherTask):
+    """A leader's policy watcher that records the checks its webhooks start."""
+
+    def __init__(self, pubsub: PubSub) -> None:
+        super().__init__(pubsub.endpoint)
+        self.checks: list[object] = []
+
+    @override
+    async def trigger(self, topic: Topic, data: object) -> None:
+        self.checks.append(data)
+
+
+WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("time_limits")
+@pytest.mark.parametrize("down_at", ["connect", "subscribe"])
+async def test_the_leader_hears_the_other_workers_webhooks_once_redis_is_back(
+    monkeypatch: pytest.MonkeyPatch, down_at: str
+) -> None:
+    """With the stock broadcaster, and Redis down when the worker becomes the leader.
+
+    Meanwhile it hears the webhooks that come to itself.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    clock = LoopClock()
+    async with FakeRedis() as fake:
+        if down_at == "connect":
+            fake.on_accept = "close"
+        else:
+            fake.mute.add("SUBSCRIBE")
+        pubsub = _pubsub(fake.url())
+        with capture_records() as logs:
+            async with _Watcher(pubsub) as watcher:
+                for failed in (1, 2):
+                    if down_at == "subscribe":
+                        await _wait_for(lambda failed=failed: fake.subscribes == failed)
+                        clock.advance(CONNECT_TIMEOUT)
+                    await _wait_for(
+                        lambda failed=failed: len(_deaf_lines(logs)) == failed, within=5
+                    )
+                    if failed == 1:
+                        await pubsub.endpoint.publish(WEBHOOK, "its own")
+                        await _wait_for(lambda: watcher.checks == ["its own"], within=5)
+                        clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
+
+                fake.on_accept = "serve"
+                fake.mute.clear()
+                subscribes = fake.subscribes
+                clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
+                await _wait_for(lambda: fake.subscribes == subscribes + 1, within=5)
+                await _wait_for(
+                    lambda: fake.push("EventNotifier", _notification("another's", WEBHOOK)),
+                    within=5,
+                )
+                await _wait_for(lambda: len(watcher.checks) > 1, within=5)
+                assert watcher.checks == ["its own", "another's"]
+                assert not watcher._init_should_stop().is_set()
+
+    assert len(_deaf_lines(logs)) == 2
+
+
+def _deaf_lines(logs: CapturedRecords) -> list[str]:
+    """The server's lines at WARNING and above that say which webhooks the leader cannot hear."""
+    return [
+        line["message"]
+        for line in logs.deployed
+        if line["name"].startswith("opal_server.policy") and line["level"].no >= logging.WARNING
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_leader_stops_when_the_stock_reader_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As it does on Postgres when the connection is lost; a new leader then starts."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    async with FakeRedis() as fake:
+        pubsub = _pubsub(fake.url())
+        broadcaster = pubsub.broadcaster
+        assert broadcaster is not None
+        broadcaster._broadcast_type = EndOnLossBroadcast
+        async with _Watcher(pubsub) as watcher:
+            await _wait_for(lambda: fake.subscribes == 1 and fake.sessions, within=5)
+            fake.drop()
+            await asyncio.wait_for(watcher.wait_until_should_stop(), STUCK_AFTER)
 
 
 @pytest.mark.parametrize("attempt", [1023, 1024, 100_000])

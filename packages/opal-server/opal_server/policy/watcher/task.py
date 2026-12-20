@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_common.sources.base_policy_source import BasePolicySource
 
+# The pause before the leader tries again to listen to the other workers.
+_LISTEN_AGAIN_SECONDS = 30
+
 
 def _log_failed_trigger(trigger: asyncio.Task[None]) -> None:
     """Log a webhook's trigger that ended with an error; one cancelled at shutdown did not fail."""
@@ -63,27 +66,36 @@ class BasePolicyWatcherTask:
         # Webhook api route can be hit randomly in all workers, so it publishes a message to
         # the webhook topic. This listener, running in the leader's context, would actually
         # trigger the repo pull
+        logger.info(
+            "listening on webhook topic: '{topic}'",
+            topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+        )
+        await self._pubsub_endpoint.subscribe(
+            [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC],
+            self._on_webhook,
+        )
+        broadcaster = self._pubsub_endpoint.broadcaster
+        # The library's annotation leaves out None, which it takes for no broadcaster.
+        if broadcaster is None:  # ty: ignore[redundant-condition-strict]  # see above
+            return
+        while True:
+            try:
+                async with broadcaster.get_listening_context():
+                    await broadcaster.get_reader_task()
 
-        async def _subscribe_internal() -> None:
-            logger.info(
-                "listening on webhook topic: '{topic}'",
-                topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
-            )
-            await self._pubsub_endpoint.subscribe(
-                [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC],
-                self._on_webhook,
-            )
-
-        if self._pubsub_endpoint.broadcaster is not None:
-            async with self._pubsub_endpoint.broadcaster.get_listening_context():
-                await _subscribe_internal()
-                await self._pubsub_endpoint.broadcaster.get_reader_task()
-
-                # Stop the watcher if broadcaster disconnects
-                self.signal_stop()
-        else:
-            # If no broadcaster is configured, just subscribe, no need to wait on anything
-            await _subscribe_internal()
+                    # Stop the watcher if broadcaster disconnects
+                    self.signal_stop()
+                    return
+            except Exception as error:  # noqa: BLE001  # whatever it is, webhooks need the reader
+                # Stopping the watcher here would make each new leader stop at once,
+                # for as long as the broadcaster is down.
+                logger.warning(
+                    "The leader cannot listen to the broadcaster, so it misses the webhooks that "
+                    "reach other workers; it tries again in {seconds} seconds: {error}",
+                    seconds=_LISTEN_AGAIN_SECONDS,
+                    error=describe_error(error),
+                )
+            await asyncio.sleep(_LISTEN_AGAIN_SECONDS)
 
     async def start(self) -> None:
         """Starts the policy watcher and registers a failure callback to terminate gracefully."""

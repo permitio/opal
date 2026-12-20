@@ -1038,6 +1038,12 @@ names that are gone are under [Removed](#removed).
   close code 1013 (try again later) and the reason, which opal-client logs as it tries again, and
   logs an ERROR with the broadcaster's error once a minute for a token. It refused that first client
   with HTTP 403, as if its token were not valid, and logged a traceback.
+- **Policy webhooks work again after the broadcaster was down as the leader started.** The worker that
+  became the leader then started no policy check on a webhook, not even on one sent to itself, until
+  it restarted. It now checks on those sent to itself at once, and on those sent to other workers
+  once the broadcaster is back. With `OPAL_BROADCAST_RECONNECT_ENABLED=false` it tries to listen
+  again every 30 seconds, with a WARNING each time it cannot. A webhook sent to another worker
+  meanwhile starts no check; the next one, or a poll, does.
 - **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
   connection ended with an error stayed listed, and in memory, until the worker restarted.
 - **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one

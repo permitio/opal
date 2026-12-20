@@ -67,7 +67,6 @@ from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.topics.utils import POLICY_PREFIX
-from opal_server.ws_refusals import log_refusal
 from pydantic import ValidationError
 from starlette.websockets import WebSocketState
 
@@ -307,6 +306,7 @@ class StockBroadcaster(EventBroadcaster):
                 if self._last_reader is not None:
                     await asyncio.wait({self._last_reader})
                 if self.listening_broadcast_channel is None:
+                    # Here rather than in the library, which logs each failure at ERROR.
                     await self._connect_listening_channel()
             except BaseException:
                 self._listen_count = 0
@@ -316,20 +316,11 @@ class StockBroadcaster(EventBroadcaster):
         return self._subscription_task
 
     async def _connect_listening_channel(self) -> None:
-        """Connect to the backbone, and log a failure, which the library does for every client."""
         channel = self._broadcast_type(self._broadcast_url)
         try:
             await channel.connect()
         except Exception as error:
-            reason = describe_error(error)
-            log_refusal(
-                "the broadcaster is down",
-                "Could not connect to the broadcaster, so this worker refuses its /ws clients: "
-                "{error}",
-                level="ERROR",
-                error=reason,
-            )
-            raise BroadcasterDownError(reason) from error
+            raise BroadcasterDownError(describe_error(error)) from error
         self.listening_broadcast_channel = channel
 
 

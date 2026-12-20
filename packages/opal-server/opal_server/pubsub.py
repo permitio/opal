@@ -1834,7 +1834,15 @@ class PubSub:
                 # The peer's websocket goes in its channel's context,
                 # where a delivery reads whether the peer is leaving.
                 await self.endpoint.main_loop(websocket, claims=claims, peer_websocket=websocket)
-            except BroadcasterDownError:
+            except BroadcasterDownError as error:
+                log_refusal(
+                    "the broadcaster is down",
+                    "Refused a /ws connection from {address}: could not connect to the "
+                    "broadcaster: {error}",
+                    level="ERROR",
+                    address=_address(websocket),
+                    error=error,
+                )
                 # 1013 is "try again later": nothing is wrong with the peer or its token.
                 await _close_unless_gone(
                     websocket,
