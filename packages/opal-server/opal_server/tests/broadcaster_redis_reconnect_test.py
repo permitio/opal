@@ -818,14 +818,14 @@ WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("time_limits")
 @pytest.mark.parametrize("down_at", ["connect", "subscribe"])
 async def test_the_leader_hears_the_other_workers_webhooks_once_redis_is_back(
     monkeypatch: pytest.MonkeyPatch, down_at: str
 ) -> None:
     """With the stock broadcaster, and Redis down when the worker becomes the leader.
 
-    Meanwhile it hears the webhooks that come to itself.
+    Meanwhile it hears the webhooks that come to itself. For those it missed, it
+    starts one check once it listens.
     """
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     clock = LoopClock()
@@ -834,19 +834,20 @@ async def test_the_leader_hears_the_other_workers_webhooks_once_redis_is_back(
             fake.on_accept = "close"
         else:
             fake.mute.add("SUBSCRIBE")
-        pubsub = _pubsub(fake.url())
+        pubsub, another = _pubsub(fake.url()), _pubsub(fake.url())
         with capture_records() as logs:
             async with _Watcher(pubsub) as watcher:
                 for failed in (1, 2):
                     if down_at == "subscribe":
                         await _wait_for(lambda failed=failed: fake.subscribes == failed)
-                        clock.advance(CONNECT_TIMEOUT)
+                        clock.advance(broadcast_redis.CONNECT_TIMEOUT_SECONDS)
                     await _wait_for(
                         lambda failed=failed: len(_deaf_lines(logs)) == failed, within=5
                     )
                     if failed == 1:
                         await pubsub.endpoint.publish(WEBHOOK, "its own")
                         await _wait_for(lambda: watcher.checks == ["its own"], within=5)
+                        await another.endpoint.publish(WEBHOOK, "missed")
                         clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
 
                 fake.on_accept = "serve"
@@ -854,12 +855,11 @@ async def test_the_leader_hears_the_other_workers_webhooks_once_redis_is_back(
                 subscribes = fake.subscribes
                 clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
                 await _wait_for(lambda: fake.subscribes == subscribes + 1, within=5)
-                await _wait_for(
-                    lambda: fake.push("EventNotifier", _notification("another's", WEBHOOK)),
-                    within=5,
-                )
+                clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
                 await _wait_for(lambda: len(watcher.checks) > 1, within=5)
-                assert watcher.checks == ["its own", "another's"]
+                await another.endpoint.publish(WEBHOOK, "another's")
+                await _wait_for(lambda: len(watcher.checks) > 2, within=5)
+                assert watcher.checks == ["its own", None, "another's"]
                 assert not watcher._init_should_stop().is_set()
 
     assert len(_deaf_lines(logs)) == 2
@@ -878,8 +878,12 @@ def _deaf_lines(logs: CapturedRecords) -> list[str]:
 async def test_the_leader_stops_when_the_stock_reader_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """As it does on Postgres when the connection is lost; a new leader then starts."""
+    """As it does on Postgres when the connection is lost; a new leader then starts.
+
+    One that listens at its first try starts no check: its policy source does.
+    """
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    clock = LoopClock()
     async with FakeRedis() as fake:
         pubsub = _pubsub(fake.url())
         broadcaster = pubsub.broadcaster
@@ -887,8 +891,11 @@ async def test_the_leader_stops_when_the_stock_reader_ends(
         broadcaster._broadcast_type = EndOnLossBroadcast
         async with _Watcher(pubsub) as watcher:
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions, within=5)
+            clock.advance(watcher_task._LISTEN_AGAIN_SECONDS)
+            await loop_turns()
             fake.drop()
             await asyncio.wait_for(watcher.wait_until_should_stop(), STUCK_AFTER)
+            assert watcher.checks == []
 
 
 @pytest.mark.parametrize("attempt", [1023, 1024, 100_000])

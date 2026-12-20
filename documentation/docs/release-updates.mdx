@@ -1043,8 +1043,8 @@ names that are gone are under [Removed](#removed).
   became the leader then started no policy check on a webhook, not even on one sent to itself, until
   it restarted. It now checks on those sent to itself at once, and on those sent to other workers
   once the broadcaster is back. With `OPAL_BROADCAST_RECONNECT_ENABLED=false` it tries to listen
-  again every 30 seconds, with a WARNING each time it cannot. A webhook sent to another worker
-  meanwhile starts no check; the next one, or a poll, does.
+  again every 30 seconds, with a WARNING each time it cannot. Once it has listened for 30 seconds,
+  it makes one check for the webhooks that other workers got meanwhile.
 - **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
   connection ended with an error stayed listed, and in memory, until the worker restarted.
 - **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one

@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_common.sources.base_policy_source import BasePolicySource
 
-# The pause before the leader tries again to listen to the other workers.
+# The pause before the leader tries again to listen to the other workers. It is longer
+# than a subscription takes to fail (broadcast_redis.CONNECT_TIMEOUT_SECONDS).
 _LISTEN_AGAIN_SECONDS = 30
 
 
@@ -78,10 +79,19 @@ class BasePolicyWatcherTask:
         # The library's annotation leaves out None, which it takes for no broadcaster.
         if broadcaster is None:  # ty: ignore[redundant-condition-strict]  # see above
             return
+        missed_webhooks = False
         while True:
             try:
                 async with broadcaster.get_listening_context():
-                    await broadcaster.get_reader_task()
+                    reader = broadcaster.get_reader_task()
+                    if missed_webhooks:
+                        # The reader subscribes in its own time, and ends if it cannot.
+                        await asyncio.wait({reader}, timeout=_LISTEN_AGAIN_SECONDS)
+                        if not reader.done():
+                            await self._on_webhook(
+                                opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None
+                            )
+                    await reader
 
                     # Stop the watcher if broadcaster disconnects
                     self.signal_stop()
@@ -95,6 +105,7 @@ class BasePolicyWatcherTask:
                     seconds=_LISTEN_AGAIN_SECONDS,
                     error=describe_error(error),
                 )
+            missed_webhooks = True
             await asyncio.sleep(_LISTEN_AGAIN_SECONDS)
 
     async def start(self) -> None:
