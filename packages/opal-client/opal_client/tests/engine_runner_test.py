@@ -1,10 +1,13 @@
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from opal_client.config import EngineLogFormat, opal_client_config
@@ -169,13 +172,14 @@ async def _wait_for(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0.01)
 
 
-def _signals(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The process groups that are signalled from now on; each signal finds its group gone."""
+def _stopped_groups(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The process groups that get a SIGTERM from now on; each signal finds its group gone."""
     groups: list[int] = []
     send = os.killpg
 
     def signal_a_group_that_is_gone(group: int, number: int) -> None:
-        groups.append(group)
+        if number == signal.SIGTERM:
+            groups.append(group)
         send(group, number)
         raise ProcessLookupError
 
@@ -193,7 +197,7 @@ async def test_the_stop_just_after_the_engine_ended_leaves_no_task(
     tasks = asyncio.all_tasks()
     runner.start()
     await _wait_for(lambda: runner._process is not None and runner._process.returncode is not None)
-    signalled = _signals(monkeypatch)
+    signalled = _stopped_groups(monkeypatch)
 
     await runner.stop()
 
@@ -214,7 +218,7 @@ async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
     tasks = asyncio.all_tasks()
     runner.start()
     await _wait_for(lambda: _starts(tmp_path) == 1)
-    signalled = _signals(monkeypatch)
+    signalled = _stopped_groups(monkeypatch)
 
     await runner.stop()
     await _wait_for(lambda: asyncio.all_tasks() == tasks)
@@ -223,6 +227,171 @@ async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
     assert signalled == [runner._process.pid]
     assert runner._process.returncode == 3
     assert _starts(tmp_path) == 1
+
+
+@contextlib.contextmanager
+def _engine_processes(tmp_path: Path) -> Generator[Callable[[], bool]]:
+    """Whether a process runs of an engine whose script opens the pipe ``alive`` first.
+
+    Each process that the script starts holds the pipe open too.
+    """
+    os.mkfifo(tmp_path / "alive")
+    reader = os.open(tmp_path / "alive", os.O_RDONLY | os.O_NONBLOCK)
+
+    def run() -> bool:
+        try:
+            return os.read(reader, 1) != b""
+        except BlockingIOError:
+            return True
+
+    try:
+        yield run
+    finally:
+        os.close(reader)
+
+
+_IGNORE_SIGTERM = "trap '' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "limit", "code"),
+    [
+        ("trap 'sleep 1.5; exit 3' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done", 60, 3),
+        (_IGNORE_SIGTERM, 0.1, -9),
+        # a start script that ends at once, and what it runs does not
+        (f"({_IGNORE_SIGTERM}) & wait", 0.1, -15),
+        (f"({_IGNORE_SIGTERM}) >/dev/null 2>&1 & wait", 0.1, -15),
+    ],
+    ids=["slow", "ignores", "child-ignores", "silent-child-ignores"],
+)
+async def test_no_process_of_the_engine_runs_once_the_runner_is_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, limit: float, code: int
+) -> None:
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_STOP_SECONDS", limit)
+    script = f"exec 3> {tmp_path}/alive\n{command.format(dir=tmp_path)}"
+    runner = _engine(tmp_path, monkeypatch, script)
+    _never_healthy(runner, monkeypatch)
+
+    with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
+        runner.start()
+        await _wait_for((tmp_path / "ready").exists)
+        assert engine_runs()
+        await runner.stop()
+        assert _lines(records, "Policy engine exited") == [
+            ("INFO", f"Policy engine exited with return code: {code}")
+        ]
+        await _wait_for(lambda: not engine_runs())
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_engine_is_started_leaves_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Whatever the runner had done of the start, one step of the event loop after the other."""
+    engines: list[asyncio.subprocess.Process] = []
+    create = asyncio.create_subprocess_exec
+
+    async def create_and_note(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        engine = await create(*args, **kwargs)
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_and_note)
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    tasks = asyncio.all_tasks()
+
+    for steps in range(20):
+        runner = OpaRunner(options=OpaServerOptions())
+        _never_healthy(runner, monkeypatch)
+        runner.start()
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        await runner.stop()
+
+        assert [engine for engine in engines if engine.returncode is None] == []
+        assert asyncio.all_tasks() == tasks
+    assert engines
+
+
+@pytest.mark.asyncio
+async def test_the_engine_is_started_again_though_a_process_of_the_last_one_holds_its_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = f"exec 3> {tmp_path}/alive\necho >> {tmp_path}/starts\nsleep 60 &\nexit 3"
+    runner = _engine(tmp_path, monkeypatch, script)
+    _never_healthy(runner, monkeypatch)
+
+    with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
+        exits = await _run_until(runner, records, "Policy engine exited", count=2)
+        await _wait_for(lambda: not engine_runs())
+
+    assert exits[:2] == [("WARNING", "Policy engine exited with return code: 3")] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_output_cannot_be_read_is_stopped_before_the_next_one_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    codes_at_start: list[int | None] = []
+
+    async def cannot_read() -> None:
+        msg = "no more output"
+        raise OSError(msg)
+
+    def note_the_last_engine() -> str:
+        if runner._process is not None:
+            codes_at_start.append(runner._process.returncode)
+        return opal_client_config.INLINE_OPA_EXEC_PATH or ""
+
+    monkeypatch.setattr(runner, "pipe_logs", cannot_read)
+    monkeypatch.setattr(runner, "get_executable_path", note_the_last_engine)
+
+    with capture_records() as records:
+        failures = await _run_until(runner, records, "Could not run the policy engine", count=2)
+
+    assert failures[0][1].startswith("Could not run the policy engine: OSError: no more output")
+    assert codes_at_start == [-9]
+
+
+@pytest.mark.asyncio
+async def test_the_engine_ends_with_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Which cancels each task, as ``asyncio.run`` does, whether the runner was stopped or not."""
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    others = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+
+    tasks = asyncio.all_tasks() - others
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks, timeout=20)
+
+    assert asyncio.all_tasks() == others
+    assert runner._process is not None
+    assert runner._process.returncode == -9
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wait_for_the_runner_leaves_it_to_the_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(runner.wait_until_done(), timeout=0.01)
+    await runner.stop()
+
+    assert runner._process is not None
+    assert runner._process.returncode == -15
 
 
 @pytest.mark.asyncio

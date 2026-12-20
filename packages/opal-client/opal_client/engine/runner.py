@@ -47,6 +47,14 @@ _HEALTH_CHECKS_BEFORE_ERROR = 30
 # longest one. An engine that ran for longer than that is started again at once.
 _LONGEST_RESTART_WAIT_SECONDS = 10
 
+# An engine that is stopped has this long to end before it is killed: a little longer than the 10
+# seconds that OPA gives the requests it is answering.
+_LONGEST_STOP_SECONDS = 12
+
+# How long the client reads on after the engine ended. A process that the engine started, and that
+# still runs, can hold the output open for good.
+_LAST_OUTPUT_SECONDS = 1
+
 # How much of an engine's error output the WARNING of its exit shows.
 _MAX_ERROR_LINES = 10
 _MAX_ERROR_LINE_LENGTH = 1000
@@ -309,6 +317,13 @@ def _log_failed_run(retry_state: RetryCallState) -> None:
     )
 
 
+def _signal_engine(process: asyncio.subprocess.Process, number: signal.Signals) -> None:
+    """Signals each process of the engine, such as a start script and the OPA that it runs."""
+    # None is left, or, on macOS, only such as have just ended
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, number)
+
+
 class PolicyEngineRunner(ABC):
     """Runs the policy engine in a supervised subprocess.
 
@@ -323,8 +338,9 @@ class PolicyEngineRunner(ABC):
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
     ) -> None:
         self._process: asyncio.subprocess.Process | None = None
-        # False from the start of an engine until its exit is logged
-        self._exit_logged = True
+        # Set while no engine is being started, runs or is being stopped
+        self._no_engine = asyncio.Event()
+        self._no_engine.set()
         self._should_stop: asyncio.Event | None = None
         self._run_task: asyncio.Task[None] | None = None
         # the tasks the runner starts and does not wait for, kept until done
@@ -413,7 +429,7 @@ class PolicyEngineRunner(ABC):
         self._run_task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
-        """Stops the runner task (and terminates OPA)."""
+        """Stops the runner task, and returns once the engine has ended."""
         should_stop = self._init_events()
         if not should_stop.is_set():
             logger.info("Stopping policy engine runner")
@@ -421,11 +437,9 @@ class PolicyEngineRunner(ABC):
             # the check that refuses an engine stops the runner itself
             for health_check in self._health_checks - {asyncio.current_task()}:
                 health_check.cancel()
-            self._terminate_engine()
-            await asyncio.sleep(1)  # wait for opa process to go down
 
         if self._run_task is not None:
-            await self._run_task
+            await asyncio.shield(self._run_task)
         self._run_task = None
         self._engine_stopped.set()
 
@@ -435,19 +449,7 @@ class PolicyEngineRunner(ABC):
         this is great when using engine runner as a context manager.
         """
         if self._run_task is not None:
-            await self._run_task
-
-    def _engine_runs(self) -> bool:
-        return self._process is not None and self._process.returncode is None
-
-    def _terminate_engine(self) -> None:
-        logger.info("Stopping policy engine")
-        if self._process is None or not self._engine_runs():
-            # Not started, or ended: its process id may belong to another process by now.
-            return
-        # Should kill group (There would be a parent shell process and a child opa process)
-        with contextlib.suppress(ProcessLookupError):  # it ended just now
-            os.killpg(self._process.pid, signal.SIGTERM)
+            await asyncio.shield(self._run_task)
 
     async def _run(self) -> None:
         should_stop = self._init_events()
@@ -457,8 +459,10 @@ class PolicyEngineRunner(ABC):
             await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
             if run.done():
                 await run
-            elif self._exit_logged:
-                run.cancel()  # it waits to start the engine again
+                continue
+            await self._no_engine.wait()
+            run.cancel()  # it waits to start the engine again, unless it is done
+            await asyncio.wait({run})
 
     async def pipe_logs(self) -> None:
         """Reads the engine's output until it ends.
@@ -492,7 +496,9 @@ class PolicyEngineRunner(ABC):
                     self._engine_panicked = True
                     # Terminate to prevent Engine from hanging,
                     # but keep streaming logs til it actually dies (for full stack trace etc.)
-                    self._terminate_engine()
+                    logger.info("Stopping policy engine")
+                    if process.returncode is None:
+                        _signal_engine(process, signal.SIGTERM)
 
                 line = b""
 
@@ -552,19 +558,78 @@ class PolicyEngineRunner(ABC):
             for callback in self._before_process_restart_callbacks:
                 callback()
         logger.info("Running policy engine inline: {} {}", executable_path, logged_arguments)
-        process = await asyncio.create_subprocess_exec(
-            executable_path,
-            *arguments,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            env=environment,
-        )
-        self._process = process
-        self._exit_logged = False
-        self._engine_errors = _EngineErrors()
-        started_at = time.monotonic()
+        self._no_engine.clear()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                executable_path,
+                *arguments,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                env=environment,
+            )
+            self._process = process
+            self._engine_errors = _EngineErrors()
+            started_at = time.monotonic()
+            if not self._init_events().is_set():
+                self._start_health_check(process)
+            await self._wait_for_engine_end(process)
+        finally:
+            self._no_engine.set()
 
+        return_code = process.returncode
+        if return_code is None:
+            logger.error(
+                "The policy engine still runs after its SIGKILL, as process {pid}", pid=process.pid
+            )
+            return
+        if self._init_events().is_set():
+            logger.info("Policy engine exited with return code: {}", return_code)
+            return
+        errors = str(self._engine_errors) if return_code > 0 else ""
+        logger.warning(
+            "Policy engine exited with return code: {code}{errors}",
+            code=return_code,
+            errors=f". Its errors: {errors}" if errors else "",
+        )
+        if time.monotonic() - started_at < _LONGEST_RESTART_WAIT_SECONDS:
+            raise _EngineExitError(return_code)
+
+    async def _wait_for_engine_end(self, process: asyncio.subprocess.Process) -> None:
+        """Reads the engine's output until the engine ends, and ends it once the runner is stopped.
+
+        No process that the engine started runs on either, also when this raises or is cancelled.
+        """
+        ended = asyncio.create_task(process.wait())
+        output = asyncio.create_task(self.pipe_logs())
+        stopped = asyncio.create_task(self._init_events().wait())
+        try:
+            await asyncio.wait({ended, output, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if output.done():
+                output.result()  # an engine whose output is not read would hang
+                await asyncio.wait({ended, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if ended.done():
+                await asyncio.wait({output}, timeout=_LAST_OUTPUT_SECONDS)
+            if not ended.done() or not output.done():
+                logger.info("Stopping policy engine")
+                _signal_engine(process, signal.SIGTERM)
+                _, running = await asyncio.wait({ended, output}, timeout=_LONGEST_STOP_SECONDS)
+                if running:
+                    logger.warning(
+                        "The policy engine, or a process that it started, did not end within "
+                        "{seconds} seconds of its SIGTERM: killing it",
+                        seconds=_LONGEST_STOP_SECONDS,
+                    )
+        finally:
+            _signal_engine(process, signal.SIGKILL)
+            # not the task above, which the end of the event loop cancels too
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=_LONGEST_STOP_SECONDS)
+            for task in (ended, output, stopped):
+                task.cancel()
+            await asyncio.wait({ended, output, stopped})
+
+    def _start_health_check(self, process: asyncio.subprocess.Process) -> None:
         # After the process is up, we also want to make sure the
         # engine reports as healthy before we continue. We run the health
         # check in the background and set an event, so __aenter__ can await it.
@@ -590,21 +655,6 @@ class PolicyEngineRunner(ABC):
         health_check = self._start_background_task(_set_ready_when_healthy())
         self._health_checks.add(health_check)
         health_check.add_done_callback(self._health_checks.discard)
-
-        await self.pipe_logs()
-        return_code = await process.wait()
-        self._exit_logged = True
-        if self._init_events().is_set():
-            logger.info("Policy engine exited with return code: {}", return_code)
-            return
-        errors = str(self._engine_errors) if return_code > 0 else ""
-        logger.warning(
-            "Policy engine exited with return code: {code}{errors}",
-            code=return_code,
-            errors=f". Its errors: {errors}" if errors else "",
-        )
-        if time.monotonic() - started_at < _LONGEST_RESTART_WAIT_SECONDS:
-            raise _EngineExitError(return_code)
 
     def register_process_initial_start_callbacks(self, callbacks: list[AsyncCallback]) -> None:
         """Register a callback to run when OPA is started the first time."""

@@ -1017,6 +1017,11 @@ names that are gone are under [Removed](#removed).
   and the next OPA that the client started found the port taken.
 - **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
   stop failed with a `ProcessLookupError`, or the client started the engine once more.
+- **No inline engine outlives the client, or runs beside its successor.** On a stop, the client waits
+  for the engine to end, and kills it when it still runs 12 seconds later. A stop while the engine
+  was being started left it running. When
+  [`OPAL_INLINE_OPA_EXEC_PATH`](/getting-started/configuration#opal_inline_opa_exec_path) is a
+  script, the end of the script ends what it started too, and the client starts the script again.
 - **The example compose file shows callbacks that the client reads**
   ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
   JSON, so a client that copied it did not start.
