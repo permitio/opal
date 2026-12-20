@@ -113,6 +113,7 @@ Example:
 - When using PATCH, the `data` field should conform to JSON patch schema according to [RFC 6902](https://datatracker.ietf.org/doc/html/rfc6902#section-3) and this applies patch operation on the data as specified
 - Let's say the following is the
 - >NOTE: OPA does not support `move` operation of JSON patch, [refer discussion for the same](https://github.com/orgs/open-policy-agent/discussions/462#discussioncomment-6343050) and hence OPAL cannot support `move` operation as well
+- A patch that adds to a list (`/-`), or names an item by its place, needs care: applied twice, or to a document that has the change already, it gives another result. That can happen after an outage of the document's source, and such a patch is not sent again when the policy store's answer to it is lost (see [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)). Where you can, send the whole list with PUT, or keep the items in an object, each under its own key
 - Example: Consider this [JSON data](https://github.com/permitio/opal-example-policy-repo/blob/master/data.json) from the [opal-example-policy-repo](https://github.com/permitio/opal-example-policy-repo)
 - Let's say a user is deleted from the system and we would want that user details to be removed from the JSON, let's remove bob from the list, we can use the `remove` operation of JSON patch to achieve this
 - The following API request will remove `bob` from the `users` JSON

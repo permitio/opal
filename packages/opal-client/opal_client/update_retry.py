@@ -39,6 +39,9 @@ _REFUSED_FETCHES = (
     aiohttp.InvalidURL,
 )
 
+#: No request was sent.
+_NOT_CONNECTED = (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+
 
 def retry_may_help(error: BaseException) -> bool:
     """Whether the fetch that failed with ``error`` may succeed later, as it is.
@@ -71,6 +74,17 @@ def store_may_recover(error: BaseException) -> bool:
         if isinstance(cause, (aiohttp.ClientError, OSError)):
             return True
     return False
+
+
+def store_may_have_it(error: BaseException) -> bool:
+    """Whether the policy store may have taken the write that failed with ``error``.
+
+    It may when the request was sent and no answer came.
+    """
+    causes = tuple(_causes(error))
+    return any(isinstance(cause, (aiohttp.ClientError, OSError)) for cause in causes) and not any(
+        _http_status(cause) is not None or isinstance(cause, _NOT_CONNECTED) for cause in causes
+    )
 
 
 def _causes(error: BaseException) -> Iterator[BaseException]:

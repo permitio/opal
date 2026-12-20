@@ -2,25 +2,27 @@
 
 An update names an entry's source once, so a client that gave up on a source that was down kept
 the old data until something else sent the entry again. The client keeps the entry instead, and
-fetches it again with a growing wait until it is saved or a newer update replaces it.
+fetches it again with a growing wait until it is saved or newer data replaces it.
 
-The store must end as if each update had been applied when it came: an entry fetched late never
-overwrites a newer one. A newer PUT of the same path, or of a parent, replaces the entry. A newer
-PUT under its path, or a patch of its data, is applied at once, and again after the entry. A patch
-that cannot be applied twice waits for the entry.
+The store must end as if each update had been applied when it came, and it never shows an older
+value after a newer one. A newer entry is saved at once. If the document that comes late holds
+the same data, the newer value is put into it before it is written, with one write. Only a patch
+waits, for an older patch of the same data, and no longer than ten minutes for its source.
 
 A failed retry is one INFO line. It is no transaction of the policy store, so /healthy says the
 same as after the first failure, and the update callbacks get one more report, once it is saved.
+What the client gives up on is one WARNING.
 """
 
 import asyncio
 import logging
 import random
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from typing import Any, override
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import unquote
 
 import aiohttp
 import jsonpatch
@@ -40,6 +42,7 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.data import (
+    DataEntryReport,
     DataSourceConfig,
     DataSourceEntry,
     DataSourceEntryWithPollingInterval,
@@ -48,7 +51,7 @@ from opal_common.schemas.data import (
     JsonableValue,
 )
 from opal_common.schemas.store import JSONPatchAction, StoreTransaction
-from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs, response_error
 
 TOPIC = "policy_data"
@@ -57,6 +60,14 @@ OTHER_USERS = "https://data.example/other-users"
 ALICE = "https://data.example/alice"
 LOG = "https://data.example/log"
 STUCK = 10
+TEN_MINUTES = 600
+
+
+def _unreachable() -> aiohttp.ClientConnectorError:
+    """No connection was made, so that nothing was sent."""
+    return aiohttp.ClientConnectorError(
+        Mock(host="opa", port=8181, ssl=False), ConnectionRefusedError("refused")
+    )
 
 
 class _Sources(DataFetcher):
@@ -67,8 +78,8 @@ class _Sources(DataFetcher):
         self.documents: dict[str, JsonableValue] = {}
         self.failing: dict[str, Exception] = {}
         self.asked: Counter[str] = Counter()
-        self.release = asyncio.Event()
-        self.release.set()
+        # the fetches of these urls wait for the event
+        self.held: defaultdict[str, asyncio.Event] = defaultdict(_set_event)
         # makes some of the fetches fail, whatever their url
         self.flaky: random.Random | None = None
 
@@ -83,7 +94,7 @@ class _Sources(DataFetcher):
             return data
         assert url is not None
         self.asked[url] += 1
-        await self.release.wait()
+        await self.held[url].wait()
         if url in self.failing:
             raise self.failing[url]
         if self.flaky is not None and self.flaky.random() < 0.5:
@@ -100,14 +111,24 @@ class _Sources(DataFetcher):
         pass
 
 
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
 class _Store(MockPolicyStoreClient):
     """Keeps one document, written to as OPA's data API is, and whether transactions succeeded."""
 
     def __init__(self) -> None:
         super().__init__()
         self.document: dict[str, Any] = {}
+        # the document after each write
+        self.history: list[dict[str, Any]] = []
         self.transactions: list[bool] = []
         self.error: Exception | None = None
+        # raised once the next write is done
+        self.lost_answer: Exception | None = None
         self.flaky: random.Random | None = None
         self.held_path: str | None = None
         self.holding = asyncio.Event()
@@ -120,7 +141,13 @@ class _Store(MockPolicyStoreClient):
         if self.error is not None:
             raise self.error
         if self.flaky is not None and self.flaky.random() < 0.2:
-            raise aiohttp.ClientConnectionError
+            raise _unreachable()
+
+    def _answer(self) -> None:
+        self.history.append(self.document)
+        if self.lost_answer is not None:
+            error, self.lost_answer = self.lost_answer, None
+            raise error
 
     @override
     async def set_policy_data(
@@ -128,6 +155,7 @@ class _Store(MockPolicyStoreClient):
     ) -> None:
         await self._reach(path)
         self.put(path, policy_data)
+        self._answer()
 
     @override
     async def patch_policy_data(
@@ -138,13 +166,15 @@ class _Store(MockPolicyStoreClient):
     ) -> None:
         await self._reach(path)
         self.patch(path, policy_data)
+        self._answer()
 
     def put(self, path: str, data: JsonableValue) -> None:
-        segments = [segment for segment in path.split("/") if segment]
+        segments = [unquote(segment) for segment in path.split("/") if segment]
         if not segments:
             assert isinstance(data, dict)
             self.document = deepcopy(data)
             return
+        self.document = deepcopy(self.document)
         *parents, name = segments
         parent = self.document
         for segment in parents:
@@ -197,25 +227,33 @@ class _Client:
         self.reports.append(report)
         self._reported.set()
 
-    async def update(self, *entries: DataSourceEntry) -> DataUpdateReport:
-        """Sends an update of the entries, and waits for its first report."""
+    async def send(self, *entries: DataSourceEntry) -> str:
+        """Sends an update of the entries, and returns its id."""
         self._updates += 1
         update = DataUpdate(id=f"update-{self._updates}", entries=list(entries))
         await self.updater.trigger_data_update(update)
+        assert update.id is not None
+        return update.id
+
+    async def first_report(self, update_id: str) -> DataUpdateReport:
         async with asyncio.timeout(STUCK):
             while True:
                 for report in self.reports:
-                    if report.update_id == update.id:
+                    if report.update_id == update_id:
                         return report
                 self._reported.clear()
                 await self._reported.wait()
+
+    async def update(self, *entries: DataSourceEntry) -> DataUpdateReport:
+        """Sends an update of the entries, and waits for its first report."""
+        return await self.first_report(await self.send(*entries))
 
     def serve(self, *entries: DataSourceEntryWithPollingInterval) -> None:
         self.configuration_server.return_value = DataSourceConfig(entries=list(entries))
 
     def has_no_retry_left(self) -> bool:
-        retrying = self.updater._retries.task
-        return retrying is None or retrying.done()
+        reloading = self.updater._reload_task
+        return len(self.updater._pending) == 0 and (reloading is None or reloading.done())
 
 
 @pytest_asyncio.fixture
@@ -224,7 +262,8 @@ async def client() -> AsyncIterator[_Client]:
     try:
         yield stand_in
     finally:
-        stand_in.sources.release.set()
+        for held in stand_in.sources.held.values():
+            held.set()
         stand_in.store.release.set()
         async with asyncio.timeout(STUCK):
             await stand_in.updater.stop()
@@ -283,6 +322,10 @@ def _loud(logs: CapturedLogs) -> list[str]:
     return [line for line in logs.text if "| WARNING" in line or "| ERROR" in line]
 
 
+def _given_up(logs: CapturedLogs) -> list[str]:
+    return [line for line in _loud(logs) if "is not tried again" in line]
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 async def test_an_update_is_saved_once_its_source_recovers(client: _Client) -> None:
@@ -331,15 +374,21 @@ async def test_an_entry_of_the_configuration_is_saved_once_its_source_recovers(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 async def test_an_update_is_saved_once_the_policy_store_recovers(client: _Client) -> None:
+    """The store is tried again quietly: only the first failure is a failed transaction."""
     client.store.error = aiohttp.ClientConnectionError()
-    first = await client.update(_put("/users", {"alice": {}}))
-    assert _saved(first) == [False]
+    with capture_logs() as logs:
+        first = await client.update(_put("/users", {"alice": {}}))
+        assert _saved(first) == [False]
+        loud_after_the_failure = _loud(logs)
+        await _until(lambda: len([line for line in logs.text if "| INFO" in line]) >= 10)
 
-    client.store.error = None
-    await _until(lambda: len(client.reports) == 2)
+        client.store.error = None
+        await _until(lambda: len(client.reports) == 2)
 
     assert client.store.document == {"users": {"alice": {}}}
     assert _saved(client.reports[1]) == [True]
+    assert client.store.transactions == [False, True]
+    assert _loud(logs) == loud_after_the_failure
 
 
 @pytest.mark.asyncio
@@ -366,18 +415,24 @@ async def test_a_newer_update_of_the_path_or_a_parent_replaces_the_retries(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
-async def test_a_newer_update_that_fails_too_is_the_one_fetched_again(client: _Client) -> None:
+@pytest.mark.parametrize("newer_recovers", [True, False])
+async def test_of_two_updates_that_failed_the_newest_that_can_be_fetched_stays(
+    client: _Client, *, newer_recovers: bool
+) -> None:
+    """The newer one replaces the older one once it is saved, and not before."""
     client.sources.documents = {USERS: {"from": "older"}, OTHER_USERS: {"from": "newer"}}
     client.sources.failing = {USERS: OSError("down"), OTHER_USERS: OSError("down")}
     await client.update(_entry(USERS, "/users"))
     await client.update(_entry(OTHER_USERS, "/users"))
-    asked = client.sources.asked[USERS]
 
-    client.sources.failing.clear()
+    if newer_recovers:
+        client.sources.failing.clear()
+    else:
+        client.sources.failing = {OTHER_USERS: response_error({}, status=404)}
     await _until(client.has_no_retry_left)
 
-    assert client.store.document == {"users": {"from": "newer"}}
-    assert client.sources.asked[USERS] == asked
+    expected = "newer" if newer_recovers else "older"
+    assert client.store.document == {"users": {"from": expected}}
 
 
 @pytest.mark.asyncio
@@ -397,8 +452,13 @@ async def test_newer_updates_of_a_part_of_the_data_outlive_the_retry(client: _Cl
     client.sources.failing.clear()
     await _until(client.has_no_retry_left)
 
-    assert client.store.document == {"users": {**newer, "bob": {"role": "viewer"}}}
+    recovered = {"users": {**newer, "bob": {"role": "viewer"}}}
+    assert client.store.document == recovered
+    # one write, which holds the newer data: nobody reads the older alice in between
+    assert client.store.history[2:] == [recovered]
+    assert client.sources.asked[ALICE] == 1
     # the two newer updates were saved at once, and are not reported again
+    await _until(lambda: len(client.reports) == 4)
     assert [_saved(report) for report in client.reports] == [[False], [True], [True], [True]]
 
 
@@ -427,6 +487,26 @@ async def test_the_later_entries_of_one_update_outlive_the_retry_of_an_earlier_o
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
+async def test_the_last_report_of_an_update_is_the_one_of_the_retry(client: _Client) -> None:
+    """The first entry is saved at last while the update still waits for its second one."""
+    client.sources.documents = {USERS: {}, OTHER_USERS: {}}
+    client.sources.failing[USERS] = OSError("down")
+    client.sources.held[OTHER_USERS].clear()
+    await client.send(_entry(USERS, "/users"), _entry(OTHER_USERS, "/other"))
+    await _until(lambda: client.sources.asked[OTHER_USERS] == 1)
+
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+    await loop_turns()
+    assert client.store.document == {"users": {}}
+    client.sources.held[OTHER_USERS].set()
+    await _until(lambda: len(client.reports) == 2)
+
+    assert [_saved(report) for report in client.reports] == [[False, True], [True]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
 @pytest.mark.parametrize(
     ("stored", "patched_at_once"),
     [({}, False), ({"log": {"lines": ["stale"]}}, True)],
@@ -445,7 +525,11 @@ async def test_a_patch_of_the_missing_data_is_applied_to_it_once(
     client.sources.failing.clear()
     await _until(client.has_no_retry_left)
 
-    assert client.store.document == {"log": {"lines": ["first", "second"]}}
+    recovered = {"log": {"lines": ["first", "second"]}}
+    assert client.store.document == recovered
+    if patched_at_once:
+        assert client.store.history[1:] == [recovered]
+        assert client.store.transactions == [False, True, True]
     await _until(lambda: len(client.reports) == (3 if patched_at_once else 4))
 
 
@@ -475,33 +559,226 @@ async def test_patches_of_the_same_data_wait_for_the_one_that_failed(client: _Cl
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
-async def test_newer_data_that_cannot_be_fetched_twice_is_not_undone(client: _Client) -> None:
-    """The older document would overwrite it for good, so all data is loaded again instead."""
+async def test_two_updates_that_name_one_patch_are_both_applied(client: _Client) -> None:
+    client.store.document = {"log": {"lines": []}}
+    client.sources.documents[LOG] = [{"op": "add", "path": "/lines/-", "value": "x"}]
+    client.sources.failing[LOG] = OSError("down")
+    await client.update(_entry(LOG, "/log", "PATCH"))
+    await client.update(_entry(LOG, "/log", "PATCH"))
+
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"log": {"lines": ["x", "x"]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_holds_later_ones_back_for_ten_minutes_at_most(client: _Client) -> None:
+    """Its source never recovers. What waited for it is applied, whatever its own source."""
+    clock = LoopClock()
+    client.store.document = {"log": {"lines": []}}
+    client.sources.failing[LOG] = OSError("down")
+    client.sources.documents[ALICE] = [{"op": "add", "path": "/lines/-", "value": "fetched"}]
+    with capture_logs() as logs:
+        await client.update(_entry(LOG, "/log", "PATCH"))
+        await client.update(_entry(ALICE, "/log", "PATCH"))
+        await client.update(_patch("/log", ("/lines/-", "inline")))
+        await _until(lambda: client.sources.asked[ALICE] == 1)
+        assert client.store.document == {"log": {"lines": []}}
+
+        clock.advance(TEN_MINUTES)
+        await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"log": {"lines": ["fetched", "inline"]}}
+    assert len(_given_up(logs)) == 1
+    assert LOG in _given_up(logs)[0]
+    assert "(path /log)" in _given_up(logs)[0]
+    waits = [line for line in _loud(logs) if "It waits for" in line]
+    assert [
+        f"waits for data entry for url {url} (path /log)" in line
+        for url, line in zip((LOG, ALICE), waits, strict=True)
+    ] == [True, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_ready_gets_the_patch_it_waits_for_from_a_new_load(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No update brings it, so once it is given up, all data sources are loaded again."""
+    monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True)
+    clock = LoopClock()
+    client.store.document = {"log": {}}
+    client.sources.documents[LOG] = [{"op": "add", "path": "/from", "value": "patch"}]
+    client.sources.failing[LOG] = response_error({}, status=404)
+    client.serve(_config_entry(LOG, "/log", save_method="PATCH"))
+    with capture_logs() as logs:
+        await client.updater.get_base_policy_data()
+        await _until(lambda: client.sources.asked[LOG] > 1)
+        clock.advance(TEN_MINUTES)
+        await _until(lambda: client.configuration_server.await_count == 2)
+        assert not client.updater.data_sources_loaded
+
+        client.sources.failing.clear()
+        await _until(lambda: client.updater.data_sources_loaded)
+
+    assert client.store.document == {"log": {"from": "patch"}}
+    assert len(_given_up(logs)) == 1
+    assert "/ready answers 503" in _given_up(logs)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_document_is_fetched_again_for_as_long_as_it_takes(client: _Client) -> None:
+    clock = LoopClock()
+    client.sources.documents[USERS] = {"alice": {}}
+    client.sources.failing[USERS] = OSError("down")
+    await client.update(_entry(USERS, "/users"))
+
+    clock.advance(100 * TEN_MINUTES)
+    asked = client.sources.asked[USERS]
+    await _until(lambda: client.sources.asked[USERS] > asked + 1)
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"users": {"alice": {}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_the_store_refuses_holds_back_no_other(client: _Client) -> None:
+    """It waits for a document whose source is down, which may hold what it patches."""
+    client.store.document = {"other": {"lines": []}}
+    client.sources.documents[LOG] = {"lines": ["first"]}
+    client.sources.failing[LOG] = OSError("down")
+    await client.update(_entry(LOG, "/log"))
+
+    refused = await client.update(_patch("/", ("/log/lines/-", "both"), ("/other/lines/-", "both")))
+    applied = await client.update(_patch("/other", ("/lines/-", "second")))
+    assert [_saved(refused), _saved(applied)] == [[False], [True]]
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {
+        "log": {"lines": ["first", "both"]},
+        "other": {"lines": ["second", "both"]},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_refused_patch_is_applied_at_once_after_the_data_it_lacked(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own next attempt is an hour away."""
+    client.sources.documents[LOG] = {"lines": []}
+    client.sources.failing[LOG] = OSError("down")
+    await client.update(_entry(LOG, "/log"))
+    client.sources.held[LOG].clear()
+    asked = client.sources.asked[LOG]
+    await _until(lambda: client.sources.asked[LOG] > asked)
+    _retry_after(monkeypatch, 3600)
+    refused = await client.update(_patch("/log", ("/lines/-", "second")))
+    assert _saved(refused) == [False]
+
+    client.sources.failing.clear()
+    client.sources.held[LOG].set()
+
+    await _until(lambda: client.store.document == {"log": {"lines": ["second"]}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_that_is_being_saved_is_not_given_up(client: _Client) -> None:
+    """The ten minutes are for its source, which answered just before they were over."""
+    clock = LoopClock()
+    client.store.document = {"log": {"lines": []}}
+    client.sources.documents[LOG] = [{"op": "add", "path": "/lines/-", "value": "x"}]
+    client.sources.failing[LOG] = OSError("down")
+    client.store.held_path = "/log"
+    with capture_logs() as logs:
+        await client.update(_entry(LOG, "/log", "PATCH"))
+        client.sources.failing.clear()
+        async with asyncio.timeout(STUCK):
+            await client.store.holding.wait()
+
+        clock.advance(TEN_MINUTES)
+        await loop_turns()
+        client.store.release.set()
+        await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"log": {"lines": ["x"]}}
+    assert _given_up(logs) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_the_store_refuses_later_holds_back_no_other(client: _Client) -> None:
+    """The store was down when it came, and refuses it once it is back."""
+    client.store.document = {"other": {"lines": []}}
+    client.sources.failing[LOG] = OSError("down for good")
+    await client.update(_entry(LOG, "/log"))
+    client.store.error = _unreachable()
+    await client.update(_patch("/", ("/log/lines/-", "both"), ("/other/lines/-", "both")))
+    await client.update(_patch("/other", ("/lines/-", "second")))
+
+    client.store.error = None
+
+    await _until(lambda: client.store.document == {"other": {"lines": ["second"]}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_the_store_may_have_is_not_applied_twice(client: _Client) -> None:
+    """The store took it, and the connection broke before it said so."""
+    client.store.document = {"log": {"lines": []}}
+    client.store.lost_answer = aiohttp.ServerDisconnectedError()
+    with capture_logs() as logs:
+        await client.update(_patch("/log", ("/lines/-", "once")))
+        await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"log": {"lines": ["once"]}}
+    assert len(_given_up(logs)) == 1
+    assert "may have it" in _given_up(logs)[0]
+    assert "(path /log)" in _given_up(logs)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_patch_of_object_keys_is_repeated_after_a_lost_answer(client: _Client) -> None:
+    """To set a key twice changes nothing, so it is safe, and the client learns the answer."""
+    client.store.document = {"users": {}}
+    client.store.lost_answer = aiohttp.ServerDisconnectedError()
+    await client.update(_patch("/users", ("/alice", {"role": "admin"})))
+
+    await _until(lambda: len(client.reports) == 2)
+
+    assert client.store.document == {"users": {"alice": {"role": "admin"}}}
+    assert _saved(client.reports[1]) == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_newer_data_is_not_fetched_again_for_an_older_document(client: _Client) -> None:
+    """Its source may be gone by then: the client kept what it saved."""
     client.sources.documents[USERS] = {"alice": {"role": "old"}, "bob": {}}
     client.sources.documents[ALICE] = {"role": "admin"}
     client.sources.failing[USERS] = OSError("down")
-    client.serve(_config_entry(OTHER_USERS, "/other-users"))
-    client.sources.documents[OTHER_USERS] = {"carol": {}}
     await client.update(_entry(USERS, "/users"))
     await client.update(_entry(ALICE, "/users/alice"))
 
-    client.sources.failing[ALICE] = response_error({}, status=410)
-    del client.sources.failing[USERS]
-    with capture_logs() as logs:
-        await _until(lambda: "other-users" in client.store.document)
-        await _until(client.has_no_retry_left)
+    client.sources.failing = {ALICE: response_error({}, status=410)}
+    await _until(client.has_no_retry_left)
 
-    assert client.store.document == {
-        "users": {"alice": {"role": "admin"}},
-        "other-users": {"carol": {}},
-    }
-    assert len([line for line in _loud(logs) if "loading all data sources again" in line]) == 1
+    assert client.store.document == {"users": {"alice": {"role": "admin"}, "bob": {}}}
+    client.configuration_server.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 async def test_a_refused_patch_that_is_gone_does_not_hold_back_the_data(client: _Client) -> None:
-    """The store never had the patch, so there is nothing newer for the document to undo."""
+    """Nor is it fetched again: the client has it."""
     client.sources.documents[LOG] = {"lines": ["first"]}
     client.sources.documents[ALICE] = [{"op": "add", "path": "/lines/-", "value": "second"}]
     client.sources.failing[LOG] = OSError("down")
@@ -512,64 +789,180 @@ async def test_a_refused_patch_that_is_gone_does_not_hold_back_the_data(client: 
     client.sources.failing = {ALICE: response_error({}, status=404)}
     await _until(client.has_no_retry_left)
 
-    assert client.store.document == {"log": {"lines": ["first"]}}
+    assert client.store.document == {"log": {"lines": ["first", "second"]}}
+    assert client.sources.asked[ALICE] == 1
     client.configuration_server.assert_not_awaited()
 
 
-def _random_entry(rng: random.Random, number: int, sources: _Sources) -> DataSourceEntry:
-    """An update of /a, /b or a part of them, which leaves ``number`` where it writes."""
-    added = {"op": "add", "path": "/lines/-", "value": number}
-    fetched: list[tuple[str, str, JsonableValue]] = [
-        ("/", "PUT", {"a": {"lines": [number]}, "b": {"lines": [number]}}),
-        ("/a", "PUT", {"lines": [number]}),
-        ("/a/x", "PUT", {"put": number}),
-        ("/a", "PATCH", [added]),
-    ]
-    inline = [
-        _patch("/a", ("/lines/-", number)),
-        _patch("/", ("/a/lines/-", number), ("/b/lines/-", number)),
-        _patch("/a/x", ("/patched", number)),
-        _put("/b", {"lines": [number]}),
-    ]
-    kind = rng.randrange(len(fetched) + len(inline))
-    if kind >= len(fetched):
-        return inline[kind - len(fetched)]
-    path, save_method, document = fetched[kind]
-    url = f"https://data.example/{number}"
-    sources.documents[url] = document
-    return _entry(url, path, save_method)
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_two_spellings_of_one_path_take_turns(client: _Client) -> None:
+    """The store decodes both to the same key, so the one that came last must be written last."""
+    client.sources.documents[USERS] = {"from": "older"}
+    client.sources.held[USERS].clear()
+    older = await client.send(_entry(USERS, "/a%20b"))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    newer = await client.send(_put("/a b", {"from": "newer"}))
+    await loop_turns()
+    assert client.store.history == []
+
+    client.sources.held[USERS].set()
+    await client.first_report(older)
+    await client.first_report(newer)
+
+    assert client.store.history[-1] == {"a b": {"from": "newer"}}
+    assert len(client.store.history) == 2
+
+
+class _Mix:
+    """Random entries that write /a, /b or a part of them, each with a number of its own."""
+
+    def __init__(self, seed: int, sources: _Sources) -> None:
+        self._random = random.Random(seed)  # noqa: S311  # a mix to repeat, not cryptography
+        self._sources = sources
+        self._numbers = 0
+        self._fetched: list[DataSourceEntry] = []
+
+    def updates(self) -> list[list[DataSourceEntry]]:
+        """Updates to send at once."""
+        return [
+            [self._entry() for _ in range(self._random.randint(1, 3))]
+            for _ in range(self._random.randint(1, 4))
+        ]
+
+    def _entry(self) -> DataSourceEntry:
+        if self._fetched and self._random.random() < 0.15:
+            again = self._random.choice(self._fetched)
+            return _entry(again.url, again.dst_path, again.save_method)
+        self._numbers += 1
+        number = self._numbers
+        added = {"op": "add", "path": "/lines/-", "value": number}
+        document = {"lines": [number], "from": number}
+        fetched: list[tuple[str, str, JsonableValue]] = [
+            ("/", "PUT", {"a": document, "b": deepcopy(document)}),
+            ("/a", "PUT", document),
+            ("/a/x", "PUT", {"from": number}),
+            ("/a", "PATCH", [added]),
+        ]
+        inline = [
+            _patch("/a", ("/lines/-", number)),
+            _patch("/", ("/a/lines/-", number), ("/b/lines/-", number)),
+            _patch("/a/x", ("/patched", number)),
+            _put("/a/x", {"from": number}),
+            _put("/b", document),
+        ]
+        kind = self._random.randrange(len(fetched) + len(inline))
+        if kind >= len(fetched):
+            return inline[kind - len(fetched)]
+        path, save_method, data = fetched[kind]
+        url = f"https://data.example/{number}"
+        self._sources.documents[url] = data
+        if self._random.random() < 0.15:
+            self._sources.failing[url] = OSError("down for good")
+        self._fetched.append(_entry(url, path, save_method))
+        return self._fetched[-1]
+
+
+def _as_if_saved_in_turn(
+    stored: dict[str, Any], turns: list[DataSourceEntry], sources: _Sources
+) -> dict[str, Any]:
+    """The document once each entry was applied in its turn, but those never fetched."""
+    store = _Store()
+    store.document = stored
+    for entry in turns:
+        if entry.url in sources.failing:
+            continue
+        data = entry.data if entry.data is not None else sources.documents[entry.url]
+        if entry.save_method == "PUT":
+            store.put(entry.dst_path, data)
+            continue
+        try:
+            store.patch(entry.dst_path, data)
+        except UnexpectedStatusError:
+            # no /a/x to patch: the store refuses the same patch when its turn comes
+            continue
+    return store.document
+
+
+def _went_back(
+    history: list[dict[str, Any]], turns: list[DataSourceEntry], sources: _Sources
+) -> list[str]:
+    """Where the store showed a value after one that came later."""
+    turns_of: dict[int, list[int]] = defaultdict(list)
+    for turn, entry in enumerate(turns):
+        data: Any = entry.data if entry.data is not None else sources.documents[entry.url]
+        if entry.save_method == "PUT":
+            number = data["from"] if "from" in data else data["a"]["from"]
+            turns_of[number].append(turn)
+    found = []
+    shown = {"a": 0, "b": 0, "x": 0}
+    for document in history:
+        values = {"a": document["a"], "b": document["b"], "x": document["a"].get("x", {})}
+        for name, value in values.items():
+            if (number := value.get("from")) is None:
+                continue
+            # a document of /a removes the older /a/x
+            after = max(shown["x"], shown["a"]) if name == "x" else shown[name]
+            possible = [turn for turn in turns_of[number] if turn >= after]
+            if possible:
+                shown[name] = min(possible)
+            else:
+                found.append(f"{name} went back to {number}")
+    return found
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 @pytest.mark.parametrize("seed", range(20))
 async def test_the_store_ends_as_if_each_update_had_been_applied_when_it_came(
-    client: _Client, seed: int
+    client: _Client, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whatever fails, and however the retries and the newer updates interleave."""
-    rng = random.Random(seed)  # noqa: S311  # a mix of updates to repeat, not cryptography
-    flaky = random.Random(seed + 1000)  # noqa: S311  # same, for what fails
-    in_order = _Store()
-    for store in (client.store, in_order):
-        store.document = {"a": {"lines": []}, "b": {"lines": []}}
+    """Whatever fails, and however the retries and the newer updates interleave.
+
+    The updates run side by side, some name a source that is down for good, and some the same
+    source as one before.
+    """
+    stored = {"a": {"lines": []}, "b": {"lines": []}}
+    client.store.document = deepcopy(stored)
+    mix = _Mix(seed, client.sources)
+    flaky = random.Random(seed + 1000)  # noqa: S311  # what fails, not cryptography
     client.sources.flaky = client.store.flaky = flaky
+    turns: list[DataSourceEntry] = []
+    fetch_and_save = client.updater._fetch_and_save_data
 
-    for number in range(60):
-        entry = _random_entry(rng, number, client.sources)
-        await client.update(entry)
-        data = entry.data if entry.data is not None else client.sources.documents[entry.url]
-        if entry.save_method == "PUT":
-            in_order.put(entry.dst_path, data)
-        else:
-            try:
-                in_order.patch(entry.dst_path, data)
-            except UnexpectedStatusError:
-                # no /a/x to patch: the store refuses the same patch when its turn comes
-                continue
+    async def in_turn(entry: DataSourceEntry, *args: Any) -> DataEntryReport:
+        turns.append(entry)
+        return await fetch_and_save(entry, *args)
+
+    monkeypatch.setattr(client.updater, "_fetch_and_save_data", in_turn)
+    sent: dict[str, int] = {}
+    for _ in range(20):
+        updates = {await client.send(*entries): len(entries) for entries in mix.updates()}
+        for update_id in updates:
+            await client.first_report(update_id)
+        sent |= updates
     client.sources.flaky = client.store.flaky = None
+    # nothing is left to wait for once the sources that are down for good say so
+    for url in client.sources.failing:
+        client.sources.failing[url] = response_error({}, status=404)
     await _until(client.has_no_retry_left)
+    await loop_turns()
 
-    assert client.store.document == in_order.document
+    problems = _went_back(client.store.history, turns, client.sources)
+    expected = _as_if_saved_in_turn(stored, turns, client.sources)
+    if client.store.document != expected:
+        problems.append(f"the store has {client.store.document}, not {expected}")
+    for update_id, entries in sent.items():
+        first, *later = [
+            _saved(report) for report in client.reports if report.update_id == update_id
+        ]
+        if (
+            len(first) != entries
+            or len(later) > first.count(False)
+            or any(r != [True] for r in later)
+        ):
+            problems.append(f"the reports of {update_id} are {[first, *later]}")
+    assert not problems, f"seed {seed}: {problems}"
 
 
 @pytest.mark.asyncio
@@ -582,7 +975,6 @@ async def test_a_source_that_refuses_the_fetch_is_not_asked_again(
     with capture_logs() as logs:
         await client.update(_entry(USERS, "/users"))
 
-    assert len(client.updater._pending) == 0
     assert client.has_no_retry_left()
     assert "fetching it again" not in logs.combined
 
@@ -593,7 +985,6 @@ async def test_an_update_the_policy_store_refuses_is_not_tried_again(client: _Cl
     client.store.error = UnexpectedStatusError("Policy store: unexpected status code: 400", 400)
     await client.update(_put("/users", {}))
 
-    assert len(client.updater._pending) == 0
     assert client.has_no_retry_left()
 
 
@@ -607,32 +998,203 @@ async def test_the_retries_end_when_the_source_refuses_the_fetch(client: _Client
         await _until(client.has_no_retry_left)
 
     assert client.store.transactions == [False]
-    assert len([line for line in _loud(logs) if "No longer fetching" in line]) == 1
+    assert len(_given_up(logs)) == 1
+
+
+@pytest.mark.asyncio
+async def test_sources_that_stay_down_do_not_keep_one_that_recovered_waiting(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every entry is always due, and more of them fail than are fetched at once."""
+    _retry_after(monkeypatch, 0)
+    for number in range(20):
+        url = f"https://data.example/{number}"
+        client.sources.failing[url] = OSError("down")
+        await client.update(_entry(url, f"/{number}"))
+    client.sources.documents[USERS] = {"alice": {}}
+    client.sources.failing[USERS] = OSError("down")
+    await client.update(_entry(USERS, "/users"))
+
+    del client.sources.failing[USERS]
+
+    await _until(lambda: client.store.document == {"users": {"alice": {}}})
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
-async def test_too_many_waiting_entries_become_a_full_reload(
+async def test_sources_that_do_not_answer_hold_back_no_inline_update(client: _Client) -> None:
+    """It has nothing to fetch, so it does not queue with those that have."""
+    for number in range(20):
+        url = f"https://data.example/{number}"
+        client.sources.failing[url] = OSError("down")
+        await client.update(_entry(url, f"/{number}"))
+        client.sources.held[url].clear()
+    client.store.error = _unreachable()
+    await client.update(_put("/users", {"alice": {}}))
+
+    client.store.error = None
+
+    await _until(lambda: client.store.document == {"users": {"alice": {}}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_too_many_waiting_entries_cost_the_oldest_source(
     client: _Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list of entries to fetch again is bounded, and what does not fit is not lost."""
-    monkeypatch.setattr(pending_entries, "MAX_PENDING_ENTRIES", 2)
-    urls = {f"https://data.example/{name}": name for name in ("a", "b", "c")}
-    for url, name in urls.items():
-        client.sources.documents[url] = {"name": name}
-        client.sources.failing[url] = OSError("down")
-    client.serve(*(_config_entry(url, f"/{name}") for url, name in urls.items()))
-
+    """The update that came before it with its data stays, and nothing is loaded again."""
+    monkeypatch.setattr(pending_entries, "MAX_LATE_ENTRIES", 2)
+    client.store.error = _unreachable()
+    with_password = USERS.replace("//", "//user:secret@")
+    client.sources.documents[with_password] = {}
     with capture_logs() as logs:
-        await client.updater.get_base_policy_data()
-        await _until(lambda: client.configuration_server.await_count >= 3)
-        assert len(client.updater._pending) <= 2
-        client.sources.failing.clear()
-        await _until(client.has_no_retry_left)
-        await _until(lambda: len(client.store.document) == 3)
+        await client.update(_put("/first", {}))
+        await client.update(_entry(with_password, "/users"))
+        await client.update(_put("/second", {}))
 
-    assert client.store.document == {name: {"name": name} for name in urls.values()}
-    assert len([line for line in _loud(logs) if "loading all data sources again" in line]) == 1
+    assert len(_given_up(logs)) == 1
+    assert "data.example/users" in _given_up(logs)[0]
+    assert "(path /users)" in _given_up(logs)[0]
+    assert "secret" not in logs.combined
+    assert len(client.updater._pending) == 2
+    client.configuration_server.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_store_that_stays_down_costs_the_oldest_inline_updates_in_the_end(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are many more by then than the sources that the client gives up first."""
+    monkeypatch.setattr(pending_entries, "MAX_LATE_ENTRIES", 2)
+    client.store.error = _unreachable()
+    with capture_logs() as logs:
+        for number in range(6):
+            await client.update(_put(f"/{number}", {}))
+
+    assert len(client.updater._pending) == 4
+    assert len(_given_up(logs)) == 2
+    assert "(path /0)" in _given_up(logs)[0]
+    assert "(path /1)" in _given_up(logs)[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_the_entries_of_the_configuration_do_not_count_as_too_many(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There are as many as the configuration has, and they are all loaded in the end."""
+    monkeypatch.setattr(pending_entries, "MAX_LATE_ENTRIES", 1)
+    names = ("a", "b", "c")
+    for name in names:
+        client.sources.documents[f"https://data.example/{name}"] = {"name": name}
+        client.sources.failing[f"https://data.example/{name}"] = OSError("down")
+    client.serve(*(_config_entry(f"https://data.example/{name}", f"/{name}") for name in names))
+    await client.updater.get_base_policy_data()
+    await _until(lambda: len(client.updater._pending) == 3)
+
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {name: {"name": name} for name in names}
+    client.configuration_server.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_updates_that_were_saved_do_not_count_as_waiting(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pending_entries, "MAX_LATE_ENTRIES", 1)
+    client.sources.documents[USERS] = {"0": {"role": "old"}, "bob": {}}
+    client.sources.failing[USERS] = OSError("down")
+    await client.update(_entry(USERS, "/users"))
+    for number in range(5):
+        await client.update(_put(f"/users/{number}", {"role": "new"}))
+
+    client.sources.failing.clear()
+    await _until(client.has_no_retry_left)
+
+    newer = {str(number): {"role": "new"} for number in range(5)}
+    assert client.store.document == {"users": {**newer, "bob": {}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_the_data_kept_for_a_source_that_stays_down_is_bounded(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source is given up, not the newer data, which is in the store."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.sources.failing = {USERS: OSError("down"), LOG: OSError("down")}
+    await client.update(_entry(LOG, "/log"))
+    await client.update(_entry(USERS, "/users"))
+    with capture_logs() as logs:
+        await client.update(_put("/users/alice", {"about": "a" * 10_000}))
+
+    assert len(_given_up(logs)) == 1
+    assert USERS in _given_up(logs)[0]
+    assert client.store.document == {"users": {"alice": {"about": "a" * 10_000}}}
+    assert len(client.updater._pending) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_every_source_that_data_is_kept_for_is_given_up_at_once(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The data stays until the last of them is gone."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.sources.failing = {USERS: OSError("down"), OTHER_USERS: OSError("down")}
+    await client.update(_entry(USERS, "/users"))
+    await client.update(_entry(OTHER_USERS, "/users"))
+    with capture_logs() as logs:
+        await client.update(_put("/users/alice", {"about": "a" * 10_000}))
+
+    assert len(_given_up(logs)) == 2
+    assert len(client.updater._pending) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_configuration_entry_that_is_given_up_is_loaded_again(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No update brings it, so all data sources are loaded again."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.sources.documents[USERS] = {"bob": {}}
+    client.sources.failing[USERS] = OSError("down")
+    client.serve(_config_entry(USERS, "/users"))
+    await client.updater.get_base_policy_data()
+    await _until(lambda: len(client.updater._pending) == 1)
+    with capture_logs() as logs:
+        await client.update(_put("/users/alice", {"about": "a" * 10_000}))
+        client.sources.failing.clear()
+        await _until(lambda: client.store.document == {"users": {"bob": {}}})
+
+    assert len(_given_up(logs)) == 1
+    assert client.configuration_server.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_patches_that_wait_for_a_source_cost_the_source(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They came with their data, and are applied once it is given up."""
+    monkeypatch.setattr(pending_entries, "MAX_KEPT_BYTES", 10_000)
+    client.store.document = {"log": {"lines": []}}
+    client.sources.failing = {USERS: OSError("down"), LOG: OSError("down")}
+    await client.update(_entry(USERS, "/users"))
+    await client.update(_entry(LOG, "/log", "PATCH"))
+    lines = [str(number) * 4_000 for number in range(3)]
+    with capture_logs() as logs:
+        for line in lines:
+            await client.update(_patch("/log", ("/lines/-", line)))
+        await _until(lambda: client.store.document == {"log": {"lines": lines}})
+
+    assert len(_given_up(logs)) == 1
+    assert LOG in _given_up(logs)[0]
 
 
 @pytest.mark.asyncio
@@ -677,18 +1239,96 @@ async def test_a_reload_the_server_refuses_is_not_made_again(client: _Client) ->
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_reload_is_not_made_after_another_one(client: _Client) -> None:
+    """It comes due while a reconnect loads all data sources, and waits for its turn."""
+    clock = LoopClock()
+    answer = asyncio.Event()
+
+    async def configuration(**_arguments: object) -> DataSourceConfig:
+        await answer.wait()
+        return DataSourceConfig(entries=[])
+
+    client.configuration_server.side_effect = configuration
+    client.updater.schedule_reload("the policy engine restarted")
+    loading = asyncio.create_task(client.updater.get_base_policy_data())
+    await loop_turns()
+    clock.advance(2 * 3600)
+    await loop_turns()
+
+    answer.set()
+    await loading
+    await _until(client.has_no_retry_left)
+
+    client.configuration_server.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_restart_after_the_other_load_is_followed_by_a_reload(client: _Client) -> None:
+    """The load between two restarts of the engine does not stand for a reload after them."""
+    clock = LoopClock()
+    client.serve()
+    client.updater.schedule_reload("the policy engine restarted")
+    await loop_turns()
+    await client.updater.get_base_policy_data()
+    client.updater.schedule_reload("the policy engine restarted")
+
+    clock.advance(2 * 3600)
+    await _until(client.has_no_retry_left)
+
+    assert client.configuration_server.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_reload_is_over_once_it_was_made(client: _Client) -> None:
+    """So a restart right after it is followed by another."""
+    clock = LoopClock()
+    client.serve()
+    for loads in (1, 2):
+        client.updater.schedule_reload("the policy engine restarted")
+        await loop_turns()
+        clock.advance(2 * 3600)
+        await _until(lambda loads=loads: client.configuration_server.await_count == loads)
+        await loop_turns()
+        assert client.has_no_retry_left()
+
+
+@pytest.mark.asyncio
+async def test_a_load_that_a_newer_one_replaced_stops_writing(client: _Client) -> None:
+    """The newer configuration has the data of its time, and the older one would undo it."""
+    client.sources.documents = {USERS: {"from": "older"}, LOG: {}}
+    client.sources.held[USERS].clear()
+    older, newer = {"from": "older"}, {"from": "newer"}
+    client.serve(
+        _config_entry(USERS, "/users"),
+        _config_entry("", "/groups", data=older),
+        _config_entry(LOG, "/log"),
+    )
+    await client.updater.get_base_policy_data()
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    client.serve(_config_entry("", "/groups", data=newer))
+    await client.updater.get_base_policy_data()
+    await _until(lambda: client.store.document == {"groups": newer})
+
+    client.sources.held[USERS].set()
+    await _until(lambda: len(client.reports) == 2)
+
+    assert client.store.history == [{"groups": newer}]
+    assert client.sources.asked[LOG] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
 async def test_stop_ends_the_wait_for_a_retry(client: _Client) -> None:
     client.sources.failing[USERS] = OSError("down")
     await client.update(_entry(USERS, "/users"))
-    retrying = client.updater._retries.task
-    assert retrying is not None
-    assert not retrying.done()
+    assert not client.has_no_retry_left()
 
     async with asyncio.timeout(STUCK):
         await client.updater.stop()
 
-    assert retrying.done()
-    assert len(client.updater._pending) == 0
+    assert client.has_no_retry_left()
     assert client.sources.asked[USERS] == 1
 
 
@@ -697,56 +1337,46 @@ async def test_stop_ends_the_wait_for_a_retry(client: _Client) -> None:
 async def test_stop_ends_a_retry_that_waits_for_its_source(client: _Client) -> None:
     client.sources.failing[USERS] = OSError("down")
     await client.update(_entry(USERS, "/users"))
-    retrying = client.updater._retries.task
-    assert retrying is not None
-    client.sources.release.clear()
+    client.sources.held[USERS].clear()
     asked = client.sources.asked[USERS]
     await _until(lambda: client.sources.asked[USERS] > asked)
 
     async with asyncio.timeout(STUCK):
         await client.updater.stop()
 
-    assert retrying.done()
+    assert client.has_no_retry_left()
     assert client.store.document == {}
 
 
-async def _hold_a_retry_that_writes_the_newer_data_back(client: _Client) -> None:
-    """The older document is in the store, and the newer part of it is being written again."""
-    client.sources.documents[USERS] = {"alice": {"role": "old"}, "bob": {}}
-    client.sources.failing[USERS] = OSError("down")
-    await client.update(_entry(USERS, "/users"))
-    await client.update(_put("/users/alice", {"role": "admin"}))
-    client.store.held_path = "/users/alice"
-    client.sources.failing.clear()
+async def _hold_an_update_that_is_being_saved(client: _Client) -> None:
+    """Another entry of the update comes after it."""
+    client.store.held_path = "/users"
+    await client.send(_put("/users", {}), _put("/groups", {}))
     async with asyncio.timeout(STUCK):
         await client.store.holding.wait()
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("quick_retries")
-async def test_stop_lets_a_retry_write_the_newer_data_back(client: _Client) -> None:
-    await _hold_a_retry_that_writes_the_newer_data_back(client)
+async def test_stop_does_not_wait_for_a_store_that_does_not_answer(client: _Client) -> None:
+    """The update that is being written gets some seconds, and then is cancelled."""
+    clock = LoopClock()
+    await _hold_an_update_that_is_being_saved(client)
 
     stopping = asyncio.create_task(client.updater.stop())
     await loop_turns()
     assert not stopping.done()
-    client.store.release.set()
+    clock.advance(5)
     async with asyncio.timeout(STUCK):
         await stopping
 
-    assert client.store.document == {"users": {"alice": {"role": "admin"}, "bob": {}}}
+    assert client.store.document == {}
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("quick_retries")
-async def test_a_stop_that_is_cancelled_cuts_the_write_of_a_retry(client: _Client) -> None:
-    await _hold_a_retry_that_writes_the_newer_data_back(client)
-    retries = client.updater._retries.task
-    assert retries is not None
+async def test_a_stop_that_is_cancelled_cancels_what_is_being_saved(client: _Client) -> None:
+    await _hold_an_update_that_is_being_saved(client)
     subscriber = asyncio.create_task(asyncio.sleep(3600))
     client.updater._subscriber_task = subscriber
-    report = asyncio.Event()
-    client.updater._tasks.add_task(report.wait())
 
     stopping = asyncio.create_task(client.updater.stop())
     await loop_turns()
@@ -756,12 +1386,10 @@ async def test_a_stop_that_is_cancelled_cuts_the_write_of_a_retry(client: _Clien
         await asyncio.wait({stopping})
 
     assert stopping.cancelled()
-    assert retries.done()
-    assert client.updater._retries.task is None
     assert not client.updater._tasks._tasks
     client.store.release.set()
     await loop_turns()
-    assert client.store.document == {"users": {"alice": {"role": "old"}, "bob": {}}}
+    assert client.store.document == {}
 
 
 @pytest.mark.asyncio

@@ -84,8 +84,8 @@ class TasksPool:
     def _cleanup_task(self, done_task: asyncio.Task[object]) -> None:
         self._tasks.discard(done_task)
 
-    def add_task(self, f: Coroutine[Any, Any, object]) -> None:
-        """Run the coroutine ``f`` as a task of the pool.
+    def add_task(self, f: Coroutine[Any, Any, object]) -> asyncio.Task[object]:
+        """Run the coroutine ``f`` as a task of the pool, and return the task.
 
         Raises:
             RuntimeError: The pool is shut down.
@@ -96,6 +96,7 @@ class TasksPool:
         t = asyncio.create_task(f)
         self._tasks.add(t)
         t.add_done_callback(self._cleanup_task)
+        return t
 
     def restart(self) -> None:
         """Re-arms the pool so new tasks can be added after a shutdown.

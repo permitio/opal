@@ -1356,11 +1356,12 @@ names that are gone are under [Removed](#removed).
   or a certificate that does not verify; only a first load that
   [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
   waits for is repeated after any answer. A data entry saved late never overwrites a newer update:
-  what is newer is written again after it, and a `PATCH` of data that is still missing may wait for
-  it. One WARNING says that the retries start
-  (`fetching it again`), and an update with callbacks is reported once more when its entry is saved
-  at last. After a restart of the policy engine, the client also asks for its data sources
-  configuration until the server answers. The ERROR lines `Timeout while fetching url`, `Failed to
+  the client puts what is newer into it first. A `PATCH` that comes from a `url` is fetched again for
+  ten minutes only, and one that adds to a list or removes something is not sent again when the
+  policy engine's answer was lost. One WARNING says that the retries start (`fetching it again`), one
+  names each data entry that the client gives up (`is not tried again`), and an update with callbacks
+  is reported once more when its entry is saved at last. After a restart of the policy engine, the
+  client also asks for its data sources configuration until the server answers. The ERROR lines `Timeout while fetching url`, `Failed to
   process fetched data` and `Failed to decode response from url` are gone: `Failed to fetch data
   for entry url` covers them. See
   [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry)

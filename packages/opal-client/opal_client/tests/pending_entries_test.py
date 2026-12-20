@@ -1,15 +1,19 @@
-"""Which of the pending data entries replace, outlive or wait for one another.
+"""Which late data entries newer ones replace, wait for, or are put into.
 
 The updates themselves, with their retries, are in data_entry_keeps_retrying_test: these are the
-cases that depend on how the paths of two entries relate.
+cases that depend on how the paths of two entries relate, and on what their data is.
 """
 
+from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from opal_client.data.pending_entries import PendingEntries, PendingEntry
+from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.schemas.store import JSONPatchAction
+
+URL = "https://data.example/all"
 
 
 def _came(
@@ -22,24 +26,31 @@ def _came(
     return PendingEntry(
         entry=entry,
         update=DataUpdate(entries=[entry]),
-        order=entries.next_order(),
-        split_root_data=split,
+        write=Write(entry, entries.next_order(), split_root_data=split),
     )
 
 
-def _patch(entries: PendingEntries, dst_path: str, **action: Any) -> PendingEntry:
-    """A patch of one action that comes now."""
-    action.setdefault("value", 1)
-    return _came(
-        entries, dst_path, save_method="PATCH", data=[JSONPatchAction.model_validate(action)]
-    )
+def _action(op: str, path: str, value: object = None) -> dict[str, Any]:
+    return {"op": op, "path": path} | ({} if op == "remove" else {"value": value})
+
+
+def _patch(entries: PendingEntries, dst_path: str, *actions: dict[str, Any]) -> PendingEntry:
+    """A patch that comes now, with its actions in the update."""
+    data = [JSONPatchAction.model_validate(action) for action in actions]
+    return _came(entries, dst_path, save_method="PATCH", data=data)
 
 
 def _failed(entries: PendingEntries, dst_path: str, **fields: Any) -> PendingEntry:
-    """A PUT that was not saved."""
+    """An entry that comes now and is not saved."""
     item = _came(entries, dst_path, **fields)
     entries.keep(item)
     return item
+
+
+def _save(entries: PendingEntries, item: PendingEntry) -> list[PendingEntry]:
+    """Saves an entry with its own data, and returns the late ones that it replaces."""
+    entries.prepare(item, item.entry.data)
+    return entries.saved(item)
 
 
 @pytest.mark.parametrize(
@@ -59,111 +70,308 @@ def test_a_saved_put_replaces_the_older_entries_at_or_under_its_path(
     older: str, newer: str, *, replaced: bool
 ) -> None:
     entries = PendingEntries()
-    failed = _failed(entries, older)
+    late = _failed(entries, older)
 
-    assert entries.settle(_came(entries, newer), [newer]) == ([failed] if replaced else [])
-    assert (failed not in entries) is replaced
+    assert _save(entries, _came(entries, newer)) == ([late] if replaced else [])
+    assert (late not in entries) is replaced
 
 
 @pytest.mark.parametrize(
-    ("action", "waits"),
+    ("action", "replaced"),
     [
-        ({"op": "add", "path": "/alice/role"}, False),
-        ({"op": "remove", "path": "/alice"}, False),
-        ({"op": "add", "path": "/bob/role"}, False),
-        ({"op": "move", "path": "/alice/role", "from": "/alice/old~1role"}, False),
-        ({"op": "move", "path": "/alice/role", "from": "/bob/role"}, True),
-        ({"op": "copy", "path": "/bob/role", "from": "/alice/role"}, True),
-        ({"op": "replace", "path": ""}, True),
-        # a new first item moves the others: /alice may be one of them
-        ({"op": "add", "path": "/0"}, True),
-        ({"op": "add", "path": "/-"}, True),
+        (_action("add", "", {}), True),
+        (_action("replace", "/alice", {}), True),
+        (_action("remove", "/alice"), True),
+        (_action("add", "/alice/role", "admin"), False),
+        (_action("add", "/bob", {}), False),
+        # in a list, what was there has another place now
+        (_action("add", "/0", {}), False),
     ],
 )
-def test_a_patch_waits_unless_the_missing_document_holds_all_it_changes(
-    action: dict[str, Any], *, waits: bool
+def test_a_saved_patch_replaces_the_older_entries_at_or_under_its_keys(
+    action: dict[str, Any], *, replaced: bool
 ) -> None:
     entries = PendingEntries()
-    _failed(entries, "/users/alice")
+    alice = _failed(entries, "/users/alice")
 
-    assert entries.must_wait(_patch(entries, "/users", **action)) is waits
+    assert _save(entries, _patch(entries, "/users", action)) == ([alice] if replaced else [])
+
+
+def test_an_older_patch_is_replaced_once_all_it_changes_is() -> None:
+    entries = PendingEntries()
+    patch = _patch(entries, "/", _action("add", "/users/alice", {}), _action("remove", "/roles"))
+    entries.keep(patch)
+
+    assert _save(entries, _came(entries, "/users")) == []
+    assert _save(entries, _came(entries, "/")) == [patch]
+
+
+@pytest.mark.parametrize(
+    ("dst_path", "action", "waits"),
+    [
+        ("/users", _action("add", "/alice", {}), True),
+        ("/users", _action("add", "/alice/role", "admin"), True),
+        ("/users/alice", _action("add", "/lines/-", 1), True),
+        ("/", _action("remove", "/users"), True),
+        ("/", _action("add", "/us%65rs/alice/role", "admin"), True),
+        ("/users", _action("add", "/bob", {}), False),
+        ("/groups", _action("add", "/alice", {}), False),
+        # an item added to a list moves others: /alice may be one of them
+        ("/users", _action("add", "/0", {}), True),
+        ("/users", _action("add", "/-", {}), True),
+    ],
+)
+def test_a_patch_waits_for_an_older_patch_of_the_same_data(
+    dst_path: str, action: dict[str, Any], *, waits: bool
+) -> None:
+    entries = PendingEntries()
+    older = _patch(entries, "/users", _action("add", "/alice", {}))
+    entries.keep(older)
+
+    item = _patch(entries, dst_path, action)
+    assert entries.patch_before(item) is (older if waits else None)
+
+
+def test_a_document_waits_for_nothing_and_a_patch_for_no_document() -> None:
+    entries = PendingEntries()
+    _failed(entries, "/users")
+    assert entries.patch_before(_patch(entries, "/users", _action("add", "/bob", {}))) is None
+
+    entries.keep(_patch(entries, "/users", _action("add", "/alice", {})))
+    assert entries.patch_before(_came(entries, "/users/alice")) is None
 
 
 def test_a_patch_with_its_actions_at_a_url_may_change_all_under_its_path() -> None:
     entries = PendingEntries()
-    _failed(entries, "/users/alice")
-    url = "https://data.example/patch"
+    older = _came(entries, "/users", url=URL, save_method="PATCH")
+    entries.keep(older)
+    under, elsewhere = (
+        _patch(entries, path, _action("add", "/role", "admin"))
+        for path in ("/users/bob", "/groups")
+    )
+    assert entries.patch_before(under) is older
+    assert entries.patch_before(elsewhere) is None
 
-    assert entries.must_wait(_came(entries, "/users", url=url, save_method="PATCH"))
-    assert not entries.must_wait(_came(entries, "/users/alice", url=url, save_method="PATCH"))
-    assert not entries.must_wait(_came(entries, "/groups", url=url, save_method="PATCH"))
+    older.hold([_action("add", "/alice", {})])
+    assert entries.patch_before(under) is None
 
 
-def test_newer_entries_are_written_again_as_long_as_an_older_one_would_undo_them() -> None:
+@pytest.mark.parametrize("data", [{"alice": {}}, ["alice"], [{"op": "add"}], [None]])
+def test_a_patch_that_is_none_is_kept_for_the_store_to_refuse(
+    data: list[Any] | dict[str, Any],
+) -> None:
     entries = PendingEntries()
-    users = _failed(entries, "/users")
-    alice = _came(entries, "/users/alice")
-    role = _patch(entries, "/users", op="add", path="/alice/role")
-    bob, groups = _came(entries, "/users/bob"), _came(entries, "/groups")
-    for item, paths in ((alice, ["/users/alice"]), (role, []), (bob, ["/users/bob"])):
-        entries.settle(item, paths)
-    entries.settle(groups, ["/groups"])
+    item = _came(entries, "/users", url=URL, save_method="PATCH")
 
-    assert entries.ready() == [users]
-    assert entries.replays_after(users) == [alice, role, bob]
-    assert groups not in entries
+    item.hold(data)
+
+    assert item.data == data
+
+
+_PEOPLE = {"alice": {"role": "old"}, "bob": {"role": "old"}, "lines": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    ("newer", "expected"),
+    [
+        ([("/users/alice", {"role": "new"})], _PEOPLE | {"alice": {"role": "new"}}),
+        ([("/users/%61lice", {"role": "new"})], _PEOPLE | {"alice": {"role": "new"}}),
+        ([("/users/alice/teams/x", {})], _PEOPLE | {"alice": {"role": "old", "teams": {"x": {}}}}),
+        ([("/users/7", {"a": 1}), ("/users/7/a", {})], _PEOPLE | {"7": {"a": {}}}),
+        ([[_action("replace", "/alice/role", "new")]], _PEOPLE | {"alice": {"role": "new"}}),
+        ([[_action("add", "/carol", {}), _action("remove", "/carol")]], _PEOPLE),
+        ([[_action("remove", "/alice"), _action("remove", "/bob")]], {"lines": ["a", "b"]}),
+        ([[_action("add", "/lines/-", "c")]] * 2, _PEOPLE | {"lines": ["a", "b", "c", "c"]}),
+        ([[_action("add", "/lines/0", "c")]], _PEOPLE | {"lines": ["c", "a", "b"]}),
+        ([[_action("add", "/lines/2", "c")]], _PEOPLE | {"lines": ["a", "b", "c"]}),
+        ([[_action("replace", "/lines/1", "c")]], _PEOPLE | {"lines": ["a", "c"]}),
+        ([[_action("remove", "/lines/0")]], _PEOPLE | {"lines": ["b"]}),
+        # they do not fit this document, whose source changed since
+        ([[_action("add", "/carol/role", "new")]], _PEOPLE),
+        ([[_action("replace", "/carol", {})]], _PEOPLE),
+        ([[_action("add", "/lines/3", "c")]], _PEOPLE),
+        ([[_action("remove", "/lines/2")]], _PEOPLE),
+        ([[_action("add", "/lines/x", "c")]], _PEOPLE),
+    ],
+)
+def test_newer_data_is_put_into_a_late_document(newer: list[Any], expected: dict[str, Any]) -> None:
+    """Each is a document and its path, or the actions of a patch of /users."""
+    entries = PendingEntries()
+    users = _failed(entries, "/users", url=URL)
+    for write in newer:
+        item = (
+            _patch(entries, "/users", *write)
+            if isinstance(write, list)
+            else _came(entries, write[0], data=write[1])
+        )
+        _save(entries, item)
+
+    merged = users.write.merged(deepcopy(_PEOPLE), entries.newer_than(users))
+
+    assert merged == expected
+
+
+@pytest.mark.parametrize(
+    ("actions", "newer", "expected"),
+    [
+        (
+            [_action("add", "/alice", {"role": "old", "age": 1}), _action("add", "/bob", {})],
+            [("/users/alice/role", {"is": "new"})],
+            [
+                _action("add", "/alice", {"role": {"is": "new"}, "age": 1}),
+                _action("add", "/bob", {}),
+            ],
+        ),
+        (
+            [_action("add", "/alice", {}), _action("replace", "/bob/role", "old")],
+            [("/users/alice", {"role": "new"})],
+            [_action("replace", "/bob/role", "old")],
+        ),
+        (
+            [_action("remove", "/alice"), _action("remove", "/bob")],
+            [("/users/alice/role", {"is": "new"})],
+            [_action("add", "/alice", {"role": {"is": "new"}}), _action("remove", "/bob")],
+        ),
+        (
+            [_action("remove", "/alice"), _action("add", "/bob", {})],
+            [("/users/alice", {})],
+            [_action("add", "/bob", {})],
+        ),
+        (
+            [_action("add", "/lines/0", "old"), _action("add", "/bob", {})],
+            [("/users/lines", ["new"])],
+            [_action("add", "/bob", {})],
+        ),
+        (
+            [_action("add", "/alice/lines/-", "old"), _action("add", "/bob", {})],
+            [("/users/alice/role", {"is": "new"})],
+            [_action("add", "/alice/lines/-", "old"), _action("add", "/bob", {})],
+        ),
+    ],
+)
+def test_a_late_patch_does_not_undo_newer_documents(
+    actions: list[Any], newer: list[Any], expected: list[Any]
+) -> None:
+    entries = PendingEntries()
+    patch = _came(entries, "/users", url=URL, save_method="PATCH")
+    entries.keep(patch)
+    patch.hold(actions)
+    for path, document in newer:
+        _save(entries, _came(entries, path, data=document))
+
+    assert patch.write.merged(None, entries.newer_than(patch)) == expected
+
+
+def test_two_items_added_to_one_list_are_two_items() -> None:
+    """The older patch was refused, as the list was not there yet, and the newer one was not."""
+    entries = PendingEntries()
+    older, newer = (_patch(entries, "/log", _action("add", "/-", number)) for number in (1, 2))
+    entries.keep(older)
+    older.hold(older.entry.data)
+    older.passed.set()
+    assert entries.patch_before(newer) is None
+    _save(entries, newer)
+
+    assert older.write.merged(None, entries.newer_than(older)) == [_action("add", "/-", 1)]
+
+
+def test_kept_data_is_what_the_store_would_be_sent() -> None:
+    """Also when a fetch provider returns values that are not JSON."""
+    entries = PendingEntries()
+    patch = _came(entries, "/users", url=URL, save_method="PATCH")
+
+    patch.hold([_action("add", "/alice", {"since": datetime(2026, 1, 1, tzinfo=UTC)})])
+
+    assert patch.data == [_action("add", "/alice", {"since": "2026-01-01T00:00:00+00:00"})]
+
+
+def test_a_late_list_for_the_data_root_takes_newer_data() -> None:
+    """The store is sent an object with the list in it, as the root can be no list."""
+    entries = PendingEntries()
+    root = _failed(entries, "/", url=URL)
+    _save(entries, _came(entries, "/users", data={"alice": {}}))
+
+    merged = root.write.merged(["a"], entries.newer_than(root))
+
+    assert merged == {"items": ["a"], "users": {"alice": {}}}
+
+
+def test_newer_data_is_kept_as_long_as_an_older_entry_would_undo_it() -> None:
+    entries = PendingEntries()
+    users = _failed(entries, "/users", url=URL)
+    alice, bob, groups = (
+        _came(entries, path) for path in ("/users/alice", "/users/bob", "/groups")
+    )
+    for item in (alice, bob, groups):
+        _save(entries, item)
+    assert entries.newer_than(users) == [alice.write, bob.write]
 
     newer_alice = _came(entries, "/users/alice")
-    entries.settle(newer_alice, ["/users/alice"])
-    assert entries.replays_after(users) == [bob, newer_alice]
+    _save(entries, newer_alice)
+    assert entries.newer_than(users) == [bob.write, newer_alice.write]
 
-    entries.discard(users)
-    assert len(entries) == 0
+    entries.drop(users)
+    assert entries.newer_than(users) == []
 
 
-def test_a_failed_newer_put_replaces_an_older_retry_and_not_what_the_store_has() -> None:
+def test_a_newer_update_that_failed_does_not_replace_what_the_store_has() -> None:
     entries = PendingEntries()
-    users = _failed(entries, "/users")
+    users = _failed(entries, "/users", url=URL)
     in_the_store = _came(entries, "/users/alice")
-    entries.settle(in_the_store, ["/users/alice"])
+    _save(entries, in_the_store)
 
-    newer = _failed(entries, "/users/alice")
-    newest = _failed(entries, "/users/alice")
+    _failed(entries, "/users/alice")
 
-    assert newer not in entries
-    assert entries.ready() == [users, newest]
-    assert entries.replays_after(users) == [in_the_store]
+    assert entries.newer_than(users) == [in_the_store.write]
 
 
 def test_a_root_document_saved_key_by_key_replaces_only_its_keys() -> None:
     entries = PendingEntries()
-    users, groups = _failed(entries, "/users/alice"), _failed(entries, "/groups")
-    root = _came(entries, "/", split=True)
+    alice, groups = _failed(entries, "/users/alice"), _failed(entries, "/groups")
 
-    assert entries.settle(root, ["/users", "/roles"]) == [users]
+    root = _came(entries, "/", split=True, data={"users": {}, "roles": {}})
+
+    assert _save(entries, root) == [alice]
     assert groups in entries
-    # it did not touch /groups, so nothing can undo it
-    assert root not in entries
 
 
-def test_a_root_document_to_be_saved_key_by_key_replaces_nothing_and_holds_patches() -> None:
+def test_newer_data_is_put_into_a_late_root_document_key_by_key() -> None:
     entries = PendingEntries()
-    users = _failed(entries, "/users")
-    root = _failed(entries, "/", split=True)
+    root = _failed(entries, "/", url=URL, split=True)
+    _save(entries, _came(entries, "/users", data={"from": "newer"}))
+    _save(entries, _came(entries, "/roles/admin", data={"from": "newer"}))
+    document = {"users": {}, "roles": {"admin": {}, "guest": {}}, "groups": {}}
 
-    assert entries.ready() == [users, root]
-    assert entries.must_wait(_patch(entries, "/users", op="add", path="/alice"))
+    merged = root.write.merged(document, entries.newer_than(root))
+
+    assert merged == {"roles": {"admin": {"from": "newer"}, "guest": {}}, "groups": {}}
+    assert root.write.merged({"users": {}}, entries.newer_than(root)) is None
 
 
-def test_a_periodic_entry_that_keeps_failing_is_pending_once() -> None:
+def test_a_root_patch_by_key_changes_what_its_keys_name() -> None:
+    """With OPAL_SPLIT_ROOT_DATA, a source may answer with the actions for each key."""
     entries = PendingEntries()
-    url = "https://data.example/all"
-    first = _failed(entries, "/", url=url, split=True)
+    root = _came(entries, "/", url=URL, split=True, save_method="PATCH")
+    entries.keep(root)
+    root.hold({"users": [_action("add", "/alice", {})], "groups": [_action("add", "/x", {})]})
+    assert entries.patch_before(_patch(entries, "/roles", _action("add", "/x", {}))) is None
+    assert entries.patch_before(_patch(entries, "/groups", _action("add", "/x/y", {}))) is root
+
+    _save(entries, _came(entries, "/users"))
+
+    merged = root.write.merged(None, entries.newer_than(root))
+    assert merged == {"groups": [_action("add", "/x", {})]}
+
+
+def test_an_entry_that_is_fetched_again_and_again_is_late_once() -> None:
+    entries = PendingEntries()
+    first = _failed(entries, "/", url=URL, split=True)
     first.retries, first.announced = 3, True
 
-    second = _failed(entries, "/", url=url, split=True)
+    second = _failed(entries, "/", url=URL, split=True)
 
-    assert entries.ready() == [second]
+    assert len(entries) == 1
+    assert second in entries
     assert (second.retries, second.announced) == (3, True)
 
 
@@ -176,4 +384,5 @@ def test_a_new_configuration_drops_the_entries_of_the_one_before_that_were_never
     update = _failed(entries, "/groups")
 
     assert entries.start_config_load() == load + 1
-    assert entries.ready() == [update]
+    assert of_the_configuration not in entries
+    assert update in entries

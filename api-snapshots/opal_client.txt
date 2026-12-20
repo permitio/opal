@@ -173,41 +173,57 @@ opal_client.data.fetcher:DataFetcher.handle_urls async function (urls)
 opal_client.data.fetcher:DataFetcher.start async function ()
 opal_client.data.fetcher:DataFetcher.stop async function ()
 opal_client.data.pending_entries module
-opal_client.data.pending_entries:MAX_PENDING_ENTRIES attribute
+opal_client.data.pending_entries:MAX_KEPT_BYTES attribute
+opal_client.data.pending_entries:MAX_LATE_ENTRIES attribute
 opal_client.data.pending_entries:PendingEntries class ()
 opal_client.data.pending_entries:PendingEntries.__contains__ function (item)
 opal_client.data.pending_entries:PendingEntries.__init__ function ()
 opal_client.data.pending_entries:PendingEntries.__len__ function ()
 opal_client.data.pending_entries:PendingEntries.clear function ()
 opal_client.data.pending_entries:PendingEntries.config_load attribute
-opal_client.data.pending_entries:PendingEntries.discard function (item)
+opal_client.data.pending_entries:PendingEntries.drop function (*args)
 opal_client.data.pending_entries:PendingEntries.keep function (item)
-opal_client.data.pending_entries:PendingEntries.must_wait function (item)
+opal_client.data.pending_entries:PendingEntries.newer_than function (item)
 opal_client.data.pending_entries:PendingEntries.next_order function ()
-opal_client.data.pending_entries:PendingEntries.ready function ()
-opal_client.data.pending_entries:PendingEntries.replays_after function (item)
-opal_client.data.pending_entries:PendingEntries.settle function (item, replaced_paths=...)
+opal_client.data.pending_entries:PendingEntries.older_than function (item)
+opal_client.data.pending_entries:PendingEntries.one_too_many function ()
+opal_client.data.pending_entries:PendingEntries.patch_before function (item)
+opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
+opal_client.data.pending_entries:PendingEntries.saved function (item)
 opal_client.data.pending_entries:PendingEntries.start_config_load function ()
-opal_client.data.pending_entries:PendingEntries.too_many attribute
 opal_client.data.pending_entries:PendingEntry class ()
-opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, order, config_load=..., split_root_data=..., replay=..., saved=..., announced=..., retries=..., due=...)
-opal_client.data.pending_entries:PendingEntry.__post_init__ function ()
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., fetch_deadline=..., reported=..., passed=..., announced=..., retries=..., task=..., gone=...)
 opal_client.data.pending_entries:PendingEntry.announced attribute
 opal_client.data.pending_entries:PendingEntry.config_load attribute
-opal_client.data.pending_entries:PendingEntry.due attribute
+opal_client.data.pending_entries:PendingEntry.data attribute
 opal_client.data.pending_entries:PendingEntry.entry attribute
-opal_client.data.pending_entries:PendingEntry.is_patch attribute
-opal_client.data.pending_entries:PendingEntry.order attribute
-opal_client.data.pending_entries:PendingEntry.path attribute
-opal_client.data.pending_entries:PendingEntry.replaced_paths attribute
-opal_client.data.pending_entries:PendingEntry.replaces function (other)
-opal_client.data.pending_entries:PendingEntry.replay attribute
+opal_client.data.pending_entries:PendingEntry.fetch_deadline attribute
+opal_client.data.pending_entries:PendingEntry.gone attribute
+opal_client.data.pending_entries:PendingEntry.hold function (data)
+opal_client.data.pending_entries:PendingEntry.is_document_of_configuration attribute
+opal_client.data.pending_entries:PendingEntry.is_fetched attribute
+opal_client.data.pending_entries:PendingEntry.is_same_fetch_as function (other)
+opal_client.data.pending_entries:PendingEntry.kept_bytes attribute
+opal_client.data.pending_entries:PendingEntry.passed attribute
+opal_client.data.pending_entries:PendingEntry.refused attribute
+opal_client.data.pending_entries:PendingEntry.reported attribute
 opal_client.data.pending_entries:PendingEntry.retries attribute
-opal_client.data.pending_entries:PendingEntry.same_fetch_as function (other)
-opal_client.data.pending_entries:PendingEntry.saved attribute
-opal_client.data.pending_entries:PendingEntry.split_root_data attribute
+opal_client.data.pending_entries:PendingEntry.task attribute
 opal_client.data.pending_entries:PendingEntry.update attribute
-opal_client.data.pending_entries:PendingEntry.writes attribute
+opal_client.data.pending_entries:PendingEntry.write attribute
+opal_client.data.pending_entries:Write class ()
+opal_client.data.pending_entries:Write.__init__ function (entry, order, *, split_root_data)
+opal_client.data.pending_entries:Write.changes_around function (path)
+opal_client.data.pending_entries:Write.hold function (data)
+opal_client.data.pending_entries:Write.is_patch attribute
+opal_client.data.pending_entries:Write.is_repeatable attribute
+opal_client.data.pending_entries:Write.know function (data)
+opal_client.data.pending_entries:Write.merged function (data, newer)
+opal_client.data.pending_entries:Write.older attribute
+opal_client.data.pending_entries:Write.order attribute
+opal_client.data.pending_entries:Write.overlaps function (other)
+opal_client.data.pending_entries:Write.replaces function (other)
+opal_client.data.pending_entries:Write.text attribute
 opal_client.data.rpc module
 opal_client.data.rpc:TenantAwareRpcEventClientMethods class (fastapi_websocket_pubsub.rpc_event_methods.RpcEventClientMethods)
 opal_client.data.rpc:TenantAwareRpcEventClientMethods.TOPIC_SEPARATOR attribute
@@ -582,6 +598,7 @@ opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopp
 opal_client.update_retry module
 opal_client.update_retry:retry_may_help function (error)
 opal_client.update_retry:run_to_end async function (writes)
+opal_client.update_retry:store_may_have_it function (error)
 opal_client.update_retry:store_may_recover function (error)
 opal_client.utils module
 opal_client.utils:SslContextKwargs class (typing.TypedDict)

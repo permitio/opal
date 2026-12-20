@@ -3,15 +3,16 @@
 A fetch that the client refused, or that the source answered with a 4xx, would end the same
 way again, except for the statuses that ask for patience (408, 425 and 429). A write is tried
 again only when the policy store was not reached, or was busy: one it refused would be
-refused again.
+refused again. When only the answer was lost, the store may have taken the write.
 """
 
 from collections.abc import Callable
+from unittest.mock import Mock
 
 import aiohttp
 import httpx
 import pytest
-from opal_client.update_retry import retry_may_help, store_may_recover
+from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
 from opal_common.http_utils import (
@@ -132,3 +133,29 @@ def test_a_write_the_store_did_not_take_is_tried_again(error: Exception) -> None
 def test_a_write_the_store_refused_is_not_tried_again(error: Exception) -> None:
     assert not store_may_recover(error)
     assert not store_may_recover(_after_the_stores_attempts(error))
+
+
+@pytest.mark.parametrize(
+    ("error", "may_have_it"),
+    [
+        (aiohttp.ServerDisconnectedError(), True),
+        (aiohttp.SocketTimeoutError(), True),
+        (TimeoutError(), True),
+        (ConnectionResetError(), True),
+        # no request was sent
+        (aiohttp.ClientConnectorError(Mock(), ConnectionRefusedError()), False),
+        (aiohttp.ConnectionTimeoutError(), False),
+        # the store answered
+        (_unexpected_status(503), False),
+        (_unexpected_status(400), False),
+        (_aiohttp_status(500), False),
+        # the request was never made
+        (ValueError("not a list"), False),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else None,
+)
+def test_the_store_may_have_a_write_whose_answer_was_lost(
+    error: Exception, *, may_have_it: bool
+) -> None:
+    assert store_may_have_it(error) is may_have_it
+    assert store_may_have_it(_after_the_stores_attempts(error)) is may_have_it

@@ -3,10 +3,11 @@ import hashlib
 import json
 import uuid
 from contextlib import AbstractAsyncContextManager, nullcontext, suppress
-from dataclasses import dataclass, field
 from functools import partial
 from http import HTTPStatus
+from itertools import count
 from typing import TYPE_CHECKING, Any, Self
+from urllib.parse import unquote
 
 import aiohttp
 from aiohttp.client import ClientError, ClientSession
@@ -16,7 +17,7 @@ from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
-from opal_client.data.pending_entries import PendingEntries, PendingEntry
+from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
@@ -28,7 +29,7 @@ from opal_client.pubsub_connection import (
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
 )
-from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
+from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
 from opal_common.fetcher.fetch_targets import (
@@ -75,22 +76,10 @@ if TYPE_CHECKING:
 
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
-
-#: What the log adds for an entry that OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES waits for.
-_READY_WAITS = ": /ready answers 503 until it is (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES)"
-
-
-@dataclass
-class _Retries:
-    """The retries of what failed: the pending entries, and a full reload when one is due."""
-
-    # runs while there is something to retry
-    task: asyncio.Task[None] | None = None
-    # set when what the task waits for has changed
-    wakeup: asyncio.Event = field(default_factory=asyncio.Event)
-    # when to load all data sources again, on the event loop's clock
-    reload_due: float | None = None
-    failed_reloads: int = 0
+#: How long a patch is fetched again. Later patches of the same data wait for it.
+_PATCH_FETCH_SECONDS = 600
+#: How long ``stop`` waits for the updates that are being saved.
+_STOP_SECONDS = 3
 
 
 class DataUpdater:
@@ -106,12 +95,12 @@ class DataUpdater:
       - Fetch new or changed data (using Fetchers, e.g. HTTP)
       - Write updates to the policy store, ensuring concurrency safety.
       - Periodically poll data sources (if configured).
-      - Fetch an entry that was not saved again, until it is saved or a newer update
+      - Fetch an entry that was not saved again, until it is saved or newer data
         replaces it.
       - Report or callback the outcome of data updates (if configured).
     """
 
-    def __init__(  # noqa: PLR0917  # public signature, callers may pass these by position
+    def __init__(  # noqa: PLR0915, PLR0917  # one line an attribute; callers may pass these by position
         self,
         token: str | None = None,
         pubsub_url: str | None = None,
@@ -252,9 +241,14 @@ class DataUpdater:
         # before one is loaded), and whether they all were: see data_sources_loaded
         self._unsaved_config_entries: list[DataSourceEntry] | None = None
         self._config_entries_saved = False
-        # The entries that were not saved, and the retries of them
+        # The entries that were not saved. Each has a task that tries again, and takes
+        # a slot for it: whoever waits longest goes first.
         self._pending = PendingEntries()
-        self._retries = _Retries()
+        self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
+        # Loads all data sources again, while that is due: unless another load is made
+        # after the one that was the last when this was asked for
+        self._reload_task: asyncio.Task[None] | None = None
+        self._load_before_reload = 0
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
@@ -391,18 +385,44 @@ class DataUpdater:
         Args:
             reason (str): Why, for the log.
         """
-        if self._stopping or self._retries.reload_due is not None:
-            return
-        logger.log(
-            "INFO" if self._retries.failed_reloads else "WARNING",
-            "{reason}: loading all data sources again. An update of data that the data sources "
-            "configuration does not cover must be sent again.",
-            reason=reason,
-        )
-        self._retries.reload_due = asyncio.get_running_loop().time() + retry_wait(
-            self._retries.failed_reloads
-        )
-        self._wake_retries()
+        if self._start_reload():
+            logger.warning(
+                "{reason}: loading all data sources again. An update of data that the data "
+                "sources configuration does not cover must be sent again.",
+                reason=reason,
+            )
+
+    def _start_reload(self) -> bool:
+        """Starts to load all data sources again, unless that is under way."""
+        self._load_before_reload = self._pending.config_load
+        if self._stopping or (self._reload_task is not None and not self._reload_task.done()):
+            return False
+        self._reload_task = asyncio.create_task(self._reload())
+        return True
+
+    async def _reload(self) -> None:
+        """Loads all data sources again, if nothing else did, until the server answers."""
+        for retries in count():
+            await asyncio.sleep(retry_wait(retries))
+            async with self._base_data_lock:
+                if self._pending.config_load != self._load_before_reload:
+                    return
+                try:
+                    await self._load_base_policy_data(None, "Loading all data sources again")
+                except Exception as error:  # noqa: BLE001  # whatever failed, the next may not
+                    if not retry_may_help(error):
+                        logger.warning(
+                            "No longer loading all data sources again: {error}",
+                            error=describe_error(error),
+                        )
+                        return
+                    logger.info(
+                        "Retry {retries} of loading all data sources failed: {error}",
+                        retries=retries + 1,
+                        error=describe_error(error),
+                    )
+                else:
+                    return
 
     async def _load_base_policy_data(self, config_url: str | None, data_fetch_reason: str) -> None:
         logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
@@ -410,7 +430,6 @@ class DataUpdater:
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
         # This load fetches every source anew
-        self._retries.reload_due = None
         config_load = self._pending.start_config_load()
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
@@ -467,30 +486,31 @@ class DataUpdater:
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
-    def _is_unsaved_config_entry(self, entry: DataSourceEntry) -> bool:
-        """Whether ``entry`` is an entry of the loaded configuration not saved yet.
-
-        The updates built from the configuration carry its entry objects
-        themselves, so an entry is matched by identity: an entry of another
-        update, or of a configuration loaded before, is not one of them.
-        """
-        unsaved = self._unsaved_config_entries
-        return unsaved is not None and any(pending is entry for pending in unsaved)
-
     def _config_entry_saved(self, entry: DataSourceEntry) -> None:
-        """Notes that an entry was saved, when data_sources_loaded waits for it."""
-        unsaved = self._unsaved_config_entries
-        if unsaved is None or not self._is_unsaved_config_entry(entry):
+        """Notes that an entry was saved, when data_sources_loaded waits for it.
+
+        An entry of another update is none of the configuration's: those have a type of
+        their own, so that they differ also when they say the same.
+        """
+        if self._unsaved_config_entries is None:
             return
-        self._unsaved_config_entries = [pending for pending in unsaved if pending is not entry]
+        self._unsaved_config_entries = [
+            unsaved for unsaved in self._unsaved_config_entries if unsaved != entry
+        ]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
     def _holds_back_ready(self, entry: DataSourceEntry) -> bool:
         """Whether /ready answers 503 until ``entry`` is saved."""
         return opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES and (
-            self._is_unsaved_config_entry(entry)
+            entry in (self._unsaved_config_entries or ())
         )
+
+    def _ready_waits(self, entry: DataSourceEntry) -> str:
+        """What the log adds for an entry that was not saved and holds back /ready."""
+        if not self._holds_back_ready(entry):
+            return ""
+        return ". /ready answers 503 until it is saved (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES)"
 
     def _all_config_entries_saved(self) -> None:
         self._unsaved_config_entries = None
@@ -596,17 +616,23 @@ class DataUpdater:
     async def stop(self) -> None:
         """Cleanly shuts down the DataUpdater.
 
+        - Ends the retries of entries that were not saved, and a reload that is due.
         - Disconnects the Pub/Sub client.
         - Stops polling tasks.
         - Cancels the subscriber background task.
         - Stops the data fetcher.
-        - Ends the retries of entries that were not saved.
-        - Waits for what is being saved and reported, and cancels it when this is cancelled.
+        - Gives what is being saved and reported some seconds, and then cancels it, as it does
+          when this is cancelled.
         - Stops the callback reporter.
         """
         self._stopping = True
         self._stop_requested.set()
         logger.info("Stopping data updater")
+
+        self._pending.clear()
+        if self._reload_task is not None:
+            self._reload_task.cancel()
+            await asyncio.gather(self._reload_task, return_exceptions=True)
 
         if self._client is not None:
             try:
@@ -631,11 +657,16 @@ class DataUpdater:
             await fetcher.stop()
 
         try:
-            await self._stop_retries()
-            # Wait for the updates and the reports that run: these need the callbacks reporter
-            await self._tasks.shutdown()
+            # The updates and the reports that run need the callbacks reporter. A cancelled
+            # shutdown of the pool cancels them, and waits until they have ended.
+            async with asyncio.timeout(_STOP_SECONDS):
+                await self._tasks.shutdown()
+        except TimeoutError:
+            logger.warning(
+                "Stopped data updates that were not saved within {seconds} seconds",
+                seconds=_STOP_SECONDS,
+            )
         finally:
-            await self._tasks.shutdown(force=True)
             await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
@@ -687,9 +718,12 @@ class DataUpdater:
           5. Fetch the data from the source (if applicable).
           6. Write the data into the policy store.
           7. Collect a report (success/failure, hash of the data, etc.). An entry that was
-             not saved is fetched again later (see _run_retries), and reported once more
-             when it is saved.
+             not saved is fetched again later (see _retry), and reported once more when it
+             is saved.
           8. Send a consolidated report after processing all entries.
+
+        An update of the data sources configuration ends early once a newer configuration was
+        loaded, which brings the data of its own time.
 
         Args:
             update (DataUpdate): The data update instructions (entries, reason, etc.).
@@ -700,6 +734,8 @@ class DataUpdater:
             None
         """
         reports: list[DataEntryReport] = []
+        # Set once they are sent: an entry that is saved later is reported after them
+        reported = asyncio.Event()
 
         for entry in update.entries:
             if not self._subscribed_to(entry):
@@ -723,24 +759,33 @@ class DataUpdater:
                 self._dst_lock.lock(self._lock_path(entry)),
                 self._update_slot,
             ):
+                if self._is_replaced(config_load):
+                    break
                 reports.append(
-                    await self._fetch_and_save_data(entry, update, config_load, store_transaction)
+                    await self._fetch_and_save_data(
+                        entry, update, config_load, reported, store_transaction
+                    )
                 )
 
-        if config_load == self._pending.config_load and self._retries.reload_due is None:
-            self._retries.failed_reloads = 0
-        await self._send_reports(reports, update)
+        try:
+            await self._send_reports(reports, update)
+        finally:
+            reported.set()
+
+    def _is_replaced(self, config_load: int | None) -> bool:
+        """Whether a newer data sources configuration was loaded after ``config_load``."""
+        return config_load not in (None, self._pending.config_load)
 
     @staticmethod
     def _lock_path(entry: DataSourceEntry) -> str:
         """The path an entry's update locks.
 
         It is the policy store path it writes, so that two spellings of one path
-        (``users``, ``/users/``) wait for each other. An entry whose dst_path is refused
-        writes nothing and locks the dst_path as written.
+        (``users``, ``/users/``, ``/%75sers``) wait for each other. An entry whose dst_path
+        is refused writes nothing and locks the dst_path as written.
         """
         try:
-            return normalize_data_path(entry.dst_path)
+            return unquote(normalize_data_path(entry.dst_path))
         except ValueError:
             return entry.dst_path
 
@@ -764,13 +809,10 @@ class DataUpdater:
             callbacks = self._callbacks_register.normalize_message_callbacks(
                 update.callback.callbacks, self._entry_guard
             )
-            # Asynchronously send the report to any configured callbacks
-            self._tasks.add_task(
-                self._callbacks_reporter.report_update_results(
-                    whole_report,
-                    extra_callbacks=callbacks.publishers,
-                    operator_callbacks=callbacks.operators,
-                )
+            await self._callbacks_reporter.report_update_results(
+                whole_report,
+                extra_callbacks=callbacks.publishers,
+                operator_callbacks=callbacks.operators,
             )
 
     async def _fetch_and_save_data(
@@ -778,6 +820,7 @@ class DataUpdater:
         entry: DataSourceEntry,
         update: DataUpdate,
         config_load: int | None,
+        reported: asyncio.Event,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
         """Orchestrates fetching data from a source and saving it into the policy store.
@@ -793,6 +836,7 @@ class DataUpdater:
             update (DataUpdate): The update the entry came in.
             config_load (int, optional): For an entry of the data sources configuration,
                 which load of it the entry came in.
+            reported (asyncio.Event): Set once the update's first report was sent.
             store_transaction (PolicyStoreTransactionContextManager): An active
                 transaction to the policy store.
 
@@ -812,22 +856,28 @@ class DataUpdater:
         refusal = self._refusal_reason(entry)
         if refusal is not None:
             logger.warning(
-                "Refused data entry for url {url}: {reason}",
-                url=redact_url(entry.url),
+                "Refused data entry for {entry}: {reason}{ready}",
+                entry=self._name(entry),
                 reason=refusal,
+                ready=self._ready_waits(entry),
             )
-            self._warn_if_ready_waits(entry)
             return not_fetched(refusal)
 
         item = PendingEntry(
             entry=entry,
             update=update.model_copy(update={"entries": [entry]}),
-            order=self._pending.next_order(),
+            write=Write(
+                entry,
+                self._pending.next_order(),
+                split_root_data=opal_client_config.SPLIT_ROOT_DATA,
+            ),
             config_load=config_load,
-            split_root_data=opal_client_config.SPLIT_ROOT_DATA,
+            reported=reported,
         )
-        if self._pending.must_wait(item):
-            self._fetch_again_later(item)
+        if item.write.is_patch and entry.data is None:
+            item.fetch_deadline = asyncio.get_running_loop().time() + _PATCH_FETCH_SECONDS
+        if self._pending.patch_before(item) is not None:
+            self._keep_late(item)
             return not_fetched("an earlier update of the same data is not saved yet")
         try:
             result = await self._fetch_data(entry, self._data_fetcher)
@@ -843,6 +893,8 @@ class DataUpdater:
                 )
             self._after_failed_fetch(item, e)
             return not_fetched(describe_error(e, entry.url))
+        if self._is_replaced(config_load):
+            return DataEntryReport(entry=entry, fetched=True, saved=False)
         return await self._save_data(item, result, store_transaction)
 
     async def _save_data(
@@ -851,33 +903,55 @@ class DataUpdater:
         result: JsonableValue,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
-        """Saves the data fetched for an entry, or has it fetched again when that failed."""
+        """Saves the data fetched for an entry, or has it tried again when that failed."""
         entry = item.entry
         saved, error = True, ""
         try:
-            replaced_paths = await self._store_fetched_data(entry, result, store_transaction)
-        except Exception as e:  # noqa: BLE001  # any failure is the entry's failed report
+            await self._save_with_newer(item, result, store_transaction)
+        except Exception as e:
             # No raw exception in the message: str(e) can carry a credentialed URL.
-            logger.opt(exception=item.retries == 0).log(
-                "INFO" if item.retries else "ERROR", "Failed to save data update to policy-store"
-            )
+            logger.exception("Failed to save data update to policy-store")
             saved = False
             error = f"Failed to save data to policy store: {describe_error(e, entry.url)}"
-            self._after_failed_save(item, e)
+            self._after_failed_save(item, result, e)
         else:
-            self._after_save(item, replaced_paths)
+            self._after_save(item)
         store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
             url=redact_url(entry.url), status=saved, error=error
         )
         return DataEntryReport(entry=entry, hash=self.calc_hash(result), fetched=True, saved=saved)
 
-    def _after_save(self, item: PendingEntry, replaced_paths: list[str]) -> None:
+    async def _save_with_newer(
+        self,
+        item: PendingEntry,
+        data: JsonableValue,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> bool:
+        """Saves the data of an entry, with the newer data that it would undo put into it.
+
+        Returns:
+            bool: Whether it was written. It is not when newer data replaced all of it.
+        """
+        self._pending.prepare(item, data)
+        newer = self._pending.newer_than(item)
+        if newer:
+            # in a thread: there may be much of it
+            data = await asyncio.to_thread(item.write.merged, data, newer)
+            if data is None:
+                return False
+        await self._store_fetched_data(item.entry, data, store_transaction)
+        return True
+
+    def _after_save(self, item: PendingEntry) -> None:
         """Ends the retries of an entry that was saved, and of the older ones it replaces."""
-        item.saved, item.announced = True, False
-        self._log_replaced(self._pending.settle(item, replaced_paths))
+        for replaced in self._pending.saved(item):
+            logger.info(
+                "Data entry for {entry} was not saved, and newer data replaces it",
+                entry=self._name(replaced.entry),
+            )
+            self._config_entry_saved(replaced.entry)
         self._config_entry_saved(item.entry)
-        if len(self._pending) > 0:
-            self._wake_retries()
+        self._make_room()
 
     def _after_failed_fetch(self, item: PendingEntry, error: Exception) -> None:
         """Has an entry fetched again, unless the fetch would be refused again.
@@ -886,239 +960,177 @@ class DataUpdater:
         """
         refused_here = isinstance(error.__cause__, FetchTargetRefusedError)
         if retry_may_help(error) or (self._holds_back_ready(item.entry) and not refused_here):
-            self._fetch_again_later(item)
+            self._keep_late(item)
         else:
-            self._give_up(item, error)
+            self._give_up(item, describe_error(error, item.entry.url))
 
-    def _after_failed_save(self, item: PendingEntry, error: Exception) -> None:
-        """Has an entry fetched again, unless the policy store would refuse it again."""
-        if store_may_recover(error) or self._holds_back_ready(item.entry):
-            self._fetch_again_later(item)
-            return
-        # An older entry that is still to be saved may be what it needs: a PATCH may name
-        # a path that is in no data yet. It is then tried once more after that entry.
-        self._pending.settle(item)
-        if item not in self._pending:
-            self._give_up(item, error)
+    def _after_failed_save(self, item: PendingEntry, data: JsonableValue, error: Exception) -> None:
+        """Has an entry tried again, unless the policy store would refuse it again.
 
-    def _fetch_again_later(self, item: PendingEntry) -> None:
-        """Keeps an entry that was not saved, for the retry task."""
-        # The newer entries to write after it were dropped with it
-        dropped = item.retries > 0 and item not in self._pending
-        replaced_by_reload = (
-            item.config_load not in (None, self._pending.config_load) and not item.saved
-        )
-        if self._stopping or dropped or replaced_by_reload:
-            self._pending.discard(item)
+        It may take later what it refused while an older entry is late: a patch may change
+        data that is not there yet.
+        """
+        if store_may_recover(error):
+            item.passed.clear()
+        else:
+            item.passed.set()
+        item.write.know(data)
+        if item.refused and not (
+            self._pending.older_than(item) or self._holds_back_ready(item.entry)
+        ):
+            self._give_up(item, describe_error(error, item.entry.url))
             return
-        self._log_replaced(self._pending.keep(item))
-        if self._pending.too_many:
-            self._pending.clear()
-            self.schedule_reload("Too many data entries are waiting to be fetched again")
+        if not item.write.is_repeatable and store_may_have_it(error):
+            self._give_up(item, "the policy store may have it, as only the answer was lost")
             return
-        now = asyncio.get_running_loop().time()
-        # one that waits for an older entry is due as soon as that one is saved
-        item.due = now if self._pending.must_wait(item) else now + retry_wait(item.retries)
+        if item.write.is_patch and not item.is_fetched:
+            item.hold(data)
+        elif not item.is_fetched:
+            # a document is fetched anew, as its source has it then
+            item.write.text = None
+        self._keep_late(item)
+
+    def _keep_late(self, item: PendingEntry) -> None:
+        """Has an entry that was not saved tried again, unless its task does that already."""
+        if self._stopping or self._is_replaced(item.config_load) or item.task is not None:
+            return
+        if item.entry.data is not None:
+            item.hold(item.entry.data)
+        self._pending.keep(item)
         if not item.announced:
             item.announced = True
+            older = self._pending.patch_before(item)
             logger.warning(
-                "Data entry for url {url} (path {path}) was not saved{ready}; fetching it again "
-                "until it is saved or a newer update replaces it",
-                url=redact_url(item.entry.url),
-                path=item.entry.dst_path or "/",
-                ready=_READY_WAITS if self._holds_back_ready(item.entry) else "",
+                "Data entry for {entry} was not saved; fetching it again until it is saved or "
+                "newer data replaces it{limit}{older}{ready}",
+                entry=self._name(item.entry),
+                limit="" if item.fetch_deadline is None else ", for ten minutes at most",
+                older=""
+                if older is None
+                else f". It waits for data entry for {self._name(older.entry)}",
+                ready=self._ready_waits(item.entry),
             )
-        self._wake_retries()
+        item.task = self._tasks.add_task(self._retry(item))
+        self._make_room()
 
-    def _give_up(self, item: PendingEntry, error: Exception) -> None:
-        """Forgets an entry that would be refused again."""
-        self._pending.discard(item)
-        if item.announced:
-            logger.warning(
-                "No longer fetching data entry for url {url} (path {path}) again: {error}",
-                url=redact_url(item.entry.url),
-                path=item.entry.dst_path or "/",
-                error=describe_error(error, item.entry.url),
-            )
-        self._warn_if_ready_waits(item.entry)
+    def _give_up(self, item: PendingEntry, reason: str) -> None:
+        """Forgets an entry that was not saved."""
+        self._pending.drop(item)
+        logger.warning(
+            "Data entry for {entry} is not tried again: {reason}{ready}",
+            entry=self._name(item.entry),
+            reason=reason,
+            ready=self._ready_waits(item.entry),
+        )
 
-    def _warn_if_ready_waits(self, entry: DataSourceEntry) -> None:
-        """Logs that /ready waits for an entry that is not fetched again."""
-        if self._holds_back_ready(entry):
-            logger.warning(
-                "Data entry for url {url} was not saved{ready}",
-                url=redact_url(entry.url),
-                ready=_READY_WAITS,
-            )
+    def _make_room(self) -> None:
+        """Gives up late entries while more is kept than may be."""
+        while (item := self._pending.one_too_many()) is not None:
+            self._give_up(item, "too many updates wait to be saved, or too much data")
+            if item.config_load is not None:
+                # nothing else would bring it
+                self._start_reload()
 
     @staticmethod
-    def _log_replaced(entries: list[PendingEntry]) -> None:
-        for item in entries:
-            logger.info(
-                "A newer update replaces data entry for url {url} (path {path}), which was not "
-                "saved yet",
-                url=redact_url(item.entry.url),
-                path=item.entry.dst_path or "/",
-            )
+    def _name(entry: DataSourceEntry) -> str:
+        """An entry's url and path, for the log."""
+        return f"url {redact_url(entry.url) or '(inline)'} (path {entry.dst_path or '/'})"
 
-    def _wake_retries(self) -> None:
-        """Has the retry task look at what is pending now, starting it if it does not run."""
-        if self._stopping:
+    async def _retry(self, item: PendingEntry) -> None:
+        """Tries to save a late entry until it is saved, replaced or given up."""
+        report = None
+        while not item.gone.is_set():
+            try:
+                async with asyncio.timeout_at(item.fetch_deadline) as limit:
+                    await self._wait_until_due(item)
+                    async with nullcontext() if item.is_fetched else self._retry_slots:
+                        item.retries += 1
+                        data = await self._fetch_again(item)
+                        if data is not None:
+                            limit.reschedule(None)
+                            report = await self._save_late(item, data)
+            except TimeoutError:
+                self._give_up(item, "it could not be fetched for ten minutes")
+                if self._holds_back_ready(item.entry):
+                    # nothing else would bring it
+                    self._start_reload()
+            except Exception:
+                logger.exception(
+                    "Failed to try data entry for {entry} again", entry=self._name(item.entry)
+                )
+        if report is not None:
+            # the last report of an update is the one that is true
+            await item.reported.wait()
+            await self._send_reports([report], item.update)
+
+    async def _wait_until_due(self, item: PendingEntry) -> None:
+        """Waits until a late entry is to be tried again."""
+        if item.is_fetched and self._pending.patch_before(item) is not None:
+            while (older := self._pending.patch_before(item)) is not None:
+                await older.passed.wait()
             return
-        self._retries.wakeup.set()
-        if self._retries.task is None or self._retries.task.done():
-            self._retries.task = asyncio.create_task(self._run_retries())
+        wait = retry_wait(item.retries)
+        older_entries = self._pending.older_than(item) if item.refused else []
+        if not older_entries:
+            await asyncio.sleep(wait)
+            return
+        # the store may take what it refused as soon as the older entry is there
+        with suppress(TimeoutError):
+            await asyncio.wait_for(older_entries[-1].gone.wait(), wait)
 
-    async def _stop_retries(self) -> None:
-        """Ends the retry task, once the entry it is writing is written, and forgets the rest."""
+    async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
+        """Fetches the data of a late entry, with one request, unless it is here."""
+        if item.is_fetched:
+            return item.data
         try:
-            if self._retries.task is not None:
-                self._retries.task.cancel()
-                await asyncio.gather(self._retries.task, return_exceptions=True)
-        finally:
-            self._pending.clear()
-            self._retries = _Retries()
+            return await self._fetch_data(item.entry, self._retry_fetcher)
+        except Exception as error:  # noqa: BLE001  # any failure is looked into
+            self._log_failed_retry(item, error)
+            self._after_failed_fetch(item, error)
+            return None
 
-    async def _run_retries(self) -> None:
-        """Fetches again what is pending, as it comes due, until nothing is."""
-        loop = asyncio.get_running_loop()
-        while True:
-            self._retries.wakeup.clear()
-            ready = self._pending.ready()
-            due_times = [item.due for item in ready]
-            if self._retries.reload_due is not None:
-                due_times.append(self._retries.reload_due)
-            if not due_times:
-                return
-            now = loop.time()
-            if min(due_times) > now:
-                with suppress(TimeoutError):
-                    async with asyncio.timeout_at(min(due_times)):
-                        await self._retries.wakeup.wait()
-            elif self._retries.reload_due is not None and self._retries.reload_due <= now:
-                await self._retry_reload()
-            else:
-                due = [item for item in ready if item.due <= now]
-                await asyncio.gather(*(self._retry_entry(item) for item in due[:_RETRIES_AT_ONCE]))
+    async def _save_late(self, item: PendingEntry, data: JsonableValue) -> DataEntryReport | None:
+        """Saves the data of a late entry, as if it had been saved when the entry came.
 
-    async def _retry_reload(self) -> None:
-        """Loads all data sources again, and schedules the next attempt if that fails."""
-        self._retries.failed_reloads += 1
-        self._retries.reload_due = asyncio.get_running_loop().time() + retry_wait(
-            self._retries.failed_reloads
-        )
-        try:
-            async with self._base_data_lock:
-                await self._load_base_policy_data(None, "Loading all data sources again")
-        except Exception as error:  # noqa: BLE001  # whatever failed, the next attempt may not
-            if retry_may_help(error):
-                logger.info(
-                    "Retry {retries} of loading all data sources failed: {error}",
-                    retries=self._retries.failed_reloads,
-                    error=describe_error(error),
-                )
-            else:
-                self._retries.reload_due = None
-                self._retries.failed_reloads = 0
-                logger.warning(
-                    "No longer loading all data sources again: {error}",
-                    error=describe_error(error),
-                )
-
-    async def _retry_entry(self, item: PendingEntry) -> None:
-        """Fetches a pending entry again, and saves it as if it had been saved when it came.
-
-        The newer entries whose data it overwrites are written again after it. All are
-        fetched first, so that the store goes without the newer data for as short as can be.
-        A fetch that fails is no transaction of the store: its last one, and with
+        A retry that fails is no transaction of the store: its last one, and with
         OPAL_HEALTH_REFLECTS_LAST_UPDATE /healthy, still says that the entry was not saved.
-        """
-        try:
-            async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
-                # It may have been replaced while it waited for the path
-                if item not in self._pending or self._pending.must_wait(item):
-                    return
-                item.retries += 1
-                item.due = asyncio.get_running_loop().time() + retry_wait(item.retries)
-                fetched = await self._fetch_in_order(item)
-                # It may have been dropped for a full reload while it was fetched
-                if fetched and item in self._pending:
-                    await run_to_end(self._write_in_order(fetched))
-        except Exception:
-            logger.exception(
-                "Failed to fetch data again for entry url {url}", url=redact_url(item.entry.url)
-            )
-
-    async def _fetch_in_order(self, item: PendingEntry) -> list[tuple[PendingEntry, JsonableValue]]:
-        """Fetches a pending entry, and the newer ones to write after it.
 
         Returns:
-            list[tuple[PendingEntry, JsonableValue]]: Each with its data, in the order to write
-                them in. None of them when one could not be fetched.
+            DataEntryReport, optional: The report of the entry, if it was saved.
         """
-        fetched = []
-        for current in (item, *self._pending.replays_after(item)):
-            try:
-                data = await self._fetch_data(current.entry, self._retry_fetcher)
-            except Exception as error:  # noqa: BLE001  # any failure is looked into below
-                logger.info(
-                    "Retry {retries} of data entry for url {url} failed: {error}",
-                    retries=item.retries,
-                    url=redact_url(item.entry.url),
-                    error=describe_error(error, current.entry.url),
-                )
-                if item not in self._pending:
-                    return []
-                if current is item:
-                    self._after_failed_fetch(item, error)
-                elif not retry_may_help(error):
-                    if not current.saved:
-                        self._give_up(current, error)
-                        continue
-                    # The store has the newer data, and the older entry would undo it for good
-                    self._pending.discard(item)
-                    self.schedule_reload(
-                        "A data entry cannot be fetched again without undoing a newer one"
-                    )
-                return []
-            fetched.append((current, data))
-        return fetched
-
-    async def _write_in_order(self, fetched: list[tuple[PendingEntry, JsonableValue]]) -> None:
-        """Writes a pending entry, and the newer ones it overwrites after it."""
-        (item, data), *newer = fetched
-        written = []
-        if await self._save_again(item, data):
-            written.append(item)
-        elif item in self._pending:
-            # It is written again later, and they after it
-            return
-        # A refused item may be there in part, with SPLIT_ROOT_DATA: what is newer is
-        # written again either way.
-        for replay, replay_data in newer:
-            if replay.is_patch and not any(put.replaces(replay) for put in written):
-                # Nothing undid it, and it must not be applied twice
-                self._pending.settle(replay)
-            elif self._pending.must_wait(replay):
-                self._fetch_again_later(replay)
-            elif await self._save_again(replay, replay_data):
-                written.append(replay)
-
-    async def _save_again(self, item: PendingEntry, data: JsonableValue) -> bool:
-        """Saves an entry that came before, and reports it if it was not saved until now."""
-        saved_before = item.saved
-        async with self._policy_store.transaction_context(
-            item.update.id, transaction_type=TransactionType.data
-        ) as store_transaction:
-            report = await self._save_data(item, data, store_transaction)
-        if item.saved and not saved_before:
-            logger.info(
-                "Data entry for url {url} (path {path}) was saved at last",
-                url=redact_url(item.entry.url),
-                path=item.entry.dst_path or "/",
+        if item.write.is_patch and not item.is_fetched:
+            item.hold(data)
+            if self._pending.patch_before(item) is not None:
+                self._make_room()
+                return None
+        data_hash = self.calc_hash(data)
+        async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
+            store_transaction = self._policy_store.transaction_context(
+                item.update.id, transaction_type=TransactionType.data
             )
-            await self._send_reports([report], item.update)
-        return bool(report.saved)
+            try:
+                is_written = await self._save_with_newer(item, data, store_transaction)
+            except Exception as error:  # noqa: BLE001  # any failure is looked into
+                self._log_failed_retry(item, error)
+                self._after_failed_save(item, data, error)
+                return None
+            self._after_save(item)
+            if not is_written:
+                return None
+            async with store_transaction:
+                store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
+                    url=redact_url(item.entry.url), status=True, error=""
+                )
+        logger.info("Data entry for {entry} was saved at last", entry=self._name(item.entry))
+        return DataEntryReport(entry=item.entry, hash=data_hash, fetched=True, saved=True)
+
+    def _log_failed_retry(self, item: PendingEntry, error: Exception) -> None:
+        logger.info(
+            "Retry {retries} of data entry for {entry} failed: {error}",
+            retries=item.retries,
+            entry=self._name(item.entry),
+            error=describe_error(error, item.entry.url),
+        )
 
     def _refusal_reason(self, entry: DataSourceEntry) -> str | None:
         """Why the client will not apply a data entry, or None.
@@ -1193,7 +1205,7 @@ class DataUpdater:
         entry: DataSourceEntry,
         result: JsonableValue,
         store_transaction: PolicyStoreTransactionContextManager,
-    ) -> list[str]:
+    ) -> None:
         """Decides how to store fetched data in the policy store based on the configuration.
 
         The data is stored entirely or split by root keys.
@@ -1203,10 +1215,6 @@ class DataUpdater:
             result (JsonableValue): The fetched data to be stored.
             store_transaction (PolicyStoreTransactionContextManager): The policy store
                 transaction under which to perform the write operations.
-
-        Returns:
-            list[str]: The policy store paths that hold the data in place of what they held.
-                None for a PATCH.
 
         Raises:
             Exception: If storing data fails for any reason.
@@ -1220,7 +1228,7 @@ class DataUpdater:
             and policy_store_path in ("/", "")
             and isinstance(result, dict)
         ):
-            written_paths = await self._set_split_policy_data(
+            await self._set_split_policy_data(
                 store_transaction,
                 url=entry.url,
                 save_method=entry.save_method,
@@ -1234,8 +1242,6 @@ class DataUpdater:
                 save_method=entry.save_method,
                 data=result,
             )
-            written_paths = [policy_store_path]
-        return written_paths if entry.save_method == "PUT" else []
 
     async def _set_split_policy_data(
         self,
@@ -1243,7 +1249,7 @@ class DataUpdater:
         url: str,
         save_method: str,
         data: dict[str, Any],
-    ) -> list[str]:
+    ) -> None:
         """Splits data writes for root path ("/") so we don't overwrite existing keys.
 
         For each top-level key in the dictionary, we create a sub-path under "/<key>"
@@ -1254,13 +1260,9 @@ class DataUpdater:
             url (str): The data source URL (used for logging/reporting).
             save_method (str): Either "PUT" (full overwrite) or "PATCH" (merge).
             data (Dict[str, Any]): The dictionary to be split and stored.
-
-        Returns:
-            list[str]: The sub-paths written.
         """
         logger.info("Splitting root data to {n} keys", n=len(data))
 
-        written_paths = []
         for prefix, obj in data.items():
             try:
                 path = self._root_key_path(prefix)
@@ -1278,8 +1280,6 @@ class DataUpdater:
                 save_method=save_method,
                 data=obj,
             )
-            written_paths.append(path)
-        return written_paths
 
     @staticmethod
     def _root_key_path(prefix: str) -> str:
