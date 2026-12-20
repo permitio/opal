@@ -1,0 +1,264 @@
+"""In offline mode, a restarted inline engine gets the backup first, and then the newest state.
+
+The engine comes back empty. The client loads its backup, which can be older than what the server
+has, and fetches policy and data from the server. The backup replaces all data in the engine, so the
+fetch has to come after it. Until the engine is refilled, the client does not replace the backup.
+
+The engine here is a small HTTP server that answers as OPA does, and that a request can crash. The
+OPAL server answers the policy and data requests, and refuses the pub/sub connections: the client
+fetches from it only after a restart.
+"""
+
+import asyncio
+import contextlib
+import json
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from opal_client.client import OpalClient
+from opal_client.config import opal_client_config
+from opal_client.engine.options import OpaServerOptions
+from opal_client.policy_store.opa_client import OpaClient
+from opal_common.tests.keyless_start import free_port
+
+FAKE_OPA = """#!{python}
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+[addr] = [arg for arg in sys.argv if arg.startswith("--addr=")]
+policies, data = {{}}, {{}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def answer(self, status, body=None):
+        content = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def body(self):
+        return self.rfile.read(int(self.headers["Content-Length"])).decode()
+
+    def do_GET(self):
+        if self.path == "/crash":
+            os._exit(2)
+        elif self.path == "/v1/policies":
+            listed = [{{"id": name, "raw": raw}} for name, raw in policies.items()]
+            self.answer(200, {{"result": listed}})
+        elif self.path == "/v1/data":
+            self.answer(200, {{"result": data}})
+        else:
+            self.answer(200, {{}})
+
+    def do_PUT(self):
+        content = self.body()
+        name = self.path.removeprefix("/v1/policies/")
+        if name != self.path:
+            time.sleep(0.2)
+            policies[name] = content
+            self.answer(200, {{}})
+            return
+        if self.path.rstrip("/") == "/v1/data":
+            data.clear()
+            data.update(json.loads(content))
+        else:
+            data[self.path.removeprefix("/v1/data/")] = json.loads(content)
+        self.answer(204)
+
+    def do_DELETE(self):
+        policies.pop(self.path.removeprefix("/v1/policies/"), None)
+        self.answer(200, {{}})
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", int(addr.rpartition(":")[2])), Handler).serve_forever()
+"""
+
+OLD = {
+    "policies": {f"rbac{number}.rego": f"package rbac{number}" for number in range(5)},
+    "data": {"users": {"alice": "admin"}},
+}
+NEW_POLICIES = {"rbac0.rego": "package rbac0\n\nallow := false"}
+NEW_DATA = {"users": {"alice": "viewer"}}
+
+
+@dataclass
+class _Engine:
+    """The fake OPA, as anyone who queries it sees it."""
+
+    url: str
+
+    async def _get(self, path: str) -> dict[str, Any]:
+        async with aiohttp.ClientSession() as session, session.get(f"{self.url}{path}") as answer:
+            body: dict[str, Any] = await answer.json()
+            return body
+
+    async def policies(self) -> dict[str, str]:
+        listed = (await self._get("/v1/policies"))["result"]
+        return {policy["id"]: policy["raw"] for policy in listed}
+
+    async def data(self) -> dict[str, Any]:
+        result: dict[str, Any] = (await self._get("/v1/data"))["result"]
+        return result
+
+    async def crash(self) -> None:
+        with contextlib.suppress(aiohttp.ClientConnectionError):
+            await self._get("/crash")
+
+
+async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
+    """Waits until ``condition`` holds; an engine that does not answer does not hold it."""
+    async with asyncio.timeout(20):
+        while True:
+            with contextlib.suppress(aiohttp.ClientConnectionError):
+                if await condition():
+                    return
+            await asyncio.sleep(0.02)
+
+
+async def _policy(_request: web.Request) -> web.Response:
+    modules = [
+        {"path": path, "package_name": "rbac0", "rego": rego} for path, rego in NEW_POLICIES.items()
+    ]
+    return web.json_response(
+        {
+            "manifest": list(NEW_POLICIES),
+            "hash": "b" * 40,
+            "data_modules": [],
+            "policy_modules": modules,
+        }
+    )
+
+
+async def _data_config(_request: web.Request) -> web.Response:
+    entry = {"url": "", "dst_path": "/users", "data": NEW_DATA["users"], "topics": ["policy_data"]}
+    return web.json_response({"entries": [entry]})
+
+
+@pytest_asyncio.fixture
+async def opal_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    app = web.Application()
+    app.router.add_get("/policy", _policy)
+    app.router.add_get("/data/config", _data_config)
+    async with TestServer(app) as server:
+        url = str(server.make_url("")).rstrip("/")
+        monkeypatch.setattr(opal_client_config, "SERVER_URL", url)
+        monkeypatch.setattr(opal_client_config, "SERVER_PUBSUB_URL", "ws://127.0.0.1:1/ws")
+        monkeypatch.setattr(
+            opal_client_config, "DEFAULT_DATA_SOURCES_CONFIG_URL", f"{url}/data/config"
+        )
+        yield
+
+
+@pytest.fixture
+def backup(tmp_path: Path) -> Path:
+    path = tmp_path / "backup" / "opa.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(OLD))
+    return path
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Engine:
+    script = tmp_path / "opa"
+    script.write_text(FAKE_OPA.format(python=sys.executable))
+    script.chmod(0o700)
+    url = f"http://127.0.0.1:{free_port()}"
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", url)
+    return _Engine(url)
+
+
+@pytest_asyncio.fixture
+async def client(
+    opal_server: None,  # noqa: ARG001  # the server the client's settings name
+    engine: _Engine,
+    backup: Path,
+) -> AsyncIterator[OpalClient]:
+    """A client in offline mode whose engine is up and holds the backup."""
+    client = OpalClient(
+        policy_store=OpaClient(cache_policy_data=True),
+        inline_opa_enabled=True,
+        inline_opa_options=OpaServerOptions(addr=engine.url.removeprefix("http://")),
+        offline_mode_enabled=True,
+        store_backup_path=str(backup),
+    )
+    running = asyncio.create_task(client.start_client_background_tasks())
+
+    async def holds_the_backup() -> bool:
+        return await engine.data() == OLD["data"]
+
+    await _until(holds_the_backup)
+    yield client
+    await client.stop_client_background_tasks()
+    running.cancel()
+
+
+async def _wait_for_the_refill(engine: _Engine) -> None:
+    """Waits until the engine's content stays the same for a while, after it got a policy."""
+
+    async def settled() -> bool:
+        before = (await engine.policies(), await engine.data())
+        await asyncio.sleep(1)
+        return bool(before[0]) and before == (await engine.policies(), await engine.data())
+
+    await _until(settled)
+
+
+@pytest.mark.usefixtures("client")
+@pytest.mark.asyncio
+async def test_after_a_restart_the_servers_policy_and_data_replace_the_backups(
+    engine: _Engine,
+) -> None:
+    await engine.crash()
+    await _wait_for_the_refill(engine)
+
+    assert await engine.data() == NEW_DATA
+    assert await engine.policies() == NEW_POLICIES
+
+
+@pytest.mark.usefixtures("client")
+@pytest.mark.asyncio
+async def test_a_backup_that_cannot_be_loaded_does_not_stop_the_refetch(
+    engine: _Engine, backup: Path
+) -> None:
+    backup.write_text("{")  # noqa: ASYNC240  # a small local file
+
+    await engine.crash()
+    await _wait_for_the_refill(engine)
+
+    assert await engine.data() == NEW_DATA
+    assert await engine.policies() == NEW_POLICIES
+
+
+@pytest.mark.asyncio
+async def test_a_backup_taken_before_the_engine_is_refilled_keeps_the_last_one(
+    client: OpalClient, engine: _Engine, backup: Path
+) -> None:
+    async def up_and_empty() -> bool:
+        return await engine.policies() == {}
+
+    await engine.crash()
+    await _until(up_and_empty)
+    await client.backup_store()
+    kept = json.loads(backup.read_text())  # noqa: ASYNC240  # a small local file
+    await _wait_for_the_refill(engine)
+    await client.backup_store()
+
+    assert kept == OLD
+    assert json.loads(backup.read_text()) == {  # noqa: ASYNC240  # a small local file
+        "policies": NEW_POLICIES,
+        "data": NEW_DATA,
+    }

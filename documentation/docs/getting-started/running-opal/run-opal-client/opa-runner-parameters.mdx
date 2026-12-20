@@ -39,7 +39,7 @@ By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: o
 
   OPAL keeps a module whose package is `system.*` when it loads a policy bundle, so this policy stays in place.
 
-`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
+`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA. When OPA serves TLS, OPAL client needs an `https://` address in `OPAL_POLICY_STORE_URL`, `OPAL_POLICY_STORE_TLS_CA` for a certificate from a private CA, and, for `"authentication": "tls"`, `OPAL_POLICY_STORE_TLS_CLIENT_CERT` and `OPAL_POLICY_STORE_TLS_CLIENT_KEY` too.
 
 OPAL client refuses a data source entry that would reach OPA on its port: by `OPAL_POLICY_STORE_URL`'s host, by an address that host resolves to, or, when OPA runs on the client's machine, by a local address or one of the machine's own, such as the container's; it cannot recognise an address that forwards to OPA from elsewhere, such as a Kubernetes Service, a load balancer or a port published on the host, so turn on the token check whenever OPA listens on more than `127.0.0.1`.
 
@@ -47,12 +47,12 @@ Most examples under `docker/` publish OPA's port for local use and set `OPAL_INL
 
 OPA runs with OPAL client's environment without the `OPAL_*` variables and without the variables whose names look like credentials, so neither OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) nor other credentials in the container are in `opa.runtime().env`. A variable looks like a credential, case aside, when:
 
-- its name is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `CREDENTIAL` or `CREDENTIALS`: `PDP_API_KEY`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` are withheld; `AWS_ACCESS_KEY_ID` and `AWS_WEB_IDENTITY_TOKEN_FILE` are not;
-- its name ends in `PASSWORD`, `PASSWD`, `PASSPHRASE` or `WEBHOOK_URL`, whatever comes before: `PGPASSWORD` and `SLACK_WEBHOOK_URL` are withheld; `PGPASSFILE`, a path, is not;
+- its name is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `CREDENTIAL`, `CREDENTIALS`, `JWT`, `DSN` or `CONNECTION_STRING`: `PDP_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and `SENTRY_DSN` are withheld; `AWS_ACCESS_KEY_ID` and `AWS_WEB_IDENTITY_TOKEN_FILE` are not;
+- its name ends in `PASSWORD`, `PASSWORDS`, `PASSWD`, `PASSPHRASE` or `WEBHOOK_URL`, whatever comes before: `PGPASSWORD` and `SLACK_WEBHOOK_URL` are withheld; `PGPASSFILE`, a path, is not;
 - its name ends in `_PW`, `_PAT`, `_AUTH`, `_PASS`, `_PWD`, `_KEYS`, `_TOKENS`, `_KEY_PEM` or `_SECRET_VALUE`;
 - its name starts with `SECRET_`, such as `SECRET_KEY_BASE`;
-- it is `AUTHORIZATION`, `DATABASE_URL`, `REDIS_URI`, `REDIS_URL` or `SENTRY_DSN`;
-- its value holds a URL with userinfo (`scheme://user:password@...` or `scheme://token@...`), except in `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (either case), which OPA needs to reach its services: a proxy's credentials stay visible to OPA. Every other variable (`PATH`, proxy settings, `GOMAXPROCS`...) reaches OPA as before. At each start OPAL client logs the names it withheld (never their values).
+- it is `AUTHORIZATION`, `DATABASE_URL`, `REDIS_URI` or `REDIS_URL`;
+- its value holds a URL with a credential, as userinfo (`scheme://user:password@...` or `scheme://token@...`) or in a parameter (`?token=...`, `&sig=...`), except in `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (either case), which OPA needs to reach its services: a proxy's credentials stay visible to OPA. Every other variable (`PATH`, proxy settings, `GOMAXPROCS`...) reaches OPA as before. At each start OPAL client logs the names it withheld (never their values).
 
 If OPA needs a withheld variable, list its name in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH` (comma-separated): for example a `${VAR}` that your OPA config file (`config_file`) substitutes from the environment, or `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` when OPA signs S3 requests with environment credentials. Anyone who can query OPA can then read those values, unless OPA's token check is on.
 
@@ -70,6 +70,6 @@ Opal client can be configured to maintain a local backup file, enabling to resto
 
 - Use `OPAL_OFFLINE_MODE_ENABLED=true` to enable storing and loading from backup file.
 - The backup file is stored to `OPAL_STORE_BACKUP_PATH` (default value is `/opal/backup/opa.json`) - make sure its directory is mapped to a meaningful mount point
-- The backup is exported on SIGTERM (on container graceful shutdown), and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s).
+- The backup is exported on SIGTERM (on container graceful shutdown), and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s). While an OPA that restarted does not have its policies back yet, from the backup or from the server, the last backup is kept, with a WARNING.
 
 When the client successfully loads the backup, it would report being ready even if server connection isn't established (thus considered operating at "offline mode")

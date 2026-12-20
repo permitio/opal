@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import signal
+import ssl
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine
 from http import HTTPStatus
@@ -22,12 +23,20 @@ from opal_client.engine.options import (
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, wait_exponential
 
 if TYPE_CHECKING:
     from types import TracebackType
 
+    from opal_client.utils import SslContextKwargs
+
 AsyncCallback = Callable[[], Awaitable[object]]
+
+# A started engine is checked until it is healthy or ends: the waits between the checks
+# double up to the longest one, and one ERROR says so when it is late.
+_FIRST_HEALTH_CHECK_WAIT_SECONDS = 0.5
+_LONGEST_HEALTH_CHECK_WAIT_SECONDS = 2
+_HEALTH_CHECKS_BEFORE_ERROR = 30
 
 # cedar-agent takes its auth token as the argument after ``-a``/``--authentication``.
 _CREDENTIAL_VALUE_FLAGS = frozenset({"-a", "--authentication"})
@@ -205,6 +214,18 @@ def _listening_port(addr: str, default: int) -> int:
         return default
 
 
+def _policy_store_ssl_kwargs() -> SslContextKwargs:
+    """The ``ssl`` argument of a request to OPA, from the settings OpaClient's requests use."""
+    config = opal_client_config
+    if not config.POLICY_STORE_TLS_CA:
+        return {}
+    context = ssl.create_default_context(cafile=config.POLICY_STORE_TLS_CA)
+    cert, key = config.POLICY_STORE_TLS_CLIENT_CERT, config.POLICY_STORE_TLS_CLIENT_KEY
+    if cert and key:
+        context.load_cert_chain(certfile=cert, keyfile=key)
+    return {"ssl": context}
+
+
 class EngineStartRefusedError(Exception):
     """A healthy engine is not safe to use (see check_started_engine)."""
 
@@ -229,6 +250,7 @@ class PolicyEngineRunner(ABC):
         self._background_tasks: set[asyncio.Task[object]] = set()
         self._on_process_initial_start_callbacks: list[AsyncCallback] = []
         self._on_process_restart_callbacks: list[AsyncCallback] = []
+        self._before_process_restart_callbacks: list[Callable[[], None]] = []
         self._process_was_never_up_before = True
         self._piped_logs_format = piped_logs_format
         # Event that signals when the engine process is fully up **and** healthy.
@@ -409,8 +431,11 @@ class PolicyEngineRunner(ABC):
         environment = self.get_environment()
         _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
+        if not self._process_was_never_up_before:
+            for callback in self._before_process_restart_callbacks:
+                callback()
         logger.info("Running policy engine inline: {} {}", executable_path, logged_arguments)
-        self._process = await asyncio.create_subprocess_exec(
+        process = await asyncio.create_subprocess_exec(
             executable_path,
             *arguments,
             stdout=logs_sink,
@@ -418,13 +443,14 @@ class PolicyEngineRunner(ABC):
             start_new_session=True,
             env=environment,
         )
+        self._process = process
 
         # After the process is up, we also want to make sure the
         # engine reports as healthy before we continue. We run the health
         # check in the background and set an event, so __aenter__ can await it.
         async def _set_ready_when_healthy() -> None:
             try:
-                await self._wait_for_engine_health()
+                await self._wait_for_engine_health(process)
                 await self.check_started_engine()
             except EngineStartRefusedError as e:
                 logger.error(  # noqa: TRY400  # a refusal, whose message says it all
@@ -448,7 +474,7 @@ class PolicyEngineRunner(ABC):
             # A panic is not detected when the logs are not piped
             await self.pipe_logs()
 
-        return_code = await self._process.wait()
+        return_code = await process.wait()
         logger.info(
             "Policy engine exited with return code: {}",
             return_code,
@@ -474,6 +500,16 @@ class PolicyEngineRunner(ABC):
         """
         self._on_process_restart_callbacks.extend(callbacks)
 
+    def register_before_process_restart_callbacks(
+        self, callbacks: list[Callable[[], None]]
+    ) -> None:
+        """Register a function to call before an engine that was up is started again.
+
+        The new engine is empty until the restart callbacks refill it. The
+        functions are not async, so they are done before it can answer.
+        """
+        self._before_process_restart_callbacks.extend(callbacks)
+
     async def _run_start_callbacks(self) -> None:
         """Runs callbacks after OPA process starts."""
         # The policy store does not expose the /health api of OPA yet
@@ -496,18 +532,28 @@ class PolicyEngineRunner(ABC):
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
-    @retry(
-        stop=stop_after_attempt(30),
-        wait=wait_exponential(multiplier=0.5, min=0.1, max=2),
-        reraise=True,
-    )
-    async def _wait_for_engine_health(self) -> None:
-        """Waits for the policy engine to be healthy with exponential backoff."""
+    async def _wait_for_engine_health(self, process: asyncio.subprocess.Process) -> None:
+        """Checks the engine that runs as ``process`` until it is healthy.
+
+        Raises:
+            RuntimeError: if the engine ended first. Its next start is checked anew.
+        """
+        wait = _FIRST_HEALTH_CHECK_WAIT_SECONDS
+        failed_checks = 0
         logger.debug("Checking policy engine health...")
-        is_healthy = await self.health_check()
-        if not is_healthy:
-            msg = "Policy engine not healthy yet"
-            raise RuntimeError(msg)
+        while not await self.health_check():
+            failed_checks += 1
+            if failed_checks == _HEALTH_CHECKS_BEFORE_ERROR:
+                logger.error(
+                    "The policy engine is not healthy after {checks} checks, and gets no policy "
+                    "or data until it is. Checking on, for as long as it runs.",
+                    checks=failed_checks,
+                )
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, _LONGEST_HEALTH_CHECK_WAIT_SECONDS)
+            if process.returncode is not None:
+                msg = "it ended before it was healthy"
+                raise RuntimeError(msg)
         logger.info("Policy engine is healthy and ready")
 
     async def _run_callbacks(self, callbacks: list[AsyncCallback]) -> list[object]:
@@ -574,7 +620,7 @@ class OpaRunner(PolicyEngineRunner):
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
             async with (
                 aiohttp.ClientSession(trust_env=True, timeout=timeout) as session,
-                session.get(health_url) as response,
+                session.get(health_url, **_policy_store_ssl_kwargs()) as response,
             ):
                 return response.status == HTTPStatus.OK
         except Exception as e:  # noqa: BLE001  # any failure means not healthy

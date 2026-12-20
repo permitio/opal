@@ -1,4 +1,4 @@
-"""The policy store backup is written to disk.
+"""The policy store backup is written to disk, and a good one is not lost.
 
 OpalClient.backup_store exports the policy store into a temporary file
 beside the backup (aiofiles' NamedTemporaryFile with delete=False), then
@@ -6,41 +6,198 @@ moves it over the backup. It logs a failure instead of raising, so a backup
 that is never written shows only in the logs. aiofiles before 23.2.0 failed
 there on Python 3.12 and later: its NamedTemporaryFile read the ``delete``
 attribute that Python 3.12 took off the standard library's wrapper.
+
+An engine that lost its policies (it restarted, or the backup could not be
+loaded into it) exports none. The last backup is then kept until the engine
+has its policies again, even if the server's policy turns out to be empty.
 """
 
+import asyncio
 import json
+import os
+import signal
 from pathlib import Path
 from typing import override
 
 import pytest
 from aiofiles.threadpool.text import AsyncTextIOWrapper
 from opal_client.client import OpalClient
-from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
+from opal_client.config import opal_client_config
+from opal_client.policy.updater import PolicyUpdater
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.redaction_fixtures import capture_logs
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
+EMPTY = {"policies": {}, "data": {}}
 
 
-class ExportingStore(BasePolicyStoreClient):
+class _Store(MockPolicyStoreClient):
+    """A store that exports ``content``, and refuses to load a backup while ``refusing``."""
+
+    def __init__(self, content: object = EXPORT) -> None:
+        super().__init__()
+        self.content = content
+        self.refusing = False
+
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
-        await writer.write(json.dumps(EXPORT))
+        await writer.write(json.dumps(self.content))
+
+    @override
+    async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+        if self.refusing:
+            msg = "the store refused a policy"
+            raise RuntimeError(msg)
+
+    @override
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
+        pass
+
+
+class _Fetcher:
+    """Fetches the policy of a server that has none."""
+
+    policy_endpoint_url = "http://opal-server.example.com/policy"
+
+    async def fetch_policy_bundle(
+        self, _directories: list[str], base_hash: str | None = None
+    ) -> PolicyBundle:
+        return PolicyBundle(
+            manifest=[], hash="b" * 40, old_hash=base_hash, data_modules=[], policy_modules=[]
+        )
+
+
+def _client(
+    store: _Store, backup: Path, *, policy_updater: PolicyUpdater | None = None
+) -> OpalClient:
+    return OpalClient(
+        policy_store=store,
+        data_updater=False,
+        policy_updater=policy_updater or False,
+        inline_opa_enabled=True,
+        offline_mode_enabled=True,
+        store_backup_path=str(backup),
+    )
+
+
+def _content(backup: Path) -> object:
+    return json.loads(backup.read_text())
+
+
+def _files_beside(backup: Path) -> list[str]:
+    return sorted(path.name for path in backup.parent.iterdir())
+
+
+@pytest.fixture
+def backup(tmp_path: Path) -> Path:
+    """A path in a directory that does not exist yet."""
+    return tmp_path / "backup" / "opa_backup.json"
+
+
+@pytest.fixture
+def good_backup(backup: Path) -> Path:
+    backup.parent.mkdir()
+    backup.write_text(json.dumps(EXPORT))
+    return backup
 
 
 @pytest.mark.asyncio
-async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path: Path) -> None:
-    backup = tmp_path / "backup" / "opa_backup.json"
-    client = OpalClient(
-        policy_store=ExportingStore(),
-        data_updater=False,
-        policy_updater=False,
-        inline_opa_enabled=False,
-        store_backup_path=str(backup),
-    )
+async def test_backup_store_writes_the_export_to_the_backup_path(backup: Path) -> None:
+    client = _client(_Store(), backup)
 
     with capture_logs() as logs:
         await client.backup_store()
 
     assert not [line for line in logs.text if "failed to backup" in line]
-    assert json.loads(backup.read_text()) == EXPORT
-    assert sorted(path.name for path in backup.parent.iterdir()) == [backup.name]
+    assert _content(backup) == EXPORT
+    assert _files_beside(backup) == [backup.name]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_export_leaves_the_last_backup_and_no_other_file(
+    good_backup: Path,
+) -> None:
+    class Unreadable(_Store):
+        @override
+        async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+            await writer.write('{"policies": ')
+            msg = "the engine does not answer"
+            raise ConnectionError(msg)
+
+    client = _client(Unreadable(), good_backup)
+
+    with capture_logs() as logs:
+        await client.backup_store()
+
+    assert [line for line in logs.text if "failed to backup" in line]
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_restarts_during_a_backup_leaves_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, good_backup: Path
+) -> None:
+    starts = tmp_path / "starts.txt"
+    engine = tmp_path / "engine.sh"
+    engine.write_text(f'#!/bin/sh\necho $$ >> "{starts}"\nexec sleep 60\n')
+    engine.chmod(0o700)
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(engine))
+
+    class Restarted(_Store):
+        """Its engine restarts after the export began, so the export finds it empty."""
+
+        @override
+        async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+            [pid] = starts.read_text().split()
+            os.kill(int(pid), signal.SIGKILL)
+            async with asyncio.timeout(10):
+                while len(starts.read_text().split()) < 2:  # noqa: ASYNC110  # the engine writes it
+                    await asyncio.sleep(0.02)
+            await writer.write(json.dumps(EMPTY))
+
+    client = _client(Restarted(), good_backup)
+    started = asyncio.Event()
+
+    async def healthy() -> bool:
+        return True
+
+    async def launched() -> None:
+        started.set()
+
+    assert client.engine_runner
+    monkeypatch.setattr(client.engine_runner, "health_check", healthy)
+    monkeypatch.setattr(client, "launch_policy_store_dependent_tasks", launched)
+    running = asyncio.create_task(client.start_client_background_tasks())
+    await asyncio.wait_for(started.wait(), timeout=10)
+
+    await client.backup_store()
+
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+    await client.stop_client_background_tasks()
+    await running
+
+
+@pytest.mark.asyncio
+async def test_a_backup_that_could_not_be_loaded_is_kept_until_the_server_gave_a_policy(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    """The policy the server gives here is empty: that is then what the backup holds."""
+    store = _Store(EMPTY)
+    store.refusing = True
+    updater = PolicyUpdater(
+        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+    )
+    monkeypatch.setattr(updater, "_policy_fetcher", _Fetcher())
+    client = _client(store, good_backup, policy_updater=updater)
+
+    await client.load_store_from_backup()
+    await client.backup_store()
+    kept = _content(good_backup)
+    await updater.update_policy(None, force_full_update=False)
+    await client.backup_store()
+
+    assert kept == EXPORT
+    assert _content(good_backup) == EMPTY
