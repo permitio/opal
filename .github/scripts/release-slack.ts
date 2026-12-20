@@ -49,6 +49,7 @@ export const RELEASE_JOBS = [
   "test-images",
   "build-packages",
   "test-packages",
+  "approve",
   "publish-images",
   "publish-packages",
   "verify",

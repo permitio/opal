@@ -1,9 +1,11 @@
 # The release. When a GitHub release is published, it builds every image and the three Python
 # packages once, gates and tests those builds, and then publishes the same bytes: each image's
 # archive to Docker Hub, and the packages to PyPI. The packages go to PyPI only after every image
-# is on Docker Hub. The publish jobs run in the docker-hub and pypi environments, whose protection
-# rules decide who may release. Once what was published is verified, latest moves to the images of
-# a GA release, and each image gets a build provenance attestation signed by this workflow.
+# is on Docker Hub. Nothing is published before a person approves the release in the release
+# environment, once every build passed; the publish jobs then run in the docker-hub and pypi
+# environments, which only release tags may use. Once what was published is verified, latest moves
+# to the images of a GA release, and each image gets a build provenance attestation signed by this
+# workflow.
 #
 # A version is published once. When a job failed, re-run the failed jobs: they publish the same
 # builds. A re-run of every job builds new ones, and stops where the version is already published.
@@ -521,7 +523,24 @@ jobs:
           done
           "$venv/bin/python" -c 'import opal_common, opal_client, opal_server'
 
-  # On a release only, once every image and package passed: each archive, fetched by the artifact
+  # On a release only, once every image and package passed: a person approves the release. The
+  # release environment requires a reviewer (R&D or a maintainer), and both publish jobs wait for
+  # this job, so one approval publishes the version and a rejection publishes nothing. Re-running
+  # failed publish jobs does not ask again: this job has passed.
+  approve:
+    if: github.event_name == 'release'
+    needs: [version, build-images, test-images, build-packages, test-packages, dependency-audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - name: Approved
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: echo "Release $TAG approved"
+
+  # On a release only, after the approval: each archive, fetched by the artifact
   # ID build-images passed on, as test-images fetched it, is copied to Docker Hub as it is, so the
   # version tag names the bytes that were tested. A tag that already names another image stays.
   #
@@ -533,7 +552,7 @@ jobs:
   # repo:permitio/opal:* is pull only.
   publish-images:
     if: github.event_name == 'release'
-    needs: [version, build-images, test-images, test-packages, dependency-audit]
+    needs: [version, build-images, test-images, test-packages, dependency-audit, approve]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: docker-hub
@@ -628,7 +647,14 @@ jobs:
   # for that: once they expire, it takes a new version.
   publish-packages:
     if: github.event_name == 'release'
-    needs: [version, build-packages, test-images, test-packages, publish-images, dependency-audit]
+    needs:
+      - version
+      - build-packages
+      - test-images
+      - test-packages
+      - approve
+      - publish-images
+      - dependency-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -903,6 +929,7 @@ jobs:
       - test-images
       - build-packages
       - test-packages
+      - approve
       - publish-images
       - publish-packages
       - verify

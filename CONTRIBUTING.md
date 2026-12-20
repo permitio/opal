@@ -252,7 +252,9 @@ The `on_release.yml` workflow then:
    `opal-client` and `opal-server` with `uv build`.
 2. Builds the images for `linux/amd64` and `linux/arm64`, gates them on Trivy and Grype, and
    tests them.
-3. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
+3. Waits for a person from R&D or a maintainer to approve the release (the `release`
+   environment). Nothing is published before that approval.
+4. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
    digests, moves the images' `latest` tag when this is the latest final release, and attests the
    images.
 

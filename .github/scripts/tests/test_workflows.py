@@ -1811,7 +1811,7 @@ class TestRelease:
         "publish-packages": "pypi",
     }
     RELEASE_ONLY = frozenset(
-        {"publish-images", "publish-packages", "verify", "move-latest", "attest-images"}
+        {"approve", "publish-images", "publish-packages", "verify", "move-latest", "attest-images"}
     )
 
     @pytest.fixture
@@ -1911,6 +1911,20 @@ class TestRelease:
         """
         assert "publish-images" in needs_of(jobs["publish-packages"])
 
+    def test_a_person_approves_before_anything_is_published(self, jobs: dict[str, Job]) -> None:
+        """One approval in the release environment, once every build passed, gates both publishes.
+
+        A rejected approval publishes nothing; re-running failed publish jobs does not ask again.
+        """
+        approve = jobs["approve"]
+        builds = {"build-images", "test-images", "build-packages", "test-packages"}
+
+        assert environment_name(approve) == "release"
+        assert builds | {"dependency-audit"} <= set(needs_of(approve))
+        assert approve["permissions"] == {}
+        for job_id in self.PUBLISH_JOBS:
+            assert "approve" in needs_of(jobs[job_id]), job_id
+
     def test_publishes_the_archive_it_tested_without_rebuilding(self, jobs: dict[str, Job]) -> None:
         steps = steps_of(jobs["publish-images"])
         runs = "\n".join(run_of(step) for step in steps)
@@ -1919,7 +1933,7 @@ class TestRelease:
         assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$TAG"' in runs
         assert not any(uses_of(step).startswith("docker/build-push-action@") for step in steps)
 
-    def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(
+    def test_only_the_approval_publish_verify_and_attest_jobs_skip_a_dry_run(
         self, jobs: dict[str, Job]
     ) -> None:
         release_only = {
