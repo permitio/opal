@@ -51,9 +51,10 @@ class FakeOpaData:
     async def _query(self, request: web.Request) -> web.Response:
         if self.query_failures:
             return web.json_response({"code": "internal_error"}, status=self.query_failures.pop(0))
-        query = re.fullmatch(r"_ = data((?:\[.+\])?)\[key\]", (await request.json())["query"])
-        assert query is not None
-        path = cast("list[str]", json.loads(query[1].replace('"]["', '","') or "[]"))
+        query = (await request.json())["query"]
+        keys_above = query.removeprefix("_ = data").removesuffix("[key]")
+        assert query == f"_ = data{keys_above}[key]"
+        path = cast("list[str]", json.loads(keys_above.replace('"]["', '","') or "[]"))
         value: Any = self.data
         for key in path:
             value = value.get(key) if isinstance(value, dict) else None
