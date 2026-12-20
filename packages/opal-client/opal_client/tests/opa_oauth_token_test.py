@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import BasicAuth, web
 from aiohttp.test_utils import TestServer
+from opal_client.config import opal_client_config
 from opal_client.policy_store import opa_client
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
@@ -42,6 +43,12 @@ class _TokenServer:
 
     def __init__(self) -> None:
         self.given = 0
+        #: How many requests there were for a token.
+        self.asked = 0
+        self.asking = asyncio.Event()
+        #: Requests are answered while it is set.
+        self.answering = asyncio.Event()
+        self.answering.set()
         #: The ``expires_in`` of the tokens, which is left out when it is None.
         self.expires_in: object = None
         self.error: tuple[int, str] | None = None
@@ -50,6 +57,9 @@ class _TokenServer:
         self.server = TestServer(app)
 
     async def _token(self, _request: web.Request) -> web.Response:
+        self.asked += 1
+        self.asking.set()
+        await self.answering.wait()
         if self.error is not None:
             status, body = self.error
             return web.Response(status=status, text=body, content_type="application/json")
@@ -106,6 +116,7 @@ async def token_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_TokenS
     stand_in = _TokenServer()
     async with stand_in.server:
         yield stand_in
+        stand_in.answering.set()
 
 
 @pytest_asyncio.fixture
@@ -348,3 +359,81 @@ async def test_a_failure_to_get_the_new_token_tells_whether_it_may_pass(
     opa.requests.clear()
     await _store_data(store)
     assert opa.tokens == ["token-2"]
+
+
+def _store_in_ten_paths(store: OpaClient) -> Awaitable[list[object]]:
+    return asyncio.gather(
+        *(_store_data_once(store, {}, path=f"/users/{i}") for i in range(10)),
+        return_exceptions=True,
+    )
+
+
+@pytest.mark.parametrize("old_token", ["none", "expired", "refused"])
+@pytest.mark.asyncio
+async def test_requests_that_need_a_new_token_at_the_same_time_share_one(
+    token_server: _TokenServer, opa: _Opa, store: OpaClient, old_token: str
+) -> None:
+    if old_token != "none":
+        token_server.expires_in = 0 if old_token == "expired" else None
+        await _store_data(store)
+        token_server.expires_in = None
+        opa.refused = {"token-1"}
+        token_server.asked = 0
+
+    results = await _store_in_ten_paths(store)
+
+    assert [result for result in results if isinstance(result, Exception)] == []
+    assert token_server.asked == 1
+
+
+@pytest.mark.asyncio
+async def test_requests_that_wait_for_one_token_fail_together(
+    token_server: _TokenServer, opa: _Opa, store: OpaClient
+) -> None:
+    """Not one after the other, each once its own attempts to get a token have failed."""
+    token_server.error = (503, ERROR)
+
+    results = await _store_in_ten_paths(store)
+
+    assert all(isinstance(result, RetryError) and store_may_recover(result) for result in results)
+    assert token_server.asked == opal_client_config.POLICY_STORE_CONN_RETRY.attempts
+    assert opa.requests == []
+
+    token_server.error = None
+    await _store_data(store)
+    assert opa.tokens == ["token-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_is_cancelled_leaves_the_token_to_the_others(
+    token_server: _TokenServer, opa: _Opa, store: OpaClient
+) -> None:
+    token_server.answering.clear()
+    cancelled = asyncio.ensure_future(_store_data(store))
+    other = asyncio.ensure_future(store.set_policy_data({}, path="/roles"))
+    async with asyncio.timeout(STUCK):
+        await token_server.asking.wait()
+
+    cancelled.cancel()
+    await asyncio.wait({cancelled})
+    token_server.answering.set()
+    await other
+
+    assert opa.tokens == ["token-1"]
+    assert token_server.asked == 1
+
+
+@pytest.mark.asyncio
+async def test_an_oauth_server_that_does_not_answer_is_an_error_that_may_pass(
+    monkeypatch: pytest.MonkeyPatch, token_server: _TokenServer, opa: _Opa, store: OpaClient
+) -> None:
+    monkeypatch.setattr(opa_client, "_TOKEN_REQUEST_TIMEOUT_SECONDS", 0.1)
+    token_server.answering.clear()
+
+    async with asyncio.timeout(STUCK):
+        with capture_logs() as logs, pytest.raises(RetryError) as failed:
+            await _store_data_once(store, {}, path="/users")
+
+    assert store_may_recover(failed.value)
+    assert "OAuth server connection error: TimeoutError" in logs.combined
+    assert opa.requests == []

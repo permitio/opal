@@ -1157,6 +1157,9 @@ names that are gone are under [Removed](#removed).
 - **The OAuth server may leave out `expires_in`**, which is optional in OAuth 2.0. The client failed
   with a `KeyError` on such an answer. Now it uses the token for 60 seconds, and when OPA answers 401
   to it sooner, it gets a new token and sends the request once more.
+- **An OAuth server that does not answer holds up an update for less long.** The client waits 30
+  seconds for a token, logs a WARNING and tries again, where each attempt took 5 minutes. Requests
+  to OPA that need a new token at the same time now ask for one together, not for one each.
 
 #### Dependencies and images
 

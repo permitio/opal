@@ -113,6 +113,9 @@ _CHANGES_PER_PATCH = 1000
 #: update to share one. If it expires sooner, OPA's 401 makes the client ask for a new one.
 _ASSUMED_TOKEN_LIFETIME_SECONDS = 60
 
+#: How long the OAuth server has to answer. A write to OPA holds the lock of its path meanwhile.
+_TOKEN_REQUEST_TIMEOUT_SECONDS = 30
+
 
 def _error_reply_detail(body: str) -> object:
     """A policy store's error reply as the error raised for it shows it.
@@ -592,6 +595,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             "expires": 0,
             "is_lifetime_assumed": False,
         }
+        # the request for a new token that each request to OPA in need of one waits for
+        self._oauth_token_request: asyncio.Task[str | None] | None = None
         self._tls_client_cert = tls_client_cert
         self._tls_client_key = tls_client_key
         self._tls_ca = tls_ca
@@ -671,6 +676,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         async with aiohttp.ClientSession(
             trust_env=True,
+            timeout=aiohttp.ClientTimeout(total=_TOKEN_REQUEST_TIMEOUT_SECONDS),
         ) as session:
             try:
                 async with session.post(
@@ -683,9 +689,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
                 ) as oauth_response:
                     return await _read_token_reply(oauth_response)
-            except aiohttp.ClientError as e:
+            except (aiohttp.ClientError, TimeoutError) as e:
                 logger.warning("OAuth server connection error: {err}", err=describe_error(e))
                 raise
+
+    async def _renew_oauth_token(self) -> str | None:
+        self._oauth_token_cache = await self._get_oauth_token()
+        return self._oauth_token_cache["token"]
 
     async def _get_auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -694,13 +704,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers.update({"Authorization": f"Bearer {self._token}"})
 
         elif self._auth_type == PolicyStoreAuth.OAUTH:
-            if (
-                self._oauth_token_cache["token"] is None
-                or time.time() > self._oauth_token_cache["expires"]
-            ):
-                self._oauth_token_cache = await self._get_oauth_token()
+            token = self._oauth_token_cache["token"]
+            if token is None or time.time() > self._oauth_token_cache["expires"]:
+                if self._oauth_token_request is None or self._oauth_token_request.done():
+                    self._oauth_token_request = asyncio.create_task(self._renew_oauth_token())
+                token = await asyncio.shield(self._oauth_token_request)
 
-            headers.update({"Authorization": f"Bearer {self._oauth_token_cache['token']}"})
+            headers.update({"Authorization": f"Bearer {token}"})
 
         return headers
 
