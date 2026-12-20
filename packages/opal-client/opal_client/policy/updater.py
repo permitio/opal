@@ -223,6 +223,11 @@ class PolicyUpdater:
         """Whether a full bundle was required and none is in the store since."""
         return self._needs_full_update
 
+    @property
+    def has_half_stored_bundle(self) -> bool:
+        """Whether a bundle is being stored, or failed with no whole one stored since."""
+        return bool(self._half_stored)
+
     async def _on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Pub/Sub on_connect callback.
 

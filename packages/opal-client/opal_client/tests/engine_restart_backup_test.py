@@ -181,6 +181,16 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Engine:
     return _Engine(url)
 
 
+def _offline_client(engine: _Engine, backup: Path) -> OpalClient:
+    return OpalClient(
+        policy_store=OpaClient(cache_policy_data=True),
+        inline_opa_enabled=True,
+        inline_opa_options=OpaServerOptions(addr=engine.url.removeprefix("http://")),
+        offline_mode_enabled=True,
+        store_backup_path=str(backup),
+    )
+
+
 @pytest_asyncio.fixture
 async def client(
     opal_server: None,  # noqa: ARG001  # the server the client's settings name
@@ -188,13 +198,7 @@ async def client(
     backup: Path,
 ) -> AsyncIterator[OpalClient]:
     """A client in offline mode whose engine is up and holds the backup."""
-    client = OpalClient(
-        policy_store=OpaClient(cache_policy_data=True),
-        inline_opa_enabled=True,
-        inline_opa_options=OpaServerOptions(addr=engine.url.removeprefix("http://")),
-        offline_mode_enabled=True,
-        store_backup_path=str(backup),
-    )
+    client = _offline_client(engine, backup)
     running = asyncio.create_task(client.start_client_background_tasks())
 
     async def holds_the_backup() -> bool:
@@ -262,3 +266,37 @@ async def test_a_backup_taken_before_the_engine_is_refilled_keeps_the_last_one(
         "policies": NEW_POLICIES,
         "data": NEW_DATA,
     }
+
+
+@pytest.mark.usefixtures("opal_server")
+@pytest.mark.asyncio
+async def test_a_client_stopped_while_it_loads_the_backup_keeps_it(
+    engine: _Engine, backup: Path
+) -> None:
+    client = _offline_client(engine, backup)
+
+    async def has_a_policy() -> bool:
+        return await engine.policies() != {}
+
+    async with client.app.router.lifespan_context(client.app):
+        await _until(has_a_policy)
+
+    assert json.loads(backup.read_text()) == OLD  # noqa: ASYNC240  # a small local file
+
+
+@pytest.mark.usefixtures("opal_server")
+@pytest.mark.asyncio
+async def test_an_engine_that_never_got_a_policy_is_not_backed_up(
+    engine: _Engine, backup: Path
+) -> None:
+    """The next start would take an empty backup for a policy, and say that it is ready."""
+    backup.unlink()  # noqa: ASYNC240  # a small local file
+    client = _offline_client(engine, backup)
+
+    async def up() -> bool:
+        return await engine.policies() == {}
+
+    async with client.app.router.lifespan_context(client.app):
+        await _until(up)
+
+    assert not backup.exists()  # noqa: ASYNC240  # a small local file

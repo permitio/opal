@@ -14,11 +14,13 @@ the OPAL server one that serves its newest commit whole or as a diff.
 """
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+import aiofiles
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -125,6 +127,10 @@ class _Opa:
         self.failures: dict[str, Literal["503", "disconnect", "hold"]] = {}
         self.holding = asyncio.Event()
         self.release = asyncio.Event()
+        self.listed = asyncio.Event()
+        #: Set unless the list of the policies is to be sent later.
+        self.send_list = asyncio.Event()
+        self.send_list.set()
         app = web.Application()
         app.router.add_get("/v1/policies", self._list)
         app.router.add_put("/v1/policies/{id}", self._put_policy)
@@ -137,9 +143,10 @@ class _Opa:
         return self._data_api.data
 
     async def _list(self, _request: web.Request) -> web.Response:
-        return web.json_response(
-            {"result": [{"id": name, "raw": raw} for name, raw in self.policies.items()]}
-        )
+        listed = [{"id": name, "raw": raw} for name, raw in self.policies.items()]
+        self.listed.set()
+        await self.send_list.wait()
+        return web.json_response({"result": listed})
 
     async def _put_policy(self, request: web.Request) -> web.Response:
         name, raw = request.match_info["id"], await request.text()
@@ -504,3 +511,33 @@ async def test_the_next_update_covers_the_directories_of_the_one_that_was_refuse
 
     asked = [directories for directories, _ in policy_server.asked]
     assert asked[1:] == [["service-a"], ["service-a", "service-b"], ["service-b"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_commit_that_comes_during_an_export_is_stored_after_it(
+    policy_server: _PolicyServer, opa: _Opa, tmp_path: Path
+) -> None:
+    """The export would have the policies of one commit and the data of the other."""
+    client = _Client(opa, offline_copy=True)
+    backup = tmp_path / "opa.json"
+    async with client.handling_updates(), aiofiles.open(backup, "w") as writer:
+        await client.update()
+        opa.listed.clear()
+        opa.send_list.clear()
+        export = asyncio.create_task(client.store.full_export(writer))
+        async with asyncio.timeout(STUCK):
+            await opa.listed.wait()
+        policy_server.commits["next"] = NEXT
+        update = asyncio.create_task(client.update())
+        await asyncio.wait({update}, timeout=0.5)  # it ends only if it does not wait
+
+        opa.send_list.set()
+        await export
+        await update
+
+    assert json.loads(backup.read_text()) == {
+        "policies": _policies(BASE),
+        "data": BASE_DATA,
+    }
+    assert opa.policies == _policies(NEXT)

@@ -239,8 +239,8 @@ class OpalClient:
         self._backup_loaded = False
         # How often the inline engine restarted, which leaves it empty
         self._engine_restarts = 0
-        # Whether the engine lost its policies, and no backup was loaded into it since
-        self._engine_lost_policies = False
+        # Whether the inline engine started empty, and may lack what the backup has since
+        self._awaits_refill = False
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
@@ -332,23 +332,37 @@ class OpalClient:
 
     def _expect_refill(self) -> None:
         """Notes that the engine has no policies until the backup or a full bundle is in it."""
-        self._engine_lost_policies = True
+        self._awaits_refill = True
         if self.policy_updater is not None and self.policy_updater:
             self.policy_updater.require_full_update()
 
-    def _backup_holds_more_than_the_engine(self) -> bool:
-        """Whether there is a backup, and the engine lost its policies and was not refilled.
+    def _updaters_refilled_the_engine(self) -> bool:
+        """Whether the server's policy is in the engine, and what else a backup may hold.
 
-        Without policy updates, the data sources are what refills it.
+        That is the data of every data source. With no backup to lose, the policy is enough: a
+        source that never answers must not keep the client without one.
         """
-        if self._engine_lost_policies:
-            if self.policy_updater is not None and self.policy_updater:
-                self._engine_lost_policies = self.policy_updater.needs_full_update
-            elif self.data_updater is not None and self.data_updater:
-                self._engine_lost_policies = not self.data_updater.data_sources_loaded
-            else:
-                self._engine_lost_policies = False
-        return self._engine_lost_policies and Path(self.store_backup_path).is_file()
+        policy_updater, data_updater = self.policy_updater or None, self.data_updater or None
+        if policy_updater is not None and policy_updater.needs_full_update:
+            return False
+        if not Path(self.store_backup_path).is_file():
+            return True
+        if data_updater is not None:
+            return data_updater.data_sources_loaded
+        return policy_updater is not None
+
+    def _may_back_up_the_engine(self) -> bool:
+        """Whether the engine holds one whole version of the policy, and no less than the backup.
+
+        It holds a part of a commit while a bundle is written, and after one it did not take
+        whole.
+        """
+        policy_updater = self.policy_updater or None
+        if policy_updater is not None and policy_updater.has_half_stored_bundle:
+            return False
+        if self._awaits_refill:
+            self._awaits_refill = not self._updaters_refilled_the_engine()
+        return not self._awaits_refill
 
     async def _rehydrate_store(self) -> None:
         """Refills the inline engine after it restarts, which leaves it empty.
@@ -572,6 +586,8 @@ class OpalClient:
 
         If there is a policy store to run, we wait until its up before launching dependent tasks.
         """
+        if self.offline_mode_enabled:
+            self._expect_refill()
         if self._startup_wait and not (
             self.opal_server_connectivity_disabled and Path(self.store_backup_path).is_file()  # noqa: ASYNC240  # a local check, inline
         ):
@@ -615,7 +631,7 @@ class OpalClient:
                     logger.debug("import completed")
                     self._backup_loaded = True
                     if self._engine_restarts == restarts:
-                        self._engine_lost_policies = False
+                        self._awaits_refill = False
             else:
                 logger.warning("policy store backup file wasn't found")
         except Exception:
@@ -625,16 +641,16 @@ class OpalClient:
     async def backup_store(self) -> None:
         """Exports the policy store's data to a backup file.
 
-        While the engine lacks the policies the last backup holds, that backup is kept:
-        the engine restarted, or the backup could not be loaded into it, and neither the
-        backup nor the server's policy is in it yet.
+        The last backup is kept while the engine has less than one whole policy: it started or
+        restarted, and neither the backup nor the server's policy is in it yet, or it has only
+        a part of the last commit.
         """
         try:
             async with self._backup_lock:
-                if self._backup_holds_more_than_the_engine():
+                if not self._may_back_up_the_engine():
                     logger.warning(
-                        "keeping the last policy store backup: the policy engine does not "
-                        "have its policies back yet"
+                        "not backing up the policy store, and keeping the last backup if there "
+                        "is one: the policy engine does not have the whole policy and data yet"
                     )
                     return
                 await self._replace_backup()
@@ -660,10 +676,10 @@ class OpalClient:
                 await self.policy_store.full_export(backup_file)
                 logger.debug("export completed")
 
-            if self._engine_restarts != restarts:
+            if self._engine_restarts != restarts or not self._may_back_up_the_engine():
                 logger.warning(
-                    "keeping the last policy store backup: the policy engine restarted "
-                    "while a new one was written"
+                    "keeping the last policy store backup: the policy engine restarted, or "
+                    "its policy changed, while a new one was written"
                 )
                 return
             # Atomically replace the previous backup (only after the new one is ready)

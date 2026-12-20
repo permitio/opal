@@ -1407,8 +1407,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 "OPAL_OFFLINE_MODE_ENABLED, or build it with cache_policy_data=True"
             )
             raise RuntimeError(msg)
-        policies = await self.get_policies()
-        data = self._policy_data_cache.get_data()
+        # so that a bundle is not written meanwhile
+        async with self._lock:
+            policies = await self.get_policies()
+            data = self._policy_data_cache.get_data()
         await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     @override

@@ -20,6 +20,10 @@ class HalfStoredBundles:
         self._policies: set[Path] = set()
         self._data: set[Path] = set()
 
+    def __bool__(self) -> bool:
+        """Whether there are any: each was fetched for a directory or more."""
+        return bool(self.directories)
+
     def add(self, bundle: PolicyBundle, directories: list[str]) -> None:
         """Notes a bundle, fetched for the directories, before the store writes it."""
         policies, data = _files(bundle)
