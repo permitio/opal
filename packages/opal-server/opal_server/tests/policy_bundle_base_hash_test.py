@@ -39,9 +39,9 @@ from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from git import Repo
 from httpx2 import Response
-from opal_client.update_retry import MAX_RETRY_WAIT_SECONDS
 from opal_common.git_utils.branch_tracker import FETCH_RECORD_NAME, BranchTracker
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder, RepoCloner
+from opal_common.retry_waits import MAX_RETRY_WAIT_SECONDS
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_fetcher import HELD_COMMIT_SECONDS

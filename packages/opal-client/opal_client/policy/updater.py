@@ -21,11 +21,12 @@ from opal_client.pubsub_connection import (
     pubsub_retry_config,
     wait_before_reconnect_reload,
 )
-from opal_client.update_retry import retry_may_help, retry_wait, run_to_end, store_may_recover
+from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
 from opal_common.async_utils import TasksPool
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
+from opal_common.retry_waits import retry_wait
 from opal_common.schemas.data import DataUpdateReport
 from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessage
 from opal_common.schemas.store import TransactionType

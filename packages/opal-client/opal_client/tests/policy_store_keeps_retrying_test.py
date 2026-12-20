@@ -25,12 +25,12 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from opal_client import update_retry
 from opal_client.config import opal_client_config
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.fake_opa_data import FakeOpaData
+from opal_common import retry_waits
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import wait_none
 
@@ -243,8 +243,8 @@ async def opa(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Opa]:
 
 
 def _retry_after(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    monkeypatch.setattr(update_retry, "FIRST_RETRY_WAIT_SECONDS", seconds)
-    monkeypatch.setattr(update_retry, "MAX_RETRY_WAIT_SECONDS", seconds)
+    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", seconds)
+    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", seconds)
 
 
 @pytest.fixture

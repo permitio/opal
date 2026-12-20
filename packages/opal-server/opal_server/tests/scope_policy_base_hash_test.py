@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pygit2
 import pytest
-from opal_client.update_retry import MAX_RETRY_WAIT_SECONDS
 from opal_common.monitoring import metrics
+from opal_common.retry_waits import MAX_RETRY_WAIT_SECONDS
 from opal_common.schemas.policy import PolicyBundle
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config

@@ -767,6 +767,10 @@ opal_common.paths:PathUtils.intermediate_directories staticmethod function (path
 opal_common.paths:PathUtils.is_child_of_directories staticmethod function (path, directories)
 opal_common.paths:PathUtils.non_intersecting_directories staticmethod function (paths)
 opal_common.paths:PathUtils.sort_paths_according_to_explicit_sorting staticmethod function (unsorted_paths, explicit_sorting)
+opal_common.retry_waits module
+opal_common.retry_waits:FIRST_RETRY_WAIT_SECONDS attribute
+opal_common.retry_waits:MAX_RETRY_WAIT_SECONDS attribute
+opal_common.retry_waits:retry_wait function (retries)
 opal_common.schemas module
 opal_common.schemas.data module
 opal_common.schemas.data:CallbackEntry class (opal_common.logging_utils.redaction.RedactedReprMixin, pydantic.BaseModel)

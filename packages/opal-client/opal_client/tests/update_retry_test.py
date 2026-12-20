@@ -1,10 +1,9 @@
-"""How long a failed policy or data update waits for its next attempt, and when there is none.
+"""When a failed policy or data update gets no other attempt.
 
-The wait doubles with each attempt up to MAX_RETRY_WAIT_SECONDS, and is drawn from the upper half
-of that, so that clients that failed together do not all ask again together. A fetch that the
-client refused, or that the source answered with a 4xx, would end the same way again, except for
-the statuses that ask for patience (408, 425 and 429). A write is tried again only when the policy
-store was not reached, or was busy: one it refused would be refused again.
+A fetch that the client refused, or that the source answered with a 4xx, would end the same
+way again, except for the statuses that ask for patience (408, 425 and 429). A write is tried
+again only when the policy store was not reached, or was busy: one it refused would be
+refused again.
 """
 
 from collections.abc import Callable
@@ -12,8 +11,7 @@ from collections.abc import Callable
 import aiohttp
 import httpx
 import pytest
-from opal_client import update_retry
-from opal_client.update_retry import retry_may_help, retry_wait, store_may_recover
+from opal_client.update_retry import retry_may_help, store_may_recover
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
 from opal_common.http_utils import (
@@ -56,27 +54,6 @@ def _after_the_stores_attempts(cause: Exception) -> RetryError:
     with pytest.raises(RetryError) as raised:
         write()
     return raised.value
-
-
-def test_the_wait_grows_to_the_maximum_and_stays_there() -> None:
-    first = update_retry.FIRST_RETRY_WAIT_SECONDS
-    longest = update_retry.MAX_RETRY_WAIT_SECONDS
-    limits = [first, first * 2, first * 4, longest, longest]
-
-    for retries, limit in enumerate(limits):
-        waits = [retry_wait(retries) for _ in range(200)]
-        assert limit / 2 <= min(waits)
-        assert max(waits) <= limit
-
-    assert longest / 2 <= retry_wait(1_000_000) <= longest
-
-
-def test_the_wait_is_not_the_same_for_every_client() -> None:
-    assert len({retry_wait(0) for _ in range(50)}) > 1
-
-
-def test_the_longest_wait_is_a_few_minutes_at_most() -> None:
-    assert update_retry.MAX_RETRY_WAIT_SECONDS <= 5 * 60
 
 
 @pytest.mark.parametrize("make_error", [_aiohttp_status, _httpx_status, _unexpected_status])

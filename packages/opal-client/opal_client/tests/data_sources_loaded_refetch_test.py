@@ -16,11 +16,11 @@ from typing import Any, override
 from unittest.mock import AsyncMock
 
 import pytest
-from opal_client import update_retry
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common import retry_waits
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.schemas.data import (
@@ -101,8 +101,8 @@ def _updater(sources: _Sources, entries: list[DataSourceEntryWithPollingInterval
 @pytest.fixture
 def waits_for_all(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True, raising=False)
-    monkeypatch.setattr(update_retry, "FIRST_RETRY_WAIT_SECONDS", WAIT)
-    monkeypatch.setattr(update_retry, "MAX_RETRY_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", WAIT)
 
 
 async def _wait_until(condition: Callable[[], bool], seconds: float = 5) -> None:

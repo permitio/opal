@@ -23,11 +23,11 @@ import opal_server.policy.bundles.api as bundles_api
 import pytest
 from fastapi import Request, Response
 from git import Repo
-from opal_client import update_retry
 from opal_client.config import opal_client_config
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common import retry_waits
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.store import StoreTransaction
 from opal_common.topics.publisher import ServerSideTopicPublisher
@@ -129,8 +129,8 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _retry_after(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    monkeypatch.setattr(update_retry, "FIRST_RETRY_WAIT_SECONDS", seconds)
-    monkeypatch.setattr(update_retry, "MAX_RETRY_WAIT_SECONDS", seconds)
+    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", seconds)
+    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", seconds)
 
 
 def _serve_from(monkeypatch: pytest.MonkeyPatch, clone_path: Path) -> None:

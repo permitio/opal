@@ -1,4 +1,4 @@
-"""When a failed policy or data update is tried again, and whether it is.
+"""Whether a failed policy or data update is tried again.
 
 The updaters try again what is still failing after the attempts of
 OPAL_POLICY_UPDATER_CONN_RETRY or OPAL_DATA_UPDATER_CONN_RETRY: nothing else would bring
@@ -6,7 +6,6 @@ an update that was sent once.
 """
 
 import asyncio
-import random
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -24,14 +23,6 @@ from opal_common.http_utils import (
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterator
 
-#: The longest wait before the first retry. Each next one may be twice as long.
-FIRST_RETRY_WAIT_SECONDS = 15
-#: The longest wait before any retry.
-MAX_RETRY_WAIT_SECONDS = 120
-
-# more doublings than it takes to reach the longest wait, and few enough for a float
-_MAX_DOUBLINGS = 10
-
 #: The client errors that say "later", not "never".
 _TRANSIENT_CLIENT_ERRORS = (
     HTTPStatus.REQUEST_TIMEOUT,
@@ -47,18 +38,6 @@ _REFUSED_FETCHES = (
     NoMatchingFetchProviderError,
     aiohttp.InvalidURL,
 )
-
-
-def retry_wait(retries: int) -> float:
-    """How many seconds to wait before the next attempt, after ``retries`` retries that failed.
-
-    It is random, so that the clients a server or a data source failed together do not all
-    ask again together.
-    """
-    longest = min(
-        MAX_RETRY_WAIT_SECONDS, FIRST_RETRY_WAIT_SECONDS * 2 ** min(retries, _MAX_DOUBLINGS)
-    )
-    return random.uniform(longest / 2, longest)  # noqa: S311  # jitter, not cryptography
 
 
 def retry_may_help(error: BaseException) -> bool:
