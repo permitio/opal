@@ -1,4 +1,4 @@
-"""Client info must mask sensitive websocket query param values.
+"""Client info lists the open connections, and masks sensitive query param values.
 
 ``/pubsub_client_info`` reports each connected client's websocket query
 params. Values of keys OPAL's log redaction masks (``is_sensitive_name``,
@@ -69,6 +69,27 @@ def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name:
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{name}=v")) as client_info:
         assert client_info.query_params == {name: "v"}
+
+
+def _fail_a_connection(tracker: ClientTracker) -> None:
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)):
+        msg = "the broadcast backbone is down"
+        raise ConnectionError(msg)
+
+
+def test_a_connection_that_fails_is_not_listed() -> None:
+    """Nor does it take with it the client's other connection, which shares its record."""
+    tracker = ClientTracker()
+
+    with pytest.raises(ConnectionError):
+        _fail_a_connection(tracker)
+    assert tracker.clients() == {}
+
+    with tracker.new_client("10.0.0.1", 4243, QueryParams(QUERY)):
+        with pytest.raises(ConnectionError):
+            _fail_a_connection(tracker)
+        assert tracker.clients().keys() == {"fake-client"}
+    assert tracker.clients() == {}
 
 
 def test_pubsub_client_info_route_masks_sensitive_query_params() -> None:

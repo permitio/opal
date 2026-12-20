@@ -144,7 +144,7 @@ class ClientTracker:
         source_port: int | None,
         query_params: QueryParams,
     ) -> Generator[ClientInfo]:
-        """Track a client while its connection is open.
+        """Track a client while its connection is open, however it ends.
 
         The client id is the ``__opal_client_id`` query parameter, else the
         connection's address, else a new id. Connections with the same id
@@ -175,12 +175,14 @@ class ClientTracker:
                 )
             client_info.refcount += 1
             self._clients_by_ids[client_id] = client_info
-        yield client_info
-        with self._client_lock:
-            client_info = self._clients_by_ids.pop(client_id)
-            client_info.refcount -= 1
-            if client_info.refcount >= 1:
-                self._clients_by_ids[client_id] = client_info
+        try:
+            yield client_info
+        finally:
+            with self._client_lock:
+                client_info = self._clients_by_ids.pop(client_id)
+                client_info.refcount -= 1
+                if client_info.refcount >= 1:
+                    self._clients_by_ids[client_id] = client_info
 
     async def on_subscribe(
         self,

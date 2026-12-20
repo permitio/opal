@@ -685,16 +685,19 @@ async def test_a_client_after_a_failed_start_gets_the_other_workers_updates(
 ) -> None:
     """With the stock broadcaster, the reader a first client could not start is started later.
 
-    The worker's first client comes while Redis is down and is refused. The
-    next one, once Redis is back, starts the reader.
+    The worker's first client comes while Redis is down, is refused and is
+    not listed as connected. The next one, once Redis is back, starts the
+    reader.
     """
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     async with FakeRedis() as fake:
         fake.on_accept = "close"
-        async with _serving(_app(_pubsub(fake.url()))) as host:
+        pubsub = _pubsub(fake.url())
+        async with _serving(_app(pubsub)) as host:
             headers = [get_authorization_header(_token())]
             async with connect(f"ws://{host}/ws", additional_headers=headers) as refused:
                 await asyncio.wait_for(refused.wait_closed(), STUCK_AFTER)
+            assert pubsub.client_tracker.clients() == {}
 
             fake.on_accept = "serve"
             async with _peer(host, _token(), ["policy_data"]) as peer:
