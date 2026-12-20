@@ -229,6 +229,7 @@ class PolicyEngineRunner(ABC):
         self._background_tasks: set[asyncio.Task[object]] = set()
         self._on_process_initial_start_callbacks: list[AsyncCallback] = []
         self._on_process_restart_callbacks: list[AsyncCallback] = []
+        self._before_process_restart_callbacks: list[Callable[[], None]] = []
         self._process_was_never_up_before = True
         self._piped_logs_format = piped_logs_format
         # Event that signals when the engine process is fully up **and** healthy.
@@ -409,6 +410,9 @@ class PolicyEngineRunner(ABC):
         environment = self.get_environment()
         _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
+        if not self._process_was_never_up_before:
+            for callback in self._before_process_restart_callbacks:
+                callback()
         logger.info("Running policy engine inline: {} {}", executable_path, logged_arguments)
         self._process = await asyncio.create_subprocess_exec(
             executable_path,
@@ -473,6 +477,16 @@ class PolicyEngineRunner(ABC):
         correctly.
         """
         self._on_process_restart_callbacks.extend(callbacks)
+
+    def register_before_process_restart_callbacks(
+        self, callbacks: list[Callable[[], None]]
+    ) -> None:
+        """Register a function to call before an engine that was up is started again.
+
+        The new engine is empty until the restart callbacks refill it. The
+        functions are not async, so they are done before it can answer.
+        """
+        self._before_process_restart_callbacks.extend(callbacks)
 
     async def _run_start_callbacks(self) -> None:
         """Runs callbacks after OPA process starts."""

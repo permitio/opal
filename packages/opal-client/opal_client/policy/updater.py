@@ -202,6 +202,11 @@ class PolicyUpdater:
         """
         self._needs_full_update = True
 
+    @property
+    def needs_full_update(self) -> bool:
+        """Whether a full bundle was required and none is in the store since."""
+        return self._needs_full_update
+
     async def _on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Pub/Sub on_connect callback.
 

@@ -2,7 +2,7 @@
 
 The engine comes back empty. The client loads its backup, which can be older than what the server
 has, and fetches policy and data from the server. The backup replaces all data in the engine, so the
-fetch has to come after it.
+fetch has to come after it. Until the engine is refilled, the client does not replace the backup.
 
 The engine here is a small HTTP server that answers as OPA does, and that a request can crash. The
 OPAL server answers the policy and data requests, and refuses the pub/sub connections: the client
@@ -241,3 +241,24 @@ async def test_a_backup_that_cannot_be_loaded_does_not_stop_the_refetch(
 
     assert await engine.data() == NEW_DATA
     assert await engine.policies() == NEW_POLICIES
+
+
+@pytest.mark.asyncio
+async def test_a_backup_taken_before_the_engine_is_refilled_keeps_the_last_one(
+    client: OpalClient, engine: _Engine, backup: Path
+) -> None:
+    async def up_and_empty() -> bool:
+        return await engine.policies() == {}
+
+    await engine.crash()
+    await _until(up_and_empty)
+    await client.backup_store()
+    kept = json.loads(backup.read_text())  # noqa: ASYNC240  # a small local file
+    await _wait_for_the_refill(engine)
+    await client.backup_store()
+
+    assert kept == OLD
+    assert json.loads(backup.read_text()) == {  # noqa: ASYNC240  # a small local file
+        "policies": NEW_POLICIES,
+        "data": NEW_DATA,
+    }

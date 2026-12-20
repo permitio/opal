@@ -230,6 +230,10 @@ class OpalClient:
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
         )
         self._backup_loaded = False
+        # How often the inline engine restarted, which leaves it empty
+        self._engine_restarts = 0
+        # Whether the engine lost its policies, and no backup was loaded into it since
+        self._engine_lost_policies = False
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
@@ -311,6 +315,22 @@ class OpalClient:
             return
         await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
 
+    def _on_engine_restart(self) -> None:
+        self._engine_restarts += 1
+        self._expect_refill()
+
+    def _expect_refill(self) -> None:
+        """Notes that the engine has no policies until the backup or a full bundle is in it."""
+        self._engine_lost_policies = True
+        if self.policy_updater is not None and self.policy_updater:
+            self.policy_updater.require_full_update()
+
+    def _backup_holds_more_than_the_engine(self) -> bool:
+        """Whether there is a backup, and the engine lost its policies and was not refilled."""
+        if self._engine_lost_policies and self.policy_updater is not None and self.policy_updater:
+            self._engine_lost_policies = self.policy_updater.needs_full_update
+        return self._engine_lost_policies and Path(self.store_backup_path).is_file()
+
     async def _rehydrate_store(self) -> None:
         """Refills the inline engine after it restarts, which leaves it empty.
 
@@ -331,19 +351,23 @@ class OpalClient:
     ) -> OpaRunner | CedarRunner | Literal[False]:
         if inline_opa_enabled and self.policy_store_type == PolicyStoreTypes.OPA:
             opa_options = inline_opa_options or opal_client_config.INLINE_OPA_CONFIG
-            return OpaRunner.setup_opa_runner(
+            runner = OpaRunner.setup_opa_runner(
                 options=opa_options,
                 piped_logs_format=opal_client_config.INLINE_OPA_LOG_FORMAT,
                 rehydration_callbacks=[self._rehydrate_store],
             )
+            runner.register_before_process_restart_callbacks([self._on_engine_restart])
+            return runner
 
         if inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
             cedar_options = inline_cedar_options or opal_client_config.INLINE_CEDAR_CONFIG
-            return CedarRunner.setup_cedar_runner(
+            runner = CedarRunner.setup_cedar_runner(
                 options=cedar_options,
                 piped_logs_format=opal_client_config.INLINE_CEDAR_LOG_FORMAT,
                 rehydration_callbacks=[self._rehydrate_store],
             )
+            runner.register_before_process_restart_callbacks([self._on_engine_restart])
+            return runner
 
         return False
 
@@ -563,6 +587,7 @@ class OpalClient:
 
     async def load_store_from_backup(self) -> None:
         """Imports the backup file, if exists, to the policy store."""
+        restarts = self._engine_restarts
         try:
             if Path(self.store_backup_path).is_file():  # noqa: ASYNC240  # a local check, inline
                 async with aiofiles.open(self.store_backup_path) as backup_file:
@@ -570,35 +595,64 @@ class OpalClient:
                     await self.policy_store.full_import(backup_file)
                     logger.debug("import completed")
                     self._backup_loaded = True
+                    if self._engine_restarts == restarts:
+                        self._engine_lost_policies = False
             else:
                 logger.warning("policy store backup file wasn't found")
         except Exception:
             logger.exception("failed to load backup data to policy store")
+            self._expect_refill()
 
     async def backup_store(self) -> None:
-        """Exports the policy store's data to a backup file."""
+        """Exports the policy store's data to a backup file.
+
+        While the engine lacks the policies the last backup holds, that backup is kept:
+        the engine restarted, or the backup could not be loaded into it, and neither the
+        backup nor the server's policy is in it yet.
+        """
         try:
             async with self._backup_lock:
-                # os.path.dirname: Path.parent of a bare file name is "." where dirname is ""
-                backup_dir = os.path.dirname(self.store_backup_path)  # noqa: PTH120  # see above
-                await aiofiles.os.makedirs(backup_dir, exist_ok=True)
-                tmp_backup_path = ""
-                async with aiofiles.tempfile.NamedTemporaryFile(
-                    "w",
-                    delete=False,
-                    dir=backup_dir,
-                    suffix=".json.tmp",
-                ) as backup_file:
-                    # A named temporary file's name is its path.
-                    tmp_backup_path = cast("str", backup_file.name)
-                    logger.debug("exporting policy store to backup file...")
-                    await self.policy_store.full_export(backup_file)
-                    logger.debug("export completed")
-
-                # Atomically replace the previous backup (only after the new one is ready)
-                await aiofiles.os.replace(tmp_backup_path, self.store_backup_path)
+                if self._backup_holds_more_than_the_engine():
+                    logger.warning(
+                        "keeping the last policy store backup: the policy engine does not "
+                        "have its policies back yet"
+                    )
+                    return
+                await self._replace_backup()
         except Exception:
             logger.exception("failed to backup policy store")
+
+    async def _replace_backup(self) -> None:
+        restarts = self._engine_restarts
+        # os.path.dirname: Path.parent of a bare file name is "." where dirname is ""
+        backup_dir = os.path.dirname(self.store_backup_path)  # noqa: PTH120  # see above
+        await aiofiles.os.makedirs(backup_dir, exist_ok=True)
+        tmp_backup_path = ""
+        try:
+            async with aiofiles.tempfile.NamedTemporaryFile(
+                "w",
+                delete=False,
+                dir=backup_dir,
+                suffix=".json.tmp",
+            ) as backup_file:
+                # A named temporary file's name is its path.
+                tmp_backup_path = cast("str", backup_file.name)
+                logger.debug("exporting policy store to backup file...")
+                await self.policy_store.full_export(backup_file)
+                logger.debug("export completed")
+
+            if self._engine_restarts != restarts:
+                logger.warning(
+                    "keeping the last policy store backup: the policy engine restarted "
+                    "while a new one was written"
+                )
+                return
+            # Atomically replace the previous backup (only after the new one is ready)
+            await aiofiles.os.replace(tmp_backup_path, self.store_backup_path)
+        finally:
+            # not there any more once it replaced the backup
+            if tmp_backup_path:
+                Path(tmp_backup_path).unlink(missing_ok=True)  # noqa: ASYNC240  # a local file
 
     async def periodically_backup_store(self) -> None:
         """Backs up the policy store every STORE_BACKUP_INTERVAL seconds, for good."""
