@@ -407,12 +407,13 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
 def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
     local_repo: Repo, local_repo_clone: Repo, helpers: Helpers, tmp_path: Path
 ) -> None:
-    """A record git's directory cannot hold (here a link into a directory that is not there).
+    """A record that git's directory does not take (here, as a link to a missing directory).
 
     One WARNING, and the pull brings the remote's commits all the same.
     """
     tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
-    _record(local_repo_clone).symlink_to(tmp_path / "no-such-dir" / "record")
+    new = _record(local_repo_clone).with_name(f"{FETCH_RECORD_NAME}.new")
+    new.symlink_to(tmp_path / "no-such-dir" / "record")
     helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / "2.txt")
 
     with capture_records() as captured:

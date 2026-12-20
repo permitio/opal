@@ -284,6 +284,7 @@ class RepoCloner:
             # As GitPython's clone_from reads a URL.
             url = Git.polish_url(remote_url_for_git(self.url), expand_vars=False)
             Git.check_unsafe_protocols(url)
+            fetch_started = time.time()
             self._git.run(
                 "clone",
                 "--quiet",
@@ -301,7 +302,7 @@ class RepoCloner:
                 timeout_setting=_CLONE_TIMEOUT_SETTING,
             )
             # A clone is a fetch of every branch.
-            record_fetch(partial_clone / ".git")
+            record_fetch(partial_clone / ".git", fetch_started)
             (partial_clone / ".git").rename(Path(self.path) / ".git")
         except GitStoppedError:
             raise

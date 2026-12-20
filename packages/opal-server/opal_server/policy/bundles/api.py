@@ -323,9 +323,9 @@ async def _refuse_a_bundle_behind_the_client(
     Every server's clone is fetched on its own schedule: a client that holds
     such a commit most likely got it from a server whose clone was fetched
     later, and keeps it rather than go back to this clone's older head. A
-    fetch dated before any request held the commit may predate its push, as
-    the pull behind this server's own notification of its older head does.
-    After a fetch dated later, a commit the clone still has not reached is
+    fetch that started before any request held the commit may predate its push,
+    as the pull behind this server's own notification of its older head does.
+    After a fetch that started later, a commit the clone still has not reached is
     not on the branch (a force push took it off, or it was never the
     repository's), and the request gets the full bundle, as before. The
     repo watcher makes the pull the 503 asks for after the ask
@@ -395,8 +395,8 @@ async def get_policy(
                 "clone has a fetch record, when it is the full hash of a commit the "
                 "server's clone has not reached (one the clone does not have, or one "
                 "whose history holds the clone's head: a newer commit, from a server "
-                "whose clone was fetched later) and no fetch of the clone is dated "
-                "after the first request in the last 60 seconds that sent it, the "
+                "whose clone was fetched later) and no fetch of the clone has started "
+                "since the first request in the last 10 minutes that sent it, the "
                 "server asks for a pull and answers 503 with Retry-After. Otherwise "
                 "(an API bundle source included) the full bundle."
             ),

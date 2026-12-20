@@ -1,4 +1,4 @@
-import os  # noqa: TC003  # inspect.signature evaluates annotations
+import os
 import time
 from functools import partial
 from pathlib import Path
@@ -28,22 +28,32 @@ from tenacity import (
 
 # The fetch record of a policy repo clone: a file in its .git whose mtime is
 # when its last successful fetch of the tracked branch (BranchTracker.pull),
-# or the clone itself (RepoCloner), ended. Every worker of the server opens
-# the clone on its own, so the record is a file any process can read.
+# or the clone itself (RepoCloner), started: every commit on the branch by then
+# is in the clone. Every worker of the server opens the clone on its own, so
+# the record is a file any process can read.
 FETCH_RECORD_NAME = "opal-last-fetch"
 # What a second fetch gets once the first used up the time limit: 0 would be no limit.
 _LEAST_FETCH_SECONDS = 0.1
 
 
-def record_fetch(git_dir: str | os.PathLike[str]) -> None:
-    """Date the fetch record of the clone whose .git is ``git_dir`` now.
+def record_fetch(git_dir: str | os.PathLike[str], started: float) -> None:
+    """Date the fetch record of the clone whose .git is ``git_dir``.
 
-    A record that cannot be written is logged and left: the fetch itself
-    succeeded, and the policy it brought is served all the same.
+    The record is dated before it is renamed into place, so that nothing reads
+    it with the time it was made. One that cannot be written is logged and
+    left: the fetch itself succeeded, and the policy it brought is served all
+    the same.
+
+    Args:
+        git_dir: The clone's .git.
+        started: When the fetch started, in epoch seconds.
     """
     record = Path(git_dir) / FETCH_RECORD_NAME
+    new = record.with_name(f"{FETCH_RECORD_NAME}.new")
     try:
-        record.touch()
+        new.touch()
+        os.utime(new, (started, started))
+        new.replace(record)
     except OSError as e:
         logger.warning(
             "Could not record the policy repo clone's fetch in {record}: {error}; "
@@ -54,7 +64,7 @@ def record_fetch(git_dir: str | os.PathLike[str]) -> None:
 
 
 def last_fetch_time(git_dir: str | os.PathLike[str]) -> float | None:
-    """When the last successful fetch of the clone whose .git is ``git_dir`` ended.
+    """When the last successful fetch of the clone whose .git is ``git_dir`` started.
 
     In epoch seconds, as its fetch record says; None without a record that can
     be read (a clone an earlier release made, or one no BranchTracker or
@@ -156,8 +166,8 @@ class BranchTracker:
         (``opal_server.policy_repo.history_rewritten``).
 
         Once the branch is the remote's, the clone's fetch record
-        (record_fetch) is dated: GET /policy reads it to tell how recently
-        the clone saw the remote's branch.
+        (record_fetch) is dated by the start of the fetch: GET /policy reads
+        it to tell how recently the clone saw the remote's branch.
 
         A pull that is stopped, at any point, leaves a clone that the next one
         brings to the remote's. The branch moves only once all of the commit
@@ -180,10 +190,11 @@ class BranchTracker:
                 is gone from the remote, say), which leaves the clone as it
                 was, or the reset failed.
         """
+        started = time.time()
         remote_head = self._fetch()
         if remote_head.hexsha != self.latest_commit.hexsha:
             self._git.run("reset", "--quiet", "--hard", remote_head.hexsha)
-        record_fetch(self._repo.git_dir)
+        record_fetch(self._repo.git_dir, started)
 
         prev = self._prev_commit
         if prev.hexsha == self.latest_commit.hexsha:
