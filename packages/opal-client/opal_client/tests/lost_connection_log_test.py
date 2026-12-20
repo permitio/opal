@@ -15,6 +15,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
 
@@ -97,11 +98,10 @@ def _unreachable_warnings(lines: list[str]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_the_client_warns_when_the_server_does_not_answer_the_load_limit_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    timeout = aiohttp.ClientTimeout(total=0.1)
-    monkeypatch.setattr(aiohttp.client, "DEFAULT_TIMEOUT", timeout)
+async def test_the_client_warns_when_the_server_does_not_answer_the_load_limit_request() -> None:
+    clock = LoopClock()
+    time_limit = aiohttp.client.DEFAULT_TIMEOUT.total
+    assert time_limit is not None
     asked = asyncio.Event()
 
     async def never_answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -114,10 +114,14 @@ async def test_the_client_warns_when_the_server_does_not_answer_the_load_limit_r
         port = server.sockets[0].getsockname()[1]
         limiter = StartupLoadLimiter(f"http://127.0.0.1:{port}", "client-token")
         ask_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
-        with capture_logs() as logs, pytest.raises(TimeoutError):
-            await ask_once(limiter)
+        with capture_logs() as logs:
+            request = asyncio.ensure_future(ask_once(limiter))
+            await asyncio.wait_for(asked.wait(), 30)
+            clock.advance(time_limit + 1)
+            await asyncio.wait({request}, timeout=30)
+        with pytest.raises(TimeoutError):
+            request.result()
 
-    assert asked.is_set()
     [line] = [line for line in logs.text if "server connection error" in line]
     assert "WARNING" in line
     assert "server connection error: TimeoutError" in line
