@@ -27,7 +27,13 @@ class SettingOption(click.Option):
     def handle_parse_result(
         self, ctx: click.Context, opts: Mapping[str, Any], args: list[str]
     ) -> tuple[Any, list[str]]:
-        """Keep the option's text in the context, then read it as click does."""
+        """Keep the option's text in the context, then read it as click does.
+
+        An empty text of a boolean counts as not given, as an empty variable
+        does: click would read it as false.
+        """
+        if self.type.name == click.BOOL.name and not opts.get(self.name, "").strip():
+            opts = {name: text for name, text in opts.items() if name != self.name}
         if self.name in opts:
             ctx.meta.setdefault(_OPTION_TEXTS, {})[self.name] = opts[self.name]
         return super().handle_parse_result(ctx, opts, args)

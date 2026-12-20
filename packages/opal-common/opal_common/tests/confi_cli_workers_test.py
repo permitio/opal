@@ -7,6 +7,7 @@ workers: auth_required_at_start_test.py, client_auth_required_at_start_test.py.)
 """
 
 import os
+from typing import override
 
 import pytest
 from click.testing import CliRunner
@@ -34,6 +35,15 @@ class _SampleConfig(Confi):
     SIGNING_KEY = confi.delay(
         lambda KEY_FORMAT=None: confi.private_key("SIGNING_KEY", None, key_format=KEY_FORMAT)  # noqa: N803  # names the setting it reads
     )
+
+    # deprecated: used as COUNT when it is set
+    OLD_COUNT: str | None = confi.str("OLD_COUNT", None)
+    _deprecated_names = (("COUNT", "OLD_COUNT"),)
+
+    @override
+    def on_load(self) -> None:
+        if self.OLD_COUNT is not None:
+            self.COUNT = int(self.OLD_COUNT)
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +73,6 @@ def _new_process() -> _SampleConfig:
         ("NAME", ["--name", ""]),
         ("COUNT", ["--count", "5"]),
         ("ENABLED", ["--enabled", "off"]),
-        ("ENABLED", ["--enabled", ""]),
         ("ITEMS", ["--items", "a, b"]),
         ("ITEMS", ["--items", '["a,b", "c"]']),
         ("RETRY", ["--retry", '{"attempts": 7}']),
@@ -86,6 +95,90 @@ def test_a_new_process_reads_a_key_option_in_its_format() -> None:
 
     assert isinstance(key, PrivateKey)
     assert key.public_key() == KEY.public_key()
+
+
+@pytest.mark.parametrize(
+    ("variable", "args"),
+    [
+        ("2", ["--count", "5"]),
+        (None, ["--count", "5", "--old-count", "2"]),
+        (None, ["--old-count", "2", "--count", "5"]),
+    ],
+    ids=["variable", "option after", "option before"],
+)
+def test_a_new_process_reads_an_option_whose_deprecated_setting_is_set_too(
+    environment: dict[str, str], variable: str | None, args: list[str]
+) -> None:
+    """Mutation: with the option alone exported, the new process uses the deprecated setting."""
+    if variable is not None:
+        environment["SAMPLE_OLD_COUNT"] = variable
+    config = _run_with(*args)
+    assert config.COUNT == 5
+
+    config.export_options()
+
+    assert _new_process().COUNT == 5
+
+
+@pytest.mark.parametrize(
+    ("package", "config_class", "variable", "args", "name"),
+    [
+        (
+            "opal_client",
+            "OpalClientConfig",
+            ("OPAL_DATA_STORE_CONN_RETRY", '{"attempts": 2}'),
+            ["--data-updater-conn-retry", '{"attempts": 9}'],
+            "DATA_UPDATER_CONN_RETRY",
+        ),
+        (
+            "opal_server",
+            "OpalServerConfig",
+            ("OPAL_SERVER_PORT", "8111"),
+            ["--server-bind-port", "9222"],
+            "SERVER_BIND_PORT",
+        ),
+    ],
+)
+def test_opal_s_options_win_over_deprecated_variables_in_a_new_process(
+    environment: dict[str, str],
+    *,
+    package: str,
+    config_class: str,
+    variable: tuple[str, str],
+    args: list[str],
+    name: str,
+) -> None:
+    load = getattr(pytest.importorskip(f"{package}.config"), config_class)
+    environment[variable[0]] = variable[1]
+    config = load(prefix="OPAL_")
+    result = CliRunner().invoke(config.get_cli_object(), args)
+    assert result.exit_code == 0, result.output
+    given = getattr(config, name)
+    assert given != getattr(load(prefix="OPAL_"), name)
+
+    config.export_options()
+
+    assert getattr(load(prefix="OPAL_"), name) == given
+
+
+@pytest.mark.parametrize("empty", ["", "  "])
+@pytest.mark.parametrize("variable", [None, "true", "false"])
+def test_an_empty_boolean_option_counts_as_unset(
+    environment: dict[str, str], empty: str, variable: str | None
+) -> None:
+    """As an empty variable does: the setting keeps its variable's value, or its default.
+
+    Mutation: read by click, the empty option is false, and turns off what is on by default.
+    """
+    if variable is not None:
+        environment["SAMPLE_ENABLED"] = variable
+    before = dict(environment)
+
+    config = _run_with("--enabled", empty)
+    config.export_options()
+
+    assert config.ENABLED is (variable != "false")
+    assert environment == before
 
 
 def test_only_the_options_given_are_exported(

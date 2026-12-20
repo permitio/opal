@@ -603,6 +603,8 @@ class OpalClientConfig(Confi):
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )
 
+    _deprecated_names = (("DATA_UPDATER_CONN_RETRY", "DATA_STORE_CONN_RETRY"),)
+
     @override
     def on_load(self) -> None:
         """Uses the deprecated DATA_STORE_CONN_RETRY, when set, as DATA_UPDATER_CONN_RETRY."""

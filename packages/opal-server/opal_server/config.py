@@ -2003,6 +2003,8 @@ class OpalServerConfig(Confi):
         "(0 or negative means no timeout).",
     )
 
+    _deprecated_names = (("SERVER_BIND_PORT", "SERVER_PORT"),)
+
     @override
     def on_load(self) -> None:
         """Use a deprecated SERVER_PORT that holds a port number as SERVER_BIND_PORT."""

@@ -19,7 +19,7 @@ from copy import copy
 from enum import Enum
 from functools import cache, partial, wraps
 from pathlib import Path
-from typing import Any, Literal, TypeVar, cast, overload, override
+from typing import Any, ClassVar, Literal, TypeVar, cast, overload, override
 
 import click
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -699,6 +699,9 @@ class Confi:
     treated as sensitive without the flag.
     """
 
+    # Each setting that has a deprecated one, which on_load uses in its place, and that one.
+    _deprecated_names: ClassVar[tuple[tuple[builtins.str, builtins.str], ...]] = ()
+
     def __init__(
         self, prefix: builtins.str | None = None, *, is_model: builtins.bool = True
     ) -> None:
@@ -816,19 +819,23 @@ class Confi:
         self._load_delayed_defaults(changed)
         # on_load may set an entry from a deprecated one; the entry's own option wins.
         self._set_given(given)
-        for name, value in given.items():
-            # An empty text is false to a boolean's option, and leaves its variable unset.
-            self._option_texts[name] = str(value) if isinstance(value, bool) else texts[name]
+        self._option_texts.update({name: texts[name] for name in given})
 
     def export_options(self) -> None:
         """Put the command line's options in this process's environment.
 
         Each goes under the name of its variable, in place of the variable's
         value. A process that this one starts afresh, as uvicorn starts each of
-        several workers, then reads them as it reads any variable.
+        several workers, then reads them as it reads any variable. There, a
+        deprecated setting that is set wins over the one it stands for
+        (``on_load``), so it gets that one's option too.
         """
         for name, text in self._option_texts.items():
             os.environ[self._prefix_key(self._entries[name].key)] = text
+        for name, deprecated in self._deprecated_names:
+            if name in self._option_texts and self._entries[deprecated].value is not None:
+                key = self._prefix_key(self._entries[deprecated].key)
+                os.environ[key] = self._option_texts[name]
 
     def _set_given(self, given: dict[builtins.str, object]) -> None:
         for name, value in given.items():

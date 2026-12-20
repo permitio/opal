@@ -8,7 +8,7 @@ OPAL supports multiple ways to configure your deployment:
 - **Command Line Arguments** - `opal-client --server-url http://localhost:7002 run` (options go before the command)
 - **Configuration Files** - a `.env` or `settings.ini` file in the working directory, or in `/etc/opal` in the OPAL images (see [Configuration Files](#configuration-files))
 
-A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the accepted values, and shows the value unless the setting is sensitive.
+A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. An empty value counts as unset, so the setting keeps its default; an empty command-line option leaves the setting as its variable or default has it. Any other value stops OPAL from starting: it exits with an error that names the setting and the accepted values, and shows the value unless the setting is sensitive.
 
 A number setting takes a whole number, as in `OPAL_FETCHING_WORKER_COUNT=6`, or, for some, such as `OPAL_HTTP_FETCHER_TIMEOUT`, a decimal one too, as in `2.5`. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the kind of number it takes, and shows the value unless the setting is sensitive.
 
