@@ -81,9 +81,8 @@ a file of your own only, with a key or without one, set
 [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts).
 
 :::note Change in OPAL 0.10: the git host's SSH key is checked
-Before 0.10 the server took any SSH host key for the policy repository when
-`OPAL_POLICY_REPO_SSH_KEY` was set (`StrictHostKeyChecking=no`). A host whose key changed since the server first
-met it, or whose key is not the one `~/.ssh/known_hosts` names, is now refused:
+With `OPAL_POLICY_REPO_SSH_KEY` set, a host whose key changed since the server first
+met it, or whose key is not the one `~/.ssh/known_hosts` names, is refused:
 remove the host's line from the record (or from the file that names it) and
 restart the server.
 :::

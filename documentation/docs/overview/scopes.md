@@ -407,10 +407,8 @@ A scope's `policy.auth` says how the server signs in to its repository:
   host and port (after a redirect to `https` on that host too), never to
   another server a redirect points at. A clone's `.git/config` keeps the
   source's URL without its password, and an `http(s)` URL without its user
-  either: the credentials reach git from the stored scope. A clone made by an
-  earlier release loses them from its config at its next fetch, and its
-  reflogs (`.git/logs`, where that release's libgit2 wrote the URL it cloned)
-  go then too.
+  either: the credentials reach git from the stored scope. A clone that holds
+  them loses them at its next fetch, with its reflogs (`.git/logs`).
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
@@ -443,13 +441,11 @@ A scope's `policy.auth` says how the server signs in to its repository:
   directory name in `git_sources` is a hash of the URL and, when the source
   has credentials, of a hash of them (a password's stretched with PBKDF2; the
   credentials are never written out). [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)`=false`
-  names every clone by its URL alone, as earlier releases did, and shares it
-  whatever the credentials.
+  names every clone by its URL alone, and shares it whatever the credentials.
 - Each clone holds `.git/opal-clone-id.json`, which names the clone and says
   how its directory's name was derived. With
   `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS` on, a clone without it, or with one
-  written while the setting was off, may hold what another scope's
-  credentials fetched: it is neither served nor fetched into. The policy
+  written while the setting was off, is neither served nor fetched into. The policy
   route answers 503 for it, as for a clone not made yet, and the next sync of
   its source removes it and clones the source again (a clone a git op of
   another process holds is left for a later sync).
@@ -838,9 +834,8 @@ how many there are, and cuts a topic longer than 100 characters to its first
 `OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE` is set to.
 
 :::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
-Earlier releases let any token publish on any topic over `/ws`. A client token
-can now publish only its statistics, and a refused publish closes the
-connection, with a warning in the server's log. Publish data updates with
+A client token can publish only its statistics on `/ws`, and a refused publish
+closes the connection, with a warning in the server's log. Publish data updates with
 `POST /data/config` (or `POST /scopes/<scope_id>/data/update`) and a
 `datasource` token, or set `OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true` to let
 tokens with an `allowed_scopes` claim publish on their own scopes' topics.
@@ -876,10 +871,8 @@ whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
 :::
 
 :::warning Change in OPAL 0.10: SSH host keys are trusted on first use
-Earlier releases accepted any SSH host key unless
-`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` was set with the git command line. A scope
-source's SSH host key is now recorded on its first fetch or clone, and a later
-op refuses a different key, or, for a host the
+A scope source's SSH host key is recorded on its first fetch or clone, and a
+later op refuses a different key, or, for a host the
 server user's `~/.ssh/known_hosts` names, a key that file does not list (see
 [SSH host keys](#ssh-host-keys)). A host behind a load balancer whose nodes
 have different keys fails on the nodes whose key was not recorded. In
@@ -901,11 +894,10 @@ A scope's data entries are served and published with their topics as
 - A `PUT /scopes` that creates a scope with data entries or changes its `data`
   now makes the scope's connected clients fetch those entries.
 - `GET /scopes/<scope_id>/data` for a scope that is not stored answers an
-  empty configuration, where earlier releases served
-  `OPAL_DATA_CONFIG_SOURCES`'s entries (with an `external_source_url`, it
-  answers as `GET /data/config` does: by default the server fetches that
-  config itself, with the client's token in an `Authorization: Bearer`
-  header, where earlier releases redirected the client there; see
+  empty configuration. With an `external_source_url` in
+  `OPAL_DATA_CONFIG_SOURCES` it answers as `GET /data/config` does: by default
+  the server fetches that config itself, with the client's token in an
+  `Authorization: Bearer` header (see
   [A scope's data sources](#a-scopes-data-sources)).
 :::
 
@@ -923,8 +915,7 @@ that clone is made, and the orphan sweep removes the old one. A source
 without credentials keeps its
 clone's directory name, but on a persistent `OPAL_BASE_DIR` it is cloned
 again once too: an earlier release's clone holds no `.git/opal-clone-id.json`,
-and may hold what another scope's credentials fetched, so it is not served
-(503) until its first sync has replaced it. A probe that checks a clone's last fetch by its directory should find
+so it is not served (503) until its first sync has replaced it. A probe that checks a clone's last fetch by its directory should find
 the clone by the remote URL in its `.git/config`, for example
 `grep -l 'url = git@git.example.com:org/policy.git' git_sources/*/.git/config`,
 or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until
