@@ -2,8 +2,11 @@
 # packages once, gates and tests those builds, and then publishes the same bytes: each image's
 # archive to Docker Hub, and the packages to PyPI. The packages go to PyPI only after every image
 # is on Docker Hub. The publish jobs run in the docker-hub and pypi environments, whose protection
-# rules decide who may release. Once what was published is verified, each image gets a build
-# provenance attestation signed by this workflow.
+# rules decide who may release. Once what was published is verified, latest moves to the images of
+# a GA release, and each image gets a build provenance attestation signed by this workflow.
+#
+# A version is published once. When a job failed, re-run the failed jobs: they publish the same
+# builds. A re-run of every job builds new ones, and stops where the version is already published.
 #
 # Every platform that is published passes the image gate (Trivy, Grype and the waivers): the
 # amd64 and the arm64 image of each archive are scanned, the arm64 one without running it. The
@@ -530,12 +533,12 @@ jobs:
 
   # On a release only, once every image and package passed: each archive, fetched by the artifact
   # ID build-images passed on, as test-images fetched it, is copied to Docker Hub as it is, so the
-  # tags name the bytes that were tested. A GA release also moves latest.
+  # version tag names the bytes that were tested. A tag that already names another image stays.
   #
-  # With rebuild_images.yml's publish, the only job that can write to Docker Hub, and neither
-  # holds a stored credential: no job in this repository does. Docker Hub's OIDC connection for
-  # the OPAL image repositories grants Image Push only to the subject
-  # repo:permitio/opal:environment:docker-hub, the two jobs' environment, and the token it mints
+  # With move-latest and rebuild_images.yml's publish, the only job that can write to Docker Hub,
+  # and none holds a stored credential: no job in this repository does. Docker Hub's OIDC
+  # connection for the OPAL image repositories grants Image Push only to the subject
+  # repo:permitio/opal:environment:docker-hub, the three jobs' environment, and the token it mints
   # lives for 10 minutes. Every other job pulls anonymously; the connection's rule for
   # repo:permitio/opal:* is pull only.
   publish-images:
@@ -546,8 +549,8 @@ jobs:
     environment: docker-hub
     permissions:
       id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
-    # Shared with rebuild_images.yml's publish: a release's push and a weekly rebuild's copy of the
-    # same repository (without a suffix, the only tags a release still pushes) never run at once.
+    # Shared with move-latest and rebuild_images.yml's publish: a release's push and a weekly
+    # rebuild's copy of the same repository never run at once.
     concurrency:
       group: docker-hub-${{ matrix.repository }}
       cancel-in-progress: false
@@ -586,7 +589,6 @@ jobs:
           ARCHIVE: ${{ runner.temp }}/image/image.tar
           REPOSITORY: ${{ matrix.repository }}
           TAG: ${{ needs.version.outputs.tag }}
-          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           # Fail before any copy if the login left nothing skopeo can read, rather than with an
           # anonymous copy's 401.
@@ -594,21 +596,23 @@ jobs:
             echo "::error::the Docker Hub login left no credential skopeo can read; nothing was published"
             exit 1
           fi
-          tags=("$TAG")
-          if [ "$PRERELEASE" != "true" ]; then
-            tags+=(latest)
-          fi
           built=$(skopeo inspect --raw "oci-archive:$ARCHIVE" | sha256sum | cut -d' ' -f1)
-          for tag in "${tags[@]}"; do
-            skopeo copy --all --preserve-digests --retry-times 3 \
-              "oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"
-            pushed=$(skopeo inspect --raw "docker://$REPOSITORY:$tag" | sha256sum | cut -d' ' -f1)
-            if [ "$pushed" != "$built" ]; then
-              echo "::error::$REPOSITORY:$tag is sha256:$pushed, not the tested sha256:$built"
+          published=$(skopeo list-tags --retry-times 3 "docker://$REPOSITORY")
+          if jq -e --arg tag "$TAG" 'any(.Tags[]; . == $tag)' <<<"$published" >/dev/null; then
+            found=$(skopeo inspect --raw "docker://$REPOSITORY:$TAG" | sha256sum | cut -d' ' -f1)
+            if [ "$found" != "$built" ]; then
+              echo "::error::$REPOSITORY:$TAG is already published as sha256:$found, and this run built sha256:$built. Re-run only the failed jobs of the run that published it, or release a new version"
               exit 1
             fi
-            echo "$REPOSITORY:$tag is sha256:$built, the image that was tested"
-          done
+          fi
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "oci-archive:$ARCHIVE" "docker://$REPOSITORY:$TAG"
+          pushed=$(skopeo inspect --raw "docker://$REPOSITORY:$TAG" | sha256sum | cut -d' ' -f1)
+          if [ "$pushed" != "$built" ]; then
+            echo "::error::$REPOSITORY:$TAG is sha256:$pushed, not the tested sha256:$built"
+            exit 1
+          fi
+          echo "$REPOSITORY:$TAG is sha256:$built, the image that was tested"
           echo "sha256:$built" >"$RUNNER_TEMP/digest"
 
       - name: Keep the pushed digest for verify
@@ -628,11 +632,10 @@ jobs:
   # Every step of a job that may mint that token could publish, so this job holds nothing else
   # and runs only the artifact download and the publish action.
   #
-  # It waits for publish-images. PyPI never takes a file name twice, even after a delete, while an
-  # image push can run again: a release whose images were not all published leaves PyPI as it was,
-  # and re-running its failed jobs publishes the images and then the packages. A release keeps its
-  # artifacts 14 days (a dry run 3) for that: once they expire, only a re-run of every job is
-  # left, which builds new images and packages under the version already published.
+  # It waits for publish-images. PyPI never takes a file name twice, even after a delete: a release
+  # whose images were not all published leaves PyPI as it was, and re-running its failed jobs
+  # publishes the images and then the packages. A release keeps its artifacts 14 days (a dry run 3)
+  # for that: once they expire, it takes a new version.
   publish-packages:
     if: github.event_name == 'release'
     needs: [version, build-packages, test-images, test-packages, publish-images, dependency-audit]
@@ -727,6 +730,68 @@ jobs:
           .github/scripts/verify_release.py packages "$PYPI_VERSION"
           --project opal-common --project opal-client --project opal-server
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
+
+  # On a release only, after verify, so once every image and package of the version is published:
+  # latest moves to the image the version tag names. Only the latest GA release of the repository
+  # moves it: a pre-release, or a re-run of an older release, leaves it. One leg per repository, for
+  # the concurrency group that publish-images and the weekly rebuild share.
+  move-latest:
+    if: github.event_name == 'release'
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: docker-hub
+    permissions:
+      contents: read  # the latest release
+      id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
+    concurrency:
+      group: docker-hub-${{ matrix.repository }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+          - name: server
+            repository: permitio/opal-server
+    steps:
+      - name: Check that this is the latest GA release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" = "$TAG" ]; then
+            echo "move=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice title=latest::the latest GA release is $latest, not $TAG; latest stays"
+            echo "move=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Login to Docker Hub (OIDC)
+        if: steps.latest.outputs.move == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: '600'
+        with:
+          username: ${{ vars.DOCKERHUB_ORGANIZATION }}
+
+      - name: Move latest
+        if: steps.latest.outputs.move == 'true'
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://$REPOSITORY:$TAG" "docker://$REPOSITORY:latest"
+          echo "$REPOSITORY:latest is the image of $REPOSITORY:$TAG"
 
   # On a release only, after verify: a build provenance attestation and an SBOM attestation for each
   # image, by the digest publish-images pushed. BuildKit's provenance in the image index is not
@@ -851,6 +916,7 @@ jobs:
       - publish-images
       - publish-packages
       - verify
+      - move-latest
       - attest-images
     if: ${{ always() && github.event_name == 'release' }}
     runs-on: ubuntu-24.04

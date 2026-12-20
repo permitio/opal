@@ -79,6 +79,7 @@ WRITE_PERMISSIONS = {
     ("security.yml", "gitleaks-history", "security-events"),
     ("on_release.yml", "publish-packages", "id-token"),
     ("on_release.yml", "publish-images", "id-token"),
+    ("on_release.yml", "move-latest", "id-token"),
     ("on_release.yml", "attest-images", "id-token"),
     ("on_release.yml", "attest-images", "attestations"),
     ("on_release.yml", "attest-images", "artifact-metadata"),
@@ -1801,7 +1802,9 @@ class TestRelease:
         "publish-images": "docker-hub",
         "publish-packages": "pypi",
     }
-    RELEASE_ONLY = frozenset({"publish-images", "publish-packages", "verify", "attest-images"})
+    RELEASE_ONLY = frozenset(
+        {"publish-images", "publish-packages", "verify", "move-latest", "attest-images"}
+    )
 
     @pytest.fixture
     def workflow(self) -> Workflow:
@@ -1905,7 +1908,7 @@ class TestRelease:
         runs = "\n".join(run_of(step) for step in steps)
 
         assert "skopeo copy --all --preserve-digests" in runs
-        assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"' in runs
+        assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$TAG"' in runs
         assert not any(uses_of(step).startswith("docker/build-push-action@") for step in steps)
 
     def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(
@@ -2158,6 +2161,7 @@ def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc() -> 
 
     assert {(workflow, job_id) for workflow, job_id, _ in logins} == {
         ("on_release.yml", "publish-images"),
+        ("on_release.yml", "move-latest"),
         ("rebuild_images.yml", "publish"),
     }
     for _, _, login in logins:

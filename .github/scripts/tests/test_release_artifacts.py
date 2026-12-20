@@ -184,7 +184,7 @@ RELEASE_RETENTION = "${{ github.event_name == 'release' && 14 || 3 }}"
 def test_a_release_keeps_its_artifacts_two_weeks_and_a_dry_run_three_days() -> None:
     """Re-running failed jobs needs the uploaded archives, packages and digests.
 
-    Once they expire, only a re-run of every job is left, which builds the images again.
+    A re-run of every job builds the images again, and a published version takes no other image.
     """
     uploads = [
         (job_id, step["with"])

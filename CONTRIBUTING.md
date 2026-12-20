@@ -253,7 +253,12 @@ The `on_release.yml` workflow then:
 2. Builds the images for `linux/amd64` and `linux/arm64`, gates them on Trivy and Grype, and
    tests them.
 3. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
-   digests and attests the images.
+   digests, moves the images' `latest` tag when this is the latest final release, and attests the
+   images.
+
+When a job fails, use "Re-run failed jobs" within 14 days: it publishes the same builds. "Re-run
+all jobs" builds new ones, and stops at a version that is already published: release a new version
+instead.
 
 The workflow's dry run on a pull request builds and tests the same artifacts under a
 `0.0.0-dev<run number>` version, and publishes nothing.
