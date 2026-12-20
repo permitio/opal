@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import ipaddress
 import os
 import re
@@ -248,6 +249,8 @@ class PolicyEngineRunner(ABC):
         self._run_task: asyncio.Task[None] | None = None
         # the tasks the runner starts and does not wait for, kept until done
         self._background_tasks: set[asyncio.Task[object]] = set()
+        # those of them that wait until a started engine is healthy
+        self._health_checks: set[asyncio.Task[object]] = set()
         self._on_process_initial_start_callbacks: list[AsyncCallback] = []
         self._on_process_restart_callbacks: list[AsyncCallback] = []
         self._before_process_restart_callbacks: list[Callable[[], None]] = []
@@ -258,8 +261,8 @@ class PolicyEngineRunner(ABC):
         # proceed once the underlying policy engine is ready to accept
         # requests.
         self._engine_ready: asyncio.Event = asyncio.Event()
-        # Set when a started engine failed check_started_engine and was stopped.
-        self._engine_failed: asyncio.Event = asyncio.Event()
+        # Set when the runner is stopped, also before its engine was ready.
+        self._engine_stopped: asyncio.Event = asyncio.Event()
 
     @abstractmethod
     def get_executable_path(self) -> str:
@@ -298,15 +301,15 @@ class PolicyEngineRunner(ABC):
 
         # Wait until the engine process signals it is healthy and ready.
         # The signal is set from within the runner loop once a successful
-        # health-check completes, unless check_started_engine refused the
-        # engine and stopped the runner.
+        # health-check completes, unless the runner is stopped first, as when
+        # check_started_engine refuses the engine.
         ready = asyncio.ensure_future(self._engine_ready.wait())
-        failed = asyncio.ensure_future(self._engine_failed.wait())
+        stopped = asyncio.ensure_future(self._engine_stopped.wait())
         try:
-            await asyncio.wait({ready, failed}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({ready, stopped}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             ready.cancel()
-            failed.cancel()
+            stopped.cancel()
 
         return self
 
@@ -324,7 +327,7 @@ class PolicyEngineRunner(ABC):
         # engine instance so that callers do not receive a stale ready
         # signal from a previous run.
         self._engine_ready.clear()
-        self._engine_failed.clear()
+        self._engine_stopped.clear()
         logger.info("Launching engine runner")
         self._run_task = asyncio.create_task(self._run())
 
@@ -334,12 +337,16 @@ class PolicyEngineRunner(ABC):
         if not should_stop.is_set():
             logger.info("Stopping policy engine runner")
             should_stop.set()
+            # the check that refuses an engine stops the runner itself
+            for health_check in self._health_checks - {asyncio.current_task()}:
+                health_check.cancel()
             self._terminate_engine()
             await asyncio.sleep(1)  # wait for opa process to go down
 
         if self._run_task is not None:
             await self._run_task
         self._run_task = None
+        self._engine_stopped.set()
 
     async def wait_until_done(self) -> None:
         """Waits until the engine runner task is complete.
@@ -349,22 +356,28 @@ class PolicyEngineRunner(ABC):
         if self._run_task is not None:
             await self._run_task
 
+    def _engine_runs(self) -> bool:
+        return self._process is not None and self._process.returncode is None
+
     def _terminate_engine(self) -> None:
         logger.info("Stopping policy engine")
-        if self._process is None:
-            # no engine process was started yet: there is nothing to terminate
+        if self._process is None or not self._engine_runs():
+            # Not started, or ended: its process id may belong to another process by now.
             return
         # Should kill group (There would be a parent shell process and a child opa process)
-        os.killpg(self._process.pid, signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError):  # it ended just now
+            os.killpg(self._process.pid, signal.SIGTERM)
 
     async def _run(self) -> None:
         should_stop = self._init_events()
+        stopped = asyncio.create_task(should_stop.wait())
         while not should_stop.is_set():
-            for task in asyncio.as_completed(
-                [self._run_process_until_terminated(), should_stop.wait()]
-            ):
-                await task
-                break
+            run = self._start_background_task(self._run_process_until_terminated())
+            await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if run.done():
+                await run
+            elif not self._engine_runs():
+                run.cancel()  # it waits to start the engine again
 
     async def pipe_logs(self) -> None:
         """Gets a stream of logs from the opa process, and logs it into the main opal log."""
@@ -457,7 +470,6 @@ class PolicyEngineRunner(ABC):
                     "Stopping the policy engine: {reason}", reason=str(e)
                 )
                 await self.stop()
-                self._engine_failed.set()
             except Exception as e:  # noqa: BLE001  # logged; the engine is checked again at its next start
                 logger.error(  # noqa: TRY400  # repeats at each restart of the engine: one line per start
                     "Engine failed health check: {err}", err=e
@@ -468,7 +480,9 @@ class PolicyEngineRunner(ABC):
                 # lifecycle callbacks (initial start or rehydration).
                 await self._run_start_callbacks()
 
-        self._start_background_task(_set_ready_when_healthy())
+        health_check = self._start_background_task(_set_ready_when_healthy())
+        self._health_checks.add(health_check)
+        health_check.add_done_callback(self._health_checks.discard)
 
         if self._piped_logs_format != EngineLogFormat.NONE:
             # A panic is not detected when the logs are not piped
@@ -479,7 +493,7 @@ class PolicyEngineRunner(ABC):
             "Policy engine exited with return code: {}",
             return_code,
         )
-        if return_code > 0:  # exception in running process
+        if return_code > 0 and not self._init_events().is_set():  # exception in running process
             msg = f"Policy engine exited with return code: {return_code}"
             raise RuntimeError(msg)
         return return_code
@@ -526,11 +540,14 @@ class PolicyEngineRunner(ABC):
             logger.info("Running policy engine rehydration callbacks")
             self._start_background_task(self._run_callbacks(self._on_process_restart_callbacks))
 
-    def _start_background_task(self, coroutine: Coroutine[Any, Any, object]) -> None:
+    def _start_background_task(
+        self, coroutine: Coroutine[Any, Any, object]
+    ) -> asyncio.Task[object]:
         """Runs the coroutine in a task the runner keeps a reference to until it is done."""
         task = asyncio.create_task(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _wait_for_engine_health(self, process: asyncio.subprocess.Process) -> None:
         """Checks the engine that runs as ``process`` until it is healthy.

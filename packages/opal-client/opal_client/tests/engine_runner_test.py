@@ -1,4 +1,6 @@
 import asyncio
+import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,7 @@ from opal_client.engine.options import (
     LogLevel,
     OpaServerOptions,
 )
-from opal_client.engine.runner import OpaRunner
+from opal_client.engine.runner import OpaRunner, PolicyEngineRunner
 from opal_common.tests.log_capture import capture_records, starting_with
 from tenacity import stop_after_attempt
 
@@ -132,3 +134,98 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
 
     [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
     assert late["message"].startswith("The policy engine is not healthy after 30 checks")
+
+
+def _never_healthy(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unhealthy() -> bool:
+        return False
+
+    monkeypatch.setattr(runner, "health_check", unhealthy)
+
+
+def _starts(tmp_path: Path) -> int:
+    """How often an engine was started whose script appends a line to the file ``starts``."""
+    starts = tmp_path / "starts"
+    return len(starts.read_text().splitlines()) if starts.exists() else 0
+
+
+async def _wait_for(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(20):
+        while not condition():  # noqa: ASYNC110  # a process that starts or ends sets no event
+            await asyncio.sleep(0.01)
+
+
+def _signals(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The process groups that are signalled from now on; each signal finds its group gone."""
+    groups: list[int] = []
+    send = os.killpg
+
+    def signal_a_group_that_is_gone(group: int, number: int) -> None:
+        groups.append(group)
+        send(group, number)
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", signal_a_group_that_is_gone)
+    return groups
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["exit 3", "exit 0", "kill -9 $$"])
+async def test_the_stop_just_after_the_engine_ended_leaves_no_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, command)
+    _never_healthy(runner, monkeypatch)
+    tasks = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: runner._process is not None and runner._process.returncode is not None)
+    signalled = _signals(monkeypatch)
+
+    await runner.stop()
+
+    assert signalled == []
+    assert asyncio.all_tasks() == tasks
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"trap 'exit 3' TERM\necho >> {tmp_path}/starts\nwhile :; do sleep 0.1; done",
+    )
+    _never_healthy(runner, monkeypatch)
+    tasks = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+    signalled = _signals(monkeypatch)
+
+    await runner.stop()
+    await _wait_for(lambda: asyncio.all_tasks() == tasks)
+
+    assert runner._process is not None
+    assert signalled == [runner._process.pid]
+    assert runner._process.returncode == 3
+    assert _starts(tmp_path) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_stop_of_an_engine_that_is_not_healthy_yet_ends_the_wait_for_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+
+    async def use_the_engine() -> None:
+        async with runner:
+            await runner.wait_until_done()
+
+    with capture_records() as records:
+        use = asyncio.create_task(use_the_engine())
+        await _wait_for(lambda: _starts(tmp_path) == 1)
+        await runner.stop()
+        await asyncio.wait_for(use, timeout=10)
+
+    assert starting_with(records.deployed, "Engine failed health check") == []

@@ -942,6 +942,8 @@ names that are gone are under [Removed](#removed).
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
   and the wait before the next one. A connection that the client ends itself stays at INFO.
+- **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
+  stop failed with a `ProcessLookupError`, or the client started the engine once more.
 - **The example compose file shows callbacks that the client reads**
   ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
   JSON, so a client that copied it did not start.
