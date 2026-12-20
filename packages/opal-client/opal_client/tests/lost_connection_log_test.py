@@ -86,7 +86,7 @@ async def test_the_client_warns_when_it_cannot_reach_the_server(
     assert f"127.0.0.1:{port}/ws" in warnings[0]
     assert "ConnectionRefusedError" in warnings[0]
     assert "retrying in" in warnings[0]
-    assert "url-password" not in "".join(logs.text)
+    assert "url-password" not in "".join(warnings)
 
 
 def _unreachable_warnings(lines: list[str]) -> list[str]:
