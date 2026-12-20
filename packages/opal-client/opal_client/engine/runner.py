@@ -562,9 +562,7 @@ class PolicyEngineRunner(ABC):
         environment = self.get_environment()
         _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
-        if not self._process_was_never_up_before:
-            for callback in self._before_process_restart_callbacks:
-                callback()
+        self._tell_that_the_engine_is_gone()
         logger.info("Running policy engine inline: {} {}", executable_path, logged_arguments)
         self._no_engine.clear()
         try:
@@ -600,6 +598,7 @@ class PolicyEngineRunner(ABC):
             code=return_code,
             errors=f". Its errors: {errors}" if errors else "",
         )
+        self._tell_that_the_engine_is_gone()  # now, as it may start again only after a wait
         if time.monotonic() - started_at < _LONGEST_RESTART_WAIT_SECONDS:
             raise _EngineExitError(return_code)
 
@@ -684,10 +683,16 @@ class PolicyEngineRunner(ABC):
     ) -> None:
         """Register a function to call before an engine that was up is started again.
 
+        It is called when the engine has ended by itself, and at each new start.
         The new engine is empty until the restart callbacks refill it. The
         functions are not async, so they are done before it can answer.
         """
         self._before_process_restart_callbacks.extend(callbacks)
+
+    def _tell_that_the_engine_is_gone(self) -> None:
+        if not self._process_was_never_up_before:
+            for callback in self._before_process_restart_callbacks:
+                callback()
 
     async def _run_start_callbacks(self) -> None:
         """Runs callbacks after OPA process starts."""

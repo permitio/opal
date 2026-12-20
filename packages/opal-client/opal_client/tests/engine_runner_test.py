@@ -5,7 +5,7 @@ import os
 import signal
 import time
 from collections.abc import Callable, Generator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -494,6 +494,23 @@ async def test_an_engine_that_ends_by_itself_is_one_warning_and_starts_again_aft
     assert _lines(records, "Could not run the policy engine") == []
     [first, second] = starting_with(records.deployed, "Policy engine exited")
     assert second["time"] - first["time"] >= timedelta(seconds=0.5)
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_an_engine_that_was_up_is_told_before_the_wait_to_start_it_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client says from then on that it is not ready, and not only once the wait is over."""
+    runner = _engine(tmp_path, monkeypatch, "exit 3")
+    _never_healthy(runner, monkeypatch)
+    runner._process_was_never_up_before = False
+    told: list[datetime] = []
+    runner.register_before_process_restart_callbacks([lambda: told.append(datetime.now(UTC))])
+
+    with capture_records() as records:
+        await _run_until(runner, records, "Policy engine exited")
+
+    assert told[-1] >= starting_with(records.deployed, "Policy engine exited")[0]["time"]
 
 
 @pytest.mark.asyncio
