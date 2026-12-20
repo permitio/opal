@@ -1121,6 +1121,19 @@ names that are gone are under [Removed](#removed).
   force. The next update now brings those files back too, and leaves the data of data updates as it
   is. With `OPAL_OFFLINE_MODE_ENABLED`, an update that deletes a data file the engine no longer has
   does not fail any more.
+- **A change to one `data.json` leaves the other data under its folder in OPA.** A commit that
+  changed or deleted `x/data.json` also removed the data of an unchanged `x/y/data.json`, and what
+  data updates had written under `x`. Now the client writes only what the commit changes. A full
+  policy bundle also removes the data of files that are gone from the repo, which it used to leave.
+  Where data updates wrote under the same folder, the client sends OPA a `PATCH` of `/v1/data`, so
+  a `system.authz` policy of your own must allow it. See
+  [Track a Git repository](/tutorials/track_a_git_repo).
+- **An update is tried again after an error of the OAuth server.** With
+  `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, when the OAuth server answered a 5xx status with a JSON body,
+  the client failed with a `KeyError` and did not store the policy or data until the next update.
+  Now it tries again, as when OPA itself answers 5xx, and a WARNING gives the status. Credentials
+  that the OAuth server refuses are not sent again until the next update. See
+  [`OPAL_POLICY_STORE_AUTH_OAUTH_SERVER`](/getting-started/configuration#opal_policy_store_auth_oauth_server).
 
 #### Dependencies and images
 
@@ -1188,6 +1201,8 @@ names that are gone are under [Removed](#removed).
 - **setuptools is no longer installed with the packages.** OPAL does not use it when it runs. An
   environment whose own code imports it must install it itself. The images still ship it, for
   `pip install` of packages that build with it.
+- **dpath is no longer installed with opal-client.** An environment whose own code imports it must
+  install it itself.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with

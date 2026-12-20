@@ -166,3 +166,16 @@ def test_offline_copy_writes_into_a_list_element() -> None:
     cache.set("/arr/0/b", 2)
 
     assert cache.get_data() == {"arr": [{"a": 1, "b": 2}]}
+
+
+def test_offline_copy_reads_a_path_as_opa_does() -> None:
+    """OPA percent-decodes each key of a path, and a "*" in one is no wildcard."""
+    cache = OpaStaticDataCache()
+
+    cache.set("/a%20b/c%2Fd", {"*": 1, "e": 1})
+    cache.patch("/a%20b", [{"op": "add", "path": "/c~1d/100%25", "value": 1}])
+    assert cache.get_data() == {"a b": {"c/d": {"*": 1, "e": 1, "100%": 1}}}
+
+    cache.delete("/a%20b/c%2Fd/*")
+    cache.delete("/a%20b/missing/e")
+    assert cache.get_data() == {"a b": {"c/d": {"e": 1, "100%": 1}}}

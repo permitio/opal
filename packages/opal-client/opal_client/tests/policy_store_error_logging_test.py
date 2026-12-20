@@ -16,7 +16,7 @@ from opal_client.config import opal_client_config
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
-from opal_common.schemas.policy import DataModule
+from opal_common.schemas.policy import DataModule, PolicyBundle
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 from pydantic import BaseModel
@@ -92,6 +92,17 @@ def _opa_with_token() -> OpaClient:
     return _opa(opa_auth_token=FAKE_KEY, auth_type=PolicyStoreAuth.TOKEN)
 
 
+def _data_file_change(text: str) -> PolicyBundle:
+    """A commit that changes the data file of the folder a, and nothing else."""
+    return PolicyBundle(
+        manifest=["a/data.json"],
+        hash="2",
+        old_hash="1",
+        data_modules=[DataModule(path="a", data=text)],
+        policy_modules=[],
+    )
+
+
 OPA_CALLS = {
     "set_policy": lambda c: c.set_policy(policy_id="p", policy_code="package p"),
     "get_policy": lambda c: c.get_policy("p"),
@@ -102,9 +113,7 @@ OPA_CALLS = {
     "delete_policy_data": lambda c: c.delete_policy_data(path="/a"),
     "get_data": lambda c: c.get_data("/a"),
     "get_data_with_input": lambda c: c.get_data_with_input("a", _Input()),
-    "set_policies-data-module": lambda c: c._set_policy_data_from_bundle_data_module(
-        DataModule(path="a", data="{}")
-    ),
+    "set_policies-data-module": lambda c: c.set_policies(_data_file_change("{}")),
 }
 
 
@@ -147,9 +156,8 @@ async def test_opa_oauth_error_log_omits_client_credentials() -> None:
 @pytest.mark.asyncio
 async def test_opa_non_json_data_module_log_omits_module_contents() -> None:
     client = _opa_with_token()
-    module = DataModule(path="a", data='{"api_key": "' + FAKE_KEY)
     with capture_logs() as logs:
-        await client._set_policy_data_from_bundle_data_module(module)
+        await client.set_policies(_data_file_change('{"api_key": "' + FAKE_KEY))
 
     assert "bundle contains non-json data module: /a" in logs.combined
     assert "JSONDecodeError: Unterminated string" in logs.combined

@@ -87,9 +87,11 @@ In general `data.json` files are mostly meant for backward as a backward compati
 We recommend you use dynamic updates with data-sources-config for a more efficient and up-to-date approach.
 However, if you choose to utilize data.json files, here are a few important points to consider:
 
-- The OPAL server looks for any file matching `.*data.json` and not just `data.json`
+- The OPAL server takes only files named exactly `data.json`
 - The data from the files will be nested in the policy-store under the path of it's folder (i.e. `/foldername/data.json` in the repo will be loaded under ` /v1/data/foldername`)
-- When loaded into a path the data will override all in that path (it won't merge) - use different folders to avoid overrides
+- The files of nested folders go together: `foldername/sub/data.json` is loaded under `/v1/data/foldername/sub`, next to the data of `foldername/data.json`, and in place of a `sub` key that `foldername/data.json` may have
+- When a commit changes a file, the client writes what changed, and leaves what data sources and data updates wrote elsewhere under the same folder. Where a file and a data update have the same key, the last write wins, and a full policy bundle writes all keys of the files again - use different folders to avoid that
+- When a file is deleted from the repo, the client removes its data with the next policy update. Only a file that was deleted while the client was not running leaves its data in an OPA that kept running (or that was loaded from an offline backup), because the client cannot tell it from data that others wrote: delete it from OPA, or restart OPA
 
 ### 3) OPAL Server notifies its OPAL clients about policy updates {#policy-update-message}
 

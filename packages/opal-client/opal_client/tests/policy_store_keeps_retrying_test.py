@@ -28,6 +28,7 @@ from opal_client.config import opal_client_config
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.opa_client import OpaClient
+from opal_client.tests.fake_opa_data import FakeOpaData
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import wait_none
 
@@ -115,11 +116,11 @@ class _PolicyServer:
 
 
 class _Opa:
-    """Keeps policies, and data by its first path segment, as OPA does. It refuses BROKEN."""
+    """Keeps policies and data as OPA does. It refuses BROKEN."""
 
     def __init__(self) -> None:
         self.policies: _Files = {}
-        self.data: dict[str, Any] = {}
+        self._data_api = FakeOpaData()
         #: What the write of a policy file meets, by the file's id.
         self.failures: dict[str, Literal["503", "disconnect", "hold"]] = {}
         self.holding = asyncio.Event()
@@ -128,10 +129,12 @@ class _Opa:
         app.router.add_get("/v1/policies", self._list)
         app.router.add_put("/v1/policies/{id}", self._put_policy)
         app.router.add_delete("/v1/policies/{id}", self._delete_policy)
-        app.router.add_put("/v1/data", self._put_all_data)
-        app.router.add_put("/v1/data/{name}", self._put_data)
-        app.router.add_delete("/v1/data/{name}", self._delete_data)
+        self._data_api.add_routes(app)
         self.server = TestServer(app)
+
+    @property
+    def data(self) -> dict[str, Any]:
+        return self._data_api.data
 
     async def _list(self, _request: web.Request) -> web.Response:
         return web.json_response(
@@ -158,19 +161,6 @@ class _Opa:
         if self.policies.pop(request.match_info["id"], None) is None:
             return web.json_response({"code": "resource_not_found"}, status=404)
         return web.json_response({})
-
-    async def _put_all_data(self, request: web.Request) -> web.Response:
-        self.data = await request.json()
-        return web.Response(status=204)
-
-    async def _put_data(self, request: web.Request) -> web.Response:
-        self.data[request.match_info["name"]] = await request.json()
-        return web.Response(status=204)
-
-    async def _delete_data(self, request: web.Request) -> web.Response:
-        if self.data.pop(request.match_info["name"], None) is None:
-            return web.json_response({"code": "resource_not_found"}, status=404)
-        return web.Response(status=204)
 
 
 async def _until(condition: Callable[[], bool]) -> None:
@@ -233,8 +223,7 @@ async def policy_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Polic
 @pytest_asyncio.fixture
 async def opa(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Opa]:
     # the store's own attempts, whose waits are set when its module is imported
-    for write in (OpaClient.set_policy, OpaClient.delete_policy_data):
-        monkeypatch.setattr(write.retry, "wait", wait_none())
+    monkeypatch.setattr(OpaClient.set_policy.retry, "wait", wait_none())
     stand_in = _Opa()
     await stand_in.server.start_server()
     try:
