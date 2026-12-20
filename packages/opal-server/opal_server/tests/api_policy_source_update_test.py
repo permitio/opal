@@ -14,7 +14,7 @@ import os
 import re
 import tarfile
 import zlib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from logging import WARNING
 from pathlib import Path
@@ -590,6 +590,32 @@ async def test_a_refused_bundle_is_not_downloaded_again_while_its_etag_is_the_sa
     assert "the last policy stays served" in record["message"]
     assert record["exception"] is None
     assert len(updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_applied_bundle_leaves_no_git_running(
+    tmp_path: Path, process_table: Callable[[], list[tuple[int, int, int, str]]]
+) -> None:
+    """GitPython keeps a git cat-file for each repo it has open."""
+
+    def _kept() -> set[int]:
+        return {
+            pid
+            for pid, parent, _group, command in process_table()
+            if parent == os.getpid() and "cat-file" in command
+        }
+
+    bundle_server = BundleServer(with_etag=True)
+    async with bundle_server.test_server() as server:
+        source = _source(server, str(tmp_path / "clone"), tmp_path)
+        before = _kept()
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
+        after_the_first = _kept() - before
+        bundle_server.bundle = _bundle(V2)
+        await _check(source)
+
+    assert after_the_first == set()
+    assert _kept() - before == set()
 
 
 @pytest.mark.asyncio

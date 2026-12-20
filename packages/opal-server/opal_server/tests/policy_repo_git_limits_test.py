@@ -633,11 +633,35 @@ async def test_a_push_while_the_server_was_down_is_fetched_when_it_starts(
     pushed = policy_repo.origin.commit(branch)
     policy_repo.branch = branch
 
-    async with _running(policy_repo):
-        pass
+    with capture_records() as logs:
+        async with _running(policy_repo):
+            pass
 
+    assert _errors(logs) == []
     assert policy_repo.head() == pushed
     assert policy_repo.updates == [(first, pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_watcher_that_stopped_has_ended_the_git_it_kept_running(
+    policy_repo: _PolicyRepo, process_table: Callable[[], list[tuple[int, int, int, str]]]
+) -> None:
+    """GitPython keeps a git cat-file for each clone it has open."""
+
+    def _kept() -> set[int]:
+        return {
+            pid
+            for pid, parent, _group, command in process_table()
+            if parent == os.getpid() and "cat-file" in command
+        }
+
+    before = _kept()
+    async with _running(policy_repo) as watcher:
+        while_it_ran = _kept() - before
+
+    assert while_it_ran
+    assert _kept() & while_it_ran == set()
+    assert watcher._watcher is not None  # held until here: not ended by the garbage collector
 
 
 @pytest.mark.asyncio

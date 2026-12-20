@@ -290,6 +290,8 @@ class TarFileToLocalGitExtractor:
         local_git = _open_repo(clone_path)
         prev_commit = local_git.commit(prev_hash) if prev_hash is not None and prev_hash else None
         new_commit = local_git.commit(new_hash) if new_hash is not None and new_hash else None
+        # Ends the git that GitPython keeps running; a later read starts another.
+        local_git.close()
         return local_git, prev_commit, new_commit
 
     def _commit_from(

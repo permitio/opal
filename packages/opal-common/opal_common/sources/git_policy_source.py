@@ -142,6 +142,14 @@ class GitPolicySource(BasePolicySource):
         return repo
 
     @override
+    async def stop(self) -> None:
+        """Stops checking, then closes the clone, for which GitPython keeps a git running."""
+        await super().stop()
+        async with self._update_lock:  # a webhook's check that ends now still uses the clone
+            if self._tracker is not None:
+                self._tracker.repo.close()
+
+    @override
     async def check_for_changes(self) -> None:
         """Check the remote for changes (BasePolicySource.check_for_changes).
 
