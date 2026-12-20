@@ -973,7 +973,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         Failed operations are tried again at the end (recursively). This
         overcomes issues of misordering (e.g. setting a renamed policy before
-        deleting the old one, or setting a policy before its dependencies)
+        deleting the old one, or setting a policy before its dependencies, or
+        deleting one before the policies that use it)
         """
         while True:
             failed_ops: list[Callable[[], Awaitable[Response | None]]] = []

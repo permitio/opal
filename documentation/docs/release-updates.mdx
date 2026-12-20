@@ -1199,6 +1199,9 @@ names that are gone are under [Removed](#removed).
   force. The next update now brings those files back too, and leaves the data of data updates as it
   is. With `OPAL_OFFLINE_MODE_ENABLED`, an update that deletes a data file the engine no longer has
   does not fail any more.
+- **A commit may delete a policy together with a library that it uses.** OPA refuses to delete a
+  policy file while another one uses a function of it. When the library came first, the client gave
+  up, and no later commit was stored either. Now it tries again after the other deletes.
 - **A change to one `data.json` leaves the other data under its folder in OPA.** A commit that
   changed or deleted `x/data.json` also removed the data of an unchanged `x/y/data.json`, and what
   data updates had written under `x`. Now the client writes only what the commit changes. A full

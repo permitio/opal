@@ -1,12 +1,16 @@
-"""OPA's data API over a document in memory, for tests of what the client's writes leave in OPA."""
+"""OPA's data and policy APIs in memory, for tests of what the client's writes leave in OPA."""
 
 import asyncio
 import json
+import posixpath
+import re
 from copy import deepcopy
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import unquote
 
 from aiohttp import web
+
+type _Path = tuple[str, ...]
 
 
 class _RefusedError(Exception):
@@ -20,11 +24,15 @@ class FakeOpaData:
 
     A PUT replaces everything at its path, and makes the objects above it that are missing. A
     PATCH is applied whole or not at all. A path that is not there, or that is under a value that
-    is no document, is answered 404.
+    is no document, is answered 404, and data at the path of a rule 400.
+
+    Of ``/v1/query`` it knows the one query that the client makes, for the keys at a path.
     """
 
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
+        #: The paths of the rules, which are among the keys that a query finds.
+        self.rules: set[_Path] = set()
         #: The method and the path of each write, as they came.
         self.writes: list[tuple[str, str]] = []
         #: What the next writes meet. "down" answers 503 and writes nothing, "lost" writes and
@@ -32,14 +40,36 @@ class FakeOpaData:
         self.faults: list[Literal["down", "lost", "held"] | None] = []
         self.holding = asyncio.Event()
         self.release = asyncio.Event()
+        #: The statuses that the next queries are answered with. OPA's is 500 for a rule that fails.
+        self.query_failures: list[int] = []
 
     def add_routes(self, app: web.Application) -> None:
         for method in ("PUT", "PATCH", "DELETE"):
             app.router.add_route(method, "/v1/data{path:.*}", self._answer)
+        app.router.add_post("/v1/query", self._query)
+
+    async def _query(self, request: web.Request) -> web.Response:
+        if self.query_failures:
+            return web.json_response({"code": "internal_error"}, status=self.query_failures.pop(0))
+        query = re.fullmatch(r"_ = data((?:\[.+\])?)\[key\]", (await request.json())["query"])
+        assert query is not None
+        path = cast("list[str]", json.loads(query[1].replace('"]["', '","') or "[]"))
+        value: Any = self.data
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        keys: list[object] = [*range(len(value))] if isinstance(value, list) else []
+        if isinstance(value, dict):
+            keys = [*value]
+        keys += [rule[len(path)] for rule in self.rules if [*rule[: len(path)]] == path]
+        return web.json_response({"result": [{"key": key} for key in keys]} if keys else {})
 
     async def _answer(self, request: web.Request) -> web.Response:
         path = request.raw_path.removeprefix("/v1/data")
         body = await request.text()
+        clean = posixpath.normpath(path) if path.strip("/") else ""
+        if path != clean:
+            moved = 301 if path.endswith("/") else 307
+            return web.Response(status=moved, headers={"Location": f"/v1/data{clean}".rstrip("/")})
         self.writes.append((request.method, path))
         fault = self.faults.pop(0) if self.faults else None
         if fault == "down":
@@ -47,39 +77,104 @@ class FakeOpaData:
         if fault == "held":
             self.holding.set()
             await self.release.wait()
-        # the document is under a key of its own, so that its root is written like any other path
-        root = {"data": deepcopy(self.data)}
+        is_new_only = request.headers.get("If-None-Match") == "*"
         try:
-            if request.method == "PUT":
-                is_new_only = request.headers.get("If-None-Match") == "*"
-                if not _put(root, _keys(path), json.loads(body), only_if_absent=is_new_only):
-                    return web.Response(status=304)
-            elif request.method == "DELETE":
-                _apply(root, "remove", _keys(path))
-            else:
-                for action in json.loads(body):
-                    _apply(
-                        root,
-                        action["op"],
-                        _action_keys(path, action["path"]),
-                        action.get("value"),
-                    )
+            data = self._written(request.method, path, json.loads(body or "null"), is_new_only)
         except _RefusedError as refused:
             return web.json_response({"code": "refused"}, status=refused.status)
-        if not isinstance(root.get("data"), dict):
-            return web.json_response({"code": "refused"}, status=400)
-        self.data = root["data"]
+        self.data = data
         return web.json_response({}, status=503) if fault == "lost" else web.Response(status=204)
+
+    def _written(self, method: str, path: str, body: object, is_new_only: bool) -> dict[str, Any]:  # noqa: FBT001
+        """The data as the request leaves it."""
+        # the document is under a key of its own, so that its root is written like any other path
+        root = {"data": deepcopy(self.data)}
+        if method == "PUT":
+            _put(root, _keys(path), body, only_if_absent=is_new_only)
+        elif method == "PATCH":
+            _patch(root, path, body)
+        elif path:
+            _apply(root, "remove", _keys(path))
+        else:
+            raise _RefusedError(405)
+        data = root.get("data")
+        if not isinstance(data, dict) or any(_is_there(data, rule) for rule in self.rules):
+            raise _RefusedError(400)
+        return data
+
+
+class FakeOpaPolicies:
+    """Answers the policy API as OPA does, for modules of a few forms.
+
+    OPA compiles all its modules at each write, and answers 400 when they do not compile: when one
+    uses a package that none of them has (it must use a function of it), when two have the same
+    ``default`` rule, and when a rule is at the path of data.
+    """
+
+    def __init__(self, data: FakeOpaData) -> None:
+        self.modules: dict[str, str] = {}
+        self._data = data
+
+    def add_routes(self, app: web.Application) -> None:
+        app.router.add_get("/v1/policies", self._list)
+        app.router.add_put("/v1/policies/{id:.+}", self._put)
+        app.router.add_delete("/v1/policies/{id:.+}", self._delete)
+
+    async def _list(self, _request: web.Request) -> web.Response:
+        return web.json_response(
+            {"result": [{"id": name, "raw": raw} for name, raw in self.modules.items()]}
+        )
+
+    async def _put(self, request: web.Request) -> web.Response:
+        return self._compile({**self.modules, request.match_info["id"]: await request.text()})
+
+    async def _delete(self, request: web.Request) -> web.Response:
+        gone = request.match_info["id"]
+        if gone not in self.modules:
+            return web.json_response({"code": "resource_not_found"}, status=404)
+        return self._compile({name: raw for name, raw in self.modules.items() if name != gone})
+
+    def _compile(self, modules: dict[str, str]) -> web.Response:
+        packages = {_package(raw) for raw in modules.values()}
+        used = {
+            tuple(name.split("."))
+            for raw in modules.values()
+            for name in re.findall(r"^import data\.(\S+)$", raw, re.MULTILINE)
+        }
+        rules = [
+            (*_package(raw), name)
+            for raw in modules.values()
+            for name in re.findall(r"^default (\w+) :=", raw, re.MULTILINE)
+        ]
+        if (
+            used - packages
+            or len(set(rules)) < len(rules)
+            or any(raw.rstrip().endswith(":=") for raw in modules.values())
+            or any(_is_there(self._data.data, rule) for rule in rules)
+        ):
+            return web.json_response({"code": "invalid_parameter"}, status=400)
+        self.modules = modules
+        self._data.rules = set(rules)
+        return web.json_response({})
+
+
+def _package(raw: str) -> _Path:
+    return tuple(raw.split()[1].split("."))
+
+
+def _is_there(document: object, path: _Path) -> bool:
+    for key in path:
+        if not isinstance(document, dict) or key not in document:
+            return False
+        document = document[key]
+    return True
 
 
 def _keys(path: str) -> list[str]:
+    if re.search("%(?![0-9A-Fa-f]{2})", path):
+        raise _RefusedError(400)
     trimmed = path.strip("/")
     return ["data", *(unquote(key) for key in trimmed.split("/"))] if trimmed else ["data"]
-
-
-def _action_keys(path: str, action_path: str) -> list[str]:
-    keys = _keys(f"{path.strip('/')}/{action_path.strip('/')}")
-    return [key.replace("~1", "/").replace("~0", "~") for key in keys]
 
 
 def _index(items: list[Any], key: str) -> int:
@@ -88,8 +183,8 @@ def _index(items: list[Any], key: str) -> int:
     return int(key)
 
 
-def _put(root: dict[str, Any], keys: list[str], value: object, *, only_if_absent: bool) -> bool:
-    """Puts the value at the path, and returns whether it did."""
+def _put(root: dict[str, Any], keys: list[str], value: object, *, only_if_absent: bool) -> None:
+    """Puts the value at the path. In a list, it goes before the item that is there."""
     parent: Any = root
     for key in keys[:-1]:
         if isinstance(parent, dict):
@@ -98,10 +193,22 @@ def _put(root: dict[str, Any], keys: list[str], value: object, *, only_if_absent
             parent = parent[_index(parent, key)]
         else:
             raise _RefusedError(404)
-    if only_if_absent and isinstance(parent, dict) and keys[-1] in parent:
-        return False
+    if isinstance(parent, list):
+        _index(parent, keys[-1])
+    if only_if_absent and (isinstance(parent, list) or _is_there(parent, (keys[-1],))):
+        raise _RefusedError(304)
     _write(parent, "add", keys[-1], value)
-    return True
+
+
+def _patch(root: dict[str, Any], path: str, actions: object) -> None:
+    if not isinstance(actions, list):
+        raise _RefusedError(400)
+    for action in actions:
+        if action["op"] not in {"add", "remove", "replace"}:
+            raise _RefusedError(400)
+        keys = _keys(f"{path}/{action.get('path', '').strip('/')}")
+        keys = [key.replace("~1", "/").replace("~0", "~") for key in keys]
+        _apply(root, action["op"], keys, action.get("value"))
 
 
 def _apply(root: dict[str, Any], op: str, keys: list[str], value: object = None) -> None:
