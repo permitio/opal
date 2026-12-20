@@ -1008,6 +1008,14 @@ names that are gone are under [Removed](#removed).
 - **A first clone of the policy repository that is cut short is made again.** With
   `OPAL_POLICY_REPO_REUSE_CLONE_PATH=true`, a server killed in the middle of it left half a clone,
   which the next one could not use.
+- **A renamed branch or tag no longer stops the updates of the policy repository.** Outside scopes
+  mode, when a team deleted the branch `release` and made `release/1.0`, or the other way round,
+  every later fetch of the clone failed, whichever branch the server tracked. The server now fetches
+  the tracked branch alone, without tags. With `OPAL_POLICY_REPO_REUSE_CLONE_PATH=true` (the server
+  image sets it), a server that starts with
+  [`OPAL_POLICY_REPO_MAIN_BRANCH`](/getting-started/configuration#opal_policy_repo_main_branch) on a
+  branch made after its clone fetches that branch, and removes the deleted branches whose names clash
+  with it, with a WARNING that names them, where it stopped until someone deleted the clone.
 - **A first scope clone always has its time limit.** When the check of the source's URL used up
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
   git was started with no limit at all. The clone now fails with an error that names the setting,

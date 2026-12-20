@@ -70,6 +70,8 @@ class _PolicyRepo:
     server: GitHttpServer
     base: Path
     processes_with: Callable[[str], list[tuple[int, int, str]]]
+    #: OPAL_POLICY_REPO_MAIN_BRANCH of the server that starts next.
+    branch: str = "master"
     #: The updates a watcher reported, as (old head, head).
     updates: list[tuple[str, str]] = field(default_factory=list)
     #: The signals a watcher that failed stopped its worker with.
@@ -85,7 +87,7 @@ class _PolicyRepo:
 
     @property
     def origin_head(self) -> str:
-        return str(self.origin.repo.references["refs/heads/master"].target)
+        return str(self.origin.repo.references[f"refs/heads/{self.branch}"].target)
 
     def git_groups(self) -> set[int]:
         """The process groups of the gits that talk to the server now."""
@@ -97,7 +99,7 @@ class _PolicyRepo:
             return None
         repo = pygit2.Repository(str(self.clone))
         try:
-            return str(repo.references["refs/heads/master"].target)
+            return str(repo.references[f"refs/heads/{self.branch}"].target)
         finally:
             repo.free()
 
@@ -105,7 +107,7 @@ class _PolicyRepo:
         """Commit, and have the server stop in the middle of its next fetch; the commit."""
         self.server.stalled.clear()
         self.server.stall_after = 1024
-        return self.origin.commit("master", {"big.bin": os.urandom(_BIG)})
+        return self.origin.commit(self.branch, {"big.bin": os.urandom(_BIG)})
 
     def recover(self) -> None:
         self.server.stall_after = None
@@ -123,7 +125,7 @@ class _PolicyRepo:
                 clone_subdirectory_prefix="clone",
                 use_fixed_path=True,
             ),
-            branch_name="master",
+            branch_name=self.branch,
             polling_interval=polling_interval,
         )
         assert isinstance(task, PolicyWatcherTask)
@@ -475,6 +477,35 @@ async def test_a_restarted_server_repairs_the_clone_a_killed_checkout_left(
 
     assert repaired
     assert _errors(logs) == []
+    assert policy_repo.head() == pushed
+    assert (policy_repo.clone / "new.rego").read_text() == "package new\n"
+
+
+@pytest.mark.parametrize(("old", "new"), [("release", "release/1.0"), ("release/1.0", "release")])
+@pytest.mark.asyncio
+async def test_a_restarted_server_tracks_the_branch_that_replaced_its_last_one(
+    policy_repo: _PolicyRepo, old: str, new: str
+) -> None:
+    """The restart keeps the clone, and git cannot hold the two in one."""
+    policy_repo.origin.branch(old)
+    policy_repo.branch = old
+    async with _running(policy_repo):
+        pass
+    policy_repo.origin.delete(old)
+    policy_repo.origin.branch(new)
+    replaced = policy_repo.origin.commit(new, {"new.rego": "package new\n"})
+    policy_repo.branch = new
+
+    with capture_records() as logs:
+        async with _running(policy_repo) as watcher:
+            tracked = policy_repo.head()
+            pushed = policy_repo.origin.commit(new)
+            await _webhook(watcher)
+            await _webhooks_done(watcher)
+
+    assert _errors(logs) == []
+    assert tracked == replaced
+    assert policy_repo.updates == [(replaced, pushed)]
     assert policy_repo.head() == pushed
     assert (policy_repo.clone / "new.rego").read_text() == "package new\n"
 

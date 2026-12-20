@@ -608,6 +608,11 @@ opal_common.git_utils.process_group:WATCHDOG_SCRIPT attribute
 opal_common.git_utils.process_group:live_members function (pgid)
 opal_common.git_utils.process_group:stop_group function (proc, grace, *, kill_wait, what)
 opal_common.git_utils.process_group:watched_argv function (argv, *, prelude=...)
+opal_common.git_utils.ref_clash module
+opal_common.git_utils.ref_clash:REFS_NOT_WRITTEN attribute
+opal_common.git_utils.ref_clash:branches_to_log function (branches)
+opal_common.git_utils.ref_clash:folders_of function (ref)
+opal_common.git_utils.ref_clash:refs_in_the_way function (ref, refs)
 opal_common.git_utils.repo_cloner module
 opal_common.git_utils.repo_cloner:CloneResult class ()
 opal_common.git_utils.repo_cloner:CloneResult.__init__ function (repo)

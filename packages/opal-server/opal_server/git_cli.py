@@ -92,6 +92,7 @@ from opal_common.git_utils.process_group import (
     WATCHDOG_SCRIPT,
     live_members,
 )
+from opal_common.git_utils.ref_clash import REFS_NOT_WRITTEN, branches_to_log, folders_of
 from opal_common.git_utils.url_credentials import (
     CREDENTIAL_ENV,
     CREDENTIAL_HELPER,
@@ -1721,14 +1722,6 @@ def _remove_clone_dirs(repo_path: Path) -> bool:
 # clone's lock file).
 OnGone = Callable[[bool | None], None]
 
-# git's exit status for a fetch that ran to its end and could not write every
-# ref: one that clashes with a ref the clone holds (_RefClash), or whose lock
-# is taken. A fetch git could not make or finish (no connection, no such
-# repository, a refused credential) ends with 128.
-_REFS_NOT_WRITTEN = 1
-# How many branches a log line names.
-_LOGGED_BRANCHES = 10
-
 
 def _direct_refs(repo_path: Path) -> dict[str, str]:
     """Return what each ref of the clone names, by its name, without the symbolic ones (HEAD)."""
@@ -1743,15 +1736,6 @@ def _direct_refs(repo_path: Path) -> dict[str, str]:
         repo.free()
 
 
-def _folders_of(ref: str) -> list[str]:
-    """Return every folder ``ref`` is in: refs/a and refs, for refs/a/b."""
-    folders = []
-    while "/" in ref:
-        ref = ref.rpartition("/")[0]
-        folders.append(ref)
-    return folders
-
-
 def _folder_refspecs(asked: Sequence[str], refs: Container[str]) -> list[str]:
     """Return the refspecs of the refs in ``refs`` that are a folder of one ``asked`` writes.
 
@@ -1762,7 +1746,7 @@ def _folder_refspecs(asked: Sequence[str], refs: Container[str]) -> list[str]:
     found = []
     for refspec in asked:
         source, _, destination = refspec.removeprefix("+").partition(":")
-        sources, destinations = _folders_of(source), _folders_of(destination)
+        sources, destinations = folders_of(source), folders_of(destination)
         for above, folder in zip(sources, destinations, strict=False):
             wider = f"+{above}*:{folder}*"
             if folder in refs and wider not in asked and wider not in found:
@@ -1776,7 +1760,7 @@ class _RefClash:
 
     git cannot hold a ref ``release`` beside a ref ``release/1.0``. Once the
     remote has deleted one and made the other, every fetch that brings the new
-    one into a clone that holds the old one ends with _REFS_NOT_WRITTEN. Only
+    one into a clone that holds the old one ends with REFS_NOT_WRITTEN. Only
     the remote knows which branches it deleted, so a second fetch removes their
     refs, with git's own --prune: before it writes the new refs, and never a
     ref whose branch the remote still has.
@@ -1846,9 +1830,6 @@ class _RefClash:
             return
         metrics.increment("opal_server.scopes.git_ref_clashes_healed")
         prefix = f"refs/remotes/{self.remote}/"
-        named = ", ".join(name.removeprefix(prefix) for name in replaced[:_LOGGED_BRANCHES])
-        if len(replaced) > _LOGGED_BRANCHES:
-            named += f" and {len(replaced) - _LOGGED_BRANCHES} more"
         logger.warning(
             "Healed the scope clone {path} of {url}, whose fetch failed: removed the "
             "branches its remote deleted and whose names clash with a branch it has now "
@@ -1856,16 +1837,16 @@ class _RefClash:
             "names one of them finds its branch missing",
             path=self.repo_path,
             url=self.url,
-            branches=named,
+            branches=branches_to_log([name.removeprefix(prefix) for name in replaced]),
         )
 
     def _put_back_unreplaced(self, repo: pygit2.Repository, before: dict[str, str]) -> list[str]:
         """Return the refs of ``before`` that a new ref took the place of; put back the others."""
         now = set(repo.listall_references())
-        folders = {folder for name in now for folder in _folders_of(name)}
+        folders = {folder for name in now for folder in folders_of(name)}
         replaced = []
         for name in sorted(before.keys() - now):
-            if name in folders or not now.isdisjoint(_folders_of(name)):
+            if name in folders or not now.isdisjoint(folders_of(name)):
                 replaced.append(name)
                 continue
             if self.prune:
@@ -1911,7 +1892,7 @@ async def _fetch_past_a_clash(
         if on_started is not None:
             on_started()
 
-    op.held_at = _REFS_NOT_WRITTEN
+    op.held_at = REFS_NOT_WRITTEN
     try:
         await fetch(asked, tips, prune=clash.prune, timeout=timeout, on_started=_git_starts)
     except _OpHeldError as e:

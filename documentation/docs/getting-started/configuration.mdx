@@ -1222,7 +1222,7 @@ Prefix for the local git folder.
 
 Default: `False`
 
-Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run. The server image sets it to `true`.
+Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run. The server image sets it to `true`. A reused clone of a git policy repository that does not hold the branch of `OPAL_POLICY_REPO_MAIN_BRANCH` yet fetches it when the server starts.
 
 #### OPAL_POLICY_REPO_MAIN_BRANCH
 

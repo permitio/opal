@@ -2,12 +2,14 @@ import math
 import os
 import time
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from git import GitCommandError, Repo
 from git.objects.commit import Commit
 from opal_common.config import opal_common_config
+from opal_common.git_utils import branch_tracker
 from opal_common.git_utils.branch_tracker import (
     FETCH_RECORD_NAME,
     BranchTracker,
@@ -466,3 +468,245 @@ def test_the_clone_is_repacked_once_it_holds_many_packs(
     assert packs_after_the_pulls == 3
     assert len(list(packs.glob("*.pack"))) < 3
     assert tracker.latest_commit == local_repo.head.commit
+
+
+@pytest.fixture
+def fetch_limits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The time limit of each git fetch the test runs; git itself runs with none."""
+    limits: list[float] = []
+    run = CloneGit.run
+
+    def _run(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        if command == "fetch":
+            limits.append(kwargs["timeout"])
+            kwargs["timeout"] = 0
+        run(git, command, *args, **kwargs)
+
+    monkeypatch.setattr(CloneGit, "run", _run)
+    return limits
+
+
+def _branches(repo: Repo) -> set[str]:
+    """The refs of the clone's branches, and of the remote's that it holds."""
+    return {ref.path for ref in repo.references if not ref.path.startswith("refs/tags/")}
+
+
+def _clone_tracking(local_repo: Repo, branch: str) -> Repo:
+    """A clone that tracked ``branch`` until its server stopped."""
+    path = Path(local_repo.working_dir).parent / "kept"
+    clone = Repo.clone_from(str(local_repo.working_dir), path, branch=branch)
+    BranchTracker(clone, branch_name=branch, retry_config=_NO_RETRY)
+    return clone
+
+
+def _replace_branches(repo: Repo, helpers: Helpers, old: tuple[str, ...], new: str) -> Commit:
+    """Delete the branches ``old`` of the remote and make ``new``; its head, a new commit."""
+    helpers.create_new_file_commit(repo, Path(repo.working_dir) / "replaced.txt")
+    repo.git.branch("-D", *old)
+    repo.git.branch(new)
+    return cast(Commit, repo.head.commit)
+
+
+def _logged(captured: CapturedRecords, level: str) -> list[str]:
+    return [r["message"] for r in captured.deployed if r["level"].name == level]
+
+
+@pytest.mark.parametrize("tag", [False, True], ids=["no-tag", "tag-of-that-name"])
+def test_a_kept_clone_gets_a_tracked_branch_that_is_newer_than_it(
+    local_repo: Repo, local_repo_clone: Repo, helpers: Helpers, *, tag: bool
+) -> None:
+    """The setting names a branch made after the clone; a tag of its name is not taken for it."""
+    if tag:
+        local_repo_clone.git.update_ref("refs/tags/fresh", "HEAD")
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / "2.txt")
+    local_repo.git.branch("fresh")
+
+    with capture_records() as captured:
+        tracker = BranchTracker(local_repo_clone, branch_name="fresh", retry_config=_NO_RETRY)
+
+    assert local_repo_clone.active_branch.name == "fresh"
+    assert tracker.latest_commit == local_repo_clone.head.commit == local_repo.head.commit
+    assert (Path(local_repo_clone.working_dir) / "2.txt").exists()
+    assert _logged(captured, "WARNING") == _logged(captured, "ERROR") == []
+
+
+@pytest.mark.parametrize("tracked_before", [True, False], ids=["tracked-before", "never-tracked"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (("release",), "release/1.0"),
+        (("release",), "release/1/0"),
+        (("release/1.0", "release/2.0"), "release"),
+    ],
+)
+def test_a_kept_clone_tracks_a_branch_whose_name_clashes_with_deleted_ones(
+    local_repo: Repo, helpers: Helpers, old: tuple[str, ...], new: str, *, tracked_before: bool
+) -> None:
+    """Only the branches in the way leave the clone, and one WARNING names them."""
+    for branch in (*old, "rel", "release-2"):
+        local_repo.git.branch(branch)
+    clone = _clone_tracking(local_repo, old[0] if tracked_before else "master")
+    before = _branches(clone)
+    head = _replace_branches(local_repo, helpers, old, new)
+
+    with capture_records() as captured:
+        tracker = BranchTracker(clone, branch_name=new, retry_config=_NO_RETRY)
+
+    assert clone.active_branch.name == new
+    assert tracker.latest_commit == clone.head.commit == head
+    assert (Path(clone.working_dir) / "replaced.txt").exists()
+    folders = ("refs/heads", "refs/remotes/origin")
+    gone = {f"{folder}/{branch}" for folder in folders for branch in old}
+    made = {f"{folder}/{new}" for folder in folders}
+    assert _branches(clone) == (before - gone) | made
+    warnings = _logged(captured, "WARNING")
+    assert len(warnings) == 1, warnings
+    assert f": {', '.join(old)}. " in warnings[0], warnings
+    assert _logged(captured, "ERROR") == []
+
+    local_repo.git.switch(new)
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / "next.txt")
+    assert tracker.pull() == (True, head, local_repo.head.commit)
+
+
+def test_a_clone_whose_deleted_branch_was_pruned_by_hand_tracks_the_new_one(
+    local_repo: Repo, helpers: Helpers
+) -> None:
+    """``git remote prune origin``, as git's error says, leaves the clone's local branch."""
+    local_repo.git.branch("release")
+    clone = _clone_tracking(local_repo, "release")
+    head = _replace_branches(local_repo, helpers, ("release",), "release/1.0")
+    clone.git.remote("prune", "origin")
+
+    tracker = BranchTracker(clone, branch_name="release/1.0", retry_config=_NO_RETRY)
+
+    assert clone.active_branch.name == "release/1.0"
+    assert tracker.latest_commit == head
+
+
+@pytest.mark.parametrize("kind", ["heads", "tags"])
+@pytest.mark.parametrize(("old", "new"), [("v1", "v1/0"), ("v1/0", "v1")])
+def test_another_branch_or_tag_that_is_replaced_does_not_stop_the_pulls(
+    local_repo: Repo, helpers: Helpers, kind: str, old: str, new: str
+) -> None:
+    """Though the clone holds the old one, which git cannot hold beside the new one."""
+    local_repo.git.update_ref(f"refs/{kind}/{old}", "HEAD")
+    tracker = BranchTracker(_clone_tracking(local_repo, "master"), retry_config=_NO_RETRY)
+    local_repo.git.update_ref("-d", f"refs/{kind}/{old}")
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / "2.txt")
+    local_repo.git.update_ref(f"refs/{kind}/{new}", "HEAD")
+
+    has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit
+
+
+@pytest.mark.parametrize("connected", [True, False], ids=["no-such-branch", "no-connection"])
+def test_a_fetch_the_remote_fails_is_not_made_again(
+    local_repo: Repo, helpers: Helpers, fetch_limits: list[float], *, connected: bool
+) -> None:
+    """Nothing says then that the remote deleted the branch in the way, which the clone keeps."""
+    local_repo.git.branch("release")
+    clone = _clone_tracking(local_repo, "release")
+    before, head = _branches(clone), clone.head.commit
+    if not connected:
+        _replace_branches(local_repo, helpers, ("release",), "release/1.0")
+        root = Path(local_repo.working_dir)
+        root.rename(root.parent / "moved")
+
+    with capture_records() as captured, pytest.raises(GitFailedError):
+        BranchTracker(clone, branch_name="release/1.0", retry_config=_NO_RETRY)
+
+    assert len(fetch_limits) == 1
+    assert _branches(clone) == before
+    assert clone.active_branch.name == "release"
+    assert clone.head.commit == head
+    errors = _logged(captured, "ERROR")
+    assert len(errors) == 1, errors
+    assert "'release/1.0' (OPAL_POLICY_REPO_MAIN_BRANCH)" in errors[0], errors
+    assert _logged(captured, "WARNING") == []
+
+
+def test_a_fetch_that_cannot_write_its_ref_is_not_made_again_with_no_branch_in_the_way(
+    local_repo: Repo, local_repo_clone: Repo, helpers: Helpers, fetch_limits: list[float]
+) -> None:
+    """The ref is locked: git ends with the status it has for a branch in the way."""
+    tracker = BranchTracker(local_repo_clone, retry_config=_NO_RETRY)
+    before = _branches(local_repo_clone)
+    helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / "2.txt")
+    lock = Path(local_repo_clone.git_dir) / "refs" / "remotes" / "origin" / "master.lock"
+    lock.touch()
+
+    with pytest.raises(GitCommandError):
+        tracker.pull()
+
+    assert len(fetch_limits) == 1
+    lock.unlink()
+    assert _branches(local_repo_clone) == before
+
+
+@pytest.mark.parametrize(
+    ("limit", "left"),
+    [(60.0, 15.0), (45.0, 0.1), (0.0, 0.0)],
+    ids=["some-left", "used-up", "no-limit"],
+)
+def test_the_second_fetch_gets_what_the_first_left_of_the_time_limit(
+    local_repo: Repo,
+    helpers: Helpers,
+    fetch_limits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    limit: float,
+    left: float,
+) -> None:
+    """The first takes 45 seconds. One that left none is not followed by one with no limit (0)."""
+    local_repo.git.branch("release")
+    clone = _clone_tracking(local_repo, "release")
+    _replace_branches(local_repo, helpers, ("release",), "release/1.0")
+    now = 1000.0
+    run = CloneGit.run
+
+    def _slow_fetch(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        nonlocal now
+        if command == "fetch":
+            now += 45
+        run(git, command, *args, **kwargs)
+
+    monkeypatch.setattr(CloneGit, "run", _slow_fetch)
+    monkeypatch.setattr(branch_tracker, "time", SimpleNamespace(monotonic=lambda: now))
+
+    BranchTracker(clone, branch_name="release/1.0", retry_config=_NO_RETRY, fetch_timeout=limit)
+
+    assert fetch_limits == [limit, pytest.approx(left)]
+
+
+def test_a_start_after_a_second_fetch_that_failed_tracks_the_branch(
+    local_repo: Repo,
+    helpers: Helpers,
+    fetch_limits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until then the clone serves what it served before."""
+    local_repo.git.branch("release")
+    clone = _clone_tracking(local_repo, "release")
+    served = clone.head.commit
+    head = _replace_branches(local_repo, helpers, ("release",), "release/1.0")
+    run = CloneGit.run
+
+    def _cut_second_fetch(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        if command == "fetch" and fetch_limits:
+            raise GitCommandError(["git", "fetch"], 128, "the connection was cut")
+        run(git, command, *args, **kwargs)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(CloneGit, "run", _cut_second_fetch)
+        with pytest.raises(GitFailedError):
+            BranchTracker(clone, branch_name="release/1.0", retry_config=_NO_RETRY)
+    served_after = clone.head.commit
+
+    tracker = BranchTracker(clone, branch_name="release/1.0", retry_config=_NO_RETRY)
+
+    assert served_after == served
+    assert tracker.latest_commit == clone.head.commit == head
+    assert len(fetch_limits) == 2
