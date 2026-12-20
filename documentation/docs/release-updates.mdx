@@ -572,8 +572,11 @@ so the two need not change at the same time. Upgrade the servers first, then the
   the setting. The line never shows a key or a JSON setting's value. An app started with uvicorn
   or gunicorn directly ends with status 3 for these too. For a setting of opal-common, such as
   `OPAL_AUTH_PUBLIC_KEY`, it ended with status 1, and uvicorn with several workers kept starting
-  them again without end. An `OPAL_CONFIG_FILE_DIR` that is not a folder, or that holds neither
-  settings file, ends the start the same way.
+  them again without end. In the images, gunicorn checks the settings before it starts a worker:
+  the container exits with status 1 for a setting that cannot be read, and with status 3 for
+  settings that OPAL refuses, such as no public key. An `OPAL_CONFIG_FILE_DIR` that is not a
+  folder, or that holds neither settings file, ends the start the same way as a setting that
+  cannot be read.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
   and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
