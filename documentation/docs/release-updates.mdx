@@ -520,6 +520,12 @@ names that are gone are under [Removed](#removed).
   returns an empty list, not `None`. `OpaClient.full_export` without a copy of the data
   (`OPAL_OFFLINE_MODE_ENABLED` off) raises a `RuntimeError` that says so, where it raised
   `AttributeError`.
+- **A wrong setting raises `UnreadableSettingError`, a `SystemExit`.** A key, enum or model value
+  that a `Confi` class cannot read raised `ValueError` or another exception when the config was
+  built. `except Exception` does not catch the new one: catch `SystemExit`, or
+  `UnreadableSettingError` from `opal_common.confi.confi`.
+- **`CedarServerOptions` refuses options it does not have,** and no longer has `files`. Remove the
+  argument: see [Removed](#removed).
 - **The method that ends a policy store's transaction is `end_transaction`,** not
   `end_transcation`. OPAL calls only the new name: a store of your own that overrides the old one
   must rename its method, and its call through `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
