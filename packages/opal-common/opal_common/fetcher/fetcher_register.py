@@ -4,6 +4,8 @@ from opal_common.fetcher.events import FetchEvent  # noqa: TC002  # inspect.sign
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.fetch_targets import EntryFetchGuard  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.fetcher.logger import get_logger
+from opal_common.logging_utils.errors import describe_validation_error
+from pydantic import ValidationError
 
 logger = get_logger("opal.fetcher_register")
 
@@ -14,6 +16,10 @@ class FetcherRegisterError(Exception):
 
 class NoMatchingFetchProviderError(FetcherRegisterError):
     """No fetch provider is registered under the name an event gives."""
+
+
+class InvalidFetcherConfigError(FetcherRegisterError):
+    """An event's config is not a config of its fetch provider."""
 
 
 class FetcherRegister:
@@ -74,7 +80,11 @@ class FetcherRegister:
         if provider_class is None:
             msg = f"Couldn't find a match for - {name} , {event}"
             raise NoMatchingFetchProviderError(msg)
-        fetcher = provider_class(event)
+        try:
+            fetcher = provider_class(event)
+        except ValidationError as error:
+            msg = f"The config for {name} is not valid: {describe_validation_error(error)}"
+            raise InvalidFetcherConfigError(msg) from error
         if event.retry is not None:
             fetcher.set_retry_config(event.retry)
         if self._entry_guard is not None:

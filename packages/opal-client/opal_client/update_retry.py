@@ -13,7 +13,10 @@ import aiohttp
 import httpx
 from fastapi import HTTPException
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
-from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
+from opal_common.fetcher.fetcher_register import (
+    InvalidFetcherConfigError,
+    NoMatchingFetchProviderError,
+)
 from opal_common.http_utils import (
     FetchCertificateError,
     FetchedResponseTooLargeError,
@@ -36,6 +39,7 @@ _REFUSED_FETCHES = (
     FetchCertificateError,
     FetchedResponseTooLargeError,
     NoMatchingFetchProviderError,
+    InvalidFetcherConfigError,
     aiohttp.InvalidURL,
 )
 

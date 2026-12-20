@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import aiohttp
 import httpx
 import pytest
+from opal_client.data.fetcher import DataFetcher
 from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
@@ -97,6 +98,18 @@ def test_a_status_decides_whether_a_fetch_is_made_again(
 def test_a_refused_fetch_is_not_made_again(error: Exception) -> None:
     assert not retry_may_help(error)
     assert not retry_may_help(_raised_from(error))
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_whose_config_is_not_valid_is_not_made_again() -> None:
+    async with DataFetcher(one_attempt=True) as fetcher:
+        with pytest.raises(Exception, match="headers") as raised:
+            await fetcher.handle_url(
+                "https://data.example/users", config={"headers": "Bearer abc"}, data=None
+            )
+
+    assert not retry_may_help(raised.value)
+    assert "Bearer abc" not in str(raised.value)
 
 
 @pytest.mark.parametrize(

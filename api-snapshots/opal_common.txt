@@ -464,6 +464,7 @@ opal_common.fetcher.fetcher_register:FetcherRegister.get_fetcher function (name,
 opal_common.fetcher.fetcher_register:FetcherRegister.get_fetcher_for_event function (event)
 opal_common.fetcher.fetcher_register:FetcherRegister.register_fetcher function (name, fetcher_class)
 opal_common.fetcher.fetcher_register:FetcherRegisterError class (Exception)
+opal_common.fetcher.fetcher_register:InvalidFetcherConfigError class (opal_common.fetcher.fetcher_register.FetcherRegisterError)
 opal_common.fetcher.fetcher_register:NoMatchingFetchProviderError class (opal_common.fetcher.fetcher_register.FetcherRegisterError)
 opal_common.fetcher.fetcher_register:logger attribute
 opal_common.fetcher.logger module
