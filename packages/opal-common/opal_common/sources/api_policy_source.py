@@ -4,10 +4,11 @@ from collections.abc import Callable  # noqa: TC003  # module_annotations_test e
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import IO, Literal, override
+from typing import IO, Literal, cast, override
 from urllib.parse import urlparse
 
 import aiohttp
+import git
 from fastapi import status
 from fastapi.exceptions import HTTPException
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
@@ -48,6 +49,8 @@ _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 _INITIAL_RETRY_SECONDS = 5
 #: The longest the initial load waits after a bundle over a limit.
 _TOO_LARGE_MAX_WAIT_SECONDS = 300
+#: The ref of the policy repo at the last commit the clients were told of, for the next leader.
+_ANNOUNCED_REF = "refs/opal/announced"
 
 
 class PolicyBundleTooLargeError(ValueError):
@@ -72,7 +75,9 @@ class ApiPolicySource(BasePolicySource):
     OPAL will check for changes either when triggered a webhook or periodically if configured
     to run a polling task. Checks run one at a time, from the download to the commit and the
     callbacks: each downloads the bundle to the same file. A bundle is hashed, unpacked and
-    committed in a thread, and a check cancelled meanwhile ends once its commit is done.
+    committed in a thread, and a check cancelled meanwhile ends once its commit is done. The
+    callbacks are then told of that commit by the next check, or by the first load of the next
+    leader: the repo keeps the last commit they were told of.
 
     You can read more on OPA bundles here:
     https://www.openpolicyagent.org/docs/latest/management-bundles/
@@ -124,6 +129,7 @@ class ApiPolicySource(BasePolicySource):
         self.region = region
         self.bundle_hash: BundleHash | None = None
         self.etag: BundleHash | None = None
+        self._announced: str | None = None
         self.tmp_bundle_path = Path(policy_bundle_path)
         self.max_bundle_bytes = max_bundle_bytes
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
@@ -143,10 +149,18 @@ class ApiPolicySource(BasePolicySource):
         is fetched again after 5 seconds the first time, and after twice
         the last such wait each time after, up to 5 minutes. A repo
         that a restart finds gets a commit only if the bundle differs from
-        its last commit.
+        its last commit; the callbacks are told of what changed since the
+        commit they were last told of.
         """
         async with self._update_lock:
             await self._apply_initial_bundle()
+            try:
+                await self._tell_of_last_commit()
+            except Exception:
+                logger.exception(
+                    "Loaded the policy bundle, but could not tell the clients what changed; "
+                    "the next check tells them"
+                )
 
     async def _apply_initial_bundle(self) -> None:
         too_large_wait = 0
@@ -240,10 +254,41 @@ class ApiPolicySource(BasePolicySource):
             PolicyBundleTooLargeError: the bundle unpacks to more than ``max_unpacked_bytes``
                 or holds more than ``max_files``; nothing of it was written.
         """
+        if self._announced is None:
+            self._announced = await run_sync(_announced_commit, self.local_clone_path)
         try:
             return await run_to_its_end(partial(commit, commit_msg))
         except BundleOverLimitError as error:
             raise self._too_large(str(error)) from error
+
+    async def _tell_of_last_commit(self) -> None:
+        """Calls the callbacks for what the repo's last commit changed, unless they know of it.
+
+        That is the commit of this check, or one that was left untold: by a check that was
+        cancelled, or whose callbacks failed, or by the leader before this one. The first
+        commit of a repo changes nothing that the clients have.
+        """
+        last, told = await run_sync(_last_and_told, self.local_clone_path, self._announced)
+        with last.repo:
+            if last == told:
+                return
+            if told is not None:
+                logger.info(
+                    "Telling the clients of the policy's change from commit {old} to {new}",
+                    old=told.hexsha,
+                    new=last.hexsha,
+                )
+                await self._on_new_policy(old=told, new=last)
+            self._announced = last.hexsha
+            try:
+                await run_sync(git.Reference(last.repo, _ANNOUNCED_REF).set_object, last)
+            except OSError as error:
+                logger.warning(
+                    "Could not set {ref} in the policy repo to the commit the clients were told "
+                    "of, so the next leader tells them of it again: {error}",
+                    ref=_ANNOUNCED_REF,
+                    error=error,
+                )
 
     async def _fetch_bundle(self) -> FetchResult:
         """One try of api_update_policy's fetch, which logs its failure."""
@@ -461,7 +506,8 @@ class ApiPolicySource(BasePolicySource):
         """Send an api check to the remote.
 
         If after the request the watcher detects new bundle, it will
-        call the callbacks registered with _on_new_policy().
+        call the callbacks registered with _on_new_policy(). So it does
+        for a commit they were not told of.
         """
         logger.info(
             "Fetching changes from remote: '{remote}'",
@@ -471,8 +517,8 @@ class ApiPolicySource(BasePolicySource):
             has_changes,
             prev,
             latest,
-            prev_commit,
-            new_commit,
+            _prev_commit,
+            _new_commit,
         ) = await self.api_update_policy()
         if not has_changes:
             logger.info("No new version: current hash is: {head}", head=latest)
@@ -483,15 +529,30 @@ class ApiPolicySource(BasePolicySource):
                 prev_head=prev,
                 new_head=latest,
             )
-            if prev_commit is None or new_commit is None:
-                # The repo had no commit before this bundle's: the initial
-                # load (get_initial_policy_state_from_remote) did not commit.
-                msg = (
-                    "The policy bundle was committed to a repo with no commit "
-                    "before it: there is nothing to tell the callbacks it changed"
-                )
-                raise RuntimeError(msg)
-            await self._on_new_policy(old=prev_commit, new=new_commit)
+        await self._tell_of_last_commit()
+
+
+def _announced_commit(clone_path: str) -> str | None:
+    """The hash of the commit the clients were last told of, None for a repo with no commit.
+
+    For a repo that does not say, one that an earlier release made, it is the last commit.
+    """
+    repo = TarFileToLocalGitExtractor.is_git_repo(clone_path)
+    if repo is None:
+        return None
+    with repo:
+        for ref in (git.Reference(repo, _ANNOUNCED_REF), repo.head):
+            if ref.is_valid():
+                return str(ref.commit.hexsha)
+    return None
+
+
+def _last_and_told(clone_path: str, told: str | None) -> tuple[Commit, Commit | None]:
+    """The last commit of the repo at ``clone_path``, and the one whose hash is ``told``."""
+    repo = git.Repo(clone_path)
+    # GitPython builds HEAD's commit with property(), which leaves it untyped.
+    last = cast("Commit", repo.head.commit)
+    return last, repo.commit(told) if told is not None else None
 
 
 def _over_bytes(limit: int) -> str:

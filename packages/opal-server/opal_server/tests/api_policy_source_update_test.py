@@ -452,9 +452,9 @@ OVER_UNPACKED_LIMITS = {
         f"unpacks to over {LIMIT} bytes (POLICY_BUNDLE_MAX_UNPACKED_BYTES)",
     ),
     "files": (
-        {"max_files": 3},
+        {"max_files": 4},
         _bundle({**V2, "a.json": "{}", "b.json": "{}"}),
-        "holds over 3 files, folders and links (POLICY_BUNDLE_MAX_FILES)",
+        "holds over 4 files, folders and links (POLICY_BUNDLE_MAX_FILES)",
     ),
 }
 

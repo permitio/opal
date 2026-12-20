@@ -1057,6 +1057,9 @@ names that are gone are under [Removed](#removed).
   again with the same bundle. That work now runs in a thread.
 - **The server stops while it downloads an API policy bundle.** The stop was taken for a failed
   download, which was tried again, and the shutdown waited until something killed the process.
+- **An API policy bundle that changes as another worker takes over the policy source reaches the
+  clients.** That worker loaded the bundle at its start, but neither served it nor told the
+  clients, which kept the old policy until the next bundle.
 - **The server answers while it fetches a git policy repository.** Outside scopes mode, git runs off
   the event loop of the worker that tracks the repository, which answers health checks and clients
   however long the fetch takes. A fetch has a time limit,

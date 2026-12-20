@@ -17,6 +17,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from git import Repo
+from git.objects import Commit
+from opal_common.logger import logger
 from opal_common.sources import api_policy_source
 from opal_common.sources.api_policy_source import ApiPolicySource
 
@@ -101,6 +103,20 @@ def _served_package(tmp_path: Path) -> str:
     """The package of the policy in the repo's last commit, which the server serves."""
     with Repo(tmp_path / "clone") as repo:
         return str(repo.git.show("HEAD:policy.rego"))
+
+
+def _record_updates(source: ApiPolicySource) -> list[tuple[str, str]]:
+    """The policy before and after each update that the source tells the clients of."""
+    updates: list[tuple[str, str]] = []
+
+    def policy_in(commit: Commit) -> str:
+        return str(commit.repo.git.show(f"{commit.hexsha}:policy.rego"))
+
+    async def on_new_policy(old: Commit, new: Commit) -> None:
+        updates.append((policy_in(old), policy_in(new)))
+
+    source.add_on_new_policy_callback(on_new_policy)
+    return updates
 
 
 def _names_in(folder: Path) -> list[str]:
@@ -262,3 +278,116 @@ async def test_a_bundle_a_cancelled_check_did_not_apply_is_applied_by_the_next_o
         await source.check_for_changes()
 
     assert _served_package(tmp_path) == "package v2"
+
+
+@pytest.mark.asyncio
+async def test_the_next_leader_tells_of_a_commit_that_a_stop_left_untold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clients of the other workers stay connected when the leader stops."""
+    bundles = _BundleServer()
+    async with _source(bundles, tmp_path) as source:
+        updates = _record_updates(source)
+        await source.get_initial_policy_state_from_remote()
+        bundles.bundle = _bundle("v2")
+        held = _HeldWork(source.tar_to_git.extract_bundle_tar)
+        monkeypatch.setattr(source.tar_to_git, "extract_bundle_tar", held)
+        source._start_polling_task(source.check_for_changes)
+        await held.started.wait()
+        stop = asyncio.create_task(source.stop())
+        await asyncio.sleep(0.05)
+        held.go_on()
+        assert await _ends(stop)
+        assert _served_package(tmp_path) == "package v2"
+        assert updates == []
+
+    async with _source(bundles, tmp_path) as next_leader:
+        updates = _record_updates(next_leader)
+        await next_leader.get_initial_policy_state_from_remote()
+        await next_leader.check_for_changes()
+
+    assert updates == [("package v1", "package v2")]
+
+
+@pytest.mark.asyncio
+async def test_a_leaders_first_load_tells_of_what_changed_since_the_one_before_it(
+    tmp_path: Path,
+) -> None:
+    bundles = _BundleServer()
+    for package, told in [
+        ("v1", []),  # the first policy there is
+        ("v1", []),
+        ("v2", [("package v1", "package v2")]),
+        ("v2", []),
+    ]:
+        bundles.bundle = _bundle(package)
+        async with _source(bundles, tmp_path) as source:
+            updates = _record_updates(source)
+            await source.get_initial_policy_state_from_remote()
+            assert updates == told
+
+
+@pytest.mark.asyncio
+async def test_a_leader_tells_of_a_new_bundle_for_a_repo_of_an_earlier_release(
+    tmp_path: Path,
+) -> None:
+    """That repo does not say which commit the clients were told of last."""
+    bundles = _BundleServer()
+    async with _source(bundles, tmp_path) as source:
+        await source.get_initial_policy_state_from_remote()
+    with Repo(tmp_path / "clone") as repo:
+        repo.git.update_ref("-d", "refs/opal/announced")
+    bundles.bundle = _bundle("v2")
+
+    async with _source(bundles, tmp_path) as source:
+        updates = _record_updates(source)
+        await source.get_initial_policy_state_from_remote()
+
+    assert updates == [("package v1", "package v2")]
+
+
+@pytest.mark.asyncio
+async def test_a_first_load_that_could_not_tell_the_clients_leaves_it_to_the_next_check(
+    tmp_path: Path,
+) -> None:
+    """Mutation: an error out of the first load stops the worker (PolicyWatcherTask)."""
+    bundles = _BundleServer()
+    async with _source(bundles, tmp_path) as source:
+        await source.get_initial_policy_state_from_remote()
+    bundles.bundle = _bundle("v2")
+    failures = [ConnectionError("the publisher is gone")]
+
+    async def fail_once(_old: Commit, _new: Commit) -> None:
+        if failures:
+            raise failures.pop()
+
+    async with _source(bundles, tmp_path) as source:
+        source.add_on_new_policy_callback(fail_once)
+        await source.get_initial_policy_state_from_remote()
+        updates = _record_updates(source)
+        await source.check_for_changes()
+        await source.check_for_changes()
+
+    assert updates == [("package v1", "package v2")]
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_write_down_what_it_told_tells_it_once(tmp_path: Path) -> None:
+    """Mutation: an error for the ref that was not written fails the check, and each one after."""
+    bundles = _BundleServer()
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        async with _source(bundles, tmp_path) as source:
+            updates = _record_updates(source)
+            await source.get_initial_policy_state_from_remote()
+            (tmp_path / "clone/.git/refs/opal/announced.lock").touch()
+            bundles.bundle = _bundle("v2")
+            await source.check_for_changes()
+            await source.check_for_changes()
+    finally:
+        logger.remove(sink)
+
+    assert updates == [("package v1", "package v2")]
+    [warning] = warnings
+    assert "refs/opal/announced" in warning
