@@ -89,8 +89,8 @@ class OpalClientConfig(Confi):
     POLICY_STORE_AUTH_TOKEN = confi.str(
         "POLICY_STORE_AUTH_TOKEN",
         None,
-        description="The authentication (bearer) token OPAL client will use to "
-        "authenticate against the policy store (i.e: OPA agent).",
+        description="The token OPAL client will use to authenticate against the policy store: "
+        "sent to OPA as a bearer token, and to the Cedar agent as it is.",
         sensitive=True,
     )
     POLICY_STORE_AUTH_OAUTH_SERVER = confi.str(

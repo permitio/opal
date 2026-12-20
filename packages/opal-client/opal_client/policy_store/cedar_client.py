@@ -91,7 +91,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def _get_auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
         if self._auth_type == PolicyStoreAuth.TOKEN and self._token is not None:
-            headers["Authorization"] = f"Bearer {self._token}"
+            # cedar-agent compares the whole header with its token, so no "Bearer" before it
+            headers["Authorization"] = self._token
         return headers
 
     @override

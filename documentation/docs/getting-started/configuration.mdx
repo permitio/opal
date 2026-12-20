@@ -1649,7 +1649,7 @@ Default: `none`
 
 The authentication method for connecting to the policy store. Options: `none`, `token`, `oauth`, `tls`.
 
-- `token` sends `OPAL_POLICY_STORE_AUTH_TOKEN` as a bearer token, to OPA or the Cedar agent.
+- `token` sends `OPAL_POLICY_STORE_AUTH_TOKEN` in the `Authorization` header: to OPA as a bearer token (`Bearer <token>`), and to the Cedar agent as it is (`<token>`), since cedar-agent compares the whole header with its own token.
 - `oauth` gets an access token from `OPAL_POLICY_STORE_AUTH_OAUTH_SERVER` with `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID` and `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET`, and sends it as a bearer token. OPA only: with Cedar the client does not start.
 - `tls` authenticates to OPA with a client certificate, and needs `OPAL_POLICY_STORE_TLS_CLIENT_CERT`, `OPAL_POLICY_STORE_TLS_CLIENT_KEY` and `OPAL_POLICY_STORE_TLS_CA`. OPA only: cedar-agent takes no client certificate, so with Cedar the client does not start.
 
@@ -1659,7 +1659,7 @@ The client does not start while a setting the method needs is unset.
 
 Default: `None`
 
-The authentication (bearer) token OPAL client will use to authenticate against the policy store (i.e., OPA agent).
+The token OPAL client will use to authenticate against the policy store, with [`OPAL_POLICY_STORE_AUTH_TYPE=token`](#opal_policy_store_auth_type). For Cedar, set it to exactly the agent's own token: `authentication_token` in [`OPAL_INLINE_CEDAR_CONFIG`](#opal_inline_cedar_config) for the inline agent.
 
 #### OPAL_POLICY_STORE_AUTH_OAUTH_SERVER
 
@@ -1866,7 +1866,7 @@ export OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}'
 
 With `"authentication": "off"` (the default) the agent then answers anyone who reaches the port, and OPAL client logs a WARNING at startup.
 
-With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). OPAL client does not start when the `authentication_token` is missing or empty. This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.2). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it a request without the token (`GET /v1/policies`), and another one while it gets no answer: unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
+With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). OPAL client does not start when the `authentication_token` is missing or empty. OPAL client itself needs the token as well, to write to the agent: set [`OPAL_POLICY_STORE_AUTH_TYPE=token`](#opal_policy_store_auth_type) and the same token in [`OPAL_POLICY_STORE_AUTH_TOKEN`](#opal_policy_store_auth_token). Whoever else queries the agent sends `Authorization: <token>`, without `Bearer`. This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.2). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it a request without the token (`GET /v1/policies`), and another one while it gets no answer: unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
 
 _Added in OPAL v0.7.0_
 
