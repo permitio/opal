@@ -1080,7 +1080,9 @@ names that are gone are under [Removed](#removed).
   succeeds, after a random wait that grows up to 2 minutes. It logs one ERROR when the checks start
   to fail, in place of `Error occurred during polling task` for each poll, and an INFO line when
   they work again. An update that it fetched and was stopped before it told the clients of is told
-  when it starts again on the same clone.
+  when it starts again on the same clone. With metrics on, the new gauge
+  `opal_server.policy_repo.fetch_age_seconds` grows while a policy repository cannot be fetched
+  ([Policy repository metrics](/tutorials/monitoring_opal#policy-repository-metrics)).
 - **Webhooks and polls share one check of the policy repository.** Outside scopes mode, however many
   come during a fetch, one more fetch follows it. A webhook that comes during the first clone waits
   for it, where its check failed.

@@ -1,15 +1,25 @@
 import asyncio
+import os
 import secrets
+import shutil
+import time
 from functools import partial
 from pathlib import Path
 from typing import cast
 
 import pytest
 from git import Repo
+from git.exc import GitCommandError
 from git.objects import Commit
-from opal_common.git_utils.branch_tracker import last_fetch_time
+from opal_common.git_utils.branch_tracker import (
+    FETCH_RECORD_NAME,
+    BranchTracker,
+    last_fetch_time,
+)
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
+from opal_common.monitoring import metrics
 from opal_common.sources.git_policy_source import GitPolicySource
+from tenacity import stop_after_attempt
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
@@ -334,6 +344,39 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     assert updates == [(before, local_repo.head.commit)]
     for password in (old_password, server.password):
         assert helpers.files_holding(Path(target) / ".git", password) == []
+
+
+@pytest.mark.asyncio
+async def test_each_check_sends_the_age_of_the_last_fetch(
+    local_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed check too: the age grows for as long as no fetch succeeds."""
+    ages: list[float] = []
+
+    def gauge(metric: str, value: float, _tags: dict[str, str] | None = None) -> None:
+        assert metric == "opal_server.policy_repo.fetch_age_seconds"
+        ages.append(value)
+
+    monkeypatch.setattr(metrics, "gauge", gauge)
+    once = {"stop": stop_after_attempt(1), "reraise": True}
+    monkeypatch.setattr(BranchTracker, "DEFAULT_RETRY_CONFIG", once)
+    target = tmp_path / "target"
+    remote = Path(local_repo.working_dir)
+    source = GitPolicySource(remote_source_url=str(remote), local_clone_path=target)
+    await source.get_initial_policy_state_from_remote()  # run() would check by itself too
+    hour_ago = time.time() - 3600
+    os.utime(target / ".git" / FETCH_RECORD_NAME, (hour_ago, hour_ago))
+
+    away = shutil.move(remote, tmp_path / "away")
+    with pytest.raises(GitCommandError):
+        await source.check_for_changes()
+    assert len(ages) == 1
+    assert ages[0] >= 3600
+
+    shutil.move(away, remote)
+    await source.check_for_changes()
+    assert len(ages) == 2
+    assert 0 <= ages[1] < 3600
 
 
 @pytest.mark.parametrize("rotated", [False, True], ids=["its password", "a new one"])

@@ -1,16 +1,18 @@
 import os  # noqa: TC003  # inspect.signature evaluates annotations
+import time
 from functools import partial
 from typing import override
 
 from git import Repo
 from git.objects.commit import Commit  # noqa: TC002  # module_annotations_test evaluates annotations
-from opal_common.git_utils.branch_tracker import BranchTracker
+from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
 from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from opal_common.monitoring import metrics
 from opal_common.sources.base_policy_source import BasePolicySource
 
 #: Seconds a fetch gets, unless told otherwise.
@@ -203,4 +205,10 @@ def _pull(tracker: BranchTracker) -> tuple[bool, Commit, Commit]:
         "Pulling changes from remote: '{remote}'",
         remote=tracker.tracked_remote.name,
     )
-    return tracker.pull()
+    try:
+        return tracker.pull()
+    finally:
+        # After a pull that failed too: the age then grows until one succeeds.
+        fetched = last_fetch_time(tracker.repo.git_dir)
+        if fetched is not None:
+            metrics.gauge("opal_server.policy_repo.fetch_age_seconds", time.time() - fetched)
