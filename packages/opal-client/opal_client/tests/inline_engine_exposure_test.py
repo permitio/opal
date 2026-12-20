@@ -24,6 +24,7 @@ how to bind it to loopback or turn on the engine's token check.
 import asyncio
 import contextlib
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -381,6 +382,23 @@ def test_an_option_the_cedar_agent_does_not_have_is_refused(
         UnreadableSettingError, match=r"OPAL_INLINE_CEDAR_CONFIG .*: files \(extra_forbidden\)"
     ):
         _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG='{"files": ["policy.cedar"]}')
+
+
+@pytest.mark.parametrize(
+    "token",
+    [{}, {"authentication_token": None}, {"authentication_token": ""}],
+    ids=["left-out", "null", "empty"],
+)
+def test_a_cedar_agent_that_is_to_check_a_token_needs_one(
+    monkeypatch: pytest.MonkeyPatch, token: dict[str, str | None]
+) -> None:
+    """Without one cedar-agent answers anyone, and with an empty one an empty Authorization."""
+    options = json.dumps({"authentication": "token", **token})
+
+    with pytest.raises(
+        UnreadableSettingError, match=r"OPAL_INLINE_CEDAR_CONFIG .*: authentication_token \("
+    ):
+        _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG=options)
 
 
 def _other_address() -> str | None:

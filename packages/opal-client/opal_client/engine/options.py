@@ -145,6 +145,7 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     )
     authentication_token: str | None = Field(
         None,
+        validate_default=True,
         description="If authentication is 'token', this specifies the token to use.",
     )
 
@@ -168,9 +169,13 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     @field_validator("authentication_token")
     @classmethod
     def validate_authentication_token(cls, v: str | None, info: ValidationInfo) -> str | None:
-        """Requires a token when the authentication scheme is token."""
-        if info.data.get("authentication") == AuthenticationScheme.token and v is None:
-            msg = "A token must be specified for AuthenticationScheme.token."
+        """Requires a token when the authentication scheme is token.
+
+        Without one the Cedar agent answers anyone, and with an empty one
+        whoever sends an empty ``Authorization`` header.
+        """
+        if info.data.get("authentication") == AuthenticationScheme.token and v in (None, ""):
+            msg = 'must be set, and not be empty, with "authentication": "token"'
             raise ValueError(msg)
         return v
 
