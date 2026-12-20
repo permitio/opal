@@ -9,11 +9,12 @@ that of a server that is down does. Credentials that the server refuses stay ref
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from aiohttp import web
+from aiohttp import BasicAuth, web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store import opa_client
 from opal_client.policy_store.opa_client import OpaClient
@@ -300,17 +301,34 @@ async def test_a_request_takes_the_new_token_that_another_one_got_meanwhile(
     assert token_server.given == 2
 
 
+@pytest.mark.parametrize("credentials", [None, "url", "netrc"])
 @pytest.mark.asyncio
 async def test_no_token_goes_to_another_host_that_opa_redirects_to(
-    opa: _Opa, store: OpaClient
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    token_server: _TokenServer,
+    opa: _Opa,
+    store: OpaClient,
+    *,
+    credentials: str | None,
 ) -> None:
+    """Also when the request has other credentials for that host, which it refuses."""
+    basic = BasicAuth("someone", "pw").encode()
     other = _Opa()
+    other.refused = {basic}
     async with other.server:
-        opa.redirect = str(other.server.make_url("/v1/data/users"))
+        target = other.server.make_url("/v1/data/users").with_host("localhost")
+        if credentials == "url":
+            target = target.with_user("someone").with_password("pw")
+        if credentials == "netrc":
+            (tmp_path / "netrc").write_text("machine localhost login someone password pw\n")
+            monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
+        opa.redirect = str(target)
         with pytest.raises(RetryError):
             await _store_data_once(store, {"bob": "viewer"}, path="/users")
 
-    assert other.tokens == [None]
+    assert other.tokens == [None if credentials is None else basic]
+    assert token_server.given == 1
 
 
 @pytest.mark.asyncio

@@ -717,11 +717,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         refuses would be refused again.
         """
         response = await handler(request)
-        # aiohttp leaves the header out of a request that was redirected to another host
-        refused = request.headers.get("Authorization")
+        # aiohttp leaves the token out of a request that was redirected to another host, which has
+        # no such header then, or one with the credentials for that host
+        refused = request.headers.get("Authorization", "")
         if (
             response.status != status.HTTP_401_UNAUTHORIZED
-            or refused is None
+            or not refused.startswith("Bearer ")
             or not self._oauth_token_cache["is_lifetime_assumed"]
         ):
             return response
