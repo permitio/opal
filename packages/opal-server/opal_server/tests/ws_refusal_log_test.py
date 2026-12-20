@@ -206,7 +206,9 @@ async def test_a_refused_topic_is_a_warning_that_says_what_why_and_who(
     assert f"on topics {refused}" in line["message"]
     assert why in line["message"]
     assert "'client-1'" in line["message"]
-    assert not [record for record in logs.emitted if token in record["message"]]
+    # not the test's own client, whose DEBUG line of its request may be captured too
+    server_lines = [r for r in logs.emitted if r["name"].startswith("opal_server")]
+    assert not [record for record in server_lines if token in record["message"]]
 
 
 @pytest.mark.asyncio
