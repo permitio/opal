@@ -6,9 +6,10 @@ import shutil
 import tarfile  # noqa: TC003  # inspect.signature evaluates annotations
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import cast, override
 
 import git
+from git.db import IStream  # noqa: TC002  # inspect.signature evaluates annotations
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.logger import logger
 from opal_common.security.bundle_limits import (
@@ -57,8 +58,20 @@ def _paths_to_add(work_tree: str, pattern: str) -> list[str]:
     return [path for path in matched if not _names_git_folder(path)]
 
 
-def _open_repo(path: str) -> git.Repo:
-    repo = git.Repo(path)
+class _InProcessStore(git.GitCmdObjectDB):
+    """Writes each object in this process, as GitPython writes trees. git reads them.
+
+    GitPython's default store starts a git process for each file.
+    """
+
+    @override
+    def store(self, istream: IStream) -> IStream:
+        # gitdb has no type hints.
+        return cast("IStream", super(git.GitCmdObjectDB, self).store(istream))
+
+
+def _open_repo(path: str, odbt: type[git.GitCmdObjectDB] = git.GitCmdObjectDB) -> git.Repo:
+    repo = git.Repo(path, odbt=odbt)
     repo.git.set_persistent_git_options(c=GIT_COMMAND_CONFIG)
     return repo
 
@@ -305,7 +318,7 @@ class TarFileToLocalGitExtractor:
                 nothing, or only folders that hold no file.
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))  # noqa: PTH118, PTH211  # str paths: see above
-        repo = _open_repo(work_tree)
+        repo = _open_repo(work_tree, odbt=_InProcessStore)
         try:
             # GitPython builds HEAD's commit with property(), which leaves it untyped.
             prev_commit = cast("Commit", repo.head.commit) if len(repo.heads) > 0 else None

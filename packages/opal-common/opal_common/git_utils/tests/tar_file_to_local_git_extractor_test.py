@@ -7,9 +7,13 @@ refused bundle or a failed commit leaves behind.
 import io
 import os
 import re
+import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pytest
 from git import Repo
@@ -567,6 +571,81 @@ def test_a_bundle_made_by_opa_build_is_committed(tmp_path: Path, clone: Path) ->
     files = {"data.json", "rbac/policy.rego", "policy.wasm", ".manifest"}
     assert _committed_files(clone) == files
     assert _files_on_disk(clone) == files
+
+
+@pytest.fixture
+def processes_started(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], object]], int]:
+    """Counts the processes that a call starts."""
+    start = subprocess.Popen.__init__
+
+    def _count(call: Callable[[], object]) -> int:
+        started = 0
+
+        def _start(self: subprocess.Popen[Any], *args: Any, **kwargs: Any) -> None:
+            nonlocal started
+            started += 1
+            start(self, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess.Popen, "__init__", _start)
+            call()
+        return started
+
+    return _count
+
+
+def test_a_larger_bundle_starts_no_more_processes(
+    tmp_path: Path, processes_started: Callable[[Callable[[], object]], int]
+) -> None:
+    """A git process for each file took most of the time a bundle takes to load."""
+    first, update = [], []
+    for files in (2, 20):
+        extractor = _extractor(
+            tmp_path / str(files) / "clone",
+            _write_bundle(
+                tmp_path / f"{files}-v1.tar.gz",
+                _policy({f"d/{n}.rego": f"package a{n}\n" for n in range(files)}),
+            ),
+        )
+        first.append(processes_started(extractor.create_local_git))
+        extractor.tmp_bundle_path = _write_bundle(
+            tmp_path / f"{files}-v2.tar.gz",
+            _policy({f"d/{n}.rego": f"package b{n}\n" for n in range(files)}),
+        )
+        load = partial(extractor.extract_bundle_to_local_git, "new version")
+        update.append(processes_started(load))
+
+    assert first[0] == first[1]
+    assert update[0] == update[1]
+
+
+def test_git_reads_what_a_bundle_committed_to_a_packed_repo(tmp_path: Path, clone: Path) -> None:
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    git = Repo(clone).git
+    git.gc()
+    assert list((clone / ".git" / "objects" / "pack").glob("*.pack"))
+    members = [
+        *_policy({**V2, "empty.rego": "", "unicode.json": '{"v": "\u00e9\u4e2d"}'}),
+        _file("run.sh", "#!/bin/sh\n", mode=0o755),
+        _symlink("link.rego", "policy.rego"),
+    ]
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", members)
+
+    extractor.extract_bundle_to_local_git("new version")
+
+    git.fsck("--full", "--strict")
+    expected = {
+        info.name: (data if data is not None else info.linkname.encode()).decode()
+        for info, data in members
+    }
+    committed = {name: git.show(f"HEAD:{name}", strip_newline_in_stdout=False) for name in expected}
+    assert committed == expected
+    modes = dict(
+        line.split()[::3] for line in git.ls_tree("HEAD", "run.sh", "link.rego").splitlines()
+    )
+    assert modes == {"100755": "run.sh", "120000": "link.rego"}
+    assert git.rev_list("--count", "HEAD") == "2"
 
 
 REFUSED_BUNDLES = {

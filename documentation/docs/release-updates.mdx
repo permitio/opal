@@ -1063,6 +1063,9 @@ names that are gone are under [Removed](#removed).
   bundle hashed, unpacked and committed it on its event loop and answered nothing meanwhile: 27
   seconds for a bundle of 4,000 files. Past gunicorn's worker timeout it was killed, and started
   again with the same bundle. That work now runs in a thread.
+- **An API policy bundle of many files loads faster.** The server started a git process for each
+  file of the bundle, and now starts none: on a fast machine, a bundle of 5,000 files loads in 2
+  to 5 seconds, where it took over 40.
 - **The server stops while it downloads an API policy bundle.** The stop was taken for a failed
   download, which was tried again, and the shutdown waited until something killed the process.
 - **An API policy bundle made by `opa build` is taken.** OPA names the files of its bundles from
