@@ -874,6 +874,11 @@ names that are gone are under [Removed](#removed).
   option as it follows its variable, unless it is set itself, and a key option is read with the
   format and passphrase options in any order. An option that takes a list, such as
   `--data-topics a,b`, is read as its variable is; it was split into single characters.
+- **Every uvicorn worker gets the command-line options.** With more than one worker on the default
+  engine, uvicorn, `opal-server run` and `opal-client run` did not pass their options on: the
+  workers ran with the settings of the environment alone, also where an option set a key or turned
+  authentication on. They now get every option that is given. Upgrade, or on an earlier version set
+  the `OPAL_` variables instead of the options.
 - **opal-client notices at once that a new connection to the server closed.** After a reconnect it
   waits up to
   [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)

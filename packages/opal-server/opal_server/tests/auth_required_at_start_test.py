@@ -325,6 +325,37 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     assert "Starting OPAL Server" not in result.stdout
 
 
+def test_opal_server_run_gives_its_options_to_both_workers(tmp_path: Path) -> None:
+    """The options turn authentication on, which the variable turns off.
+
+    uvicorn starts each of two workers as a new process: a route that needs a
+    token refuses a request without one, and no log shows a secret option.
+
+    Mutation: without the export in ``run``, the workers read the variable
+    alone, and the route answers 200.
+    """
+    port = free_port()
+    keys = key_files(tmp_path)
+    options = {
+        "--auth-disabled": "false",
+        "--auth-private-key": keys["OPAL_AUTH_PRIVATE_KEY"],
+        "--auth-public-key": keys["OPAL_AUTH_PUBLIC_KEY"],
+        "--auth-master-token": "master-token-option",
+        "--server-worker-count": "2",
+        "--server-host": "127.0.0.1",
+        "--server-bind-port": str(port),
+    }
+    arguments = [text for option in options.items() for text in option]
+    env = keyless_env(OPAL_AUTH_DISABLED="true", OPAL_REPO_WATCHER_ENABLED="false")
+
+    status, stderr = first_answer(
+        [*_CLI, *arguments, "run"], env, tmp_path, f"http://127.0.0.1:{port}/data/config"
+    )
+
+    assert status == 401, stderr
+    assert "master-token-option" not in stderr
+
+
 @pytest.mark.parametrize(
     "engine",
     [

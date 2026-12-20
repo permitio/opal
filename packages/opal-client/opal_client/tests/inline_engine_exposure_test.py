@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from click.testing import CliRunner
 from opal_client.config import OpalClientConfig, opal_client_config
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.engine.runner import (
@@ -51,6 +52,7 @@ from opal_client.engine.runner import (
     OpaRunner,
     PolicyEngineRunner,
     _EngineExitError,
+    engine_environment,
 )
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
@@ -214,6 +216,23 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
         assert name not in engine_env
     assert engine_env["PATH"] == os.environ["PATH"]
     assert os.environ["OPAL_CLIENT_TOKEN"] == DROPPED["OPAL_CLIENT_TOKEN"]
+
+
+def test_options_given_to_the_workers_do_not_reach_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``run`` puts the command line's options in the environment, for the workers it starts."""
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    settings = OpalClientConfig(prefix="OPAL_")
+    options = ["--client-token", "token-option", "--policy-store-auth-token", "store-option"]
+    result = CliRunner().invoke(settings.get_cli_object(), options)
+    assert result.exit_code == 0, result.output
+    before = engine_environment()
+
+    settings.export_options()
+
+    assert os.environ["OPAL_CLIENT_TOKEN"] == "token-option"
+    assert engine_environment() == before
 
 
 @pytest.mark.asyncio

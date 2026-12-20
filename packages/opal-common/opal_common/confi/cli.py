@@ -2,19 +2,35 @@
 # only: the annotations stay strings.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 import click
 import typer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from opal_common.confi.confi import Confi
     from opal_common.confi.types import ConfiEntry
     from typer._click.core import Command as TyperClickCommand
     from typer.core import TyperGroup
     from typer.main import Typer
+
+#: Where a context keeps the text of each option that the command line gives, by name.
+_OPTION_TEXTS = "opal_common.confi.option_texts"
+
+
+class SettingOption(click.Option):
+    """A setting's option, which keeps the text that the command line gives it."""
+
+    @override
+    def handle_parse_result(
+        self, ctx: click.Context, opts: Mapping[str, Any], args: list[str]
+    ) -> tuple[Any, list[str]]:
+        """Keep the option's text in the context, then read it as click does."""
+        if self.name in opts:
+            ctx.meta.setdefault(_OPTION_TEXTS, {})[self.name] = opts[self.name]
+        return super().handle_parse_result(ctx, opts, args)
 
 
 def create_click_cli(
@@ -48,7 +64,7 @@ def create_click_cli(
             keys.extend(entry.flags)
         # use lower case as the key, and as is (no prefix, and no case altering) as the name
         # see https://click.palletsprojects.com/en/7.x/options/#name-your-options
-        cli = click.option(*keys, **option_kwargs)(cli)
+        cli = click.option(*keys, cls=SettingOption, **option_kwargs)(cli)
     # pass context
     cli = click.pass_context(cli)
     # wrap in group
@@ -81,13 +97,10 @@ def get_cli_object_for_config_objects(
 
         # The value of an option that is not given is the setting's own: saved, it would count
         # as set, and no longer follow the settings it is computed from.
-        given = {
-            name: value
-            for name, value in kwargs.items()
-            if ctx.get_parameter_source(name) is not click.core.ParameterSource.DEFAULT
-        }
+        texts = cast("dict[str, str]", ctx.meta.get(_OPTION_TEXTS, {}))
+        given = {name: kwargs[name] for name in texts}
         for config_obj in config_objects:
-            config_obj.apply_options(given)
+            config_obj.apply_options(given, texts)
 
     if help is not None:
         callback.__doc__ = help

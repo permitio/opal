@@ -722,6 +722,8 @@ class Confi:
         # what each entry that depends on others was loaded as: a delayed default, or the value
         # of an entry a delay made. An entry that holds another value by now was set since.
         self._loaded_from_others: dict[str, object] = {}
+        # the text of each option that the command line gave
+        self._option_texts: dict[str, str] = {}
 
         # get members by creation order
         members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
@@ -781,7 +783,11 @@ class Confi:
             and not delay.reads.isdisjoint(changed)
         )
 
-    def apply_options(self, options: Mapping[builtins.str, object]) -> None:
+    def apply_options(
+        self,
+        options: Mapping[builtins.str, object],
+        texts: Mapping[builtins.str, builtins.str],
+    ) -> None:
         """Set the entries that the command line gives, as their environment variables would.
 
         What depends on them is loaded again: the delayed defaults, the
@@ -792,6 +798,7 @@ class Confi:
         Args:
             options: The value of each option given, by entry name; the
                 names of other config sets' entries are left out.
+            texts: The text each of them was given as, for ``export_options``.
 
         Raises:
             UnreadableSettingError: the environment's value of an entry is not one it can
@@ -809,6 +816,19 @@ class Confi:
         self._load_delayed_defaults(changed)
         # on_load may set an entry from a deprecated one; the entry's own option wins.
         self._set_given(given)
+        for name, value in given.items():
+            # An empty text is false to a boolean's option, and leaves its variable unset.
+            self._option_texts[name] = str(value) if isinstance(value, bool) else texts[name]
+
+    def export_options(self) -> None:
+        """Put the command line's options in this process's environment.
+
+        Each goes under the name of its variable, in place of the variable's
+        value. A process that this one starts afresh, as uvicorn starts each of
+        several workers, then reads them as it reads any variable.
+        """
+        for name, text in self._option_texts.items():
+            os.environ[self._prefix_key(self._entries[name].key)] = text
 
     def _set_given(self, given: dict[builtins.str, object]) -> None:
         for name, value in given.items():

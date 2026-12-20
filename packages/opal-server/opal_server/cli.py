@@ -46,6 +46,10 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
             port=opal_server_config.SERVER_BIND_PORT,
         )
     else:
+        # uvicorn starts each of several workers as a new process, which reads its settings from
+        # the environment: without the options there, it would run without them.
+        opal_server_config.export_options()
+        opal_common_config.export_options()
         run_uvicorn(
             "opal_server.main:app",
             workers=opal_server_config.SERVER_WORKER_COUNT,
