@@ -1760,7 +1760,7 @@ Default: `{}`
 
 If inline OPA is enabled, the user can set the [server configuration options](https://docs.opal.ac/getting-started/running-opal/run-opal-client/opa-runner-parameters) that affect how OPA will start when running `opa run --server` inline. Watch escaping quotes.
 
-OPA listens on `127.0.0.1:8181` unless `addr` is set here, so only processes on the same host (the same container, or the same Kubernetes pod) reach it. OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url), `http://localhost:8181` by default. A port published from the container does not reach it. To query OPA from another container or host, make it listen on every interface:
+From 0.10.0 OPA listens on `127.0.0.1:8181` (before, on `0.0.0.0:8181`) unless `addr` is set here, so only processes on the same host (the same container, or the same Kubernetes pod) reach it. OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url), `http://localhost:8181` by default. A port published from the container does not reach it. To query OPA from another container or host, make it listen on every interface:
 
 ```bash
 export OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181"}'
@@ -1814,7 +1814,7 @@ Default: `{}`
 
 If inline Cedar is enabled, provide options for running the Cedar agent: `addr`, `authentication` and `authentication_token`. OPAL client does not start with an option that is not one of these.
 
-The agent listens on `127.0.0.1:8180` unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
+From 0.10.0 the agent listens on `127.0.0.1:8180` (before, on `0.0.0.0:8180`) unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
 
 ```bash
 export OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}'

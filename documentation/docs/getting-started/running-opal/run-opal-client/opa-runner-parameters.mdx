@@ -12,6 +12,14 @@ In order to override default configuration, you'll need to set this env var:
 
 #### Who can reach the inline OPA
 
+:::info
+
+This section describes OPAL 0.10.0 and later. Up to 0.9.9 the default is `0.0.0.0:8181`, also with
+authorization off: whatever reaches the port can read and change OPA's policies and data. On those
+versions set `OPAL_INLINE_OPA_CONFIG='{"addr": "127.0.0.1:8181"}'`, or turn on the token check below.
+
+:::
+
 By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: only processes on the same host (OPAL client and processes beside it in the container or the Kubernetes pod) reach it. OPAL client reaches it at `OPAL_POLICY_STORE_URL`, `http://localhost:8181` by default. A port published from the container (`-p 8181:8181`, a Kubernetes Service) does not reach it. Choose one of:
 
 - **Only this host queries OPA**: keep the default.
@@ -56,7 +64,7 @@ OPA runs with OPAL client's environment without the `OPAL_*` variables and witho
 
 If OPA needs a withheld variable, list its name in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH` (comma-separated): for example a `${VAR}` that your OPA config file (`config_file`) substitutes from the environment, or `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` when OPA signs S3 requests with environment credentials. Anyone who can query OPA can then read those values, unless OPA's token check is on.
 
-The inline Cedar agent gets the same environment. It listens on `127.0.0.1:8180` by default; `"addr": "0.0.0.0:8180"` in `OPAL_INLINE_CEDAR_CONFIG` makes it listen on every interface, and OPAL client logs the same WARNING when it does so with `"authentication": "off"`.
+The inline Cedar agent gets the same environment. It listens on `127.0.0.1:8180` by default (up to 0.9.9, on `0.0.0.0:8180`); `"addr": "0.0.0.0:8180"` in `OPAL_INLINE_CEDAR_CONFIG` makes it listen on every interface, and OPAL client logs the same WARNING when it does so with `"authentication": "off"`.
 
 #### Control how OPAL interacts with the policy store
 
