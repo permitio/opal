@@ -50,10 +50,10 @@ def holds_no_credential(value: object) -> bool:
 class FromStr:
     """Placeholder for values parsed from strings into more complex objects.
 
-    On a ValueError while parsing a CLI option, click prints the rejected value
-    itself (click < 8.2) or the error's str() - which for a pydantic error
-    embeds the input. Errors that could carry the value are raised as
-    ``click.BadParameter``, which click prints as given.
+    On a ValueError while parsing a CLI option, click prints the error's
+    str() - which for a pydantic error embeds the input. Errors that could
+    carry the value are raised as ``click.BadParameter``, which click prints
+    as given.
     """
 
     def __init__(
@@ -71,16 +71,21 @@ class FromStr:
         Raises:
             click.BadParameter: The value is invalid, and the error could carry it.
         """
+        # opal_common.confi.confi imports this module.
+        from opal_common.confi.confi import UnreadableValueError  # noqa: PLC0415  # see above
+
         if not isinstance(arg, str):
             return arg
         try:
             return self.cast(arg)
         except ValidationError as err:
             raise click.BadParameter(describe_validation_error(err)) from None
+        except UnreadableValueError:
+            # Its message says what is wrong, and leaves the value out.
+            raise
         except ValueError as err:
             if not self._sensitive:
                 raise
-            # e.g. a private key that does not load - click < 8.2 would print it
             msg = f"could not be parsed ({type(err).__name__})"
             raise click.BadParameter(msg) from None
 

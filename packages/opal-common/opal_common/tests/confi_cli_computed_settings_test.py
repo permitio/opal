@@ -294,7 +294,10 @@ def test_a_wrong_key_option_is_refused_without_showing_it(
     result = _invoke(config, "--signing-key", PEM, "--key-format", "ssh")
 
     assert result.exit_code == 2, result.output
-    assert "Invalid value for '--signing-key': could not be parsed (NotAKeyError)" in result.output
+    assert (
+        "Invalid value for '--signing-key': is not a private key in the ssh format. Set it to "
+        in " ".join(result.output.split())
+    )
     assert PEM.splitlines()[1] not in result.output
     assert config.SIGNING_KEY is None
 

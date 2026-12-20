@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, cast, override
 
 import click
 import typer
+from opal_common.http_utils import redact_sensitive_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from click.types import OptionHelpExtra
     from opal_common.confi.confi import Confi
     from opal_common.confi.types import ConfiEntry
     from typer._click.core import Command as TyperClickCommand
@@ -37,6 +39,18 @@ class SettingOption(click.Option):
         if self.name in opts:
             ctx.meta.setdefault(_OPTION_TEXTS, {})[self.name] = opts[self.name]
         return super().handle_parse_result(ctx, opts, args)
+
+    @override
+    def get_help_extra(self, ctx: click.Context) -> OptionHelpExtra:
+        """What ``--help`` shows after the option's text, its default without credentials.
+
+        For a default that is computed, or is not text, click shows the
+        setting's value: the environment may have set it.
+        """
+        extra = super().get_help_extra(ctx)
+        if "default" in extra:
+            extra["default"] = redact_sensitive_text(extra["default"])
+        return extra
 
 
 def create_click_cli(

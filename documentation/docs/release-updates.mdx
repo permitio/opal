@@ -866,6 +866,9 @@ names that are gone are under [Removed](#removed).
   help and then a traceback, and exited 1; a wrong option to a command ended in a traceback too.
   A command's help now exits 0, a usage error prints its message and exits 2, and an abort
   exits 1.
+- **`--help` masks credentials.** `opal-server --help` and `opal-client --help` show, as the
+  default of a setting whose default is computed or is not text, the value that the environment
+  gives it. A password or token in it, such as one in `OPAL_ALL_DATA_URL`, was shown in full.
 - **`run` names its default engine `uvicorn`.** `opal-server run` and `opal-client run` gave
   `uvicron` as the default of `--engine-type` in their help, and printed `with uvicron` as they
   started, though they ran uvicorn. Both now say `uvicorn`.
