@@ -40,11 +40,11 @@ opal_common.authentication.deps:JWTAuthenticator.verifier attribute
 opal_common.authentication.deps:StaticBearerAuthenticator class ()
 opal_common.authentication.deps:StaticBearerAuthenticator.__call__ function (authorization=...)
 opal_common.authentication.deps:StaticBearerAuthenticator.__init__ function (preconfigured_token)
-opal_common.authentication.deps:WebsocketJWTAuthenticator class ()
-opal_common.authentication.deps:WebsocketJWTAuthenticator.__call__ function (authorization=...)
-opal_common.authentication.deps:WebsocketJWTAuthenticator.__init__ function (verifier)
-opal_common.authentication.deps:WebsocketJWTAuthenticator.enabled attribute
-opal_common.authentication.deps:WebsocketJWTAuthenticator.verifier attribute
+opal_common.authentication.deps:WebsocketPeerAuthenticator class ()
+opal_common.authentication.deps:WebsocketPeerAuthenticator.__call__ function (authorization=...)
+opal_common.authentication.deps:WebsocketPeerAuthenticator.__init__ function (verifier)
+opal_common.authentication.deps:WebsocketPeerAuthenticator.enabled attribute
+opal_common.authentication.deps:WebsocketPeerAuthenticator.verifier attribute
 opal_common.authentication.deps:get_token_from_header function (authorization_header)
 opal_common.authentication.deps:verify_logged_in function (verifier, token)
 opal_common.authentication.key_set module

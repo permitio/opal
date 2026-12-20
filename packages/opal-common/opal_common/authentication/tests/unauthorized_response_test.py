@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from opal_common.authentication.deps import (
     JWTAuthenticator,
     StaticBearerAuthenticator,
-    WebsocketJWTAuthenticator,
+    WebsocketPeerAuthenticator,
 )
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import JWTVerifier
@@ -115,7 +115,7 @@ def test_a_websocket_gets_the_reason_its_token_is_rejected(
     """Returned, not raised, as a dependency cannot refuse a websocket; its endpoint logs it."""
     header = make_header()
     with capture_logs() as logs:
-        rejected = WebsocketJWTAuthenticator(_verifier())(header)
+        rejected = WebsocketPeerAuthenticator(_verifier())(header)
 
     assert isinstance(rejected, HTTPException)
     assert rejected.status_code == 401
@@ -127,7 +127,7 @@ def test_a_websocket_gets_the_reason_its_token_is_rejected(
 def test_a_websocket_gets_the_claims_of_a_valid_token() -> None:
     subject = uuid4().hex
 
-    claims = WebsocketJWTAuthenticator(_verifier())(f"Bearer {_signed(sub=subject)}")
+    claims = WebsocketPeerAuthenticator(_verifier())(f"Bearer {_signed(sub=subject)}")
 
     assert isinstance(claims, dict)
     assert claims["sub"] == subject

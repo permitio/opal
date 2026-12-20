@@ -100,7 +100,7 @@ class JWTAuthenticator(_JWTAuthenticator):
         return verify_logged_in(self._verifier, token)
 
 
-class WebsocketJWTAuthenticator(_JWTAuthenticator):
+class WebsocketPeerAuthenticator(_JWTAuthenticator):
     """Bearer token authentication for websocket endpoints.
 
     with fastapi ws endpoint, we cannot throw http exceptions inside dependencies,

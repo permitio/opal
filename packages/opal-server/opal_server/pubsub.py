@@ -32,7 +32,7 @@ from opal_common.authentication.authz import (
 )
 from opal_common.authentication.deps import (
     JWTAuthenticator,
-    WebsocketJWTAuthenticator,
+    WebsocketPeerAuthenticator,
 )
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.authentication.verifier import Unauthorized
@@ -611,7 +611,7 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(topics: object, claims: JWTClai
 async def _restrict_scope_topics_to_scoped_tokens(
     topics: TopicList | str,
     channel: RpcChannel,
-    authenticator: WebsocketJWTAuthenticator,
+    authenticator: WebsocketPeerAuthenticator,
 ) -> None:
     """The notifier's channel restriction that runs ``_refuse_scope_topics_to_unscoped_tokens``.
 
@@ -1123,7 +1123,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
     def __init__(
         self,
         event_notifier: _PeerNotifier,
-        authenticator: WebsocketJWTAuthenticator,
+        authenticator: WebsocketPeerAuthenticator,
         *,
         max_publish_bytes: int | None = None,
         max_topics_per_subscribe: int | None = None,
@@ -1559,7 +1559,7 @@ class PubSub:
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
         # Pub/Sub Internals
-        authenticator = WebsocketJWTAuthenticator(signer)
+        authenticator = WebsocketPeerAuthenticator(signer)
         self.notifier = _PeerNotifier(
             self.client_reply_timeout,
             self.client_max_pending,
@@ -1742,7 +1742,7 @@ class PubSub:
             )
         return freeze_on_disconnect
 
-    def _add_routes(self, signer: JWTSigner, authenticator: WebsocketJWTAuthenticator) -> None:
+    def _add_routes(self, signer: JWTSigner, authenticator: WebsocketPeerAuthenticator) -> None:
         """Add ``/pubsub_client_info`` to ``api_router`` and ``/ws`` to ``pubsub_router``."""
         http_authenticator = JWTAuthenticator(signer)
 
