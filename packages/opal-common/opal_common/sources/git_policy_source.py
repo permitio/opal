@@ -5,7 +5,7 @@ from typing import override
 from git import Repo
 from git.objects.commit import Commit  # noqa: TC002  # module_annotations_test evaluates annotations
 from opal_common.git_utils.branch_tracker import BranchTracker
-from opal_common.git_utils.clone_git import CloneGit
+from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.url_credentials import stored_remote_url
@@ -80,6 +80,9 @@ class GitPolicySource(BasePolicySource):
         )
         self._branch_name = branch_name
         self._tracker: BranchTracker | None = None
+        # Whether commits came since the last repack of the clone, and whether one runs now.
+        self._repack_due = False
+        self._repacking = False
 
     @override
     async def get_initial_policy_state_from_remote(self) -> None:
@@ -139,11 +142,23 @@ class GitPolicySource(BasePolicySource):
         return repo
 
     @override
+    async def check_for_changes(self) -> None:
+        """Check the remote for changes (BasePolicySource.check_for_changes).
+
+        A repack of the clone does not hold it up: it is stopped, and made
+        again after the check.
+        """
+        if self._repacking:
+            self._git.stopping.set()
+        await super().check_for_changes()
+
+    @override
     async def _check_for_changes(self) -> None:
         """Bring the tracked branch to the remote's (BranchTracker.pull).
 
         If after the pull the watcher detects new commits, it will call
-        the callbacks registered with _on_new_policy().
+        the callbacks registered with _on_new_policy(), and then repack the
+        clone if it needs it (_repack).
 
         Raises:
             RuntimeError: no branch is tracked, as get_initial_policy_state_from_remote
@@ -157,16 +172,30 @@ class GitPolicySource(BasePolicySource):
             )
             raise RuntimeError(msg)
         has_changes, prev, latest = await self._git.in_thread(partial(_pull, tracker))
-        if not has_changes:
+        if has_changes:
+            self._repack_due = True
+            logger.info(
+                "Found new commits: old HEAD was '{prev_head}', new HEAD is '{new_head}'",
+                prev_head=prev.hexsha,
+                new_head=latest.hexsha,
+            )
+            await self._on_new_policy(old=prev, new=latest)
+        else:
             logger.info("No new commits: HEAD is at '{head}'", head=latest.hexsha)
-            return
-        logger.info(
-            "Found new commits: old HEAD was '{prev_head}', new HEAD is '{new_head}'",
-            prev_head=prev.hexsha,
-            new_head=latest.hexsha,
-        )
-        await self._on_new_policy(old=prev, new=latest)
-        await self._git.in_thread(tracker.collect_garbage)
+        # A check that waits for the clone repacks it after it.
+        if self._repack_due and not self._check_waiting:
+            await self._repack(tracker)
+
+    async def _repack(self, tracker: BranchTracker) -> None:
+        """Run BranchTracker.collect_garbage, until a check needs the clone (check_for_changes)."""
+        self._repacking = True
+        try:
+            await self._git.in_thread(tracker.collect_garbage)
+            self._repack_due = False
+        except GitStoppedError:
+            logger.info("Stopped the repack of the policy repo clone, for a check that came")
+        finally:
+            self._repacking = False
 
 
 def _pull(tracker: BranchTracker) -> tuple[bool, Commit, Commit]:

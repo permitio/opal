@@ -316,6 +316,50 @@ async def test_a_push_during_an_update_is_not_lost(policy_repo: _PolicyRepo) -> 
     assert policy_repo.head() == third
 
 
+@pytest.mark.parametrize("pushed", [True, False])
+@pytest.mark.asyncio
+async def test_a_webhook_during_a_repack_of_the_clone_does_not_wait_for_it(
+    policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch, *, pushed: bool
+) -> None:
+    """The repack is stopped, and made after the webhook's check, whatever that finds."""
+    repacks: list[str] = []
+    run = CloneGit.run
+
+    def _run(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        if command != "gc":
+            run(git, command, *args, **kwargs)
+        elif not repacks:
+            repacks.append("under way")
+            if git.stopping.wait(30):
+                repacks[0] = "stopped"
+                msg = "stopped"
+                raise GitStoppedError(msg)
+        else:
+            repacks.append("done")
+
+    monkeypatch.setattr(CloneGit, "run", _run)
+    with capture_records() as logs:
+        async with _running(policy_repo) as watcher:
+            policy_repo.origin.commit("master")
+            await _webhook(watcher)
+            await _until(lambda: repacks)
+            if pushed:
+                policy_repo.origin.commit("master")
+            await _webhook(watcher)
+            await _webhooks_done(watcher)
+
+            assert repacks == ["stopped", "done"]
+            assert policy_repo.head() == policy_repo.origin_head
+            assert len(policy_repo.updates) == 1 + pushed
+
+            # Nothing came since the repack that was made.
+            await _webhook(watcher)
+            await _webhooks_done(watcher)
+
+    assert repacks == ["stopped", "done"]
+    assert _errors(logs) == []
+
+
 @pytest.mark.asyncio
 async def test_a_webhook_during_the_first_clone_waits_for_it(
     policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch

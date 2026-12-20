@@ -52,7 +52,7 @@ class GitTimeoutError(GitError):
 
 
 class GitStoppedError(GitError):
-    """git was stopped, or not started, because the server is stopping."""
+    """git was stopped, or not started, as CloneGit.stopping is set: the server stops, say."""
 
 
 class CloneGit:
@@ -65,8 +65,9 @@ class CloneGit:
     def __init__(self, clone_path: str | os.PathLike[str]) -> None:
         """Run git in the clone at ``clone_path``, which need not be there yet."""
         self.path = Path(clone_path)
-        #: Set while the caller of in_thread is being cancelled: it ends the
-        #: git that runs, and the waits between tries.
+        #: Ends the git that runs, and the waits between tries. Set when the
+        #: caller of in_thread is cancelled, and by who needs the clone during
+        #: a repack of it.
         self.stopping = threading.Event()
         # The process group of a git that outlived its SIGKILL.
         self._outlived: int | None = None
@@ -113,13 +114,13 @@ class CloneGit:
 
         Raises:
             GitTimeoutError: git ran past ``timeout`` and was stopped.
-            GitStoppedError: the caller of in_thread was cancelled.
+            GitStoppedError: ``stopping`` is set.
             GitCommandError: git failed.
             GitError: a git that outlived an earlier stop still runs in the clone.
         """
         self._refuse_beside_outlived()
         if self.stopping.is_set():
-            msg = f"git {command} was not started: the server is stopping"
+            msg = f"git {command} was not started: it was told to stop"
             raise GitStoppedError(msg)
         settings = [part for setting in config for part in ("-c", setting)]
         argv = [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *settings, command, *args]
@@ -144,7 +145,7 @@ class CloneGit:
                 stopping = self.stopping.is_set()
                 self._stop(proc, command)
                 if stopping:
-                    msg = f"git {command} was stopped: the server is stopping"
+                    msg = f"git {command} was told to stop"
                     raise GitStoppedError(msg)
                 msg = (
                     f"git {command} of the policy repository ran for {timeout:g} seconds "
