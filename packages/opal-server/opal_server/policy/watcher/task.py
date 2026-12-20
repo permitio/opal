@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import signal
 from typing import TYPE_CHECKING, Any, Literal, Self, override
@@ -191,4 +192,5 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
         A burst of webhooks costs at most two checks, polls included
         (BasePolicySource.check_for_changes).
         """
-        await self._watcher.check_for_changes()
+        with contextlib.suppress(Exception):  # the source logs it, and checks again
+            await self._watcher.check_for_changes()

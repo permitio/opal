@@ -68,8 +68,8 @@ async def _source(bundles: _BundleServer, tmp_path: Path) -> AsyncGenerator[ApiP
         finally:
             bundles.answers.set()
             # Again and again: a poll that outlives one cancel would keep a failed test's loop open.
-            while source._polling_task is not None and not source._polling_task.done():
-                source._polling_task.cancel()
+            while source._checking is not None and not source._checking.done():
+                source._checking.cancel()
                 await asyncio.sleep(0.05)
 
 
@@ -134,10 +134,9 @@ async def test_a_stop_during_a_download_ends_the_source(tmp_path: Path) -> None:
     """Mutation: retried as a failed download, the cancelled poll goes on, and the stop waits."""
     bundles = _BundleServer()
     async with _source(bundles, tmp_path) as source:
-        await source.get_initial_policy_state_from_remote()
+        await source.run()
         bundles.asked.clear()
         bundles.answers.clear()
-        source._start_polling_task(source.check_for_changes)
         await asyncio.wait_for(bundles.asked.wait(), MOMENT)
 
         stop = asyncio.create_task(source.stop())
@@ -235,11 +234,10 @@ async def test_a_stop_waits_for_the_commit_under_way(
 ) -> None:
     bundles = _BundleServer()
     async with _source(bundles, tmp_path) as source:
-        await source.get_initial_policy_state_from_remote()
+        await source.run()
         bundles.bundle = _bundle("v2")
         held = _HeldWork(source.tar_to_git.extract_bundle_tar)
         monkeypatch.setattr(source.tar_to_git, "extract_bundle_tar", held)
-        source._start_polling_task(source.check_for_changes)
         await held.started.wait()
 
         stop = asyncio.create_task(source.stop())

@@ -1254,7 +1254,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `120.0`
 
-Outside scopes mode: seconds a git fetch of the policy repository gets. git is stopped once they are over, with every process it started; the server logs an ERROR that names this setting, and fetches again at the next poll or webhook. `0` sets no limit. A repack of the clone (`git gc --auto`, after an update) has the same limit; one that runs past it is not tried again until the server restarts. A scope's fetch has [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](#opal_scopes_git_fetch_timeout).
+Outside scopes mode: seconds a git fetch of the policy repository gets. git is stopped once they are over, with every process it started; the server logs an ERROR that names this setting, and fetches again after a random wait that grows up to 2 minutes. `0` sets no limit. A repack of the clone (`git gc --auto`, after an update) has the same limit; one that runs past it is not tried again until the server restarts. A scope's fetch has [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](#opal_scopes_git_fetch_timeout).
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
@@ -1282,7 +1282,7 @@ In scopes mode (`OPAL_SCOPES=true`, with `OPAL_REPO_WATCHER_ENABLED` on): second
 
 Default: `0`
 
-Interval in seconds for polling the policy repository for changes. If set to 0, polling is disabled.
+Interval in seconds for polling the policy repository for changes. If set to 0, polling is disabled: the server checks the repository once when it starts, after each webhook, and again by itself after a check that failed.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 

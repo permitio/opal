@@ -2,30 +2,34 @@ import asyncio
 import contextlib
 import os
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, cast
 
+from git import BadName, InvalidGitRepositoryError, NoSuchPathError, Repo
 from git.objects.commit import Commit
+from opal_common.async_utils import run_sync
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
+from opal_common.retry_waits import retry_wait
 
 OnNewPolicyCallback = Callable[[Commit, Commit], Awaitable[object]]
 OnPolicyFailureCallback = Callable[[Exception], Awaitable[object]]
 
-
-class _PollingTask(Protocol):
-    """What the polling task runs: a coroutine function, named in its error log."""
-
-    @property
-    def __name__(self) -> str: ...
-
-    def __call__(self) -> Awaitable[object]: ...
+# The file in a clone's .git that names the commit the callbacks were last told
+# of. The next source on the clone, in another worker or after a restart, reads it.
+_TOLD_RECORD_NAME = "opal-last-told"
 
 
 class BasePolicySource:
     """Base class to support git and api policy source.
 
-    The source's clone has one user at a time: the first load, a poll and a
-    webhook's check each hold ``_update_lock`` from their first request to the
-    callbacks.
+    The source's clone has one user at a time: the first load, and each check,
+    hold ``_update_lock`` from their first request to the callbacks.
+
+    A source that runs makes up for what it missed. It checks once it has
+    loaded, and after a check that failed it checks again until one succeeds,
+    polling or not. A new policy counts as told once every callback returned:
+    until then each check, and the next source on the clone, tells it again.
 
     Args:
         remote_source_url(str | None): the base address to request the policy from; None
@@ -43,10 +47,14 @@ class BasePolicySource:
         self._on_failure_callbacks: list[OnPolicyFailureCallback] = []
         self._on_new_policy_callbacks: list[OnNewPolicyCallback] = []
         self._polling_interval = polling_interval
-        self._polling_task: asyncio.Task[None] | None = None
+        self._load_failed = False
+        self._checking: asyncio.Task[None] | None = None
         # At most one check runs and one waits (check_for_changes).
         self._update_lock = asyncio.Lock()
         self._check_waiting = False
+        # The checks that failed since the last one that succeeded.
+        self._failed_checks = 0
+        self._check_ended = asyncio.Event()
         self.remote_source_url = remote_source_url
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
         self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111  # see above
@@ -54,7 +62,8 @@ class BasePolicySource:
     def add_on_new_policy_callback(self, callback: OnNewPolicyCallback) -> None:
         """Register a callback that will be called when new policy are detected.
 
-        That is on the monitored repo, after a pull.
+        That is on the monitored repo, after a pull. When a callback raises,
+        all of them are called again by a later check.
         """
         self._on_new_policy_callbacks.append(callback)
 
@@ -73,6 +82,10 @@ class BasePolicySource:
         waits is served by that one, which starts after it was asked for, and
         returns at once: however many webhooks and polls come during a slow
         fetch, one more follows it.
+
+        A check that fails raises its error, and a source that runs makes it
+        again (_keep_checking). The first that fails is logged at ERROR, and
+        the first that works again at INFO.
         """
         if self._check_waiting:
             logger.debug("A policy check is already waiting; this one joins it")
@@ -83,60 +96,103 @@ class BasePolicySource:
         finally:
             self._check_waiting = False
         try:
+            await run_sync(_start_told_record, self.local_clone_path)
             await self._check_for_changes()
+            await self._tell_of_untold_head()
+        except Exception as error:
+            self._failed_checks += 1
+            log = logger.error if self._failed_checks == 1 else logger.debug
+            log(
+                "The check for a new policy failed, and is made again until it works: {error}",
+                error=describe_error(error),
+            )
+            raise
+        else:
+            if self._failed_checks:
+                logger.info(
+                    "The check for a new policy works again, after {count} that failed",
+                    count=self._failed_checks,
+                )
+            self._failed_checks = 0
         finally:
             self._update_lock.release()
+            self._check_ended.set()
 
     async def _check_for_changes(self) -> None:
         """One check of the remote, under ``_update_lock``."""
         raise NotImplementedError
 
     async def run(self) -> None:
-        """Potentially starts the polling task."""
+        """Load the policy, then keep checking for changes until stop().
+
+        A first load that failed has called the failure callbacks, and no
+        check follows it.
+        """
+        # The load can move the head of a clone that an earlier release left.
+        with contextlib.suppress(Exception):  # the first check fails on it too, and is logged
+            await run_sync(_start_told_record, self.local_clone_path)
         await self.get_initial_policy_state_from_remote()
+        if self._load_failed:
+            return
 
         if self._polling_interval > 0:
             logger.info(
                 "Launching polling task, interval: {interval} seconds",
                 interval=self._polling_interval,
             )
-            self._start_polling_task(self.check_for_changes)
         else:
             logger.info("Polling task is off")
+        self._checking = asyncio.create_task(self._keep_checking())
 
     async def stop(self) -> None:
-        """Stops the polling task, if it runs."""
-        return await self._stop_polling_task()
-
-    def _start_polling_task(self, polling_task: _PollingTask) -> None:
-        if self._polling_task is None and self._polling_interval > 0:
-            self._polling_task = asyncio.create_task(self._do_polling(polling_task))
-
-    async def _do_polling(self, polling_task: _PollingTask) -> None:
-        """Optional task to periodically check the remote for changes.
-
-        That is a git pull and compare hash.
-        """
-        while True:
-            try:
-                await polling_task()
-            except Exception as ex:  # noqa: BLE001  # a failed poll is logged, and the next one runs
-                logger.error(  # noqa: TRY400  # repeats every interval while it fails: one line per poll
-                    "Error occurred during polling task {task}: {err}",
-                    task=polling_task.__name__,
-                    err=ex,
-                )
-            await asyncio.sleep(self._polling_interval)
-
-    async def _stop_polling_task(self) -> None:
-        if self._polling_task is not None:
-            self._polling_task.cancel()
+        """Stops checking, and waits for the source's own check to end."""
+        if self._checking is not None:
+            self._checking.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._polling_task
+                await self._checking
+
+    async def _keep_checking(self) -> None:
+        """Check now, and whenever the next check is due after the last one, whoever asked for it.
+
+        The check now is for a clone that a restart, or another worker, left:
+        it holds the remote's branches of its last fetch.
+        """
+        wait: float | None = 0
+        while True:
+            self._check_ended.clear()
+            try:
+                async with asyncio.timeout(wait):
+                    await self._check_ended.wait()
+            except TimeoutError:
+                with contextlib.suppress(Exception):  # logged, and made again
+                    await self.check_for_changes()
+            wait = self._seconds_to_the_next_check()
+
+    def _seconds_to_the_next_check(self) -> float | None:
+        """None when only a webhook asks for the next one."""
+        polling = self._polling_interval if self._polling_interval > 0 else None
+        if not self._failed_checks:
+            return polling
+        retry = retry_wait(self._failed_checks - 1)
+        return retry if polling is None else min(retry, polling)
+
+    async def _tell_of_untold_head(self) -> None:
+        """Tell the callbacks of the clone's head, if a check or the load left it untold."""
+        head = await run_sync(_untold_head, self.local_clone_path)
+        if head is not None:
+            with head.repo:
+                await self._on_new_policy(head, head)
 
     async def _on_new_policy(self, old: Commit, new: Commit) -> None:
-        """Triggers callbacks registered with on_new_policy()."""
+        """Triggers callbacks registered with on_new_policy().
+
+        ``old`` is the clone's head before this check. The callbacks get the
+        commit they were last told of, which is older after an update that
+        could not be told.
+        """
+        old = await run_sync(_last_told, new) or old
         await self._run_callbacks(self._on_new_policy_callbacks, old, new)
+        await run_sync(_record_told, new)
 
     async def _run_callbacks(
         self,
@@ -148,8 +204,73 @@ class BasePolicySource:
         await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
 
     async def _on_git_failed(self, exc: Exception) -> None:
-        """Will be triggered if a git failure occurred (i.e: repo does not exist, can't clone, etc).
+        """Will be triggered if the first load failed (i.e: repo does not exist, can't clone, etc).
 
         triggers callbacks registered with on_git_failed().
         """
+        self._load_failed = True
         await self._run_callbacks(self._on_failure_callbacks, exc)
+
+
+def _head(clone: str) -> Commit | None:
+    """The commit the clone at this path is at, with its repo open; None without one."""
+    try:
+        repo = Repo(clone)
+    except InvalidGitRepositoryError, NoSuchPathError:
+        return None
+    if repo.head.is_valid():
+        # GitPython builds Head.commit with property(), which leaves it untyped.
+        return cast("Commit", repo.head.commit)
+    repo.close()
+    return None
+
+
+def _told_record(commit: Commit) -> Path:
+    return Path(commit.repo.git_dir) / _TOLD_RECORD_NAME
+
+
+def _record_told(commit: Commit) -> None:
+    _told_record(commit).write_text(commit.hexsha)
+
+
+def _recorded(commit: Commit) -> str | None:
+    """The hash in the record of the clone that ``commit`` is in."""
+    try:
+        return _told_record(commit).read_text()
+    except FileNotFoundError:
+        return None
+
+
+def _start_told_record(clone: str) -> None:
+    """Take a clone with no record, a new one or an earlier release's, as told of its head."""
+    head = _head(clone)
+    if head is None:
+        return
+    with head.repo:
+        if _recorded(head) is None:
+            _record_told(head)
+
+
+def _untold_head(clone: str) -> Commit | None:
+    """The clone's head, with its repo open, if the callbacks were not told of it."""
+    head = _head(clone)
+    if head is None or _recorded(head) != head.hexsha:
+        return head
+    head.repo.close()
+    return None
+
+
+def _last_told(new: Commit) -> Commit | None:
+    """The commit that the callbacks were last told of, in the clone of ``new``.
+
+    None when there is no record of it. ``new`` itself, with which the
+    callbacks tell the whole policy, when the clone does not hold that commit
+    any more: one that a force push took off the branch, say.
+    """
+    told = _recorded(new)
+    if told is None:
+        return None
+    try:
+        return new.repo.commit(told)
+    except BadName, ValueError:
+        return new

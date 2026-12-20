@@ -34,8 +34,10 @@ from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.process_group import live_members
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
+from opal_common.retry_waits import FIRST_RETRY_WAIT_SECONDS
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.log_capture import CapturedRecords, capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.watcher import task as watcher_task_module
@@ -74,6 +76,8 @@ class _PolicyRepo:
     branch: str = "master"
     #: The updates a watcher reported, as (old head, head).
     updates: list[tuple[str, str]] = field(default_factory=list)
+    #: The checks of the policy repository that ended.
+    checks: int = 0
     #: The signals a watcher that failed stopped its worker with.
     shutdowns: list[int] = field(default_factory=list)
 
@@ -150,6 +154,15 @@ def policy_repo(
     base = tmp_path / "clones"
     base.mkdir()
     repo = _PolicyRepo(make_origin(git_http.root / "repo.git"), git_http, base, processes_with)
+    check = GitPolicySource.check_for_changes
+
+    async def _check(source: GitPolicySource) -> None:
+        try:
+            await check(source)
+        finally:
+            repo.checks += 1
+
+    monkeypatch.setattr(GitPolicySource, "check_for_changes", _check)
     # A watcher that fails stops its worker with a SIGTERM: here, the test run.
     process = SimpleNamespace(getpid=os.getpid, kill=lambda _pid, sig: repo.shutdowns.append(sig))
     monkeypatch.setattr(watcher_task_module, "os", process)
@@ -168,11 +181,10 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 async def _running(
     repo: _PolicyRepo, polling_interval: int = 0
 ) -> AsyncGenerator[PolicyWatcherTask]:
-    """A watcher of ``repo`` whose first clone is done."""
+    """A watcher of ``repo`` that has loaded the policy and made its first check."""
+    checks = repo.checks
     async with repo.watcher(polling_interval) as watcher:
-        source = watcher._watcher
-        assert isinstance(source, GitPolicySource)
-        await _until(lambda: source._tracker is not None)
+        await _until(lambda: repo.checks > checks)
         yield watcher
 
 
@@ -225,8 +237,8 @@ async def test_webhooks_during_a_fetch_that_hangs_get_one_fetch_after_it(
 ) -> None:
     """The push they tell of is fetched, though the fetch under way is stopped."""
     before = policy_repo.origin_head
-    with capture_records() as logs:
-        async with _running(policy_repo) as watcher:
+    async with _running(policy_repo) as watcher:
+        with capture_records() as logs:
             pushed = policy_repo.hang()
             await _webhook(watcher)
             await _until(policy_repo.server.stalled.is_set)
@@ -281,7 +293,7 @@ async def test_a_poll_and_webhooks_never_pull_at_once(
         return held.pull(tracker)
 
     monkeypatch.setattr(BranchTracker, "pull", _pull)
-    async with _running(policy_repo, polling_interval=3600) as watcher:
+    async with policy_repo.watcher(polling_interval=3600) as watcher:
         await _until(lambda: held.pulls == 1)
         for _ in range(20):
             await _webhook(watcher)
@@ -531,6 +543,7 @@ async def test_a_restarted_server_tracks_the_branch_that_replaced_its_last_one(
     policy_repo: _PolicyRepo, old: str, new: str
 ) -> None:
     """The restart keeps the clone, and git cannot hold the two in one."""
+    first = policy_repo.origin_head
     policy_repo.origin.branch(old)
     policy_repo.branch = old
     async with _running(policy_repo):
@@ -549,9 +562,80 @@ async def test_a_restarted_server_tracks_the_branch_that_replaced_its_last_one(
 
     assert _errors(logs) == []
     assert tracked == replaced
-    assert policy_repo.updates == [(replaced, pushed)]
+    assert policy_repo.updates == [(first, replaced), (replaced, pushed)]
     assert policy_repo.head() == pushed
     assert (policy_repo.clone / "new.rego").read_text() == "package new\n"
+
+
+@pytest.mark.parametrize("branch", ["master", "other"])
+@pytest.mark.asyncio
+async def test_a_push_while_the_server_was_down_is_fetched_when_it_starts(
+    policy_repo: _PolicyRepo, branch: str
+) -> None:
+    """Polling is off, and the push's webhook found no server.
+
+    The clone holds each branch as it was at the last fetch, the one that the
+    server now starts to track included.
+    """
+    first = policy_repo.origin_head
+    policy_repo.origin.branch("other")
+    async with _running(policy_repo):
+        pass
+    pushed = policy_repo.origin.commit(branch)
+    policy_repo.branch = branch
+
+    async with _running(policy_repo):
+        pass
+
+    assert policy_repo.head() == pushed
+    assert policy_repo.updates == [(first, pushed)]
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_failed_after_a_webhook_is_made_again(policy_repo: _PolicyRepo) -> None:
+    """Polling is off, and no other webhook comes."""
+    first = policy_repo.origin_head
+    async with _running(policy_repo) as watcher:
+        clock = LoopClock()
+        pushed = policy_repo.origin.commit("master")
+        policy_repo.server.error = "try again later"
+        with capture_records() as logs:
+            await _webhook(watcher)
+            await _webhooks_done(watcher)
+            told_while_down = list(policy_repo.updates)
+            policy_repo.server.error = None
+            checks = policy_repo.checks
+            clock.advance(FIRST_RETRY_WAIT_SECONDS)
+            await _until(lambda: policy_repo.checks > checks)
+
+    assert told_while_down == []
+    assert policy_repo.updates == [(first, pushed)]
+    assert len(_errors(logs)) == 1, _errors(logs)
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_a_stop_left_untold_is_told_by_the_next_server(
+    policy_repo: _PolicyRepo,
+) -> None:
+    """The clone is at the new commit already: no fetch finds it again."""
+    first = policy_repo.origin_head
+    telling = asyncio.Event()
+
+    async def _never_told(_old: Commit, _new: Commit) -> None:
+        telling.set()
+        await asyncio.Event().wait()
+
+    async with _running(policy_repo) as watcher:
+        watcher._watcher.add_on_new_policy_callback(_never_told)
+        pushed = policy_repo.origin.commit("master")
+        await _webhook(watcher)
+        await asyncio.wait_for(telling.wait(), 30)
+    policy_repo.updates.clear()
+
+    async with _running(policy_repo):
+        pass
+
+    assert policy_repo.updates == [(first, pushed)]
 
 
 @pytest.mark.asyncio

@@ -294,8 +294,8 @@ class OpalServerConfig(Confi):
         120.0,
         description="Seconds a git fetch of the policy repository gets, outside scopes mode "
         "(0 = no limit). git is stopped once they are over, with every process it started; "
-        "the server logs an ERROR and fetches again at the next poll or webhook. A scope's "
-        "fetch has SCOPES_GIT_FETCH_TIMEOUT.",
+        "the server logs an ERROR and fetches again after a random wait that grows up to 2 "
+        "minutes. A scope's fetch has SCOPES_GIT_FETCH_TIMEOUT.",
     )
     POLICY_REPO_CLONE_TIMEOUT: float | None = confi.float(
         "POLICY_REPO_CLONE_TIMEOUT",

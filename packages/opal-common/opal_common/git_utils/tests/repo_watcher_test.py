@@ -2,16 +2,14 @@ import asyncio
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import cast, override
+from typing import cast
 
 import pytest
 from git import Repo
 from git.objects import Commit
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
-from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
-from opal_common.tests.log_capture import capture_records, starting_with
 
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
@@ -112,6 +110,9 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     # assert local repo was updated and again matches the state of remote repo
     assert repo.head.commit == remote_repo.head.commit == new_expected_head
 
+    # stops the watcher outstanding tasks
+    await watcher.stop()
+
 
 @pytest.mark.asyncio
 async def test_repo_watcher_detect_new_commits_with_polling(
@@ -187,37 +188,6 @@ async def test_repo_watcher_detect_new_commits_with_polling(
 
 
 @pytest.mark.asyncio
-async def test_each_failed_poll_logs_one_line(tmp_path: Path) -> None:
-    """A source that stays down fails every poll: none of them logs a traceback."""
-    polled_twice = asyncio.Event()
-
-    class SourceThatIsDown(BasePolicySource):
-        polls = 0
-
-        @override
-        async def get_initial_policy_state_from_remote(self) -> None:
-            pass
-
-        @override
-        async def _check_for_changes(self) -> None:
-            self.polls += 1
-            if self.polls == 2:
-                polled_twice.set()
-            msg = "the source is down"
-            raise ConnectionError(msg)
-
-    watcher = SourceThatIsDown("https://policy.example", tmp_path / "target", polling_interval=1)
-    with capture_records() as records:
-        await watcher.run()
-        await asyncio.wait_for(polled_twice.wait(), 10)
-        await watcher.stop()
-
-    failures = starting_with(records.deployed, "Error occurred during polling task")
-    assert [(f["level"].name, f["exception"]) for f in failures] == [("ERROR", None)] * 2
-    assert "the source is down" in failures[0]["message"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("branch", ["index", "count"])
 async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     local_repo: Repo, tmp_path: Path, helpers: Helpers, branch: str
@@ -258,6 +228,13 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     assert repo.active_branch.name == branch
     assert updates == [(first, local_repo.head.commit)]
     assert repo.head.commit == local_repo.head.commit
+    await watcher.stop()
+
+
+async def _make_clone(url: str, target: str) -> None:
+    """The clone that a watcher of ``url`` leaves at ``target``."""
+    watcher = GitPolicySource(remote_source_url=url, local_clone_path=target)
+    await watcher.run()
     await watcher.stop()
 
 
@@ -310,7 +287,7 @@ async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
     url = server.url("myrepo", f"{server.user}:{server.password}")
     target = str(tmp_path / "target")
     if made_by == "this-release":
-        await GitPolicySource(remote_source_url=url, local_clone_path=target).run()
+        await _make_clone(url, target)
     else:
         Repo.clone_from(url, target)
         git_dir = Path(target) / ".git"
@@ -344,7 +321,7 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     target = str(tmp_path / "target")
     old_url = server.url("myrepo", f"{server.user}:{server.password}")
     if made_by == "this-release":
-        await GitPolicySource(remote_source_url=old_url, local_clone_path=target).run()
+        await _make_clone(old_url, target)
     else:
         Repo.clone_from(old_url, target)
     old_password = server.password
@@ -370,9 +347,8 @@ async def test_a_started_watcher_takes_the_credentials_out_of_an_earlier_release
 ) -> None:
     """A watcher started on the clone an earlier release made of a URL with a user and password.
 
-    Polling is off. No file of the clone's .git holds the password once the
-    watcher runs, before any fetch (which, with webhooks only, may be days
-    away).
+    No file of the clone's .git holds the password once the watcher runs,
+    before any fetch (which fails while the remote is down).
     """
     server = basic_auth_git_server
     target = str(tmp_path / "target")

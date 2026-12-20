@@ -27,8 +27,8 @@ class GitPolicySource(BasePolicySource):
     Checking for changes is done following a fetch of the tracked branch,
     which the clone then follows, a rewritten history included
     (BranchTracker.pull). The pull can be either triggered by a method
-    (i.e: you can call it from a webhook) or can be triggered periodically
-    by a polling task.
+    (i.e: you can call it from a webhook) or by the source itself, when it
+    starts, periodically and after a pull that failed (BasePolicySource).
 
     git runs in a thread, off the event loop. A fetch that does not end in time
     is stopped, with every process git started, and the next check fetches

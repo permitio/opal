@@ -494,7 +494,7 @@ async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
 ) -> None:
     """It is refused as a download over its limit is.
 
-    One line in the log, no retry, the last policy stays served, and the next
+    The log says why on one line, the last policy stays served, and the next
     check fetches the bundle again.
     """
     async with bundle_server.test_server() as server:
@@ -516,9 +516,10 @@ async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
             assert bundle_server.requests == requests + 1
             assert _served(client) == v1
             assert _names_in(clone_path) == files
-            [record] = records
-            assert reason in record["message"]
-            assert record["exception"] is None
+            assert records
+            for record in records:
+                assert reason in record["message"]
+                assert record["exception"] is None
         assert updates == []
 
         bundle_server.bundle = _bundle(V2)
