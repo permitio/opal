@@ -1077,6 +1077,9 @@ for a fresh clone.
 
 ### Upgrading from 0.9.x or a 0.10.0 release candidate {#upgrading-from-0100}
 
+For what to upgrade first, and how to go back, see
+[Order of the upgrade](/release-updates#order-of-the-upgrade).
+
 0.9.x fetched scope sources with libgit2, and so did the 0.10.0 release candidates unless
 `OPAL_SCOPES_GIT_FETCH_WITH_CLI` was on (0.10.0-rc.7 fetched some sources with git whatever the
 setting). From 0.10.0 scope sources are fetched with git only, with one clone per repository,

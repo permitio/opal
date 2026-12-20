@@ -28,11 +28,89 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 ## OPAL - 0.10.0
 
 OPAL 0.10.0 refuses more by default, fetches scope sources with git only, runs on Python 3.14 and
-ships Wolfi images. Read [Before you upgrade](#before-you-upgrade) first: each row says what
-stops working on an upgrade from 0.9 and how to keep the 0.9 behaviour. The sections after it
-list the other changes a 0.9 deployment notices, one line each, with the page that describes it.
+ships Wolfi images. Read [Before you upgrade](#before-you-upgrade) first: it lists what stops
+working on an upgrade from 0.9. [Order of the upgrade](#order-of-the-upgrade) says what to upgrade
+first, and how to go back. The sections after them list the other changes a 0.9 deployment
+notices, with the page that describes each.
 
 #### Before you upgrade
+
+This list has everything that stops a working 0.9 deployment, in the order to go through it. A
+name in code in brackets, such as (`public-key-required`), is a row of the table below the list,
+which has the details and the setting that keeps the 0.9 behaviour.
+
+1. **Images, packages and the command line**
+   - The images run as the user `opal` (uid 1000), which must be able to write to a volume that
+     OPAL writes to. No `-alpine` tags are published
+     ([Dependencies and images](#dependencies-and-images)), and no
+     `permitio/opal-client-eopa` image ([Removed](#removed)).
+   - The images read a settings file (`.env` or `settings.ini`) from `/etc/opal`: mount it there
+     ([Dependencies and images](#dependencies-and-images)).
+   - The packages require Python 3.14, and opal-server redis-py 6.1 or later
+     ([Dependencies and images](#dependencies-and-images)). With scopes, opal-server also needs
+     git 2.32 or later ([Removed](#removed)).
+   - opal-server and opal-client do not start with a command-line option whose setting is gone,
+     such as `opal-client --enable-datadog-apm` or `--ws-token` ([Removed](#removed)).
+   - The certificates of a private CA need the Authority Key Identifier and Key Usage extensions
+     ([Dependencies and images](#dependencies-and-images)).
+   - Code that imports the packages has changes of its own
+     ([Code that imports the packages](#code-that-imports-the-packages)).
+2. **Keys, secrets and tokens** ([Tokens and authentication](#tokens-and-authentication))
+   - opal-server and opal-client do not start without a public key, unless authentication is
+     turned off (`public-key-required`), nor with a key that does not fit
+     `OPAL_AUTH_JWT_ALGORITHM` or an `OPAL_AUTH_REVOKED_TOKEN_IDS` they cannot read.
+   - opal-server does not start without a webhook secret of 16 characters or more, when it has
+     keys and a git policy repository (`webhook-secret-required`).
+   - A token needs an `exp` claim (`tokens-need-exp`).
+   - `/ws`, `GET /policy` and `GET /data/config` refuse a `listener` token: opal-client needs a
+     `client` token.
+   - `GET /statistics`, `GET /stats` and `GET /pubsub_client_info` need a `datasource` token.
+     opal-client's API, all but its health checks, needs a `listener` token.
+   - Updates published on `/ws` need a `datasource` token (`client-publish-refused`). With scopes,
+     a subscription on `/ws` to a scope's topics needs a token that names the scope in
+     `allowed_scopes`, or a `datasource` token.
+   - `POST /token` refuses some names in `claims`, and a `ttl` over ten years.
+3. **Settings that stop the start**
+   - A boolean, a list, a log level or one of a few other settings with a value OPAL cannot read
+     (`unreadable-booleans-refused`, `unreadable-lists-refused`).
+   - A query parameter in a Redis `OPAL_BROADCAST_URI` that redis-py does not know. A user name
+     in the URI is now sent to Redis, and `rediss://` connects over TLS and checks the
+     certificate ([Broadcaster](#broadcaster)).
+   - `files`, or an option that the inline Cedar agent does not have, in
+     `OPAL_INLINE_CEDAR_CONFIG` ([Removed](#removed)).
+   - `OPAL_POLICY_STORE_AUTH_TYPE=tls` with Cedar ([Inline policy engine](#inline-policy-engine)).
+4. **The inline policy engine**
+   - It listens on `127.0.0.1` (`inline-engines-loopback`) and gets no credentials from the
+     client's environment (`inline-engine-env`).
+   - The images ship OPA 1.23.3, whose compiler is stricter: check that your policies load
+     ([Dependencies and images](#dependencies-and-images)).
+   - The client's API hides the policy store's secrets (`policy-store-secrets-hidden`).
+5. **The policy repository or bundle**
+   - A user name alone in an http(s) `OPAL_POLICY_REPO_URL` is sent with an empty password: put
+     the password or token in the URL ([Scopes and git](#scopes-and-git)).
+   - git on the policy repository has a time limit (`policy-repo-git-timeouts`).
+   - An API bundle has size limits (`bundle-limits`), and one with a file whose path goes through
+     a symlink is refused ([Server, CLI and packages](#server-cli-and-packages)).
+   - A policy request can get a 503 to try again (`client-ahead-503`).
+6. **Scopes**
+   - A source on a private network (`scope-private-source-refused`), or on the server's disk or
+     its own host (`scope-local-source-refused`), is refused.
+   - So is a credential in the parameters of a source's URL (`scope-url-credentials-refused`), and
+     `github_token` auth with an SSH URL (`github-token-auth-https`).
+   - A clone is stopped at 5 GiB (`scope-clone-cap`) or 10 minutes. git does not read the system's
+     or the user's git config, and refuses a server whose only host key is `ssh-rsa`
+     ([Removed](#removed)).
+   - `PUT /scopes` refuses some branch names and scope ids, and no clone is made on a disk that is
+     almost full ([Scopes and git](#scopes-and-git)).
+7. **Data updates**
+   - The server fetches an external data config itself (`server-fetches-external-config`).
+   - A data update (`data-update-cap`) and a request body (`request-body-cap`) have size limits.
+   - opal-client fetches no data from, and reports to no callback on, a local address
+     (`local-data-fetch-refused`, `callback-host-rules`).
+   - A number is not taken for a string, some `dst_path` values are refused, an entry's headers do
+     not follow a redirect to another origin, `~/.netrc` is not read, and a response over 1 GiB is
+     refused. So are a subscription to more than 1000 topics at once and, on a Postgres backbone,
+     an update of 8000 bytes or more ([Data updates and fetching](#data-updates-and-fetching)).
 
 | ID | Default | What stops working | Setting and its new default | To keep the 0.9 behaviour |
 | --- | --- | --- | --- | --- |
@@ -80,20 +158,53 @@ sets no key, no webhook secret and no engine address. An install that runs a 0.1
 The Helm page shows these values: see
 [Running OPAL 0.10.0 or later](/tutorials/helm-chart-for-kubernetes#running-opal-0100-or-later).
 
-Six more changes need a step before the upgrade: the packages require Python 3.14, opal-server
-requires redis-py 6.1 or later, and the images are built on Wolfi only, with no `-alpine` tags
-(see [Dependencies and images](#dependencies-and-images)); scope sources are fetched with git
-only (see [Removed](#removed)); a user name alone in an http(s) `OPAL_POLICY_REPO_URL`, with
-its password left to a credential helper or `GIT_ASKPASS`, is sent with an empty password: put
-the password or token in the URL (see [Scopes and git](#scopes-and-git)); and opal-server and
-opal-client do not start with a command-line option whose setting is gone, such as
-`opal-client --enable-datadog-apm` or `--ws-token`: take it off the command line (see
-[Removed](#removed)).
+#### Order of the upgrade
 
-Code that imports `opal_common`, `opal_client` or `opal_server` has changes of its own: renamed
-exceptions, parameters that must be passed by keyword, and more. See
-[Code that imports the packages](#code-that-imports-the-packages). Code that imports setuptools
-must install it itself: the packages no longer do.
+opal-server 0.10.0 serves opal-client 0.9.9, and opal-client 0.10.0 works with opal-server 0.9.9,
+so the two need not change at the same time. Upgrade the servers first, then the clients.
+
+1. **Before the first server**, set what it needs. 0.9.9 does not read the new settings, so they
+   can be set while it runs.
+   - The keys, or `OPAL_AUTH_DISABLED=true`. A deployment that runs without keys sets
+     `OPAL_AUTH_DISABLED=true` on its servers and clients for the upgrade, and turns
+     authentication on later, as a change of its own.
+   - A webhook secret of 16 characters or more, on the git host too.
+   - In every client and script, a token with `exp` that is not a `listener` token. For tokens
+     without `exp`, `OPAL_AUTH_REQUIRE_EXP=false` on the servers.
+   - For a client that publishes updates on `/ws`, a `datasource` token, or
+     `OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true` for a token with an `allowed_scopes` claim.
+   - `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false`, if an external data source does not read the
+     token from the `Authorization` header.
+   - With scopes, the settings that allow sources on private or local hosts, and a startup probe
+     that gives the server time to clone: each clone is made again once.
+   - Booleans written as `true` or `false`, and lists with commas: both versions read these.
+2. **The servers.** Replicas of 0.9.9 and 0.10.0 can run side by side on one broadcast backbone,
+   and with scopes on one `OPAL_REDIS_URL`: an update or webhook that one of them gets reaches the
+   clients of all. Until the last 0.9.9 server is gone:
+   - Do not change the repository or the branch of a scope: its clients may keep the old policy.
+   - Send the data updates of a scope to a 0.10.0 server: from 0.9.9 its clients do not take them.
+   - Do not set `OPAL_SCOPES_SECRETS_KEY`: 0.9.9 cannot read an encrypted scope. Do not sign tokens
+     with a new key: 0.9.9 knows only one.
+   - Servers of the two versions on one clone volume (`OPAL_BASE_DIR` or
+     `OPAL_POLICY_REPO_CLONE_PATH`) are not supported.
+3. **The clients.** Before each one, set:
+   - `OPAL_AUTH_PUBLIC_KEY`, the servers' public key, or `OPAL_AUTH_DISABLED=true`.
+   - `addr` in `OPAL_INLINE_OPA_CONFIG` or `OPAL_INLINE_CEDAR_CONFIG`, if anything outside the
+     client's container or pod queries the engine.
+   - `OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`, if a data source is on a local address, and
+     `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`, if the engine reads credentials from its environment.
+
+   On a Postgres backbone, a client before 0.10.0 can miss part of a very large policy update: see
+   [Broadcaster](#broadcaster).
+
+**To go back**, a client needs no step. Before a server goes back to 0.9.9:
+
+- If the scopes are encrypted, turn that off first, with 0.10.0 still running: see
+  [Encrypting the stored scopes](/overview/scopes#encrypting-the-stored-scopes).
+- On a volume that is kept, delete the clones: the folder `git_sources` in `OPAL_BASE_DIR`, and
+  the clone in `OPAL_POLICY_REPO_CLONE_PATH`. 0.9.9 makes them again.
+- Put back the mounts and the probes of 0.9.9: it does not read `/etc/opal` and has no `/healthz`
+  routes.
 
 #### Removed
 
