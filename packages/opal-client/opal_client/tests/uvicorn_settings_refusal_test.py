@@ -33,7 +33,7 @@ from opal_common.tests.keyless_start import free_port, keyless_env, run
         pytest.param(
             "OPAL_INLINE_OPA_CONFIG",
             '{"addr": 5}',
-            "Cannot start: Failed parsing config key OPAL_INLINE_OPA_CONFIG",
+            "Configuration error: OPAL_INLINE_OPA_CONFIG does not fit its settings model: ",
             id="settings model",
         ),
     ],

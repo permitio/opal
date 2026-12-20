@@ -9,18 +9,19 @@ import builtins  # noqa: TC003  # see above
 import inspect
 import ipaddress
 import json
-import logging
 import math
 import os
 import re
 import string
 from collections import OrderedDict
 from collections.abc import Callable, Sequence  # noqa: TC003  # see above
+from enum import Enum
 from functools import partial, wraps
 from pathlib import Path
-from typing import Any, TypeVar, cast, overload, override
+from typing import Any, Literal, TypeVar, cast, overload, override
 
 import click
+from cryptography.exceptions import UnsupportedAlgorithm
 from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
 from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
@@ -297,18 +298,62 @@ class NotAChoiceError(UnreadableValueError):
         )
 
 
+class NotAMemberError(UnreadableValueError):
+    """An enum entry's value is not the value of one of the enum's members."""
+
+    def __init__(self, value: object, enum_type: type[Enum]) -> None:
+        super().__init__(
+            value,
+            f"is not one of {', '.join(str(member.value) for member in enum_type)}",
+            "Set it to one of them, written as here, or leave it unset for the setting's default.",
+        )
+
+
+class HiddenValueError(UnreadableValueError):
+    """An entry's value can hold a credential, sensitive entry or not.
+
+    The value is neither shown nor kept.
+    """
+
+    def __init__(self, problem: str, remedy: str) -> None:
+        super().__init__(None, problem, remedy)
+
+
+class NotAKeyError(HiddenValueError):
+    """A key entry's value is no key its format reads, nor the path of a file that holds one.
+
+    A public key's value is hidden too: it may be a private key, put there by mistake.
+    """
+
+    def __init__(
+        self, kind: Literal["private", "public"], key_format: EncryptionKeyFormat | None
+    ) -> None:
+        in_format = "" if key_format is None else f" in the {key_format.value} format"
+        passphrase = (
+            " An encrypted key needs its passphrase; another key takes none."
+            if kind == "private"
+            else ""
+        )
+        super().__init__(
+            f"is not a {kind} key{in_format}",
+            "Set it to the text of such a key or to the path of its file, or set the key's "
+            f"format to the one it is in.{passphrase}",
+        )
+
+
 class UnreadableSettingError(SystemExit):
     """A setting's value is not one its parser can read.
 
     It ends the process: uncaught, Python prints the message, one line, to
     stderr and exits with status 1, without a traceback. The message names
     the variable and what to write instead, and the value unless the setting
-    is sensitive.
+    is sensitive or ``error`` hides it.
     """
 
     def __init__(self, key: str, error: UnreadableValueError, *, sensitive: bool) -> None:
-        value = redact_sensitive_text(repr(error.value))
-        setting = key if sensitive else f"{key}={value}"
+        setting = key
+        if not sensitive and not isinstance(error, HiddenValueError):
+            setting = f"{key}={redact_sensitive_text(repr(error.value))}"
         super().__init__(f"Configuration error: {setting} {error.problem}. {error.remedy}")
 
 
@@ -438,6 +483,48 @@ def cast_choice(choices: Sequence[str]) -> Callable[[object], str]:
             raise NotAChoiceError(value, choices) from None
 
     return cast_choice_value
+
+
+def cast_enum[E: Enum](enum_type: type[E]) -> Callable[[object], E]:
+    """A parser of entries that hold a member of ``enum_type``: the member's value, as written.
+
+    Raises:
+        NotAMemberError: any other value.
+    """
+
+    def cast_enum_value(value: object) -> E:
+        try:
+            return enum_type(value)
+        except ValueError:
+            raise NotAMemberError(value, enum_type) from None
+
+    return cast_enum_value
+
+
+def _cast_key[K](
+    cast_value: Callable[..., K],
+    kind: Literal["private", "public"],
+    key_format: EncryptionKeyFormat | None,
+) -> Callable[[object], K]:
+    """``cast_value`` for ``key_format``, with errors that quote neither the key nor its path.
+
+    Raises:
+        HiddenValueError: the value names a file that cannot be read.
+        NotAKeyError: the value, or the file it names, is no such key.
+    """
+
+    def cast_key_value(value: object) -> K:
+        try:
+            return cast_value(value, key_format=key_format)
+        except OSError as error:
+            problem = f"names a file that cannot be read ({error.strerror})"
+            remedy = "Let the user OPAL runs as read the file, or set it to the key's text."
+            raise HiddenValueError(problem, remedy) from None
+        # cryptography raises TypeError for a passphrase that is missing or not needed.
+        except ValueError, TypeError, UnsupportedAlgorithm:
+            raise NotAKeyError(kind, key_format) from None
+
+    return cast_key_value
 
 
 # An IPv6 address in brackets, with a zone and a port or not: [fe80::1%eth0]:8080
@@ -579,7 +666,7 @@ def load_conf_if_none[V](variable: V | None, conf: V) -> V:
     return variable
 
 
-EnumT = TypeVar("EnumT")
+EnumT = TypeVar("EnumT", bound=Enum)
 T = TypeVar("T", bound=BaseModel)
 ValueT = TypeVar("ValueT")
 
@@ -755,13 +842,13 @@ class Confi:
         except UnreadableValueError as err:
             raise UnreadableSettingError(key, err, sensitive=sensitive) from None
         except ValidationError as err:
-            logger = logging.getLogger()
-            # No traceback: pydantic's error embeds the raw value, which can hold secrets.
-            logger.error("Failed parsing config key- %s", key)  # noqa: TRY400
             # pydantic's message embeds the raw value (input_value=...), and values
             # such as OPAL_DATA_CONFIG_SOURCES carry fetcher auth headers.
-            msg = f"Failed parsing config key {key}: {describe_validation_error(err)}"
-            raise ValueError(msg) from None
+            unfit = HiddenValueError(
+                f"does not fit its settings model: {describe_validation_error(err)}",
+                "Set it to a JSON object that does, or leave it unset for the setting's default.",
+            )
+            raise UnreadableSettingError(key, unfit, sensitive=sensitive) from None
         return res
 
     @override
@@ -1036,15 +1123,15 @@ class Confi:
         description: builtins.str | None = None,
         **kwargs: Any,
     ) -> EnumT:
-        """A setting that takes a member of ``enum_type``, by value."""
+        """A setting that takes a member of ``enum_type``, by value (see ``cast_enum``)."""
         return cast(
             "EnumT",
             self._process(
                 key,
                 description=description,
                 default=default,
-                cast=enum_type,
-                cast_from_json=enum_type,
+                cast=cast_enum(enum_type),
+                cast_from_json=cast_enum(enum_type),
                 value_type=enum_type,
                 **kwargs,
             ),
@@ -1061,10 +1148,8 @@ class Confi:
         **kwargs: Any,
     ) -> PrivateKey | None:
         """Parse a cryptographic private key from env vars."""
-        cast_key = partial(
-            cast_private_key,
-            key_format=key_format,
-            passphrase=passphrase,
+        cast_key = _cast_key(
+            partial(cast_private_key, passphrase=passphrase), "private", key_format
         )
         return cast(
             "PrivateKey | None",
@@ -1089,7 +1174,7 @@ class Confi:
         **kwargs: Any,
     ) -> PublicKey | None:
         """Parse a cryptographic public key from env vars."""
-        cast_key = partial(cast_public_key, key_format=key_format)
+        cast_key = _cast_key(cast_public_key, "public", key_format)
         return cast(
             "PublicKey | None",
             self._process(

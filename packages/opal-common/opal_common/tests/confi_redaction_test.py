@@ -14,7 +14,7 @@ from opal_client.cli import print_config as print_client_config
 from opal_client.config import opal_client_config
 from opal_client.engine.options import CedarServerOptions
 from opal_common.authentication.types import EncryptionKeyFormat
-from opal_common.confi import Confi, confi
+from opal_common.confi import Confi, UnreadableSettingError, confi
 from pydantic import BaseModel
 
 FAKE_KEY = "FAKE-KEY-123"
@@ -63,9 +63,9 @@ class _SampleConfig(Confi):
     LOG_LEVEL = confi.str("LOG_LEVEL", "INFO")
 
 
-def _load_error(monkeypatch: pytest.MonkeyPatch, raw_value: str) -> ValueError:
+def _load_error(monkeypatch: pytest.MonkeyPatch, raw_value: str) -> UnreadableSettingError:
     monkeypatch.setenv("SAMPLE_SOURCE", raw_value)
-    with pytest.raises(ValueError, match="SAMPLE_SOURCE") as exc_info:
+    with pytest.raises(UnreadableSettingError, match="SAMPLE_SOURCE") as exc_info:
         _SampleConfig(prefix="SAMPLE_")
     return exc_info.value
 
@@ -96,8 +96,9 @@ def test_invalid_model_value_error_names_the_failing_fields(
     err = _load_error(monkeypatch, json.dumps({**SOURCES_WITH_AUTH, "retries": "x"}))
 
     assert str(err) == (
-        "Failed parsing config key SAMPLE_SOURCE: "
-        "1 validation error for _Source: retries (int_parsing)"
+        "Configuration error: SAMPLE_SOURCE does not fit its settings model: "
+        "1 validation error for _Source: retries (int_parsing). Set it to a JSON object "
+        "that does, or leave it unset for the setting's default."
     )
 
 
@@ -123,7 +124,7 @@ def test_invalid_sensitive_cli_option_error_omits_the_value() -> None:
 
     assert result.exit_code != 0
     assert FAKE_KEY not in result.output
-    assert "could not be parsed (ValueError)" in result.output
+    assert "could not be parsed (NotAKeyError)" in result.output
 
 
 def _sample_config(monkeypatch: pytest.MonkeyPatch, **env: str) -> _SampleConfig:

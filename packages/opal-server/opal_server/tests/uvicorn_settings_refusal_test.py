@@ -45,7 +45,7 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
         pytest.param(
             "OPAL_DATA_CONFIG_SOURCES",
             _DATA_SOURCES_TOPICS_NOT_A_LIST,
-            "Cannot start: Failed parsing config key OPAL_DATA_CONFIG_SOURCES",
+            "Configuration error: OPAL_DATA_CONFIG_SOURCES does not fit its settings model: ",
             id="settings model",
         ),
     ],
@@ -57,8 +57,7 @@ def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
 
     Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the
-    run times out; without OPAL's logging configured before a settings
-    model's error is logged, loguru's default handler adds its Traceback.
+    run times out.
     """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{setting: value})
     engine = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
