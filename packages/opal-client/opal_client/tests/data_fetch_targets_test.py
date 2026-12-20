@@ -37,6 +37,8 @@ import asyncio
 import json
 import logging
 import socket
+from collections.abc import AsyncIterator, Iterable
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -53,27 +55,44 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.config import opal_common_config
-from opal_common.fetcher import fetch_targets
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import (
     DataEntryReport,
     DataSourceEntry,
     DataUpdate,
+    DataUpdateReport,
+    JsonableValue,
     UpdateCallback,
 )
 from opal_common.tests.redaction_fixtures import capture_logs
+from starlette.types import Receive, Scope, Send
 
 TOPIC = "policy_data"
 LOCAL_SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
 STORE_SETTING = "OPAL_POLICY_STORE_URL"
 _real_getaddrinfo = socket.getaddrinfo
 
+type _AddressInfo = list[
+    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
+    | tuple[
+        Literal[socket.AddressFamily.AF_INET6],
+        socket.SocketKind,
+        int,
+        str,
+        tuple[str, int, int, int] | tuple[int, bytes],
+    ]
+]
 
-def _allow(monkeypatch, hosts=(), methods=(), local=False):
-    monkeypatch.setattr(
-        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", list(hosts), raising=False
-    )
+
+def _allow(
+    monkeypatch: pytest.MonkeyPatch,
+    hosts: Iterable[str] = (),
+    methods: Iterable[str] = (),
+    *,
+    local: bool = False,
+) -> None:
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", list(hosts), raising=False)
     monkeypatch.setattr(
         opal_common_config, "DATA_UPDATE_ALLOWED_METHODS", list(methods), raising=False
     )
@@ -82,9 +101,12 @@ def _allow(monkeypatch, hosts=(), methods=(), local=False):
     )
 
 
-def _reporting_updater(data_fetcher=None) -> DataUpdater:
-    """An updater, with the client's own fetcher by default, that reports its
-    update to a stand-in for the callbacks reporter: see ``_entry_reports``."""
+def _reporting_updater(data_fetcher: DataFetcher | None = None) -> DataUpdater:
+    """An updater that reports its update to a stand-in for the callbacks reporter.
+
+    The updater has the client's own fetcher by default. For the stand-in, see
+    ``_entry_reports``.
+    """
     updater = DataUpdater(
         token="client-token",
         pubsub_url="ws://localhost:1/ws",
@@ -98,12 +120,16 @@ def _reporting_updater(data_fetcher=None) -> DataUpdater:
     return updater
 
 
-def _updater(fetched=None) -> DataUpdater:
-    """An updater with a stub fetcher: as DataFetcher.handle_url does, it
-    returns an entry's inline data as it is; any other entry gets ``fetched``,
-    or by default a document that names its url."""
+def _updater(fetched: JsonableValue | None = None) -> DataUpdater:
+    """An updater with a stub fetcher.
 
-    async def handle_url(url, config, data):
+    As DataFetcher.handle_url does, the stub returns an entry's inline data as it is; any
+    other entry gets ``fetched``, or by default a document that names its url.
+    """
+
+    async def handle_url(
+        *, url: str, data: JsonableValue | None, **_config: object
+    ) -> JsonableValue:
         if data is not None:
             return data
         return {"fetched": url} if fetched is None else fetched
@@ -113,9 +139,8 @@ def _updater(fetched=None) -> DataUpdater:
     return _reporting_updater(fetcher)
 
 
-async def _update(updater: DataUpdater, *entries):
-    """Applies ``entries`` as the updater's one update, and waits for the task
-    that reports it."""
+async def _update(updater: DataUpdater, *entries: DataSourceEntry) -> None:
+    """Applies ``entries`` as the updater's one update, and waits for the task that reports it."""
     await updater._update_policy_data(DataUpdate(entries=list(entries)))
     await updater._tasks.shutdown()
 
@@ -123,30 +148,40 @@ async def _update(updater: DataUpdater, *entries):
 def _entry_reports(updater: DataUpdater) -> list[DataEntryReport]:
     """The outcome of each entry, from the one report the updater sent."""
     send_report = updater.callbacks_reporter.report_update_results
+    assert isinstance(send_report, AsyncMock)
     send_report.assert_awaited_once()
-    return send_report.await_args.args[0].reports
+    sent = send_report.await_args
+    assert sent is not None
+    report = sent.args[0]
+    assert isinstance(report, DataUpdateReport)
+    return report.reports
 
 
-async def _apply(updater: DataUpdater, *entries):
+async def _apply(updater: DataUpdater, *entries: DataSourceEntry) -> tuple[list[str], list[str]]:
     with capture_logs() as logs:
         await _update(updater, *entries)
-    fetched = [
-        call.kwargs["url"]
-        for call in updater._data_fetcher.handle_url.await_args_list
-        if call.kwargs["data"] is None
+    handle_url = updater._data_fetcher.handle_url
+    assert isinstance(handle_url, AsyncMock)
+    fetched: list[str] = [
+        call.kwargs["url"] for call in handle_url.await_args_list if call.kwargs["data"] is None
     ]
     refusals = [line for line in logs.text if "Refused data entry" in line]
     return fetched, refusals
 
 
-def _entry(url, dst_path="/x", config=None, data=None):
-    return DataSourceEntry(
-        url=url, topics=[TOPIC], dst_path=dst_path, config=config, data=data
-    )
+def _entry(
+    url: str,
+    dst_path: str = "/x",
+    config: dict[str, Any] | None = None,
+    data: JsonableValue | None = None,
+) -> DataSourceEntry:
+    return DataSourceEntry(url=url, topics=[TOPIC], dst_path=dst_path, config=config, data=data)
 
 
 @pytest.mark.asyncio
-async def test_by_default_any_host_and_method_may_be_fetched(monkeypatch):
+async def test_by_default_any_host_and_method_may_be_fetched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow(monkeypatch)
 
     fetched, refusals = await _apply(
@@ -159,7 +194,7 @@ async def test_by_default_any_host_and_method_may_be_fetched(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_entry_on_a_host_not_listed_is_refused(monkeypatch):
+async def test_an_entry_on_a_host_not_listed_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch, hosts=["data.example", "10.0.0.5"])
     updater = _updater()
 
@@ -191,7 +226,9 @@ async def test_an_entry_on_a_host_not_listed_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_entry_with_a_method_not_listed_is_refused(monkeypatch):
+async def test_an_entry_with_a_method_not_listed_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow(monkeypatch, methods=["GET"])
 
     fetched, refusals = await _apply(
@@ -203,10 +240,13 @@ async def test_an_entry_with_a_method_not_listed_is_refused(monkeypatch):
 
     assert fetched == ["https://data.example/get", "https://data.example/default"]
     assert len(refusals) == 1
-    assert "'put'" in refusals[0] and "OPAL_DATA_UPDATE_ALLOWED_METHODS" in refusals[0]
+    assert "'put'" in refusals[0]
+    assert "OPAL_DATA_UPDATE_ALLOWED_METHODS" in refusals[0]
 
 
-def test_a_message_callback_on_a_host_not_listed_is_dropped(monkeypatch):
+def test_a_message_callback_on_a_host_not_listed_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow(monkeypatch, hosts=["callbacks.example"])
 
     with capture_logs() as logs:
@@ -218,22 +258,20 @@ def test_a_message_callback_on_a_host_not_listed_is_dropped(monkeypatch):
             EntryFetchGuard("http://localhost:8181"),
         )
 
-    assert [url for url, _ in callbacks.publishers] == [
-        "https://callbacks.example/report"
-    ]
+    assert [url for url, _ in callbacks.publishers] == ["https://callbacks.example/report"]
     assert any(
         "Refused callback" in line and "OPAL_DATA_UPDATE_ALLOWED_HOSTS" in line
         for line in logs.text
     )
 
 
-def test_both_lists_are_empty_by_default():
+def test_both_lists_are_empty_by_default() -> None:
     assert opal_common_config.DATA_UPDATE_ALLOWED_HOSTS == []
     assert opal_common_config.DATA_UPDATE_ALLOWED_METHODS == []
 
 
 @pytest.mark.asyncio
-async def test_ip_addresses_match_in_any_spelling(monkeypatch):
+async def test_ip_addresses_match_in_any_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch, hosts=["[::1]", "10.0.0.1", "FE80::0:1"], local=True)
 
     fetched, refusals = await _apply(
@@ -255,16 +293,18 @@ async def test_ip_addresses_match_in_any_spelling(monkeypatch):
     assert len(refusals) == 2
 
 
-def test_local_addresses_are_refused_by_default():
+def test_local_addresses_are_refused_by_default() -> None:
     assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is False
 
 
-def _policy_store_at(monkeypatch, url):
+def _policy_store_at(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", url)
 
 
 @pytest.mark.asyncio
-async def test_by_default_entries_on_local_addresses_are_refused(monkeypatch):
+async def test_by_default_entries_on_local_addresses_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow(monkeypatch)
     _policy_store_at(monkeypatch, "http://opa:8181")
     updater = _updater()
@@ -299,8 +339,8 @@ async def test_by_default_entries_on_local_addresses_are_refused(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_with_the_opt_out_local_entries_are_fetched_but_not_the_policy_stores(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow(monkeypatch, local=True)
     _policy_store_at(monkeypatch, "http://localhost:8181")
 
@@ -325,7 +365,7 @@ async def test_with_the_opt_out_local_entries_are_fetched_but_not_the_policy_sto
 
 
 @pytest.mark.asyncio
-async def test_the_allowed_hosts_apply_on_top(monkeypatch):
+async def test_the_allowed_hosts_apply_on_top(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow(monkeypatch, hosts=["127.0.0.1", "data.example"])
 
     fetched, refusals = await _apply(
@@ -353,19 +393,19 @@ async def test_the_allowed_hosts_apply_on_top(monkeypatch):
 
 
 class _DataSource:
-    def __init__(self):
+    def __init__(self) -> None:
         self.hits = 0
         app = web.Application()
         app.router.add_get("/data", self._data)
         self.server = TestServer(app)
 
-    async def _data(self, request):
+    async def _data(self, _request: web.Request) -> web.Response:
         self.hits += 1
         return web.json_response({"fetched": True})
 
 
 @pytest_asyncio.fixture
-async def data_source():
+async def data_source() -> AsyncIterator[_DataSource]:
     source = _DataSource()
     await source.server.start_server()
     try:
@@ -374,9 +414,8 @@ async def data_source():
         await source.server.close()
 
 
-async def _reports_of_real_fetches(*entries):
-    """Applies ``entries`` with the client's own fetcher, and returns its
-    reports."""
+async def _reports_of_real_fetches(*entries: DataSourceEntry) -> list[DataEntryReport]:
+    """Applies ``entries`` with the client's own fetcher, and returns its reports."""
     updater = _reporting_updater()
     await updater._data_fetcher.start()
     try:
@@ -386,14 +425,17 @@ async def _reports_of_real_fetches(*entries):
     return _entry_reports(updater)
 
 
-async def _fetch_for_real(*entries):
-    """Applies ``entries`` with the client's own fetcher, and returns each
-    one's dst_path and whether it was fetched."""
+async def _fetch_for_real(*entries: DataSourceEntry) -> list[tuple[str, bool | None]]:
+    """Applies ``entries`` with the client's own fetcher.
+
+    Returns:
+        Each entry's dst_path and whether it was fetched.
+    """
     reports = await _reports_of_real_fetches(*entries)
     return [(r.entry.dst_path, r.fetched) for r in reports]
 
 
-def _refusals(caplog):
+def _refusals(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         record.getMessage()
         for record in caplog.records
@@ -401,35 +443,15 @@ def _refusals(caplog):
     ]
 
 
-@pytest.fixture
-def loopback_name(monkeypatch):
-    """data.example resolves to 127.0.0.1."""
-
-    def getaddrinfo(host, port, *args, **kwargs):
-        name = host.decode() if isinstance(host, bytes) else host
-        if name == "data.example":
-            return [
-                (
-                    socket.AF_INET,
-                    socket.SOCK_STREAM,
-                    socket.IPPROTO_TCP,
-                    "",
-                    ("127.0.0.1", int(port or 0)),
-                )
-            ]
-        return _real_getaddrinfo(host, port, *args, **kwargs)
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    return "data.example"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_entry_on_a_name_that_resolves_to_loopback(
-    data_source, loopback_name, monkeypatch, local
-):
-    """The client's own fetcher checks the address it connects to: a name the
-    URL check cannot see through."""
+    data_source: _DataSource, loopback_name: str, monkeypatch: pytest.MonkeyPatch, *, local: bool
+) -> None:
+    """The client's own fetcher checks the address it connects to.
+
+    That is, a name the URL check cannot see through.
+    """
     _allow(monkeypatch, local=local)
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
@@ -441,12 +463,17 @@ async def test_an_entry_on_a_name_that_resolves_to_loopback(
 
 @pytest.mark.asyncio
 async def test_a_refused_fetch_fails_at_once_with_one_warning(
-    data_source, loopback_name, monkeypatch, caplog
-):
-    """A fetch the HTTP fetch provider refuses ends the client fetcher's wait
-    at once, with the refusal, and is logged once, as a WARNING: no ERROR from
-    the fetch worker, nor a timeout from the client's fetcher. The wait for a
-    fetch, and the one before a second attempt, take an hour here."""
+    data_source: _DataSource,
+    loopback_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A fetch the HTTP fetch provider refuses ends the client fetcher's wait at once.
+
+    It ends the wait with the refusal, and is logged once, as a WARNING: no ERROR from the
+    fetch worker, nor a timeout from the client's fetcher. The wait for a fetch, and the one
+    before a second attempt, take an hour here.
+    """
     _allow(monkeypatch)
     monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 3600)
     monkeypatch.setattr(
@@ -454,13 +481,14 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
     )
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
-    async with DataFetcher(
-        entry_guard=EntryFetchGuard("http://localhost:8181")
-    ) as fetcher:
-        with capture_logs() as logs, caplog.at_level(logging.DEBUG, "opal.fetcher"):
-            with pytest.raises(FetchTargetRefusedError) as refusal:
-                async with asyncio.timeout(30):
-                    await fetcher.handle_url(url, config=None, data=None)
+    async with DataFetcher(entry_guard=EntryFetchGuard("http://localhost:8181")) as fetcher:
+        with (
+            capture_logs() as logs,
+            caplog.at_level(logging.DEBUG, "opal.fetcher"),
+            pytest.raises(FetchTargetRefusedError) as refusal,
+        ):
+            async with asyncio.timeout(30):
+                await fetcher.handle_url(url, config=None, data=None)
 
     assert data_source.hits == 0
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
@@ -472,12 +500,13 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
 
 @pytest.mark.asyncio
 async def test_a_refused_fetch_logs_no_error_of_the_updaters_own(
-    loopback_name, monkeypatch, caplog
-):
-    """The data updater reports an entry whose fetch the HTTP fetch provider
-    refuses as not fetched, without an ERROR and a traceback of its own for the
-    refusal: the policy store's transaction log still records the failed entry,
-    as it does any failed entry."""
+    loopback_name: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The data updater reports an entry whose fetch the HTTP fetch provider refuses as not fetched.
+
+    It does so without an ERROR and a traceback of its own for the refusal: the policy
+    store's transaction log still records the failed entry, as it does any failed entry.
+    """
     _allow(monkeypatch)
     url = f"http://{loopback_name}:9/data"
 
@@ -495,21 +524,21 @@ async def test_a_refused_fetch_logs_no_error_of_the_updaters_own(
 
 
 class _RpcMethods(RpcMethodsBase):
-    async def get_data(self) -> dict:
+    async def get_data(self) -> dict[str, bool]:
         return {"fetched": True}
 
 
 class _RpcSource:
     """An RPC data source on 127.0.0.1: the WebSocket connections it got."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.connections = 0
         self.port = 0
         app = FastAPI()
         WebsocketRPCEndpoint(_RpcMethods()).register_route(app, "/rpc")
         self._app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
             self.connections += 1
         await self._app(scope, receive, send)
@@ -523,7 +552,7 @@ RPC_CONFIG = {
 
 
 @pytest_asyncio.fixture
-async def rpc_source():
+async def rpc_source() -> AsyncIterator[_RpcSource]:
     source = _RpcSource()
     server = uvicorn.Server(
         uvicorn.Config(
@@ -540,7 +569,8 @@ async def rpc_source():
         while not server.started:
             if task.done():
                 await task
-                raise RuntimeError("uvicorn stopped before it started serving")
+                msg = "uvicorn stopped before it started serving"
+                raise RuntimeError(msg)
             await asyncio.sleep(0.01)
         source.port = server.servers[0].sockets[0].getsockname()[1]
         yield source
@@ -552,10 +582,17 @@ async def rpc_source():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_rpc_entry_on_a_name_that_resolves_to_loopback(
-    rpc_source, loopback_name, monkeypatch, caplog, local
-):
-    """The RPC fetch provider checks the addresses a name resolves to, as the
-    HTTP one does: no connection is opened to a refused one."""
+    rpc_source: _RpcSource,
+    loopback_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    local: bool,
+) -> None:
+    """The RPC fetch provider checks the addresses a name resolves to, as the HTTP one does.
+
+    No connection is opened to a refused one.
+    """
     _allow(monkeypatch, local=local)
     url = f"ws://{loopback_name}:{rpc_source.port}/rpc"
 
@@ -569,22 +606,20 @@ async def test_an_rpc_entry_on_a_name_that_resolves_to_loopback(
     assert all(LOCAL_SETTING in line for line in refusals)
 
 
-# fastapi_websocket_rpc's client names websockets' deprecated InvalidStatusCode
-# when a connection fails: the library's code, not what this test is about.
-@pytest.mark.filterwarnings(
-    "ignore:websockets.InvalidStatusCode is deprecated:DeprecationWarning",
-    "ignore:websockets.legacy is deprecated:DeprecationWarning",
-)
 @pytest.mark.asyncio
 async def test_an_rpc_entry_whose_name_resolves_to_loopback_only_to_connect(
-    rpc_source, monkeypatch, caplog
-):
-    """The connection looks the name up again: the address it connected to
-    is checked too, before the opening handshake is sent."""
-    _allow(monkeypatch)
-    lookups = []
+    rpc_source: _RpcSource, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The connection looks the name up again.
 
-    def getaddrinfo(host, port, *args, **kwargs):
+    The address it connected to is checked too, before the opening handshake is sent.
+    """
+    _allow(monkeypatch)
+    lookups: list[str] = []
+
+    def getaddrinfo(
+        host: bytes | str | None, port: bytes | str | int | None, *args: Any, **kwargs: Any
+    ) -> _AddressInfo:
         name = host.decode() if isinstance(host, bytes) else host
         if name != "turns.example":
             return _real_getaddrinfo(host, port, *args, **kwargs)
@@ -615,7 +650,7 @@ async def test_an_rpc_entry_whose_name_resolves_to_loopback_only_to_connect(
 
 
 @pytest_asyncio.fixture
-async def policy_store():
+async def policy_store() -> AsyncIterator[_DataSource]:
     """Another server on 127.0.0.1, standing for the policy store."""
     store = _DataSource()
     await store.server.start_server()
@@ -626,25 +661,17 @@ async def policy_store():
 
 
 @pytest.fixture
-def origin_not_local(monkeypatch):
-    """127.0.0.1, where the test servers listen, counts as not local, so that
-    it stands for an allowed private address; every other local host,
-    localhost included, still counts."""
-    is_local = fetch_targets.is_local_host
-    monkeypatch.setattr(
-        fetch_targets,
-        "is_local_host",
-        lambda host: host != "127.0.0.1" and is_local(host),
-    )
+def stand_in(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """127.0.0.1 stands for a private address, with ``origin_not_local``.
 
+    The private address is 10.0.0.5, which the policy store's name opa and another name for
+    it, alias, resolve to, or the client's own address.
+    """
+    request.getfixturevalue("origin_not_local")
 
-@pytest.fixture
-def stand_in(origin_not_local, monkeypatch):
-    """127.0.0.1 stands for a private address: 10.0.0.5, which the policy
-    store's name opa and another name for it, alias, resolve to, or the
-    client's own address."""
-
-    def getaddrinfo(host, port, *args, **kwargs):
+    def getaddrinfo(
+        host: bytes | str | None, port: bytes | str | int | None, *args: Any, **kwargs: Any
+    ) -> _AddressInfo:
         name = host.decode() if isinstance(host, bytes) else host
         if name in ("opa", "alias"):
             return [
@@ -663,9 +690,15 @@ def stand_in(origin_not_local, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
+@pytest.mark.usefixtures("stand_in")
 async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
-    data_source, policy_store, stand_in, monkeypatch, caplog, local
-):
+    data_source: _DataSource,
+    policy_store: _DataSource,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    local: bool,
+) -> None:
     _allow(monkeypatch, local=local)
     store_port = policy_store.server.port
     _policy_store_at(monkeypatch, f"http://opa:{store_port}")
@@ -686,12 +719,20 @@ async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
+@pytest.mark.usefixtures("stand_in")
 async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_refused(
-    data_source, policy_store, stand_in, monkeypatch, caplog, local
-):
-    """The policy store is the inline engine, on localhost; the bind check
-    reports 127.0.0.1 as this machine's own, as it would the client's own
-    address, which reaches an engine that listens on every interface."""
+    data_source: _DataSource,
+    policy_store: _DataSource,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    local: bool,
+) -> None:
+    """The policy store is the inline engine, on localhost.
+
+    The bind check reports 127.0.0.1 as this machine's own, as it would the client's own
+    address, which reaches an engine that listens on every interface.
+    """
     _allow(monkeypatch, local=local)
     store_port = policy_store.server.port
     _policy_store_at(monkeypatch, f"http://localhost:{store_port}")
@@ -712,20 +753,20 @@ async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_
 class _Hooks:
     """Callback receivers on 127.0.0.1: the requests each path gets."""
 
-    def __init__(self):
-        self.hits = {}
+    def __init__(self) -> None:
+        self.hits: dict[str, int] = {}
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._hook)
         self.server = TestServer(app, host="127.0.0.1")
 
-    async def _hook(self, request):
+    async def _hook(self, request: web.Request) -> web.Response:
         key = f"{request.method} {request.path}"
         self.hits[key] = self.hits.get(key, 0) + 1
         return web.json_response({})
 
 
 @pytest_asyncio.fixture
-async def hooks():
+async def hooks() -> AsyncIterator[_Hooks]:
     receiver = _Hooks()
     await receiver.server.start_server()
     try:
@@ -735,7 +776,7 @@ async def hooks():
 
 
 @pytest_asyncio.fixture
-async def store_hooks():
+async def store_hooks() -> AsyncIterator[_Hooks]:
     """A receiver on 127.0.0.1, standing for the policy store."""
     receiver = _Hooks()
     await receiver.server.start_server()
@@ -748,11 +789,18 @@ async def store_hooks():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_a_message_callback_is_held_to_the_entries_rules(
-    hooks, store_hooks, loopback_name, monkeypatch, local
-):
-    """A message's callback on 127.0.0.1, on a name that resolves to it, or on
-    the policy store (DELETE on its policy API) is not sent by default; with
-    the opt-out only the policy store's is not.
+    hooks: _Hooks,
+    store_hooks: _Hooks,
+    loopback_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    local: bool,
+) -> None:
+    """Which of a message's callbacks are sent, by default and with the opt-out.
+
+    A message's callback on 127.0.0.1, on a name that resolves to it, or on the policy store
+    (DELETE on its policy API) is not sent by default; with the opt-out only the policy
+    store's is not.
 
     The update is applied, and the client's default callback, on
     localhost, is sent each time, also when the message names it.
@@ -808,18 +856,16 @@ async def test_a_message_callback_is_held_to_the_entries_rules(
     assert (STORE_SETTING if local else LOCAL_SETTING) in refusals[-1]
 
 
-def _allow_providers(monkeypatch, *providers):
-    monkeypatch.setattr(
-        opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", list(providers)
-    )
+def _allow_providers(monkeypatch: pytest.MonkeyPatch, *providers: str) -> None:
+    monkeypatch.setattr(opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", list(providers))
 
 
-def test_the_default_allows_any_provider():
+def test_the_default_allows_any_provider() -> None:
     assert opal_client_config.DATA_UPDATE_FETCH_PROVIDERS == []
 
 
 @pytest.mark.asyncio
-async def test_by_default_any_provider_may_be_chosen(monkeypatch):
+async def test_by_default_any_provider_may_be_chosen(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_providers(monkeypatch)
 
     fetched, refusals = await _apply(
@@ -831,10 +877,13 @@ async def test_by_default_any_provider_may_be_chosen(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_entry_naming_a_provider_not_listed_is_refused(monkeypatch):
+async def test_an_entry_naming_a_provider_not_listed_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow_providers(monkeypatch, "HttpFetchProvider")
     updater = _updater({"value": 1})
-    store: MockPolicyStoreClient = updater._policy_store
+    store = updater._policy_store
+    assert isinstance(store, MockPolicyStoreClient)
 
     fetched, refusals = await _apply(
         updater,
@@ -863,7 +912,9 @@ async def test_an_entry_naming_a_provider_not_listed_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_entry_naming_no_provider_uses_the_http_provider(monkeypatch):
+async def test_an_entry_naming_no_provider_uses_the_http_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow_providers(monkeypatch, "MyProvider")
 
     fetched, refusals = await _apply(
@@ -877,7 +928,9 @@ async def test_an_entry_naming_no_provider_uses_the_http_provider(monkeypatch):
     assert "'HttpFetchProvider'" in refusals[0]
 
 
-def test_by_default_message_callbacks_may_name_any_provider(monkeypatch):
+def test_by_default_message_callbacks_may_name_any_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow_providers(monkeypatch)
     rpc_config = HttpFetcherConfig(fetcher="FastApiRpcFetchProvider")
 
@@ -889,7 +942,9 @@ def test_by_default_message_callbacks_may_name_any_provider(monkeypatch):
     assert [url for url, _ in callbacks.publishers] == ["ws://callbacks.example/rpc"]
 
 
-def test_a_message_callback_naming_a_provider_not_listed_is_dropped(monkeypatch):
+def test_a_message_callback_naming_a_provider_not_listed_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _allow_providers(monkeypatch, "HttpFetchProvider")
     rpc_config = HttpFetcherConfig(fetcher="FastApiRpcFetchProvider")
 

@@ -11,12 +11,15 @@ client's and the server's settings, then reconnects.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
+from typing import Self
 
 import pytest
 import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
@@ -26,7 +29,7 @@ TOPIC = "policy_data"
 
 
 class InProcessPubSubServer:
-    def __init__(self):
+    def __init__(self) -> None:
         self.endpoint = PubSubEndpoint()
         app = FastAPI()
         self.endpoint.register_route(app, "/ws")
@@ -35,36 +38,36 @@ class InProcessPubSubServer:
         )
         self.url = ""
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         self._task = asyncio.create_task(self.server.serve())
-        while not self.server.started:
+        while not self.server.started:  # noqa: ASYNC110  # uvicorn's Server sets no event once started
             await asyncio.sleep(0.05)
         port = self.server.servers[0].sockets[0].getsockname()[1]
         self.url = f"ws://127.0.0.1:{port}/ws"
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: object) -> None:
         self.server.should_exit = True
         await self._task
 
 
 @pytest_asyncio.fixture
-async def pubsub_server():
+async def pubsub_server() -> AsyncIterator[InProcessPubSubServer]:
     async with InProcessPubSubServer() as server:
         yield server
 
 
 class ConnectionCounter:
-    def __init__(self):
+    def __init__(self) -> None:
         self.connects = 0
         self.connected = asyncio.Event()
 
-    async def on_connect(self, client, channel):
+    async def on_connect(self, _client: PubSubClient, _channel: RpcChannel) -> None:
         self.connects += 1
         self.connected.set()
 
 
-def _update_of(size: int) -> dict:
+def _update_of(size: int) -> dict[str, object]:
     return {
         "reason": "large inline update",
         "entries": [
@@ -97,8 +100,8 @@ async def _connected_updater(url: str, counter: ConnectionCounter) -> DataUpdate
 
 @pytest.mark.asyncio
 async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
-    pubsub_server, monkeypatch
-):
+    pubsub_server: InProcessPubSubServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "PUBSUB_MAX_MESSAGE_BYTES",
@@ -107,7 +110,8 @@ async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
     )
     counter = ConnectionCounter()
     updater = await _connected_updater(pubsub_server.url, counter)
-    store: MockPolicyStoreClient = updater._policy_store
+    store = updater._policy_store
+    assert isinstance(store, MockPolicyStoreClient)
     try:
         await pubsub_server.endpoint.publish([TOPIC], data=_update_of(2 * 1024 * 1024))
         await asyncio.wait_for(store.wait_for_data(), timeout=30)
@@ -120,11 +124,9 @@ async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
 
 @pytest.mark.asyncio
 async def test_a_message_over_the_limit_is_logged_with_the_setting(
-    pubsub_server, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_client_config, "PUBSUB_MAX_MESSAGE_BYTES", 100_000, raising=False
-    )
+    pubsub_server: InProcessPubSubServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_client_config, "PUBSUB_MAX_MESSAGE_BYTES", 100_000, raising=False)
     counter = ConnectionCounter()
     with capture_logs() as logs:
         updater = await _connected_updater(pubsub_server.url, counter)
@@ -135,9 +137,7 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
             await asyncio.wait_for(updater.stop(), timeout=30)
 
     warnings = [
-        line
-        for line in logs.text
-        if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
+        line for line in logs.text if "WARNING" in line and "OPAL_PUBSUB_MAX_MESSAGE_BYTES" in line
     ]
     assert len(warnings) == 1
     assert "100000" in warnings[0]
@@ -146,5 +146,5 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
     assert counter.connects == 2
 
 
-def test_the_default_limit_is_one_mebibyte():
+def test_the_default_limit_is_one_mebibyte() -> None:
     assert opal_client_config.PUBSUB_MAX_MESSAGE_BYTES == 1024 * 1024

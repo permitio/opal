@@ -1,4 +1,6 @@
-"""A repoint tells the scope's clients to load every directory of its new
+"""A repoint tells the scope's clients to load every directory of its new source, once.
+
+A repoint tells the scope's clients to load every directory of its new
 source even when the repoint's own sync does not: refused at
 SCOPES_GIT_MAX_ZOMBIES or at its host's share, given up while an earlier git
 op of the scope still runs, or never started because the refresh was
@@ -12,33 +14,38 @@ at the branch head, so a sync publishes only when it owes the notification.
 
 import asyncio
 import contextlib
+from collections.abc import Callable, Coroutine, Generator, Iterator
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Never, cast
 
 import git
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
-    GitHostShareExceeded,
+    GitHostShareExceededError,
     GitPolicyFetcher,
     _HostOp,
     _mark_git_op_done,
     _mark_git_op_started,
 )
 from opal_server.scopes.purge import ScopePurgeCommand
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+from opal_server.tests.conftest import GitOrigin
 
 SCOPE_ID = "s"
+# The topic a scope refresh arrives on, which trigger() does not read.
+_WEBHOOK_TOPIC = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
 
 class Store:
     def __init__(self) -> None:
-        self.scopes: Dict[str, Scope] = {}
+        self.scopes: dict[str, Scope] = {}
 
     def put(self, scope: Scope) -> None:
         self.scopes[scope.scope_id] = scope
@@ -51,18 +58,18 @@ class Store:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
 
 class PubSub:
     def __init__(self) -> None:
-        self.published: List[tuple] = []
+        self.published: list[tuple[list[str], Any]] = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics: list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
-    def heads_told(self, since: int = 0) -> List[str]:
+    def heads_told(self, since: int = 0) -> list[str]:
         """The heads the policy notifications published after ``since`` name."""
         return [
             data.new_policy_hash
@@ -72,8 +79,8 @@ class PubSub:
 
 
 @pytest.fixture(autouse=True)
-def _clean_fetcher_state():
-    def clear():
+def _clean_fetcher_state() -> Iterator[None]:
+    def clear() -> None:
         for cache in (
             GitPolicyFetcher.repos,
             GitPolicyFetcher.repo_locks,
@@ -92,19 +99,22 @@ def _clean_fetcher_state():
 def _scope(url: str) -> Scope:
     return Scope(
         scope_id=SCOPE_ID,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="master", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
     )
 
 
 class Leader:
-    """The scopes leader's watcher with its own service: the refreshes it
-    gets, its sync passes, and the pass after a backbone gap."""
+    """The scopes leader's watcher with its own service.
+
+    The scopes leader's watcher with its own service: the refreshes it
+    gets, its sync passes, and the pass after a backbone gap.
+    """
 
     def __init__(self, base_dir: Path, store: Store, pubsub: PubSub) -> None:
         self.service = ScopesService(
-            base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub
+            base_dir=base_dir,
+            scopes=cast(ScopeRepository, store),
+            pubsub_endpoint=cast(PubSubEndpoint, pubsub),
         )
         self._task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
         self._task._service = self.service
@@ -113,7 +123,7 @@ class Leader:
     async def refresh(self, *, repointed: bool) -> None:
         """The refresh PUT /scopes publishes."""
         await self._task.trigger(
-            None, {"scope_id": SCOPE_ID, "force_fetch": True, "repointed": repointed}
+            _WEBHOOK_TOPIC, {"scope_id": SCOPE_ID, "force_fetch": True, "repointed": repointed}
         )
 
     async def sync_pass(self) -> None:
@@ -127,7 +137,9 @@ class Leader:
 
 
 @pytest.fixture
-def origins(make_origin, tmp_path):
+def origins(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> tuple[GitOrigin, GitOrigin]:
     """Two repositories whose heads differ: x and y."""
     x = make_origin(tmp_path / "x.git")
     x.commit("master", {"x.rego": "package x\n"})
@@ -136,13 +148,18 @@ def origins(make_origin, tmp_path):
     return x, y
 
 
-def _head(origin) -> str:
+def _head(origin: GitOrigin) -> str:
     return str(origin.repo.references["refs/heads/master"].target)
 
 
-async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSub):
-    """The scope on x, then repointed to y: its clients were told of y's head,
-    and x's clone still holds the scope's ref at x's head."""
+async def _moved_to_y_and_told(
+    leader: Leader, store: Store, x: GitOrigin, y: GitOrigin, pubsub: PubSub
+) -> None:
+    """The scope on x, then repointed to y: its clients were told of y's head.
+
+    The scope on x, then repointed to y: its clients were told of y's head,
+    and x's clone still holds the scope's ref at x's head.
+    """
     store.put(_scope(x.url))
     await leader.refresh(repointed=True)
     store.put(_scope(y.url))
@@ -151,15 +168,14 @@ async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSu
 
 
 class _HeldSyncs:
-    """Holds the syncs of a repository at their change check (on_update)
-    until released."""
+    """Holds the syncs of a repository at their change check (on_update) until released."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._release: Dict[str, asyncio.Event] = {}
-        self._reached: Dict[str, asyncio.Event] = {}
+        self._release: dict[str, asyncio.Event] = {}
+        self._reached: dict[str, asyncio.Event] = {}
         on_update = NewCommitsCallbacks.on_update
 
-        async def held(callbacks, previous_head, head):
+        async def held(callbacks: NewCommitsCallbacks, previous_head: str, head: str) -> None:
             url = callbacks._source.url
             if url in self._release:
                 self._reached[url].set()
@@ -168,7 +184,7 @@ class _HeldSyncs:
 
         monkeypatch.setattr(NewCommitsCallbacks, "on_update", held)
 
-    async def start(self, url: str, sync) -> asyncio.Task:
+    async def start(self, url: str, sync: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Start ``sync``, a sync of ``url``; return its task once it is held."""
         self._release[url] = asyncio.Event()
         self._reached[url] = asyncio.Event()
@@ -182,7 +198,7 @@ class _HeldSyncs:
 
 
 @contextlib.contextmanager
-def _at_the_zombie_cap():
+def _at_the_zombie_cap() -> Generator[None]:
     """SCOPES_GIT_MAX_ZOMBIES reached by a git op of another source."""
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 1)
@@ -194,12 +210,14 @@ def _at_the_zombie_cap():
 
 
 @contextlib.contextmanager
-def _at_its_host_share():
-    def refuse(self, *, count=True):
-        raise GitHostShareExceeded(
+def _at_its_host_share() -> Generator[None]:
+    def refuse(_self: _HostOp, *, count: bool = True) -> Never:
+        del count  # it refuses however it is asked
+        msg = (
             "host git.example has taken its share (2) of timed-out git ops "
             "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
+        raise GitHostShareExceededError(msg)
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(_HostOp, "admit", refuse)
@@ -207,9 +225,12 @@ def _at_its_host_share():
 
 
 @contextlib.contextmanager
-def _behind_an_earlier_op_of_the_scope():
-    """A git op the scope started earlier, which has its git slot and
-    outlives the repoint's wait for it (its bound, 0.05 s here)."""
+def _behind_an_earlier_op_of_the_scope() -> Generator[None]:
+    """A git op the scope started earlier, which outlives the repoint's wait for it.
+
+    A git op the scope started earlier, which has its git slot and
+    outlives the repoint's wait for it (its bound, 0.05 s here).
+    """
     earlier = _HostOp((), SCOPE_ID, bound=0.05)
     earlier.admit()
     earlier.start()
@@ -229,8 +250,8 @@ _LOST_HOW = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", sorted(_LOST_HOW))
 async def test_a_move_back_whose_own_sync_did_not_run_is_told_by_the_next_pass(
-    tmp_path, origins, how
-):
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin], how: str
+) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -250,8 +271,8 @@ async def test_a_move_back_whose_own_sync_did_not_run_is_told_by_the_next_pass(
 
 @pytest.mark.asyncio
 async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_pass(
-    tmp_path, origins
-):
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -266,12 +287,13 @@ async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_
 
 @pytest.mark.asyncio
 async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_record(
-    tmp_path, origins, monkeypatch
-):
-    """A sync of x still runs while the scope is repointed to y and its
-    clients are told of y. When it ends they still hold y's policy, so a
-    move back to x published during a backbone gap is told by the gap's
-    pass."""
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync of x still runs while the scope is repointed to y and its clients are told of y.
+
+    When it ends they still hold y's policy, so a move back to x published during a backbone gap is
+    told by the gap's pass.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -295,11 +317,13 @@ async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_rec
 
 @pytest.mark.asyncio
 async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_record(
-    tmp_path, origins, monkeypatch
-):
-    """The repoint to x starts while a sync of y still runs, and that sync
-    ends first. The clients are then told of x, so a move back to y
-    published during a backbone gap is told by the gap's pass."""
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repoint to x starts while a sync of y still runs, and that sync ends first.
+
+    The clients are then told of x, so a move back to y published during a backbone gap is told by
+    the gap's pass.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -323,10 +347,15 @@ async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_rec
 
 
 @pytest.mark.asyncio
-async def test_a_move_back_is_told_once(tmp_path, origins):
-    """The repoint's own sync tells the clients; the passes after it do not
+async def test_a_move_back_is_told_once(
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
+    """A move back is told once: by the repoint's own sync, not by the passes after it.
+
+    The repoint's own sync tells the clients; the passes after it do not
     tell them again, nor does the pass after a refused repoint once it told
-    them."""
+    them.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -342,7 +371,9 @@ async def test_a_move_back_is_told_once(tmp_path, origins):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_move_back_is_told_once(tmp_path, origins):
+async def test_a_refused_move_back_is_told_once(
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -361,17 +392,18 @@ async def test_a_refused_move_back_is_told_once(tmp_path, origins):
 
 @pytest.mark.asyncio
 async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(
-    tmp_path, origins
-):
-    """A new leader whose first pass synced the scope after its move back,
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
+    """A refused repoint is told after a new leader's pass that found no change.
+
+    A new leader whose first pass synced the scope after its move back,
     before the repoint's refresh came and was refused: that pass found the
     head unmoved and told nobody, but the clients may still serve y's
-    policy. The repoint's notification stays owed."""
+    policy. The repoint's notification stays owed.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
-    await _moved_to_y_and_told(
-        Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub
-    )
+    await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
     store.put(_scope(x.url))
     leader = Leader(tmp_path / "base", store, pubsub)
     before = len(pubsub.published)
@@ -387,16 +419,17 @@ async def test_a_refused_repoint_is_told_after_a_pass_that_found_no_change(
 
 @pytest.mark.asyncio
 async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_found_no_change(
-    tmp_path, origins
-):
-    """The leader that told the clients of y stopped; the new one's first
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
+    """A new leader tells a move back during a gap after a pass that found no change.
+
+    The leader that told the clients of y stopped; the new one's first
     pass found y's head unmoved and told nobody. The move back, published
-    during a gap, is still told."""
+    during a gap, is still told.
+    """
     x, y = origins
     store, pubsub = Store(), PubSub()
-    await _moved_to_y_and_told(
-        Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub
-    )
+    await _moved_to_y_and_told(Leader(tmp_path / "base", store, pubsub), store, x, y, pubsub)
     leader = Leader(tmp_path / "base", store, pubsub)
     before = len(pubsub.published)
     await leader.sync_pass()
@@ -410,15 +443,15 @@ async def test_a_new_leader_tells_a_move_back_during_a_gap_after_a_pass_that_fou
 
 @pytest.mark.asyncio
 async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_next_pass(
-    tmp_path, origins
-):
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
     await _moved_to_y_and_told(leader, store, x, y, pubsub)
     store.put(_scope(x.url))
 
-    def unreadable(path, *args, **kwargs):
+    def unreadable(path: str, *_args: Any, **_kwargs: Any) -> Never:
         raise git.InvalidGitRepositoryError(path)
 
     before = len(pubsub.published)
@@ -434,8 +467,8 @@ async def test_a_repoint_whose_notification_could_not_be_built_is_told_by_the_ne
 
 @pytest.mark.asyncio
 async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(
-    tmp_path, origins
-):
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
     x, y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
@@ -459,13 +492,15 @@ async def test_a_refused_repoint_s_warning_says_its_notification_is_still_owed(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path, origins):
+async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(
+    tmp_path: Path, origins: tuple[GitOrigin, GitOrigin]
+) -> None:
     """What the leader keeps per scope is kept for stored scopes only.
 
     A scope deleted and then created again with its id is a repoint to
     whatever source it gets (PUT /scopes finds no previous record).
     """
-    x, y = origins
+    x, _y = origins
     store, pubsub = Store(), PubSub()
     leader = Leader(tmp_path / "base", store, pubsub)
     store.put(_scope(x.url))
@@ -480,18 +515,27 @@ async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path, ori
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reason", "kept"), [("delete", False), ("repoint", True)])
 async def test_the_leader_forgets_a_scope_when_its_delete_reaches_it(
-    tmp_path, origins, monkeypatch, reason, kept
-):
-    """The leader's watcher drops what its service keeps for a scope when
+    tmp_path: Path,
+    origins: tuple[GitOrigin, GitOrigin],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reason: str,
+    kept: bool,
+) -> None:
+    """The leader forgets a scope when its delete reaches it; a repoint's purge keeps it.
+
+    The leader's watcher drops what its service keeps for a scope when
     the scope's delete reaches it, not at the next sync pass, which by
     default only a backbone gap or POST /scopes/refresh runs. A repoint's
-    purge keeps it."""
+    purge keeps it.
+    """
     x, _ = origins
     store, pubsub = Store(), PubSub()
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     watcher = ScopesPolicyWatcherTask(pubsub)
-    watcher._service._scopes = store
-    watcher._purger._scopes = store
+    scopes = cast(ScopeRepository, store)
+    watcher._service._scopes = scopes
+    watcher._purger._scopes = scopes
     store.put(_scope(x.url))
     await watcher._service.sync_scope(scope_id=SCOPE_ID, notify_all=True)
     assert SCOPE_ID in watcher._service._told

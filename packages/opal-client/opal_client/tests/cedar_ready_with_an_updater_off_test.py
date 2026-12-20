@@ -8,6 +8,7 @@ ever comes, so it must not be waited for.
 """
 
 import pytest
+from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
@@ -15,23 +16,24 @@ from opal_client.policy_store.schemas import PolicyStoreTypes
 from opal_common.schemas.store import StoreTransaction, TransactionType
 
 
-def _cedar(**updaters):
+def _cedar(*, data_updater_enabled: bool, policy_updater_enabled: bool) -> BasePolicyStoreClient:
     return PolicyStoreClientFactory.create(
         store_type=PolicyStoreTypes.CEDAR,
         url="http://localhost:8180",
         save_to_cache=False,
-        **updaters,
+        data_updater_enabled=data_updater_enabled,
+        policy_updater_enabled=policy_updater_enabled,
     )
 
 
-def _transaction(transaction_type: TransactionType, success: bool = True):
+def _transaction(transaction_type: TransactionType, *, success: bool = True) -> StoreTransaction:
     return StoreTransaction(
         id="t", actions=["set"], transaction_type=transaction_type, success=success
     )
 
 
 @pytest.mark.asyncio
-async def test_with_the_data_updater_off_a_policy_transaction_makes_it_ready():
+async def test_with_the_data_updater_off_a_policy_transaction_makes_it_ready() -> None:
     store = _cedar(data_updater_enabled=False, policy_updater_enabled=True)
 
     await store.log_transaction(_transaction(TransactionType.policy))
@@ -41,7 +43,7 @@ async def test_with_the_data_updater_off_a_policy_transaction_makes_it_ready():
 
 
 @pytest.mark.asyncio
-async def test_with_the_policy_updater_off_a_data_transaction_makes_it_healthy():
+async def test_with_the_policy_updater_off_a_data_transaction_makes_it_healthy() -> None:
     store = _cedar(data_updater_enabled=True, policy_updater_enabled=False)
 
     await store.log_transaction(_transaction(TransactionType.data))
@@ -50,7 +52,7 @@ async def test_with_the_policy_updater_off_a_data_transaction_makes_it_healthy()
 
 
 @pytest.mark.asyncio
-async def test_with_both_updaters_on_it_waits_for_both():
+async def test_with_both_updaters_on_it_waits_for_both() -> None:
     store = _cedar(data_updater_enabled=True, policy_updater_enabled=True)
 
     await store.log_transaction(_transaction(TransactionType.policy))

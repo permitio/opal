@@ -7,6 +7,7 @@ kept). The callbacks themselves still send their real headers. Off, the
 responses carry the values, as before.
 """
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
@@ -21,12 +22,10 @@ DEFAULT_CALLBACK_AUTH = "Bearer default-callback-token-for-tests"
 
 
 @pytest.fixture
-def api_and_client(monkeypatch):
+def api_and_client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, OpalClient]:
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", STORE_TOKEN)
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET", OAUTH_SECRET
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET", OAUTH_SECRET)
     monkeypatch.setattr(
         opal_client_config,
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
@@ -39,20 +38,16 @@ def api_and_client(monkeypatch):
         ),
     )
     # no key here: let a URL-only callback take the default config's headers
-    monkeypatch.setattr(
-        opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True
-    )
-    client = OpalClient(
-        inline_opa_enabled=False, data_updater=False, policy_updater=False
-    )
+    monkeypatch.setattr(opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True)
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app), client
 
 
-def _exclude(monkeypatch, value: bool):
+def _exclude(monkeypatch: pytest.MonkeyPatch, *, value: bool) -> None:
     monkeypatch.setattr(opal_client_config, "EXCLUDE_POLICY_STORE_SECRETS", value)
 
 
-def _register_callbacks(api: TestClient):
+def _register_callbacks(api: TestClient) -> tuple[httpx2.Response, httpx2.Response]:
     with_headers = api.post(
         "/callbacks",
         json={
@@ -64,23 +59,28 @@ def _register_callbacks(api: TestClient):
     return with_headers, url_only
 
 
-def test_secrets_are_excluded_by_default():
+def test_secrets_are_excluded_by_default() -> None:
     assert opal_client_config.EXCLUDE_POLICY_STORE_SECRETS is True
 
 
-def test_policy_store_config_omits_the_secrets(api_and_client, monkeypatch):
-    _exclude(monkeypatch, True)
+def test_policy_store_config_omits_the_secrets(
+    api_and_client: tuple[TestClient, OpalClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exclude(monkeypatch, value=True)
     api, _ = api_and_client
 
     details = api.get("/policy-store/config").json()
 
     assert "token" not in details
     assert "oauth_client_secret" not in details
-    assert STORE_TOKEN not in str(details) and OAUTH_SECRET not in str(details)
+    assert STORE_TOKEN not in str(details)
+    assert OAUTH_SECRET not in str(details)
 
 
-def test_callbacks_routes_mask_header_values(api_and_client, monkeypatch):
-    _exclude(monkeypatch, True)
+def test_callbacks_routes_mask_header_values(
+    api_and_client: tuple[TestClient, OpalClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exclude(monkeypatch, value=True)
     api, client = api_and_client
 
     with_headers, url_only = _register_callbacks(api)
@@ -96,11 +96,15 @@ def test_callbacks_routes_mask_header_values(api_and_client, monkeypatch):
         "Authorization": "***",
     }
     stored = client._callbacks_register.get(with_headers.json()["key"])
+    assert stored is not None
+    assert stored.config is not None
     assert stored.config.headers == {"Authorization": CALLBACK_AUTH}
 
 
-def test_with_the_setting_off_responses_carry_the_values(api_and_client, monkeypatch):
-    _exclude(monkeypatch, False)
+def test_with_the_setting_off_responses_carry_the_values(
+    api_and_client: tuple[TestClient, OpalClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exclude(monkeypatch, value=False)
     api, _ = api_and_client
 
     details = api.get("/policy-store/config").json()
@@ -114,8 +118,10 @@ def test_with_the_setting_off_responses_carry_the_values(api_and_client, monkeyp
 CREDENTIALED_URL = "https://cb-user:cb-password@callbacks.example/x?token=cb-token"
 
 
-def test_callback_urls_and_bodies_are_masked_too(api_and_client, monkeypatch):
-    _exclude(monkeypatch, True)
+def test_callback_urls_and_bodies_are_masked_too(
+    api_and_client: tuple[TestClient, OpalClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exclude(monkeypatch, value=True)
     api, client = api_and_client
 
     response = api.post(
@@ -128,16 +134,21 @@ def test_callback_urls_and_bodies_are_masked_too(api_and_client, monkeypatch):
     listed = api.get("/callbacks").text
 
     for body in (response.text, listed):
-        assert "cb-password" not in body and "cb-token" not in body
+        assert "cb-password" not in body
+        assert "cb-token" not in body
         assert "body-secret" not in body
     assert response.json()["url"] == "https://***@callbacks.example/x?token=***"
     stored = client._callbacks_register.get(response.json()["key"])
+    assert stored is not None
     assert stored.url == CREDENTIALED_URL
+    assert stored.config is not None
     assert stored.config.data == {"secret": "body-secret"}
 
 
-def test_the_policy_store_url_is_masked(api_and_client, monkeypatch):
-    _exclude(monkeypatch, True)
+def test_the_policy_store_url_is_masked(
+    api_and_client: tuple[TestClient, OpalClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exclude(monkeypatch, value=True)
     monkeypatch.setattr(
         opal_client_config, "POLICY_STORE_URL", "http://opa-user:opa-password@opa:8181"
     )

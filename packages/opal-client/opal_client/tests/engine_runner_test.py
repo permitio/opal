@@ -1,10 +1,27 @@
+import asyncio
+import json
+import os
+import time
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+
 import pytest
+from opal_client.config import EngineLogFormat, opal_client_config
+from opal_client.engine.logger import log_engine_output_opa
 from opal_client.engine.options import (
     AuthenticationScheme,
     AuthorizationScheme,
     LogLevel,
     OpaServerOptions,
 )
+from opal_client.engine.runner import CedarRunner, OpaRunner, PolicyEngineRunner
+from opal_common.tests.log_capture import (
+    CapturedRecords,
+    capture_records,
+    starting_with,
+)
+from tenacity import RetryError, stop_after_attempt
 
 
 @pytest.mark.parametrize(
@@ -20,7 +37,7 @@ from opal_client.engine.options import (
         OpaServerOptions(authorization=AuthorizationScheme.basic),
     ],
 )
-def test_opa_cli_options_are_all_exactly_str(options: OpaServerOptions):
+def test_opa_cli_options_are_all_exactly_str(options: OpaServerOptions) -> None:
     """Every value handed to the OPA cli must be exactly ``str``.
 
     ``runner.py`` builds argv with ``f"{k}={v}"``, so an enum member surviving
@@ -36,7 +53,7 @@ def test_opa_cli_options_are_all_exactly_str(options: OpaServerOptions):
         assert type(value) is str, f"{key} is {type(value).__name__}, not str"
 
 
-def test_opa_cli_argv_for_all_defaults():
+def test_opa_cli_argv_for_all_defaults() -> None:
     """The default production path: ``OpaServerOptions.model_validate({})``."""
     options = OpaServerOptions.model_validate({})
 
@@ -50,7 +67,7 @@ def test_opa_cli_argv_for_all_defaults():
     ]
 
 
-def test_opa_cli_explicit_value_does_not_leak_other_defaults():
+def test_opa_cli_explicit_value_does_not_leak_other_defaults() -> None:
     """Setting one option must not leave the untouched ones as enum members."""
     options = OpaServerOptions(log_level=LogLevel.debug)
 
@@ -62,3 +79,445 @@ def test_opa_cli_explicit_value_does_not_leak_other_defaults():
         "--authorization=off",
         "--log-level=debug",
     ]
+
+
+def _engine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str = "",
+    logs_format: EngineLogFormat = EngineLogFormat.NONE,
+) -> OpaRunner:
+    """A runner whose engine is a shell script that runs ``command``."""
+    script = tmp_path / "engine.sh"
+    script.write_text(f"#!/bin/sh\n{command}\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
+    return OpaRunner(options=OpaServerOptions(), piped_logs_format=logs_format)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_ends_before_it_is_healthy_logs_one_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An engine that keeps failing is started again and again: no start logs a traceback."""
+    runner = _engine(tmp_path, monkeypatch)
+
+    async def unhealthy() -> bool:
+        return False
+
+    monkeypatch.setattr(runner, "health_check", unhealthy)
+    run_once = runner._run_process_until_terminated.retry_with(stop=stop_after_attempt(1))
+
+    with capture_records() as records:
+        with pytest.raises(RetryError):
+            await run_once(runner)
+        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=10)
+
+    [failure] = starting_with(records.deployed, "Engine failed health check")
+    assert failure["message"] == "Engine failed health check: it ended before it was healthy"
+    assert (failure["level"].name, failure["exception"]) == ("ERROR", None)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    started = asyncio.Event()
+    checks = 0
+    sleep = asyncio.sleep
+
+    async def healthy_after_a_hundred_checks() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 100
+
+    async def no_wait(_seconds: float) -> None:
+        await sleep(0)
+
+    async def dependent_tasks() -> None:
+        started.set()
+
+    monkeypatch.setattr(runner, "health_check", healthy_after_a_hundred_checks)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    runner.register_process_initial_start_callbacks([dependent_tasks])
+
+    with capture_records() as records:
+        async with asyncio.timeout(10), runner:
+            await started.wait()
+
+    [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
+    assert late["message"].startswith("The policy engine is not healthy after 30 checks")
+
+
+def _never_healthy(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unhealthy() -> bool:
+        return False
+
+    monkeypatch.setattr(runner, "health_check", unhealthy)
+
+
+def _starts(tmp_path: Path) -> int:
+    """How often an engine was started whose script appends a line to the file ``starts``."""
+    starts = tmp_path / "starts"
+    return len(starts.read_text().splitlines()) if starts.exists() else 0
+
+
+async def _wait_for(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(20):
+        while not condition():  # noqa: ASYNC110  # a process that starts or ends sets no event
+            await asyncio.sleep(0.01)
+
+
+def _signals(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The process groups that are signalled from now on; each signal finds its group gone."""
+    groups: list[int] = []
+    send = os.killpg
+
+    def signal_a_group_that_is_gone(group: int, number: int) -> None:
+        groups.append(group)
+        send(group, number)
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", signal_a_group_that_is_gone)
+    return groups
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["exit 3", "exit 0", "kill -9 $$"])
+async def test_the_stop_just_after_the_engine_ended_leaves_no_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, command)
+    _never_healthy(runner, monkeypatch)
+    tasks = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: runner._process is not None and runner._process.returncode is not None)
+    signalled = _signals(monkeypatch)
+
+    await runner.stop()
+
+    assert signalled == []
+    assert asyncio.all_tasks() == tasks
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"trap 'exit 3' TERM\necho >> {tmp_path}/starts\nwhile :; do sleep 0.1; done",
+    )
+    _never_healthy(runner, monkeypatch)
+    tasks = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+    signalled = _signals(monkeypatch)
+
+    await runner.stop()
+    await _wait_for(lambda: asyncio.all_tasks() == tasks)
+
+    assert runner._process is not None
+    assert signalled == [runner._process.pid]
+    assert runner._process.returncode == 3
+    assert _starts(tmp_path) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_stop_of_an_engine_that_is_not_healthy_yet_ends_the_wait_for_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+
+    async def use_the_engine() -> None:
+        async with runner:
+            await runner.wait_until_done()
+
+    with capture_records() as records:
+        use = asyncio.create_task(use_the_engine())
+        await _wait_for(lambda: _starts(tmp_path) == 1)
+        await runner.stop()
+        await asyncio.wait_for(use, timeout=10)
+
+    assert starting_with(records.deployed, "Engine failed health check") == []
+
+
+def _lines(records: CapturedRecords, prefix: str) -> list[tuple[str, str]]:
+    """The level and message of each line the runner logs that starts with ``prefix``."""
+    return [
+        (record["level"].name, record["message"])
+        for record in starting_with(records.deployed, prefix)
+        if record["name"].startswith("opal_client.engine.")
+    ]
+
+
+async def _run_until(
+    runner: PolicyEngineRunner, records: CapturedRecords, prefix: str, count: int = 1
+) -> list[tuple[str, str]]:
+    """Runs the engine until ``count`` lines start with ``prefix``, then stops it."""
+    runner.start()
+    await _wait_for(lambda: len(_lines(records, prefix)) >= count)
+    await runner.stop()
+    return _lines(records, prefix)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "code"), [("exit 3", 3), ("exit 0", 0), ("kill -9 $$", -9)], ids=str
+)
+async def test_an_engine_that_ends_by_itself_is_one_warning_and_starts_again_after_a_wait(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, code: int
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\n{command}")
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        exits = await _run_until(runner, records, "Policy engine exited", count=2)
+
+    assert exits == [("WARNING", f"Policy engine exited with return code: {code}")] * 2
+    assert _starts(tmp_path) == 2
+    assert _lines(records, "Could not run the policy engine") == []
+    [first, second] = starting_with(records.deployed, "Policy engine exited")
+    assert second["time"] - first["time"] >= timedelta(seconds=0.5)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_ran_for_long_is_started_again_without_a_wait(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Its run ends with no error, which is what starts the wait."""
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_RESTART_WAIT_SECONDS", 0)
+    runner = _engine(tmp_path, monkeypatch, "exit 3")
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        await asyncio.wait_for(runner._run_process_until_terminated(), timeout=20)
+
+    assert _lines(records, "Policy engine exited") == [
+        ("WARNING", "Policy engine exited with return code: 3")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends_at_once", [False, True])
+async def test_the_exit_of_an_engine_that_the_client_stops_is_not_a_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, ends_at_once: bool
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "echo 'error: told to stop'; exec sleep 60")
+    if ends_at_once:
+        send = os.killpg
+
+        def signal_and_let_it_end(group: int, number: int) -> None:
+            send(group, number)
+            time.sleep(0.5)  # the engine has ended before the runner sees that it is stopped
+
+        monkeypatch.setattr(os, "killpg", signal_and_let_it_end)
+
+    async def healthy() -> bool:
+        return True
+
+    monkeypatch.setattr(runner, "health_check", healthy)
+    with capture_records() as records:
+        async with asyncio.timeout(20), runner:
+            pass
+        await _wait_for(lambda: len(_lines(records, "Policy engine exited")) > 0)
+
+    assert _lines(records, "Policy engine exited") == [
+        ("INFO", "Policy engine exited with return code: -15")
+    ]
+
+
+def _no_such_file(tmp_path: Path) -> str:
+    return str(tmp_path / "no-such-opa")
+
+
+def _not_executable(tmp_path: Path) -> str:
+    binary = tmp_path / "opa"
+    binary.write_text("")
+    binary.chmod(0o600)
+    return str(binary)
+
+
+def _not_in_path(_tmp_path: Path) -> str:
+    return ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("executable", "error"),
+    [
+        (_no_such_file, "FileNotFoundError: [Errno 2] No such file or directory: '{path}'"),
+        (_not_executable, "PermissionError: [Errno 13] Permission denied: '{path}'"),
+        (_not_in_path, "FileNotFoundError: OPA executable not found in PATH"),
+    ],
+)
+async def test_an_engine_that_cannot_be_started_is_an_error_at_each_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    executable: Callable[[Path], str],
+    error: str,
+) -> None:
+    path = executable(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", path)
+    runner = OpaRunner(options=OpaServerOptions())
+
+    with capture_records() as records:
+        failures = await _run_until(runner, records, "Could not run the policy engine", count=2)
+
+    expected = f"Could not run the policy engine: {error.format(path=path)}. Trying again in"
+    assert [(level, message.startswith(expected)) for level, message in failures] == [
+        ("ERROR", True)
+    ] * len(failures)
+
+
+def _opa_log_line(level: str, message: str) -> str:
+    return json.dumps({"level": level, "msg": message, "time": "2026-12-20T03:47:49Z"})
+
+
+# What OPA 1.x and cedar-agent 0.2 print when they end with an error code.
+_OPA_POLICY_ERROR = (
+    "error: load error: 1 error occurred during loading: /in/authz.rego:5: rego_parse_error: "
+    "unexpected } token"
+)
+_OPA_FLAG_ERROR = "Error: unknown flag: --no-such-flag"
+_OPA_LISTEN_ERROR = _opa_log_line("error", "Listener failed.")
+_CEDAR_LISTEN_ERROR = (
+    "2026-12-20T03:47:58.301960884+00:00 ERROR cedar_agent - Cedar-Agent shut down with error: "
+    "binding failed: Address already in use (os error 98)"
+)
+_CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init Policies (ignite)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("redirect", "output", "shown"),
+    [
+        # the source line that a Rego error quotes may hold a token
+        (
+            "",
+            [_OPA_POLICY_ERROR, '\tallow if { input.identity == "a-token" }', "\t      ^"],
+            [_OPA_POLICY_ERROR],
+        ),
+        (
+            ">&2",
+            [_OPA_FLAG_ERROR, "Usage:", "  opa run [flags]", "", "Flags:", *["  --addr"] * 50],
+            [_OPA_FLAG_ERROR, "Usage:", "Flags:"],
+        ),
+        (
+            ">&2",
+            [
+                _opa_log_line("info", "Initializing server."),
+                _OPA_LISTEN_ERROR,
+                _opa_log_line("info", "Server shutdown."),
+            ],
+            [_OPA_LISTEN_ERROR],
+        ),
+        (">&2", [_CEDAR_INFO, _CEDAR_LISTEN_ERROR], [_CEDAR_LISTEN_ERROR]),
+        # a crash after many errors that did not end the engine
+        (
+            ">&2",
+            [*[_opa_log_line("error", "Bundle load failed")] * 10, "panic: out of memory"],
+            ["panic: out of memory"],
+        ),
+        # a stack trace longer than what is shown
+        (
+            ">&2",
+            ["fatal error: concurrent map writes", *["main.handle(0x1)", "\tmain.go:7"] * 30],
+            ["fatal error: concurrent map writes", *["main.handle(0x1)"] * 9],
+        ),
+        # no end of line, and longer than the stream's buffer
+        ("", ["error: " + "x" * 200_000], ["error: " + "x" * 993]),
+        ("", ["{not json"], ["{not json"]),
+    ],
+    ids=["policy", "flag", "listen", "cedar", "crash", "trace", "long", "braces"],
+)
+async def test_the_warning_of_an_exit_with_an_error_code_shows_the_engines_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    redirect: str,
+    output: list[str],
+    shown: list[str],
+) -> None:
+    """With the default log format, which logs nothing else of the engine's output."""
+    (tmp_path / "output").write_text("\n".join(output))
+    runner = _engine(tmp_path, monkeypatch, f"cat {tmp_path}/output {redirect}\nexit 1")
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        [exited, *_] = await _run_until(runner, records, "Policy engine exited")
+
+    assert exited == (
+        "WARNING",
+        f"Policy engine exited with return code: 1. Its errors: {' | '.join(shown)}",
+    )
+    levels = [level for level, message in _lines(records, "") if shown[0] in message]
+    assert set(levels) == {"WARNING"}
+    assert [line for line in _lines(records, "") if "a-token" in line[1]] == []
+
+
+@pytest.mark.asyncio
+async def test_a_logged_output_stays_at_info_beside_the_warning_of_the_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "output").write_text(f"reading /in\n{_OPA_POLICY_ERROR}\n")
+    runner = _engine(tmp_path, monkeypatch, f"cat {tmp_path}/output\nexit 1", EngineLogFormat.HTTP)
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        [exited, *_] = await _run_until(runner, records, "Policy engine exited")
+
+    assert exited[0] == "WARNING"
+    assert exited[1].endswith(f"Its errors: reading /in | {_OPA_POLICY_ERROR}")
+    assert _lines(records, "reading /in")[0] == ("INFO", "reading /in")
+    assert _lines(records, "error: ")[0] == ("INFO", _OPA_POLICY_ERROR)
+
+
+def test_opa_writes_only_its_errors_when_its_log_is_not_shown() -> None:
+    """The client then reads no line per request, and OPA writes none."""
+
+    def log_level(logs_format: EngineLogFormat) -> list[str]:
+        options = OpaServerOptions(log_level=LogLevel.debug)
+        arguments = OpaRunner(options=options, piped_logs_format=logs_format).get_arguments()
+        return [argument for argument in arguments if argument.startswith("--log-level")]
+
+    assert log_level(EngineLogFormat.NONE) == ["--log-level=error"]
+    assert log_level(EngineLogFormat.HTTP) == ["--log-level=debug"]
+
+
+@pytest.mark.asyncio
+async def test_the_cedar_agents_output_is_not_logged_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _engine(tmp_path, monkeypatch, f"echo '{_CEDAR_INFO}'\nexit 1")
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_CEDAR_EXEC_PATH", opal_client_config.INLINE_OPA_EXEC_PATH
+    )
+    runner = CedarRunner()
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        await _run_until(runner, records, "Policy engine exited")
+
+    assert [line for line in _lines(records, "") if "Init Policies" in line[1]] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("line", "logged"),
+    [
+        (b"error: load error\n", "error: load error"),
+        (b"3\n", "3"),
+        (b"\xff\n", "\ufffd"),
+    ],
+)
+async def test_a_line_of_opa_that_is_no_log_record_is_logged_as_text(
+    line: bytes, logged: str
+) -> None:
+    with capture_records() as records:
+        await log_engine_output_opa(line, EngineLogFormat.HTTP)
+
+    assert _lines(records, "") == [("INFO", logged)]

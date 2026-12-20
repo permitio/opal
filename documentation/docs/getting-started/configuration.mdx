@@ -1760,7 +1760,7 @@ Default: `{}`
 
 If inline OPA is enabled, the user can set the [server configuration options](https://docs.opal.ac/getting-started/running-opal/run-opal-client/opa-runner-parameters) that affect how OPA will start when running `opa run --server` inline. Watch escaping quotes.
 
-OPA listens on `127.0.0.1:8181` unless `addr` is set here, so only processes on the same host (the same container, or the same Kubernetes pod) reach it. OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url), `http://localhost:8181` by default. A port published from the container does not reach it. To query OPA from another container or host, make it listen on every interface:
+From 0.10.0 OPA listens on `127.0.0.1:8181` (before, on `0.0.0.0:8181`) unless `addr` is set here, so only processes on the same host (the same container, or the same Kubernetes pod) reach it. OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url), `http://localhost:8181` by default. A port published from the container does not reach it. To query OPA from another container or host, make it listen on every interface:
 
 ```bash
 export OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181"}'
@@ -1781,6 +1781,8 @@ It is on by default, so policies written for OPA v0 keep loading; set it to `fal
 Default: `none`
 
 The log format for inline OPA. Options: `none`, `minimal`, `http`, `full`.
+
+With every format, an OPA that exits by itself is logged as a WARNING with its return code and, for an error code, the last errors it printed. With `none` nothing else of its output is logged, so OPA runs with `--log-level=error`, whatever `log_level` is in `OPAL_INLINE_OPA_CONFIG`.
 
 #### OPAL_INLINE_CEDAR_ENABLED
 
@@ -1806,15 +1808,15 @@ For more information, see [Cedar and OPAL](/tutorials/cedar).
 
 Default: `[]` (empty)
 
-Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables that look like credentials, since OPA shows its environment to anyone who may query it (`opa.runtime().env`). A variable looks like a credential, case aside, when its name is or ends in `_KEY`, `_APIKEY`, `_TOKEN`, `_SECRET(S)` or `_CREDENTIAL(S)`; ends in `PASSWORD`, `PASSWD`, `PASSPHRASE` or `WEBHOOK_URL`, whatever comes before (`PGPASSWORD`, `SLACK_WEBHOOK_URL`); ends in `_PW`, `_PAT`, `_AUTH`, `_PASS`, `_PWD`, `_KEYS`, `_TOKENS`, `_KEY_PEM` or `_SECRET_VALUE`; starts with `SECRET_`; is `AUTHORIZATION`, `DATABASE_URL`, `REDIS_URI`, `REDIS_URL` or `SENTRY_DSN`; or when its value holds a URL with user info (`user:password@` or `token@`), proxy variables aside. List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables that look like credentials, since OPA shows its environment to anyone who may query it (`opa.runtime().env`). A variable looks like a credential, case aside, when its name is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `CREDENTIAL`, `CREDENTIALS`, `JWT`, `DSN` or `CONNECTION_STRING` (`PDP_API_KEY`, `SENTRY_DSN`); ends in `PASSWORD`, `PASSWORDS`, `PASSWD`, `PASSPHRASE` or `WEBHOOK_URL`, whatever comes before (`PGPASSWORD`, `SLACK_WEBHOOK_URL`); ends in `_PW`, `_PAT`, `_AUTH`, `_PASS`, `_PWD`, `_KEYS`, `_TOKENS`, `_KEY_PEM` or `_SECRET_VALUE`; starts with `SECRET_`; is `AUTHORIZATION`, `DATABASE_URL`, `REDIS_URI` or `REDIS_URL`; or when its value holds a URL with a credential, as user info (`user:password@` or `token@`) or in a parameter (`?token=`, `&sig=`), proxy variables aside. List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 
 #### OPAL_INLINE_CEDAR_CONFIG
 
 Default: `{}`
 
-If inline Cedar is enabled, provide options for running the Cedar agent.
+If inline Cedar is enabled, provide options for running the Cedar agent: `addr`, `authentication` and `authentication_token`. OPAL client does not start with an option that is not one of these.
 
-The agent listens on `127.0.0.1:8180` unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
+From 0.10.0 the agent listens on `127.0.0.1:8180` (before, on `0.0.0.0:8180`) unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
 
 ```bash
 export OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}'
@@ -1833,6 +1835,8 @@ For more information, see [Cedar and OPAL](/tutorials/cedar).
 Default: `none`
 
 The log format for inline Cedar. Options: `none`, `minimal`, `http`, `full`.
+
+With every format, an agent that exits by itself is logged as a WARNING with its return code and, for an error code, the last errors it printed. With `none` nothing else of its output is logged.
 
 _Added in OPAL v0.7.0_
 
@@ -1973,13 +1977,17 @@ Default:
 
 Default configuration for update callbacks: the url-only callbacks in `OPAL_DEFAULT_UPDATE_CALLBACKS` are called with it, headers included. A url-only callback named in a data update message gets it in full only when the url is one of those; any other url gets it without its headers, except `Content-Type`.
 
+If you set headers here, the built-in callback (see [`OPAL_DEFAULT_UPDATE_CALLBACKS`](#opal_default_update_callbacks)) is sent exactly those, and not `OPAL_CLIENT_TOKEN`: add an `Authorization` header if your server has authentication on.
+
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 #### OPAL_DEFAULT_UPDATE_CALLBACKS
 
 Default: `{"callbacks": ["http://localhost:7002/data/callback_report"]}`
 
-Where/how the client should report on the completion of data updates. When not set, its one callback is `OPAL_SERVER_URL` followed by `/data/callback_report`.
+Where/how the client should report on the completion of data updates. When not set, its one callback is `OPAL_SERVER_URL` followed by `/data/callback_report`, and the client sends it `OPAL_CLIENT_TOKEN` as a bearer token, which the server needs while authentication is on.
+
+The client sends that token to no callback that you set here, even one with the same url, nor to one from the `/callbacks` API or a data update message. Give such a callback a config with the headers it needs (see [update callbacks](/tutorials/healthcheck_policy_and_update_callbacks#callbacks)).
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 

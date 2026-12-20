@@ -1,28 +1,39 @@
-"""Capture loguru records both as emitted and as a deployed sink receives them,
-for tests that pin the level of a log line."""
+"""Capture loguru records both as emitted and as a deployed sink receives them.
 
+For tests that pin the level of a log line.
+"""
+
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 from opal_common.tests.redaction_fixtures import without_log_patcher
+
+if TYPE_CHECKING:
+    from loguru import Message
 
 
 @dataclass
 class CapturedRecords:
     #: Every record at DEBUG and above.
-    emitted: List[Dict[str, Any]] = field(default_factory=list)
+    emitted: list[dict[str, Any]] = field(default_factory=list)
     #: What a sink at OPAL's default level (``LOG_LEVEL=INFO``) receives.
-    deployed: List[Dict[str, Any]] = field(default_factory=list)
+    deployed: list[dict[str, Any]] = field(default_factory=list)
 
 
-def starting_with(records: List[Dict[str, Any]], prefix: str) -> List[Dict[str, Any]]:
+def _record_of(message: Message) -> dict[str, Any]:
+    # loguru types the record as a TypedDict; at runtime it is a plain dict.
+    return cast(dict[str, Any], message.record)
+
+
+def starting_with(records: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
     return [r for r in records if r["message"].startswith(prefix)]
 
 
 @contextmanager
-def capture_records() -> Iterator[CapturedRecords]:
+def capture_records() -> Generator[CapturedRecords]:
     """Adds a DEBUG sink and an INFO sink for the duration of the block.
 
     The INFO sink is a real loguru sink, so a record missing from
@@ -33,8 +44,8 @@ def capture_records() -> Iterator[CapturedRecords]:
     captured = CapturedRecords()
     with without_log_patcher():
         sink_ids = [
-            logger.add(lambda m: captured.emitted.append(m.record), level="DEBUG"),
-            logger.add(lambda m: captured.deployed.append(m.record), level="INFO"),
+            logger.add(lambda m: captured.emitted.append(_record_of(m)), level="DEBUG"),
+            logger.add(lambda m: captured.deployed.append(_record_of(m)), level="INFO"),
         ]
         try:
             yield captured

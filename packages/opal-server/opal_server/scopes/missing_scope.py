@@ -9,14 +9,14 @@ own, so the request never waits for the webhook nor fails with it.
 """
 
 import asyncio
-import datetime
+import datetime as dt
 import ipaddress
 import os
 import time
 from collections import OrderedDict
-from enum import Enum
+from enum import StrEnum
 from functools import partial
-from typing import Dict, List, Optional, Set
+from http import HTTPStatus
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -42,10 +42,10 @@ _WEBHOOK_TRACKED_MAX = 10_000
 # (validate_missing_scope_settings): `opal-server run` with one worker checks
 # the settings again in the worker, in the same process; a worker forked after
 # the checks logs its own.
-_cleartext_webhook_warned_pids: Set[int] = set()
+_cleartext_webhook_warned_pids: set[int] = set()
 
 
-class MissingScopeMode(str, Enum):
+class MissingScopeMode(StrEnum):
     """What a missing scope's policy and data requests answer."""
 
     default = "default"
@@ -57,8 +57,7 @@ def _now() -> float:
 
 
 def missing_scope_mode() -> MissingScopeMode:
-    """SCOPES_MISSING_SCOPE, which the settings load reads as one of the
-    modes."""
+    """SCOPES_MISSING_SCOPE, which the settings load reads as one of the modes."""
     return MissingScopeMode(opal_server_config.SCOPES_MISSING_SCOPE)
 
 
@@ -78,45 +77,48 @@ def validate_missing_scope_settings() -> None:
     """
     if not opal_server_config.SCOPES:
         return
-    url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
-    token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
+    url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL or ""
+    token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN or ""
     if not url:
         if token:
-            raise ValueError(
+            msg = (
                 "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN is set without "
                 "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL: set the URL, or unset the token"
             )
+            raise ValueError(msg)
         return
     try:
         parts = urlsplit(url)
         # .port raises on a port that is not a number in range.
         scheme, host, username, password, _ = (
             parts.scheme.lower(),
-            parts.hostname,
+            parts.hostname or "",
             parts.username,
             parts.password,
             parts.port,
         )
     except ValueError:
-        scheme, host, username, password = "", None, None, None
+        scheme, host, username, password = "", "", None, None
     if scheme not in ("http", "https") or not host:
-        raise ValueError(
+        msg = (
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) is not an "
             "http:// or https:// URL with a host"
         )
+        raise ValueError(msg)
     # aiohttp sends a URL's user info, a user name alone or an empty password
     # too, as a Basic Authorization header, and refuses to send it beside the
     # token's: every POST would fail. "https://@host" carries none.
     has_credentials = bool(username) or password is not None
     if has_credentials and token:
-        raise ValueError(
+        msg = (
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) carries a "
             "user name or a password and OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN "
             "is set: a POST carries one of them, so drop one"
         )
+        raise ValueError(msg)
     if (
         scheme == "http"
-        and (token or username or password)
+        and (token or bool(username) or bool(password))
         and not _is_loopback(host)
         and os.getpid() not in _cleartext_webhook_warned_pids
     ):
@@ -133,8 +135,10 @@ def validate_missing_scope_settings() -> None:
 
 
 def _is_loopback(host: str) -> bool:
-    """Whether ``host``, as urlsplit gives it, is localhost or a loopback
-    address: a POST to it never leaves this host."""
+    """Whether ``host``, as urlsplit gives it, is localhost or a loopback address.
+
+    A POST to such a host never leaves this host.
+    """
     if host == "localhost":
         return True
     try:
@@ -155,16 +159,18 @@ def _shown(url: str) -> str:
         port = parts.port
     except ValueError:
         return "a URL that does not parse"
-    if not parts.scheme or not host:
+    if not parts.scheme or host is None or host == "":
         return "a URL with no scheme or no host"
     if ":" in host:
         host = f"[{host}]"
     return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
-def _after_the_host(url: str) -> List[str]:
-    """The parts of ``url`` after its host that are never logged: its path with
-    the query and fragment, and its path alone."""
+def _after_the_host(url: str) -> list[str]:
+    """The parts of ``url`` after its host that are never logged.
+
+    They are its path with the query and fragment, and its path alone.
+    """
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -174,32 +180,35 @@ def _after_the_host(url: str) -> List[str]:
 
 
 class MissingScopeReporter:
-    """Counts each request for a scope that is not stored and posts the scope
-    to the webhook, for one worker.
+    """Counts each request for a scope that is not stored and posts it to the webhook.
 
-    Lives on the event loop: ``report`` runs between awaits, so its
+    One per worker. Lives on the event loop: ``report`` runs between awaits, so its
     bookkeeping needs no lock.
     """
 
     def __init__(self) -> None:
         # scope id -> when it was posted, oldest first.
-        self._posted: "OrderedDict[str, float]" = OrderedDict()
+        self._posted: OrderedDict[str, float] = OrderedDict()
         # The POSTs under way. Referenced here until they end: the event
         # loop keeps only weak references to tasks.
-        self._posts: "Set[asyncio.Task[None]]" = set()
+        self._posts: set[asyncio.Task[None]] = set()
 
     def report(self, scope_id: str, route: str) -> None:
-        """Count a request of ``route`` (policy or data) for ``scope_id``,
-        which is not stored, and post it unless this worker posted that scope
-        within the window.
+        """Count a request for a scope that is not stored, and post the scope.
 
-        Returns at once: the POST runs in a task of its own.
+        Counts a request of ``route`` (policy or data) for ``scope_id``, which
+        is not stored, and posts it unless this worker posted that scope within
+        the window. Returns at once: the POST runs in a task of its own.
+
+        Args:
+            scope_id: The id of the scope that is not stored.
+            route: The route that was requested, ``policy`` or ``data``.
         """
         # Not tagged with the scope id: a series per scope would be unbounded
         # (a store loss makes one per stored scope, and with authentication off
         # every invented id makes one). The WARNING and the POST name it.
         metrics.increment(MISSING_SCOPE_METRIC, tags={"route": route})
-        url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
+        url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL or ""
         if not url:
             return
         now = _now()
@@ -216,9 +225,7 @@ class MissingScopeReporter:
         body = {
             "scope_id": scope_id,
             "route": route,
-            "seen_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
-                timespec="milliseconds"
-            ),
+            "seen_at": dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds"),
         }
         token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
         post = asyncio.get_running_loop().create_task(_post(url, token, body))
@@ -233,7 +240,7 @@ class MissingScopeReporter:
             del self._posted[scope_id]
 
     def _post_done(
-        self, url: str, token: Optional[str], scope_id: str, post: "asyncio.Task[None]"
+        self, url: str, token: str | None, scope_id: str, post: asyncio.Task[None]
     ) -> None:
         self._posts.discard(post)
         if post.cancelled():
@@ -243,46 +250,47 @@ class MissingScopeReporter:
             # _post handles every failure of the POST itself; this is a bug.
             metrics.increment(WEBHOOK_METRIC, tags={"outcome": "error"})
             logger.error(
-                "Missing-scope webhook could not report scope {scope_id} to {url}: "
-                "{error}",
+                "Missing-scope webhook could not report scope {scope_id} to {url}: {error}",
                 scope_id=scope_id,
                 url=_shown(url),
                 error=_describe(error, url, token),
             )
 
 
-def _describe(error: BaseException, url: str, token: Optional[str]) -> str:
-    """``error`` as text with no credential: of the URL only what ``_shown``
-    shows, no token, no Authorization value."""
+def _describe(error: BaseException, url: str, token: str | None) -> str:
+    """``error`` as text with no credential.
+
+    Of the URL only what ``_shown`` shows, no token, no Authorization value.
+    """
     text = f"{type(error).__name__}: {error}".replace(url, _shown(url))
     for part in _after_the_host(url):
         text = text.replace(part, "/...")
     text = redact_sensitive_text(text)
-    if token:
+    if token is not None and token != "":
         text = text.replace(token, "***")
     return text
 
 
-async def _post(url: str, token: Optional[str], body: Dict[str, str]) -> None:
+async def _post(url: str, token: str | None, body: dict[str, str]) -> None:
     """POST ``body`` to the webhook once, and count and log how it went."""
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {"Authorization": f"Bearer {token}"} if token is not None and token != "" else {}
     shown = _shown(url)
     scope_id = body["scope_id"]
     timeout = aiohttp.ClientTimeout(total=_WEBHOOK_TIMEOUT_SECONDS)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            # Not followed: a redirect would carry the token to wherever it
-            # points. A 3xx is a rejection.
-            async with session.post(
-                url, json=body, headers=headers, allow_redirects=False
-            ) as response:
-                status = response.status
+        # Not followed: a redirect would carry the token to wherever it
+        # points. A 3xx is a rejection.
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(url, json=body, headers=headers, allow_redirects=False) as response,
+        ):
+            status = response.status
     except TimeoutError:
         outcome, detail = "timeout", f"no answer in {_WEBHOOK_TIMEOUT_SECONDS:g}s"
     except (aiohttp.ClientError, OSError) as error:
         outcome, detail = "failed", _describe(error, url, token)
     else:
-        if 200 <= status < 300:
+        if HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES:
             metrics.increment(WEBHOOK_METRIC, tags={"outcome": "sent"})
             logger.debug(
                 "Reported missing scope {scope_id} to {url}",

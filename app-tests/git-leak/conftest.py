@@ -1,5 +1,7 @@
+# pytest imports these modules from their directory, not a package.
 import os
 import shutil
+from collections.abc import Iterator
 
 import pytest
 from helpers import (
@@ -13,7 +15,7 @@ from helpers import (
 from invariants import check_invariants
 
 
-def pytest_addoption(parser):
+def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--boot-scopes",
         action="store",
@@ -29,14 +31,14 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(scope="session")
-def repo_count(request) -> int:
+def repo_count(request: pytest.FixtureRequest) -> int:
     return int(request.config.getoption("--boot-scopes"))
 
 
 @pytest.fixture(scope="session")
-def stack(request, repo_count):
+def stack(request: pytest.FixtureRequest, repo_count: int) -> Iterator[OpalServerClient]:
     # Defense-in-depth: this docker-compose suite is already excluded from the
-    # repo's default `pytest` run via `testpaths = packages` in pytest.ini, so
+    # repo's default `pytest` run via `testpaths = ["packages"]` in pyproject.toml, so
     # the unit-test CI matrix never collects it. If it is ever collected in an
     # environment without docker, skip cleanly instead of erroring.
     if shutil.which("docker") is None:
@@ -57,8 +59,7 @@ def stack(request, repo_count):
     present = set(GiteaAdmin().list_repos())
     missing = expected - present
     assert not missing, (
-        f"seed incomplete: {len(missing)}/{repo_count} repos missing "
-        f"(e.g. {sorted(missing)[:5]})"
+        f"seed incomplete: {len(missing)}/{repo_count} repos missing (e.g. {sorted(missing)[:5]})"
     )
     client = OpalServerClient()
     client.wait_healthy()
@@ -67,8 +68,8 @@ def stack(request, repo_count):
         compose("down", "-v")
 
 
-@pytest.fixture()
-def opal(stack, request) -> OpalServerClient:
+@pytest.fixture
+def opal(stack: OpalServerClient, request: pytest.FixtureRequest) -> Iterator[OpalServerClient]:
     # The compose stack is session-scoped (one server for the whole run), but
     # scopes must not leak between tests: clone paths are keyed by repo URL, so
     # a scope left behind by one test shares a cache entry with any later test
@@ -81,7 +82,7 @@ def opal(stack, request) -> OpalServerClient:
     # Guard the single-worker invariant the cache gates depend on: if a prior
     # opal_multiworker teardown failed to restore 1 worker, the per-process cache
     # reads would be nondeterministic here (a `== 0` drain could false-pass).
-    # Fail loudly and ordering-independently rather than silently mis-measure.
+    # Fail loudly and ordering-independently rather than silently measuring wrongly.
     assert len(worker_pids()) == 1, (
         f"expected a single-worker stack, found workers {sorted(worker_pids())}"
     )
@@ -99,21 +100,21 @@ def opal(stack, request) -> OpalServerClient:
     check_invariants(stack, exempt=exempt)
 
 
-@pytest.fixture()
-def opal_multiworker(stack, request) -> OpalServerClient:
-    """opal_server reconfigured to 2 gunicorn workers, for the broadcaster
-    test.
+@pytest.fixture
+def opal_multiworker(
+    stack: OpalServerClient, request: pytest.FixtureRequest
+) -> Iterator[OpalServerClient]:
+    """opal_server reconfigured to 2 gunicorn workers, for the broadcaster test.
 
     The session stack is single-worker (the right call for the per-
     process cache drain assertions), but the Postgres broadcaster's
     cross-worker fan-out — the reason it is in this compose file at all
-    — is only exercised with >=2 workers (references/debug-pubsub.md
-    §3-4). This force-recreates opal_server with 2 workers for one test,
-    then restores the single-worker stack on teardown so the cache tests
-    keep their determinism. Each side starts from a clean slate: the
-    recreate wipes the container's on-disk clones, and clearing scopes
-    stops a leftover scope (whose clone is URL-keyed) from being re-
-    cloned on boot.
+    — is only exercised with >=2 workers. This force-recreates opal_server
+    with 2 workers for one test, then restores the single-worker stack on
+    teardown so the cache tests keep their determinism. Each side starts
+    from a clean slate: the recreate wipes the container's on-disk clones,
+    and clearing scopes stops a leftover scope (whose clone is URL-keyed)
+    from being re-cloned on boot.
     """
     os.environ["OPAL_TEST_WORKERS"] = "2"
     try:
@@ -138,9 +139,7 @@ def opal_multiworker(stack, request) -> OpalServerClient:
         # test_multiworker_churn_drains_every_worker already uses directly.
         stack.delete_all_scopes()
         exempt_marker = request.node.get_closest_marker("invariant_exempt")
-        check_invariants(
-            stack, exempt=set(exempt_marker.args) if exempt_marker else set()
-        )
+        check_invariants(stack, exempt=set(exempt_marker.args) if exempt_marker else set())
     finally:
         os.environ["OPAL_TEST_WORKERS"] = "1"
         compose("up", "-d", "--no-deps", "--force-recreate", "opal_server")
@@ -156,6 +155,6 @@ def opal_multiworker(stack, request) -> OpalServerClient:
 
 
 @pytest.fixture(scope="session")
-def gitea_admin(stack) -> GiteaAdmin:
+def gitea_admin(stack: OpalServerClient) -> GiteaAdmin:  # noqa: ARG001  # Gitea is up with the stack
     """Host-side Gitea admin client (depends on `stack` so Gitea is up)."""
     return GiteaAdmin()

@@ -1,5 +1,6 @@
-"""The Cedar client's engine check, in the release (on_release.yml) and in the
-weekly rebuild (rebuild_images.yml).
+"""Checks the Cedar client's engine check in the release and in the weekly rebuild.
+
+The release (on_release.yml) and the weekly rebuild (rebuild_images.yml) both run it.
 
 The example stack runs the OPA client only, so each workflow starts the Cedar
 client's image on its own and waits for its engine's health check before any
@@ -15,9 +16,12 @@ with fakes of docker and scripts/wait-for.sh.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+
+from conftest import ScriptRun, ThrowawayRepo
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -54,26 +58,28 @@ esac
 """
 
 
-def load(file_name: str) -> dict:
+def load(file_name: str) -> dict[str, Any]:
     return yaml.safe_load((WORKFLOWS / file_name).read_text())
 
 
-def steps_of(file_name: str) -> list[dict]:
+def steps_of(file_name: str) -> list[dict[str, Any]]:
     return load(file_name)["jobs"][TEST_JOBS[file_name]]["steps"]
 
 
-def cedar_step(file_name: str) -> dict:
+def cedar_step(file_name: str) -> dict[str, Any]:
     (step,) = [step for step in steps_of(file_name) if step.get("name") == STEP]
     return step
 
 
 @pytest.fixture(params=sorted(TEST_JOBS))
-def file_name(request) -> str:
-    return request.param
+def file_name(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
 
 
-def run_check(throwaway_repo, file_name: str, engine_up: bool):
-    """Run the step with the workflow's shell: (its result, docker's calls)."""
+def run_check(
+    throwaway_repo: ThrowawayRepo, file_name: str, *, engine_up: bool
+) -> tuple[ScriptRun, list[str]]:
+    """Runs the step with the workflow's shell and returns its result and docker's calls."""
     fake = throwaway_repo.root / "fake"
     fake.mkdir()
     throwaway_repo.stub("docker", FAKE_DOCKER)
@@ -85,9 +91,7 @@ def run_check(throwaway_repo, file_name: str, engine_up: bool):
     )
     shell = load(file_name)["defaults"]["run"]["shell"].replace("{0}", "step.sh")
     throwaway_repo.write("step.sh", cedar_step(file_name)["run"])
-    throwaway_repo.write(
-        "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
-    )
+    throwaway_repo.write("run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True)
     env = {"FAKE_DIR": str(fake)}
     if engine_up:
         env["FAKE_ENGINE_UP"] = "1"
@@ -95,22 +99,20 @@ def run_check(throwaway_repo, file_name: str, engine_up: bool):
     return result, (fake / "docker.log").read_text().splitlines()
 
 
-def test_runs_after_the_images_load_and_before_the_example_stack(file_name):
+def test_runs_after_the_images_load_and_before_the_example_stack(file_name: str) -> None:
     names = [step.get("name", "") for step in steps_of(file_name)]
     runs = [step.get("run", "") for step in steps_of(file_name)]
     check = names.index(STEP)
     (load_images,) = [i for i, run in enumerate(runs) if "docker-daemon:" in run]
-    (stack_up,) = [
-        i for i, run in enumerate(runs) if "docker compose" in run and "up -d" in run
-    ]
+    (stack_up,) = [i for i, run in enumerate(runs) if "docker compose" in run and "up -d" in run]
 
     assert load_images < check < stack_up
     assert "permitio/opal-client-cedar:test" in runs[check]
 
 
 def test_passes_and_removes_the_container_when_the_engine_answers(
-    file_name, throwaway_repo
-):
+    file_name: str, throwaway_repo: ThrowawayRepo
+) -> None:
     result, calls = run_check(throwaway_repo, file_name, engine_up=True)
 
     assert result.returncode == 0, result.output
@@ -119,15 +121,12 @@ def test_passes_and_removes_the_container_when_the_engine_answers(
 
 
 def test_prints_the_logs_state_and_error_when_the_engine_never_answers(
-    file_name, throwaway_repo
-):
+    file_name: str, throwaway_repo: ThrowawayRepo
+) -> None:
     result, calls = run_check(throwaway_repo, file_name, engine_up=False)
 
     assert result.returncode != 0
     assert "--rm" not in calls[0].split()
     assert "cedar-agent: error: the configuration has no addr" in result.stdout
     assert "exited exit 1" in result.stdout
-    assert (
-        "::error::permitio/opal-client-cedar:test did not start its engine"
-        in result.stdout
-    )
+    assert "::error::permitio/opal-client-cedar:test did not start its engine" in result.stdout

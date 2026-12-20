@@ -2,9 +2,10 @@
 # a week and the security digest once a week. A manual run picks one with the mode input. They do
 # not run on pull requests and are not part of the CI check; each job's result is its own, and a
 # failed run is red in Actions. Each cron in on.schedule is named once more in its job's if:,
-# since GitHub does not allow expressions in on:. Both jobs run in the security-scan environment,
-# which holds SECURITY_SLACK_WEBHOOK_URL and admits master only, so a manual run starts from
-# master.
+# since GitHub does not allow expressions in on:. The scan and the digest run in the
+# security-scan environment, which admits master only, so a manual run starts from master. The
+# history scan, gitleaks-history, runs in no environment. The Slack webhook is the organization
+# secret PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, which the scan and the digest read.
 name: Security
 
 on:
@@ -37,14 +38,17 @@ jobs:
   # Twice a week and in the security mode: .github/scripts/security-scan.sh scans the published
   # packages' dependency ranges at their floor and ceiling, the latest releases on PyPI, the latest
   # opal-server and opal-client images, the open Dependabot alerts and the full history, writes the
-  # report to the job summary and posts it to SECURITY_SLACK_WEBHOOK_URL. Findings are reported and
+  # report to the job summary and posts it to the security channel. Findings are reported and
   # pass; a source that did not complete fails the job, and so does a secret that TruffleHog
   # verified. Every run, scheduled or manual, runs TruffleHog, which checks each credential it finds
   # in the history with its provider; the log counts the verified ones, and only the Slack report
-  # lists them. The job runs in the security-scan environment, which holds the webhook. The job's
+  # lists them. The job runs in the security-scan environment and reads the webhook, an organization
+  # secret. The job's
   # own token checks out the repository and reads the alerts, which vulnerability-alerts: read
   # allows; no personal access token is used. A secret that is not set skips what needs it, and the
-  # report says so. Only the step that runs the script gets the token and the secrets, and the
+  # report says so; the webhook is the exception: without it the scan fails on the upstream
+  # repository, and a fork gets a notice. Only the step that runs the script gets the token and the
+  # secrets, and the
   # script passes each to the one command that needs it.
   security-scan:
     name: security-scan
@@ -60,28 +64,66 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # format_security_report.py, which the script runs, needs 3.14; the runner's python3 is older.
+      # vuln.sh runs package_ranges.py, which needs 3.14; the runner's python3 is older.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
       - name: Scan and report
         env:
           DEPENDABOT_ALERTS_TOKEN: ${{ github.token }}
           GITLEAKS_HISTORY_ACCEPT_SHA256: ${{ secrets.GITLEAKS_HISTORY_ACCEPT_SHA256 }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: .github/scripts/security-scan.sh --trufflehog run
 
-  # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to
-  # SECURITY_SLACK_WEBHOOK_URL, even when nothing needs attention: the open Dependabot pull
+  # Twice a week and in the security mode, the full history with gitleaks, reported to code
+  # scanning. --exit-code 0 keeps the run green: the scan in the job above, with the accepted
+  # findings of .github/scripts/security-scan.sh, decides what fails. The SARIF names every finding,
+  # accepted or not, so code scanning shows the full history.
+  gitleaks-history:
+    if: github.event.schedule == '23 4 * * 1,4' || inputs.mode == 'security'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout
+      security-events: write  # the upload of the SARIF to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          .github/scripts/fetch-tool.sh gitleaks
+      - name: Scan the full history
+        run: |
+          bin/gitleaks git --no-banner --redact --exit-code 0 --config .gitleaks.toml \
+            --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif" \
+            --log-opts="--full-history --all" .
+      - name: Upload the SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/gitleaks.sarif
+          category: gitleaks-history
+
+  # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to the
+  # security channel, even when nothing needs attention: the open Dependabot pull
   # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that
   # are at least 7 days old, the image waivers that have expired or expire within 30 days, and the
   # errors GitHub finds in .github/CODEOWNERS, such as an owner without write access. The digest
   # reports them, not a pull request check: an owner's access is a repository setting, and a check
   # would fail every pull request for it. The job's token reads the pull requests, the runs, the
   # releases and the code owners errors; a project whose organization refuses it has its public
-  # releases read without it. The job runs in the security-scan environment for the webhook, which
-  # is an environment secret; only the step that runs the script gets it.
+  # releases read without it. The job runs in the security-scan environment and reads the webhook,
+  # an organization secret; only the step that runs the script gets it.
   digest:
     name: digest
     if: github.event.schedule == '41 6 * * 1' || inputs.mode == 'weekly'
@@ -105,5 +147,5 @@ jobs:
       - name: Write and post the digest
         env:
           GH_TOKEN: ${{ github.token }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: .github/scripts/digest.sh

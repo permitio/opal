@@ -12,8 +12,8 @@ Tests that exercise APM (opal_common/tests/apm_test.py) run it in child interpre
 set their own environment.
 
 This must run before ddtrace is imported. A rootdir conftest runs before any test module is
-collected, but ddtrace's own pytest plugin would import it even earlier, so pytest.ini does not
-load that plugin (`-p no:ddtrace`).
+collected, but ddtrace's own pytest plugin would import it even earlier, so the [tool.pytest]
+table of pyproject.toml does not load that plugin (`-p no:ddtrace`).
 
 Every git the tests run, directly or through the code under test, reads no system git config
 and an empty global one (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL), so that nothing of the
@@ -59,7 +59,7 @@ except ImportError:  # opal-common and opal-client alone: no libgit2 to isolate
     pass
 else:
     _empty_config_dir = tempfile.mkdtemp(prefix="opal-tests-gitconfig-")
-    atexit.register(shutil.rmtree, _empty_config_dir, True)
+    atexit.register(shutil.rmtree, _empty_config_dir, ignore_errors=True)
     for _level in (
         pygit2.enums.ConfigLevel.GLOBAL,
         pygit2.enums.ConfigLevel.XDG,

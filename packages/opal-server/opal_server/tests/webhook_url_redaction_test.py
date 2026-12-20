@@ -1,5 +1,4 @@
-"""The policy webhook must not return or log the auth embedded in the tracked
-repo / bundle URL.
+"""The policy webhook must not return or log the auth embedded in the tracked repo / bundle URL.
 
 With no ``POLICY_REPO_WEBHOOK_SECRET`` configured (the default) the git webhook
 route is unauthenticated, and it answers with the tracked ``repo_url``. A
@@ -12,11 +11,11 @@ verbatim. Both capture with the patcher ``configure_logs`` installs disabled,
 so they see what the call site itself emits.
 """
 
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Iterator, List, Tuple
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, params
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -28,9 +27,7 @@ FAKE_USERINFO = "fakeuser:FAKE-KEY-123"
 FAKE_QUERY_TOKEN = "FAKE-QUERY-TOKEN-456"
 FAKE_VALUES = ("FAKE-KEY-123", FAKE_QUERY_TOKEN, "fakeuser")
 
-REPO_URL = (
-    f"https://{FAKE_USERINFO}@git.example.com/org/policy.git?token={FAKE_QUERY_TOKEN}"
-)
+REPO_URL = f"https://{FAKE_USERINFO}@git.example.com/org/policy.git?token={FAKE_QUERY_TOKEN}"
 BUNDLE_URL = f"https://{FAKE_USERINFO}@bundles.example.com/bundle.tar.gz?token={FAKE_QUERY_TOKEN}"
 
 GITHUB_PARAMS = GitWebhookRequestParams(
@@ -43,39 +40,42 @@ GITHUB_PARAMS = GitWebhookRequestParams(
 
 
 @contextmanager
-def _captured_logs() -> Iterator[Tuple[List[str], List[str]]]:
+def _captured_logs() -> Generator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
 
-async def _no_publish(*args, **kwargs):
+async def _no_publish(*_args: object, **_kwargs: object) -> None:
     return None
 
 
-def _client(source_type, git_changes=Depends(extracted_git_changes)):
+_EXTRACTED_GIT_CHANGES = Depends(extracted_git_changes)
+
+
+def _client(
+    source_type: PolicySourceTypes, git_changes: params.Depends = _EXTRACTED_GIT_CHANGES
+) -> TestClient:
     app = FastAPI()
     app.include_router(
-        get_webhook_router(
-            [], git_changes, source_type, _no_publish, webhook_config=GITHUB_PARAMS
-        )
+        get_webhook_router([], git_changes, source_type, _no_publish, webhook_config=GITHUB_PARAMS)
     )
     return TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def _config(monkeypatch):
+def _config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_URL", BUNDLE_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_ENFORCE_BRANCH", False)
 
 
-def _assert_absent(*outputs: str):
+def _assert_absent(*outputs: str) -> None:
     for output in outputs:
         for value in FAKE_VALUES:
             assert value not in output, output
 
 
-def test_ping_on_tracked_repo_returns_and_logs_redacted_url():
+def test_ping_on_tracked_repo_returns_and_logs_redacted_url() -> None:
     body = {"repository": {"clone_url": "https://git.example.com/org/policy.git"}}
 
     with _captured_logs() as (text, serialized):
@@ -86,15 +86,13 @@ def test_ping_on_tracked_repo_returns_and_logs_redacted_url():
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["repo_url"] == (
-        "https://***@git.example.com/org/policy.git?token=***"
-    )
+    assert payload["repo_url"] == ("https://***@git.example.com/org/policy.git?token=***")
     triggered = [line for line in serialized if "triggered webhook on repo" in line]
     assert triggered, serialized
     _assert_absent(response.text, "\n".join(text), "\n".join(serialized))
 
 
-def test_webhook_for_other_repo_logs_redacted_url():
+def test_webhook_for_other_repo_logs_redacted_url() -> None:
     body = {"repository": {"clone_url": "https://git.example.com/org/other.git"}}
 
     with _captured_logs() as (text, serialized):
@@ -110,13 +108,11 @@ def test_webhook_for_other_repo_logs_redacted_url():
     _assert_absent(response.text, "\n".join(text), "\n".join(serialized))
 
 
-def test_api_source_webhook_returns_redacted_bundle_url():
-    async def _no_changes():
+def test_api_source_webhook_returns_redacted_bundle_url() -> None:
+    async def _no_changes() -> None:
         return None
 
-    response = _client(PolicySourceTypes.Api, git_changes=Depends(_no_changes)).post(
-        "/webhook"
-    )
+    response = _client(PolicySourceTypes.Api, git_changes=Depends(_no_changes)).post("/webhook")
 
     assert response.status_code == 200
     assert response.json()["repo_url"] == (

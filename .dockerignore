@@ -2,14 +2,9 @@
 .git
 venv/
 documentation/
-rego_clone/
+regoclone/
 .github/
 docker/
-# ...but the lock the images install, and the server-test stage's pinned test requirements.
-!docker/lock/requirements.txt
-!docker/server-test/requirements.txt
-Makefile
-Dockerfile
 .dockerignore
 .gitignore
 .pre-commit-config.yaml
@@ -36,9 +31,9 @@ Dockerfile
 # Git context (docker build <git-url>), so docker/Dockerfile excludes them with COPY --exclude
 # as well.
 packages/**/tests/
-# What a local build leaves in the checkout. pip packages a build/lib left by an earlier build
-# whole, modules since deleted included. After the credential rules, whose "!" would let a
-# credentials module under build/ back in.
+# What a local build leaves in the checkout, one with the old setup.py included (build/ and
+# *.egg-info): docker/Dockerfile copies packages/ whole. After the credential rules, whose "!"
+# would let a credentials module under build/ back in.
 .venv/
 **/__pycache__/
 **/*.egg-info/

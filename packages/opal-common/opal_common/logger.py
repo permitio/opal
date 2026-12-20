@@ -1,5 +1,9 @@
+# loguru's Logger and Record exist only in its type stubs: the annotations stay strings.
+from __future__ import annotations
+
 import logging
 import sys
+from typing import TYPE_CHECKING
 
 from loguru import logger
 from opal_common.confi.confi import describe_settings_source
@@ -17,11 +21,16 @@ from opal_common.logging_utils.scrubbing import (
 from opal_common.logging_utils.thirdparty import hijack_uvicorn_logs
 from opal_common.monitoring.apm import fix_ddtrace_logging
 
+if TYPE_CHECKING:
+    from loguru import Logger, Record
 
-def _scrub_record_message(record):
-    """loguru patcher: mask credentials (URL userinfo, sensitive query params,
-    Authorization header values, Bearer/Basic tokens) in every record's message
-    and in its top-level ``str`` extra values before it reaches any sink.
+
+def _scrub_record_message(record: Record) -> None:
+    r"""Loguru patcher: mask credentials in every record before it reaches any sink.
+
+    It masks credentials (URL userinfo, sensitive query params, Authorization
+    header values, Bearer/Basic tokens) in the record's message and in its
+    top-level ``str`` extra values.
 
     The extra values matter because loguru also stores every keyword argument
     of a log call in ``record["extra"]``, which a ``serialize=True`` sink
@@ -60,15 +69,14 @@ def logs_configured() -> bool:
     return _logs_configured
 
 
-def configure_logs():
-    """Takeover process logs and create a logger with Loguru according to the
-    configuration."""
-    global _logs_configured
+def configure_logs() -> None:
+    """Takeover process logs and create a logger with Loguru according to the configuration."""
+    global _logs_configured  # noqa: PLW0603  # a once-per-process flag
     fix_ddtrace_logging()
 
     intercept_handler = InterceptHandler()
     formatter = Formatter(opal_common_config.LOG_FORMAT)
-    filter = ModuleFilter(
+    module_filter = ModuleFilter(
         include_list=opal_common_config.LOG_MODULE_INCLUDE_LIST,
         exclude_list=opal_common_config.LOG_MODULE_EXCLUDE_LIST,
     )
@@ -92,7 +100,7 @@ def configure_logs():
     # covers message/extra for any other sink.
     logger.add(
         CredentialScrubbingStream(pipe),
-        filter=filter.filter,
+        filter=module_filter.filter,
         format=formatter.format,
         level=opal_common_config.LOG_LEVEL,
         backtrace=opal_common_config.LOG_TRACEBACK,
@@ -122,6 +130,6 @@ def configure_logs():
     _logs_configured = True
 
 
-def get_logger(name=""):
+def get_logger(_name: str = "") -> Logger:
     """Backward compatibility to old get_logger."""
     return logger

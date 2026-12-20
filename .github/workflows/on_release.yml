@@ -23,10 +23,11 @@ on:
     paths:
       - docker/**
       - scripts/**
-      - packages/__packaging__.py
-      - packages/requirements.txt
-      - packages/*/requirements.txt
-      - packages/*/setup.py
+      - packages/*/pyproject.toml
+      - packages/*/hatch_readme.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
       - semver2pypi.py
       - .github/workflows/on_release.yml
       - .github/scripts/image_gate.py
@@ -37,7 +38,6 @@ on:
       - .github/binaries.lock
       - .github/scripts/fetch-tool.sh
       - .dockerignore
-      - ci/release-build/requirements.txt
 
 # Each job grants itself only what it uses.
 permissions: {}
@@ -75,12 +75,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          # The full history, so that the default branch is there to check the tag against.
+          fetch-depth: 0
           persist-credentials: false
+
+      # A release must be cut from a commit of the default branch: a tag on any other commit
+      # stops the release before anything is built or published.
+      - name: Check that the tagged commit is on master
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::the tag $TAG names $GITHUB_SHA, which is not on master"
+            exit 1
+          fi
 
       - name: Python setup
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
+
+      - name: Read the pinned uv version
+        id: uv-version
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
 
       - name: Set the version
         id: version
@@ -111,8 +137,7 @@ jobs:
             echo "::error::Tag '$TAG' has a pre-release identifier but the release is not marked as pre-release. Either mark the release as pre-release or use a GA tag (e.g. 0.8.0)."
             exit 1
           fi
-          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
-          pypi_version=$(python semver2pypi.py "$VERSION")
+          pypi_version=$(uv run --locked --only-group release python semver2pypi.py "$VERSION")
           if [ -z "$pypi_version" ]; then
             echo "::error::semver2pypi.py gave no PyPI version for '$VERSION'"
             exit 1
@@ -132,6 +157,27 @@ jobs:
   # one, and the new one gets a new ID. So each leg passes its upload's ID on as a job output,
   # which no later job can change, and the jobs that test and publish an archive download it by
   # that ID: one that is gone fails the download, as does a digest other than the upload's.
+  # The dependency audit of the release: the floor and the ceiling of the published ranges and the
+  # lockfile, with Trivy, through .github/scripts/vuln.sh. The publish jobs need it, so a fixable
+  # high or critical advisory stops the release before anything is pushed.
+  dependency-audit:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Scan the floor, the ceiling and the lockfile
+        run: .github/scripts/vuln.sh
+
   build-images:
     needs: version
     runs-on: ubuntu-24.04
@@ -166,16 +212,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set the version in packages/__packaging__.py
+      - name: Set the version in the packages' pyproject.toml
         env:
           PYPI_VERSION: ${{ needs.version.outputs.pypi }}
         run: |
-          sed -i "s/__version__ = VERSION_STRING/__version__ = \"$PYPI_VERSION\"/" packages/__packaging__.py
-          # If the sed stops matching, the images would silently install 0.0.0 again
-          if ! grep -qF "__version__ = \"$PYPI_VERSION\"" packages/__packaging__.py; then
-            echo "::error::packages/__packaging__.py does not carry the version '$PYPI_VERSION'"
-            exit 1
-          fi
+          # The static version is 0.0.0 in each pyproject.toml; opal-client and opal-server pin
+          # opal-common to the same 0.0.0. Both are set here, before anything is built.
+          sed -i "s/^version = \"0.0.0\"/version = \"$PYPI_VERSION\"/" packages/*/pyproject.toml
+          sed -i "s/\"opal-common==0.0.0\"/\"opal-common==$PYPI_VERSION\"/" \
+            packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml
+          # If a sed stops matching, the packages would be built and uploaded as 0.0.0
+          for pkg in opal-common opal-client opal-server; do
+            if ! grep -qF "version = \"$PYPI_VERSION\"" "packages/$pkg/pyproject.toml"; then
+              echo "::error::packages/$pkg/pyproject.toml does not carry the version '$PYPI_VERSION'"
+              exit 1
+            fi
+          done
 
       # binfmt (run privileged for the arm64 emulator), BuildKit (which builds the images and
       # writes their provenance) and the syft scanner (which writes their SBOM, below) are each
@@ -368,48 +420,45 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Set the version in packages/__packaging__.py
+      - name: Read the pinned uv version
+        id: uv-version
+        run: |
+          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
+
+      - name: Set the version in the packages' pyproject.toml
         env:
           PYPI_VERSION: ${{ needs.version.outputs.pypi }}
         run: |
-          sed -i "s/__version__ = VERSION_STRING/__version__ = \"$PYPI_VERSION\"/" packages/__packaging__.py
-          # If the sed stops matching, the packages would be built and uploaded as 0.0.0
-          if ! grep -qF "__version__ = \"$PYPI_VERSION\"" packages/__packaging__.py; then
-            echo "::error::packages/__packaging__.py does not carry the version '$PYPI_VERSION'"
-            exit 1
-          fi
+          # The static version is 0.0.0 in each pyproject.toml; opal-client and opal-server pin
+          # opal-common to the same 0.0.0. Both are set here, before anything is built.
+          sed -i "s/^version = \"0.0.0\"/version = \"$PYPI_VERSION\"/" packages/*/pyproject.toml
+          sed -i "s/\"opal-common==0.0.0\"/\"opal-common==$PYPI_VERSION\"/" \
+            packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml
+          # If a sed stops matching, the packages would be built and uploaded as 0.0.0
+          for pkg in opal-common opal-client opal-server; do
+            if ! grep -qF "version = \"$PYPI_VERSION\"" "packages/$pkg/pyproject.toml"; then
+              echo "::error::packages/$pkg/pyproject.toml does not carry the version '$PYPI_VERSION'"
+              exit 1
+            fi
+          done
 
       - name: Build every sub-packages
         run: |
-          # Python 3.14 comes without setuptools, which every setup.py imports. setuptools and
-          # wheel come from the hashed lock, as the version job's tools do.
-          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
-
-          # Helper: rename sdist to use underscores in package name (PEP 625). Newer setuptools
-          # already writes that name, so a file whose name is unchanged is left alone.
-          normalize_sdist() {
-            for f in dist/*.tar.gz; do
-              nf=$(echo "$f" | python3 -c "
-          import sys, re
-          f = sys.stdin.read().strip()
-          # Replace hyphens in package name portion only (before version number)
-          nf = re.sub(r'^(dist/)([a-zA-Z][a-zA-Z0-9_-]*?)(-\d)', lambda m: m.group(1) + m.group(2).replace('-', '_') + m.group(3), f)
-          print(nf)
-          ")
-              if [ "$f" != "$nf" ]; then
-                mv "$f" "$nf"
-                echo "Renamed $f -> $nf"
-              fi
-            done
-          }
-
+          # hatchling builds each package from its pyproject.toml, from the release group of the
+          # lock and without build isolation, so the build fetches nothing unlocked from PyPI. The
+          # step above stamped the release version into the packages, which --locked refuses (the
+          # lock records 0.0.0); --frozen uses the lock as it is and still checks its hashes. The
+          # sdist and the wheel of a package land in its own dist/, the folder the artifact uploads.
           for package in opal-common opal-client opal-server; do
-            (
-              cd "packages/$package"
-              rm -rf ./*.egg-info build/ dist/
-              python setup.py sdist bdist_wheel
-              normalize_sdist
-            )
+            uv run --frozen --only-group release uv build --out-dir "packages/$package/dist" \
+              "packages/$package" --no-build-isolation
           done
 
       # Each wheel and sdist holds its package and its metadata only: no tests, test module or
@@ -465,7 +514,7 @@ jobs:
         run: |
           venv=$RUNNER_TEMP/venv
           python -m venv "$venv"
-          "$venv/bin/python" -m pip install --quiet pip==26.2.2
+          "$venv/bin/python" -m pip install --quiet pip==26.3.1
           "$venv/bin/pip" install "$PACKAGES"/opal-common/dist/*.whl \
             "$PACKAGES"/opal-client/dist/*.whl "$PACKAGES"/opal-server/dist/*.whl
           "$venv/bin/pip" check
@@ -491,7 +540,7 @@ jobs:
   # repo:permitio/opal:* is pull only.
   publish-images:
     if: github.event_name == 'release'
-    needs: [version, build-images, test-images, test-packages]
+    needs: [version, build-images, test-images, test-packages, dependency-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: docker-hub
@@ -586,7 +635,7 @@ jobs:
   # left, which builds new images and packages under the version already published.
   publish-packages:
     if: github.event_name == 'release'
-    needs: [version, build-packages, test-images, test-packages, publish-images]
+    needs: [version, build-packages, test-images, test-packages, publish-images, dependency-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -679,11 +728,12 @@ jobs:
           --project opal-common --project opal-client --project opal-server
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
 
-  # On a release only, after verify: a build provenance attestation for each image, by the digest
-  # publish-images pushed. BuildKit's provenance in the image index is not signed, so whoever can
-  # push to the repository can write a matching one; this one is signed with the run's GitHub ID
-  # token and kept by GitHub's attestations API, where `gh attestation verify` reads it (the
-  # security page shows how). Nothing is written to Docker Hub, so the job logs in to nothing.
+  # On a release only, after verify: a build provenance attestation and an SBOM attestation for each
+  # image, by the digest publish-images pushed. BuildKit's provenance in the image index is not
+  # signed, so whoever can push to the repository can write a matching one; these are signed with
+  # the run's GitHub ID token and kept by GitHub's attestations API, where `gh attestation verify`
+  # reads them (the security page shows how). Nothing is written to Docker Hub, so the job logs in
+  # to nothing.
   #
   # It runs in no environment: Docker Hub grants push, and PyPI trusted publishing, only to an
   # ID token of docker-hub or pypi, so this job's token pushes and uploads nothing. No job but
@@ -695,8 +745,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read  # the checkout that holds the script which names the SBOM's predicate
       id-token: write  # the GitHub ID token the signing certificate is issued for
       attestations: write  # keeps each attestation with the repository
+      artifact-metadata: write  # the storage record actions/attest writes for each attestation
     strategy:
       fail-fast: false
       matrix:
@@ -710,6 +762,11 @@ jobs:
           - name: server
             repository: permitio/opal-server
     steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Fetch the pushed digest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -735,26 +792,58 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: false
 
+      # The SBOM of the same digest, in SPDX JSON, made by Syft from the registry's copy of the image
+      # and attested by this workflow next to the provenance above.
+      - name: Make the SBOM of ${{ matrix.name }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest the SBOM of ${{ matrix.name }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          push-to-registry: false
+
+      # The check runs sbom_predicate.py, written for the packages' Python: the runner's python3 is
+      # older.
+      - name: Python setup
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
       # The check the security page gives, by digest: an attestation of this repository, signed
       # by this workflow from the release's tag, for exactly the digest Docker Hub serves.
-      - name: Check the attestation through GitHub's API
+      - name: Check the attestations through GitHub's API
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
-        run: >-
-          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
-          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml"
-          --source-ref "$GITHUB_REF"
+          SBOM: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+        run: |
+          predicate=$(python3 .github/scripts/sbom_predicate.py "$SBOM")
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
+            --source-ref "$GITHUB_REF"
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
+            --source-ref "$GITHUB_REF" --predicate-type "$predicate"
 
-  # On a release only, when any job failed or was cancelled: a notice to the security Slack channel
-  # that names those jobs, through .github/scripts/notify.sh and the webhook of the release-notify
-  # environment. A release runs on its tag, which the security-scan environment refuses: it admits
-  # master only. release-notify admits the release tags and holds only the webhook; until it holds
-  # the webhook, notify.sh warns that it posted nothing. A dry run on a pull request, or a run
-  # someone cancelled, posts nothing.
+  # On a release, once every job above has ended, whatever its result: a notice to the R&D Slack
+  # channel. It announces the release when every job passed; otherwise it says the release did not
+  # finish and names each job that failed, was cancelled or did not run. The step posts through
+  # .github/scripts/release-slack.ts, which fails the step when the webhook is not set on this
+  # repository. The last step posts that the job failed when the script's post did not succeed.
+  # A dry run on a pull request runs no release, so posts nothing.
   notify:
     needs:
       - version
+      - dependency-audit
       - build-images
       - test-images
       - build-packages
@@ -763,7 +852,7 @@ jobs:
       - publish-packages
       - verify
       - attest-images
-    if: ${{ !cancelled() && github.event_name == 'release' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    if: ${{ always() && github.event_name == 'release' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-notify
@@ -775,13 +864,85 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
+
       - name: Post to Slack
+        id: post
         env:
           NEEDS: ${{ toJSON(needs) }}
-          TAG: ${{ github.event.release.tag_name }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/release-slack.ts
+
+      # The post above did not succeed: the checkout or Node failed, the script could not build or
+      # post the message, or the run was cancelled. This posts that the release workflow failed,
+      # with the run's link, from this step alone.
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: SLACK_WEBHOOK_URL
+          TITLE: ":x: Release alert: the release workflow failed"
+          DETAIL: >-
+            The release workflow for ${{ github.event.release.tag_name }} could not post its
+            result.
         run: |
-          body=$RUNNER_TEMP/failed-jobs.txt
-          jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
-            | "• \(.key): \(.value.result)"' <<<"$NEEDS" >"$body"
-          .github/scripts/notify.sh "release $TAG" "failed" "$body"
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          # shellcheck disable=SC2153 # WEBHOOK is set by this step's env, from the secret.
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/opal" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          # shellcheck disable=SC2153 # DETAIL is set by this step's env, not a misspelling.
+          detail=${DETAIL}
+          # DETAIL can hold a tag name. As escapeMrkdwn in slack.ts does, it is kept on one line,
+          # and can neither ping, link nor format itself. It is cut after escaping, to 1400
+          # characters, so it fits in Slack's 3000 even when each character is an emoji, which
+          # counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            --config <(printf 'url = "%s"\n' "${webhook}") >/dev/null; then
+            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."

@@ -8,13 +8,13 @@ and the server logs a WARNING at startup saying so.
 """
 
 import time
-from typing import Optional
 from uuid import uuid4
 
 import jwt
 import pytest
 import websockets
 from fastapi.testclient import TestClient
+from opal_common.authentication.signer import JWTSigner
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import get_authorization_header
@@ -31,7 +31,7 @@ from opal_server.tests.token_route_master_token_test import _signer
 _WARNING = "Tokens without an exp claim are accepted"
 
 
-def _token(with_exp: bool) -> str:
+def _token(*, with_exp: bool) -> str:
     now = int(time.time())
     claims = {
         "sub": uuid4().hex,
@@ -45,9 +45,11 @@ def _token(with_exp: bool) -> str:
     return jwt.encode(claims, PRIVATE_KEY, algorithm="RS256")
 
 
-def _require_exp(monkeypatch, written: Optional[str]) -> None:
-    """Sets ``OPAL_AUTH_REQUIRE_EXP`` as the environment gives it, ``None``
-    for unset, and has the server read it."""
+def _require_exp(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None:
+    """Sets ``OPAL_AUTH_REQUIRE_EXP`` as the environment gives it, and has the server read it.
+
+    ``None`` stands for unset.
+    """
     if written is None:
         monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
     else:
@@ -59,9 +61,11 @@ def _require_exp(monkeypatch, written: Optional[str]) -> None:
     )
 
 
-def _server(signer=None) -> OpalServer:
-    """The real server app; with no ``signer``, the server builds its own from
-    the configured keys."""
+def _server(signer: JWTSigner | None = None) -> OpalServer:
+    """The real server app.
+
+    With no ``signer``, the server builds its own from the configured keys.
+    """
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -76,7 +80,7 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 @pytest.fixture
-def server_keys(monkeypatch):
+def server_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """The server builds its own signer from the configured keys."""
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", PRIVATE_KEY.public_key())
@@ -87,14 +91,15 @@ def server_keys(monkeypatch):
 
 def _get_pubsub_info(server: OpalServer, token: str) -> int:
     client = TestClient(server.app)
-    return client.get(
-        "/pubsub_client_info", headers=dict([get_authorization_header(token)])
-    ).status_code
+    response = client.get("/pubsub_client_info", headers=dict([get_authorization_header(token)]))
+    return response.status_code
 
 
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.usefixtures("server_keys")
-def test_a_token_without_exp_is_refused_by_default_and_with_true(monkeypatch, written):
+def test_a_token_without_exp_is_refused_by_default_and_with_true(
+    monkeypatch: pytest.MonkeyPatch, written: str | None
+) -> None:
     _require_exp(monkeypatch, written)
     with capture_logs() as logs:
         server = _server()
@@ -107,8 +112,8 @@ def test_a_token_without_exp_is_refused_by_default_and_with_true(monkeypatch, wr
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.usefixtures("server_keys")
 async def test_ws_refuses_a_token_without_exp_by_default_and_with_true(
-    monkeypatch, written
-):
+    monkeypatch: pytest.MonkeyPatch, written: str | None
+) -> None:
     _require_exp(monkeypatch, written)
     server = _server()
     async with _serving(server.app) as host:
@@ -127,8 +132,8 @@ async def test_ws_refuses_a_token_without_exp_by_default_and_with_true(
 
 @pytest.mark.usefixtures("server_keys")
 def test_with_false_a_token_without_exp_is_accepted_with_a_startup_warning(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _require_exp(monkeypatch, "false")
     with capture_logs() as logs:
         server = _server()
@@ -142,7 +147,7 @@ def test_with_false_a_token_without_exp_is_accepted_with_a_startup_warning(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("server_keys")
-async def test_with_false_ws_accepts_a_token_without_exp(monkeypatch):
+async def test_with_false_ws_accepts_a_token_without_exp(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_exp(monkeypatch, "false")
     server = _server()
     async with _serving(server.app) as host:
@@ -153,7 +158,7 @@ async def test_with_false_ws_accepts_a_token_without_exp(monkeypatch):
         await peer.close()
 
 
-def test_without_keys_there_is_no_warning():
+def test_without_keys_there_is_no_warning() -> None:
     with capture_logs() as logs:
         _server(signer=_signer(with_keys=False))
     assert not [line for line in logs.text if _WARNING in line]

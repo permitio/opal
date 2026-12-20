@@ -16,11 +16,14 @@ still serves them in full.
 
 import asyncio
 import json
-from typing import Dict, List
+from collections.abc import Iterator
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -30,7 +33,8 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import NullPubSub as NullPubSubEndpoint
 
@@ -53,8 +57,7 @@ FAKE_VALUES = (
 )
 
 POLICY_URL = (
-    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git"
-    f"?token={FAKE_URL_TOKEN}"
+    f"https://fakeuser:{FAKE_URL_PASSWORD}@git.example.com/org/policy.git?token={FAKE_URL_TOKEN}"
 )
 DATA_URL = (
     f"https://reader:{FAKE_URL_PASSWORD}@data.example.com/v1/users"
@@ -84,6 +87,7 @@ DB_CONFIG = {
     "fetch_one": False,
     "dict_key": None,
 }
+PLAIN_ENTRY = {"url": "https://data.example.com/v1/plain", "topics": ["plain"]}
 SCOPE = {
     "scope_id": SCOPE_ID,
     "policy": {
@@ -104,7 +108,7 @@ SCOPE = {
                 "periodic_update_interval": 60.0,
             },
             {"url": DB_URL, "config": DB_CONFIG, "topics": ["roles"]},
-            {"url": "https://data.example.com/v1/plain", "topics": ["plain"]},
+            PLAIN_ENTRY,
         ]
     },
 }
@@ -128,18 +132,18 @@ MASKED_DB_CONFIG = {
 
 
 class InMemoryScopeRepository:
-    def __init__(self):
-        self._scopes: Dict[str, Scope] = {}
+    def __init__(self) -> None:
+        self._scopes: dict[str, Scope] = {}
 
     async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def put(self, scope: Scope):
+    async def put(self, scope: Scope) -> None:
         self._scopes[scope.scope_id] = scope
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
 
@@ -151,21 +155,26 @@ def scopes() -> InMemoryScopeRepository:
 def _app(scopes: InMemoryScopeRepository) -> FastAPI:
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, FakeAuthenticator(), NullPubSubEndpoint(), None),
+        init_scope_router(
+            cast(ScopeRepository, scopes),
+            cast(JWTAuthenticator, FakeAuthenticator()),
+            cast(PubSubEndpoint, NullPubSubEndpoint()),
+            UNUSED_SCOPES_SERVICE,
+        ),
         prefix="/scopes",
     )
     return app
 
 
 @pytest.fixture
-def client(scopes):
+def client(scopes: InMemoryScopeRepository) -> Iterator[TestClient]:
     with TestClient(_app(scopes)) as client:
         response = client.put("/scopes", json=SCOPE)
         assert response.status_code == 201, response.text
         yield client
 
 
-def _assert_masked(scope_json: dict):
+def _assert_masked(scope_json: dict[str, Any]) -> None:
     policy = scope_json["policy"]
     assert "auth" not in policy
     assert policy == {
@@ -179,9 +188,7 @@ def _assert_masked(scope_json: dict):
         "poll_updates": True,
     }
     first, second, third = scope_json["data"]["entries"]
-    assert first["url"] == (
-        "https://***@data.example.com/v1/users?token=***&api_key=***&region=eu"
-    )
+    assert first["url"] == ("https://***@data.example.com/v1/users?token=***&api_key=***&region=eu")
     assert first["config"] == MASKED_HTTP_CONFIG
     assert first["topics"] == ["users"]
     assert first["dst_path"] == "/users"
@@ -190,17 +197,16 @@ def _assert_masked(scope_json: dict):
     assert second["url"] == "postgresql://***@db.example.com:5432/app"
     assert second["config"] == MASKED_DB_CONFIG
     assert second["topics"] == ["roles"]
-    expected_third = SCOPE["data"]["entries"][2]
-    assert {k: third[k] for k in expected_third} == expected_third
+    assert {k: third[k] for k in PLAIN_ENTRY} == PLAIN_ENTRY
     assert third["config"] is None
 
 
-def _assert_absent(text: str):
+def _assert_absent(text: str) -> None:
     for value in FAKE_VALUES:
         assert value not in text, text
 
 
-def test_get_scope_masks_url_credentials_and_entry_configs(client):
+def test_get_scope_masks_url_credentials_and_entry_configs(client: TestClient) -> None:
     response = client.get(f"/scopes/{SCOPE_ID}")
 
     assert response.status_code == 200
@@ -209,7 +215,7 @@ def test_get_scope_masks_url_credentials_and_entry_configs(client):
     _assert_absent(response.text)
 
 
-def test_get_all_scopes_masks_url_credentials_and_entry_configs(client):
+def test_get_all_scopes_masks_url_credentials_and_entry_configs(client: TestClient) -> None:
     response = client.get("/scopes")
 
     assert response.status_code == 200
@@ -219,7 +225,9 @@ def test_get_all_scopes_masks_url_credentials_and_entry_configs(client):
     _assert_absent(response.text)
 
 
-def test_the_stored_scope_keeps_its_credentials(client, scopes):
+def test_the_stored_scope_keeps_its_credentials(
+    client: TestClient, scopes: InMemoryScopeRepository
+) -> None:
     client.get(f"/scopes/{SCOPE_ID}")
     client.get("/scopes")
 
@@ -231,7 +239,7 @@ def test_the_stored_scope_keeps_its_credentials(client, scopes):
     ]
 
 
-def test_scoped_clients_still_get_the_entry_configs(client):
+def test_scoped_clients_still_get_the_entry_configs(client: TestClient) -> None:
     response = client.get(f"/scopes/{SCOPE_ID}/data")
 
     assert response.status_code == 200
@@ -241,7 +249,7 @@ def test_scoped_clients_still_get_the_entry_configs(client):
 
 
 @pytest.mark.parametrize(
-    "config,masked",
+    ("config", "masked"),
     [
         ({}, {}),
         ({"headers": None}, {"headers": None}),
@@ -257,7 +265,9 @@ def test_scoped_clients_still_get_the_entry_configs(client):
     ],
     ids=["empty", "null-headers", "header-pairs", "non-strings", "nested-fetcher"],
 )
-def test_entry_configs_of_any_shape_are_masked(scopes, config, masked):
+def test_entry_configs_of_any_shape_are_masked(
+    scopes: InMemoryScopeRepository, config: dict[str, object], masked: dict[str, object]
+) -> None:
     """Only the top-level ``fetcher`` names the fetch provider."""
     body = json.loads(json.dumps(SCOPE))
     body["data"]["entries"][0]["config"] = config
@@ -274,8 +284,7 @@ def test_entry_configs_of_any_shape_are_masked(scopes, config, masked):
 FAKE_GIT_TOKEN = "FAKE-KEY-123"
 FAKE_GIT_PASSWORD = "fakepass-FAKE-456"
 FAKE_GIT_PRIVATE_KEY = (
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n"
-    "-----END OPENSSH PRIVATE KEY-----"
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-PRIVATE-KEY-789\n-----END OPENSSH PRIVATE KEY-----"
 )
 FAKE_GIT_AUTH_VALUES = (
     FAKE_GIT_TOKEN,
@@ -292,7 +301,9 @@ GIT_AUTHS = {
 }
 
 
-def _scope(scope_id: str, auth) -> Scope:
+def _scope(
+    scope_id: str, auth: GitHubTokenAuthData | UserPassAuthData | SSHAuthData | NoAuthData
+) -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -304,20 +315,20 @@ def _scope(scope_id: str, auth) -> Scope:
 
 
 @pytest.fixture
-def auth_client(scopes):
+def auth_client(scopes: InMemoryScopeRepository) -> Iterator[TestClient]:
     for name, auth in GIT_AUTHS.items():
         asyncio.run(scopes.put(_scope(name, auth)))
     with TestClient(_app(scopes)) as client:
         yield client
 
 
-def _assert_no_auth(scope_json: dict):
+def _assert_no_auth(scope_json: dict[str, Any]) -> None:
     assert "auth" not in scope_json["policy"], scope_json
     # The rest of the policy source is still returned.
     assert scope_json["policy"]["url"].startswith("https://git.example.com/org/")
 
 
-def test_get_all_scopes_omits_policy_auth(auth_client):
+def test_get_all_scopes_omits_policy_auth(auth_client: TestClient) -> None:
     response = auth_client.get("/scopes")
 
     assert response.status_code == 200
@@ -331,7 +342,7 @@ def test_get_all_scopes_omits_policy_auth(auth_client):
 
 
 @pytest.mark.parametrize("scope_id", sorted(GIT_AUTHS))
-def test_get_scope_omits_policy_auth(auth_client, scope_id):
+def test_get_scope_omits_policy_auth(auth_client: TestClient, scope_id: str) -> None:
     response = auth_client.get(f"/scopes/{scope_id}")
 
     assert response.status_code == 200

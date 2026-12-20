@@ -62,12 +62,12 @@ services:
       # and allows you to track which data updates completed successfully and were saved to OPA cache.
       - OPAL_SHOULD_REPORT_ON_DATA_UPDATES=True
       # we configure a callback to go to a default location in the OPAL server, but you can configure
-      # a callback to any url you'd like. Each callback is either the url alone, or a tuple of
-      # (url, HttpFetcherConfig).
+      # a callback to any url you'd like. Each callback is either the url alone, or a list of
+      # two items: [url, HttpFetcherConfig].
       # We show here both ways to configure the same endpoint, one of them demonstrate how to
       # add extra HTTP headers (the header shown is ignored, only here for example).
       - OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":["http://opal_server:7002/data/callback_report"]}
-      # - OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[("http://opal_server:7002/data/callback_report",{"headers":{"X-My-Token":"token"}})]}
+      # - OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","headers":{"content-type":"application/json","X-My-Token":"token"},"process_data":false}]]}
       # OPAL can load a special policy into OPA that acts as a healthcheck policy (Not directly related to the callback feature).
       # This policy defines two opa rules you can query:
       # ready rule (POST http://localhost:8181/data/system/opal/ready): signals that OPA is ready to accept authorization queries.

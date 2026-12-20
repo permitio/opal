@@ -1,8 +1,9 @@
 import asyncio
 from collections import deque
+from collections.abc import AsyncGenerator, Iterable  # noqa: TC003  # inspect.signature evaluates annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Iterable, Set
+from typing import Self
 
 from loguru import logger
 
@@ -10,8 +11,8 @@ from loguru import logger
 @dataclass
 class _Waiter:
     path: str
-    task: asyncio.Task
-    granted: asyncio.Future
+    task: asyncio.Task[object]
+    granted: asyncio.Future[None]
 
 
 class HierarchicalLock:
@@ -26,38 +27,39 @@ class HierarchicalLock:
       be waiting for the path it holds.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         # locked_paths: set of currently locked string paths
-        self._locked_paths: Set[str] = set()
+        self._locked_paths: set[str] = set()
         # Map of tasks to their acquired locks for re-entrant protection
-        self._task_locks: dict[asyncio.Task, Set[str]] = {}
+        self._task_locks: dict[asyncio.Task[object], set[str]] = {}
         # Tasks waiting for a path, in the order they asked
         self._waiters: deque[_Waiter] = deque()
 
     @staticmethod
     def _is_conflicting(p1: str, p2: str) -> bool:
-        """Whether two /-separated paths are the same path, or one is an
-        ancestor of the other: compared by whole segments, so /user and
-        /users do not conflict. The data root, "/" or "", conflicts with
-        every path."""
+        """Whether two /-separated paths are the same path, or one is an ancestor of the other.
+
+        Compared by whole segments, so /user and /users do not conflict. The
+        data root, "/" or "", conflicts with every path.
+        """
         a, b = p1.rstrip("/"), p2.rstrip("/")
         if not a or not b or a == b:
             return True
         return a.startswith(b + "/") or b.startswith(a + "/")
 
-    def _can_take(self, path: str, task: asyncio.Task, earlier: Iterable[str]) -> bool:
+    def _can_take(self, path: str, task: asyncio.Task[object], earlier: Iterable[str]) -> bool:
         if any(self._is_conflicting(path, lp) for lp in self._locked_paths):
             return False
         if task in self._task_locks:
             return True
         return not any(self._is_conflicting(path, wp) for wp in earlier)
 
-    def _take(self, path: str, task: asyncio.Task):
+    def _take(self, path: str, task: asyncio.Task[object]) -> None:
         self._locked_paths.add(path)
         self._task_locks.setdefault(task, set()).add(path)
         logger.debug("Acquired lock for path: {}", path)
 
-    def _drop(self, path: str, task: asyncio.Task):
+    def _drop(self, path: str, task: asyncio.Task[object]) -> None:
         self._locked_paths.remove(path)
         self._task_locks[task].remove(path)
         if not self._task_locks[task]:
@@ -65,9 +67,12 @@ class HierarchicalLock:
         logger.debug("Released lock for path: {}", path)
         self._grant_waiters()
 
-    def _grant_waiters(self):
-        """Grant each waiter, in the order they asked, whose path is free and
-        conflicts with no earlier waiter still waiting."""
+    def _grant_waiters(self) -> None:
+        """Grant the waiters whose path is free, in the order they asked.
+
+        A waiter is granted when its path is free and conflicts with no
+        earlier waiter still waiting.
+        """
         still_waiting: list[str] = []
         for waiter in list(self._waiters):
             if waiter.granted.done():
@@ -79,7 +84,7 @@ class HierarchicalLock:
             else:
                 still_waiting.append(waiter.path)
 
-    async def acquire(self, path: str):
+    async def acquire(self, path: str) -> None:
         """Acquire the lock for the given hierarchical path.
 
         If an ancestor or descendant path is locked, or a task that asked
@@ -87,11 +92,13 @@ class HierarchicalLock:
         """
         task = asyncio.current_task()
         if task is None:
-            raise RuntimeError("acquire() must be called from within a task.")
+            msg = "acquire() must be called from within a task."
+            raise RuntimeError(msg)
 
         # Prevent re-entrant locking by the same task
         if path in self._task_locks.get(task, set()):
-            raise RuntimeError(f"Task {task} cannot re-acquire lock on '{path}'.")
+            msg = f"Task {task} cannot re-acquire lock on '{path}'."
+            raise RuntimeError(msg)
 
         earlier = [w.path for w in self._waiters if not w.granted.done()]
         if self._can_take(path, task, earlier):
@@ -112,24 +119,25 @@ class HierarchicalLock:
                 self._grant_waiters()
             raise
 
-    async def release(self, path: str):
+    async def release(self, path: str) -> None:
         """Release the lock for the given path and grant it to the waiters."""
         task = asyncio.current_task()
         if task is None:
-            raise RuntimeError("release() must be called from within a task.")
+            msg = "release() must be called from within a task."
+            raise RuntimeError(msg)
 
         if path not in self._locked_paths:
-            raise RuntimeError(f"Cannot release path '{path}' that is not locked.")
+            msg = f"Cannot release path '{path}' that is not locked."
+            raise RuntimeError(msg)
 
         if path not in self._task_locks.get(task, set()):
-            raise RuntimeError(
-                f"Task {task} cannot release lock on '{path}' it does not hold."
-            )
+            msg = f"Task {task} cannot release lock on '{path}' it does not hold."
+            raise RuntimeError(msg)
 
         self._drop(path, task)
 
     @asynccontextmanager
-    async def lock(self, path: str) -> "HierarchicalLock":
+    async def lock(self, path: str) -> AsyncGenerator[Self]:
         """Acquire the lock for the given path and return a context manager."""
         await self.acquire(path)
         try:

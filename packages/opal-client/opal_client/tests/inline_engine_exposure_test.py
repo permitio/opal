@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import ipaddress
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -33,18 +34,46 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Any, Literal
 
 import pytest
 from opal_client.config import OpalClientConfig, opal_client_config
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
-from opal_client.engine.runner import CedarRunner, OpaRunner
+from opal_client.engine.runner import (
+    _SECRET_NAME_ENDINGS,
+    _SECRET_NAME_PREFIX,
+    _SECRET_NAME_SUFFIXES,
+    _SECRET_NAME_WORDS,
+    _SECRET_NAMES,
+    CedarRunner,
+    OpaRunner,
+    PolicyEngineRunner,
+    _EngineExitError,
+)
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
+from opal_common.confi.confi import UnreadableSettingError
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
+
+type _AddressInfo = list[
+    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
+    | tuple[
+        Literal[socket.AddressFamily.AF_INET6],
+        socket.SocketKind,
+        int,
+        str,
+        tuple[str, int, int, int] | tuple[int, bytes],
+    ]
+]
+
+_DOCS = Path(__file__).resolve().parents[4] / "documentation" / "docs" / "getting-started"
+
+#: The address that means every interface, as the expected value of a test.
+EVERY_INTERFACE = "0.0.0.0"  # noqa: S104  # an expected argument, not a socket bound here
 
 KEPT = {
     "GOMAXPROCS": "2",
@@ -126,8 +155,8 @@ def _env_dumping_engine(tmp_path: Path) -> Path:
     return script
 
 
-def _read_env(path: Path) -> dict:
-    env = {}
+def _read_env(path: Path) -> dict[str, str]:
+    env: dict[str, str] = {}
     for line in path.read_text().splitlines():
         name, sep, value = line.partition("=")
         if sep:
@@ -135,7 +164,7 @@ def _read_env(path: Path) -> dict:
     return env
 
 
-async def _run_engine_once(runner) -> None:
+async def _run_engine_once(runner: PolicyEngineRunner) -> None:
     async def healthy() -> bool:
         return True
 
@@ -147,13 +176,15 @@ async def _run_engine_once(runner) -> None:
     run_once = runner._run_process_until_terminated.retry_with(
         stop=stop_after_attempt(1), reraise=True
     )
-    assert await run_once(runner) == 0
+    with pytest.raises(_EngineExitError) as ended:
+        await run_once(runner)
+    assert ended.value.args == (0,)
     await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "runner_factory, exec_path_setting",
+    ("runner_factory", "exec_path_setting"),
     [
         (lambda: OpaRunner(options=OpaServerOptions()), "INLINE_OPA_EXEC_PATH"),
         (lambda: CedarRunner(options=CedarServerOptions()), "INLINE_CEDAR_EXEC_PATH"),
@@ -161,16 +192,15 @@ async def _run_engine_once(runner) -> None:
     ids=["opa", "cedar"],
 )
 async def test_the_engine_gets_no_opal_or_secret_variables(
-    monkeypatch, tmp_path, runner_factory, exec_path_setting
-):
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runner_factory: Callable[[], PolicyEngineRunner],
+    exec_path_setting: str,
+) -> None:
     for name, value in {**KEPT, **PROXIES_KEPT, **DROPPED}.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(
-        opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False
-    )
-    monkeypatch.setattr(
-        opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path))
-    )
+    monkeypatch.setattr(opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False)
+    monkeypatch.setattr(opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path)))
 
     await _run_engine_once(runner_factory())
 
@@ -187,7 +217,9 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
 
 
 @pytest.mark.asyncio
-async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
+async def test_listed_names_reach_the_engine_anyway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-value")
     monkeypatch.setenv("PGPASSWORD", "pgpassword-value")
     monkeypatch.setenv("PDP_API_KEY", "pdp-api-key-value")
@@ -212,9 +244,7 @@ async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
     assert engine_env["OPAL_FOR_THE_ENGINE"] == "opal-value"
     assert "PDP_API_KEY" not in engine_env
     assert "SECRET_KEY_BASE" not in engine_env
-    withheld = [
-        line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line
-    ]
+    withheld = [line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line]
     assert len(withheld) == 1
     assert "PDP_API_KEY" in withheld[0]
     assert "SECRET_KEY_BASE" in withheld[0]
@@ -222,11 +252,50 @@ async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
     assert "secret-key-base-value" not in logs.combined
 
 
-def test_nothing_passes_through_by_default():
+def test_nothing_passes_through_by_default() -> None:
     assert opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH == []
 
 
-def _client_config(monkeypatch, **env: str) -> OpalClientConfig:
+def _section(page: Path, start: str, end: str) -> str:
+    text = page.read_text()
+    begin = text.index(start)
+    return text[begin : text.index(end, begin)]
+
+
+@pytest.mark.parametrize("text", ["setting", "reference", "runner-parameters"])
+def test_the_docs_name_every_kind_of_variable_that_is_withheld(text: str) -> None:
+    described = {
+        "setting": lambda: opal_client_config.entries["INLINE_ENGINE_ENV_PASSTHROUGH"].description,
+        "reference": lambda: _section(
+            _DOCS / "configuration.mdx",
+            "#### OPAL_INLINE_ENGINE_ENV_PASSTHROUGH\n",
+            "\n#### OPAL_INLINE_CEDAR_CONFIG\n",
+        ),
+        "runner-parameters": lambda: _section(
+            _DOCS / "running-opal" / "run-opal-client" / "opa-runner-parameters.mdx",
+            "A variable looks like a credential, case aside, when:",
+            "If OPA needs a withheld variable",
+        ),
+    }[text]()
+    names = [
+        *_SECRET_NAME_WORDS,
+        *_SECRET_NAME_ENDINGS,
+        *(f"_{suffix}" for suffix in _SECRET_NAME_SUFFIXES),
+        _SECRET_NAME_PREFIX,
+        *sorted(_SECRET_NAMES),
+        "?token=",
+    ]
+
+    assert described is not None
+    missing = [
+        name
+        for name in names
+        if not re.search(rf"(?<![A-Z_]){re.escape(name)}(?![A-Z_])", described)
+    ]
+    assert missing == []
+
+
+def _client_config(monkeypatch: pytest.MonkeyPatch, **env: str) -> OpalClientConfig:
     """The client's settings as it loads them at start, from ``env`` alone."""
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
@@ -235,21 +304,17 @@ def _client_config(monkeypatch, **env: str) -> OpalClientConfig:
     return OpalClientConfig(prefix="OPAL_")
 
 
-def _opa_addr_arguments(options: OpaServerOptions) -> list:
-    return [
-        arg
-        for arg in OpaRunner(options=options).get_arguments()
-        if arg.startswith("--addr")
-    ]
+def _opa_addr_arguments(options: OpaServerOptions) -> list[str]:
+    return [arg for arg in OpaRunner(options=options).get_arguments() if arg.startswith("--addr")]
 
 
-def test_inline_opa_listens_on_loopback_by_default(monkeypatch):
+def test_inline_opa_listens_on_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     config = _client_config(monkeypatch)
 
     assert _opa_addr_arguments(config.INLINE_OPA_CONFIG) == ["--addr=127.0.0.1:8181"]
 
 
-def test_inline_cedar_listens_on_loopback_by_default(monkeypatch):
+def test_inline_cedar_listens_on_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     config = _client_config(monkeypatch)
 
     arguments = CedarRunner(options=config.INLINE_CEDAR_CONFIG).get_arguments()
@@ -261,33 +326,45 @@ def test_inline_cedar_listens_on_loopback_by_default(monkeypatch):
     "addr",
     ["0.0.0.0:8181", "10.0.0.5:9181", ":8181", "127.0.0.1:9181"],
 )
-def test_inline_opa_listens_on_the_configured_address(monkeypatch, addr):
+def test_inline_opa_listens_on_the_configured_address(
+    monkeypatch: pytest.MonkeyPatch, addr: str
+) -> None:
     config = _client_config(monkeypatch, OPAL_INLINE_OPA_CONFIG=f'{{"addr": "{addr}"}}')
 
     assert _opa_addr_arguments(config.INLINE_OPA_CONFIG) == [f"--addr={addr}"]
 
 
 @pytest.mark.parametrize(
-    "addr, host, port",
+    ("addr", "host", "port"),
     [
-        ("0.0.0.0:8180", "0.0.0.0", "8180"),
+        ("0.0.0.0:8180", EVERY_INTERFACE, "8180"),
         ("10.0.0.5:9180", "10.0.0.5", "9180"),
         # a port alone means every interface, as it does for OPA
-        (":8180", "0.0.0.0", "8180"),
+        (":8180", EVERY_INTERFACE, "8180"),
         ("127.0.0.1:9180", "127.0.0.1", "9180"),
     ],
 )
-def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host, port):
-    config = _client_config(
-        monkeypatch, OPAL_INLINE_CEDAR_CONFIG=f'{{"addr": "{addr}"}}'
-    )
+def test_inline_cedar_listens_on_the_configured_address(
+    monkeypatch: pytest.MonkeyPatch, addr: str, host: str, port: str
+) -> None:
+    config = _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG=f'{{"addr": "{addr}"}}')
 
     arguments = CedarRunner(options=config.INLINE_CEDAR_CONFIG).get_arguments()
 
     assert arguments == ["--addr", host, "--port", port]
 
 
-def _other_address() -> Optional[str]:
+def test_an_option_the_cedar_agent_does_not_have_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``files`` was such an option: it was taken, and the files were never loaded."""
+    with pytest.raises(
+        UnreadableSettingError, match=r"OPAL_INLINE_CEDAR_CONFIG .*: files \(extra_forbidden\)"
+    ):
+        _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG='{"files": ["policy.cedar"]}')
+
+
+def _other_address() -> str | None:
     """This machine's IPv4 address on its default route, if it has one.
 
     Connecting a UDP socket sends nothing; it only picks the local address.
@@ -297,19 +374,23 @@ def _other_address() -> Optional[str]:
             probe.connect(("192.0.2.1", 9))  # TEST-NET-1 (RFC 5737)
         except OSError:
             return None
-        address = probe.getsockname()[0]
-    if ipaddress.ip_address(address).is_loopback or address == "0.0.0.0":
+        address = str(probe.getsockname()[0])
+    ip = ipaddress.ip_address(address)
+    if ip.is_loopback or ip.is_unspecified:
         return None
     return address
 
 
 def _health_status(host: str, port: int, timeout: float) -> int:
-    """OPA's answer to GET /health; raises the socket's error, unwrapped, when
-    there is none (ConnectionRefusedError, TimeoutError...)."""
+    """OPA's answer to GET /health.
+
+    Raises the socket's error, unwrapped, when there is none (ConnectionRefusedError,
+    TimeoutError...).
+    """
     url = f"http://{host}:{port}/health"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            return response.status
+            return int(response.status)
     except urllib.error.URLError as e:
         if isinstance(e.reason, OSError):
             raise e.reason from e
@@ -317,10 +398,11 @@ def _health_status(host: str, port: int, timeout: float) -> int:
 
 
 @contextlib.contextmanager
-def _real_opa(options: OpaServerOptions, port: int) -> Iterator[None]:
-    """Runs the real opa with the argv the client builds for ``options``,
-    on ``port`` instead of the configured one so that nothing else in the
-    suite collides with it.
+def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
+    """Runs the real opa with the argv the client builds for ``options``.
+
+    It runs on ``port`` instead of the configured one so that nothing else in the suite
+    collides with it.
 
     Yields once OPA answers its health check on 127.0.0.1, which it does on
     every address it is given here.
@@ -331,6 +413,7 @@ def _real_opa(options: OpaServerOptions, port: int) -> Iterator[None]:
         f"--addr={host}:{port}" if arg == addr else arg
         for arg in OpaRunner(options=options).get_arguments()
     ]
+    assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
         process = subprocess.Popen(
             [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT
@@ -357,17 +440,20 @@ def _real_opa(options: OpaServerOptions, port: int) -> Iterator[None]:
 
 @requires_opa
 @pytest.mark.parametrize(
-    "options, answered",
+    ("options", "answered"),
     [
         (OpaServerOptions.model_validate({}), False),
         (OpaServerOptions(addr="0.0.0.0:8181"), True),
     ],
     ids=["default", "all-interfaces"],
 )
-def test_real_opa_on_the_machines_other_address(options, answered):
-    """By default a request to the machine's own non-loopback address is
-    refused; with the opt-out OPA answers it, which shows that the probe
-    can tell the two apart."""
+def test_real_opa_on_the_machines_other_address(
+    options: OpaServerOptions, *, answered: bool
+) -> None:
+    """By default a request to the machine's own non-loopback address is refused.
+
+    With the opt-out OPA answers it, which shows that the probe can tell the two apart.
+    """
     other = _other_address()
     if other is None:
         pytest.skip("this machine has no IPv4 address besides loopback")
@@ -395,16 +481,18 @@ def test_real_opa_on_the_machines_other_address(options, answered):
 @requires_opa
 @pytest.mark.asyncio
 async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_first(
-    monkeypatch,
-):
-    """OPA on 127.0.0.1 does not listen on ::1. With the default
-    OPAL_POLICY_STORE_URL, http://localhost:<port>, the client tries the next
-    address ``localhost`` resolves to and reaches OPA there."""
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPA on 127.0.0.1 does not listen on ::1.
+
+    With the default OPAL_POLICY_STORE_URL, http://localhost:<port>, the client tries the
+    next address ``localhost`` resolves to and reaches OPA there.
+    """
     port = free_port()
     resolve = socket.getaddrinfo
-    resolved = []
+    resolved: list[bytes | str | None] = []
 
-    def localhost_ipv6_first(host, *args, **kwargs):
+    def localhost_ipv6_first(host: bytes | str | None, *args: Any, **kwargs: Any) -> _AddressInfo:
         if host != "localhost":
             return resolve(host, *args, **kwargs)
         resolved.append(host)
@@ -413,12 +501,10 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
         ]
 
-    monkeypatch.setattr(
-        opal_client_config, "POLICY_STORE_URL", f"http://localhost:{port}"
-    )
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://localhost:{port}")
 
     with _real_opa(OpaServerOptions.model_validate({}), port):
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match=r"\[Errno \d+\]"):
             socket.create_connection(("::1", port), timeout=5).close()
         monkeypatch.setattr(socket, "getaddrinfo", localhost_ipv6_first)
 
@@ -456,7 +542,9 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         "token-without-authorization",
     ],
 )
-def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(options):
+def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
+    options: dict[str, str],
+) -> None:
     with capture_logs() as logs:
         OpaRunner(options=OpaServerOptions(**options))
 
@@ -493,7 +581,7 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(options):
         "client-certificates",
     ],
 )
-def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
+def test_opa_on_loopback_or_with_a_check_logs_no_warning(options: dict[str, str]) -> None:
     with capture_logs() as logs:
         OpaRunner(options=OpaServerOptions(**options))
 
@@ -501,7 +589,7 @@ def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
 
 
 @pytest.mark.parametrize(
-    "options, warns",
+    ("options", "warns"),
     [
         ({}, False),
         ({"addr": ":8180"}, True),
@@ -519,7 +607,9 @@ def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
     ],
     ids=["default", "port-only", "all-ipv4", "private-ip", "loopback", "token"],
 )
-def test_cedar_reachable_beyond_loopback_without_a_token_logs_a_warning(options, warns):
+def test_cedar_reachable_beyond_loopback_without_a_token_logs_a_warning(
+    options: dict[str, str], *, warns: bool
+) -> None:
     with capture_logs() as logs:
         CedarRunner(options=CedarServerOptions(**options))
 

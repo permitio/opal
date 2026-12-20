@@ -1,13 +1,12 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, override
 
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
 from opal_common.schemas.scopes import STORED_SCOPE_CONTEXT, Scope
 from opal_common.start_refusal import refuse_to_start
 from opal_server.git_fetcher import compute_clone_ids
-from opal_server.redis_utils import RedisDB, Replacement
 from opal_server.scopes.record_encryption import (
     KEY_SETTING,
     OLD_KEYS_SETTING,
@@ -15,6 +14,11 @@ from opal_server.scopes.record_encryption import (
     ScopeRecordError,
     UnknownRecordKeyError,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from opal_server.redis_utils import RedisDB, Replacement
 
 # Whether a start in this process, or in the gunicorn master it was forked
 # from, rewrote the stored records (reseal_at_start): the preload does it
@@ -33,30 +37,38 @@ _NO_KEY_WARNING = (
 
 
 class ScopeNotFoundError(Exception):
-    def __init__(self, id: str):
-        self._id = id
+    """No scope is stored under the id asked for."""
 
+    def __init__(self, scope_id: str) -> None:
+        self._id = scope_id
+
+    @override
     def __str__(self) -> str:
         return f"Scope {self._id} not found"
 
 
-def _parse_scope(keys: RecordKeys, scope_id: str, value: Union[bytes, str]) -> Scope:
+def _key_name(key: bytes | str) -> str:
+    return key.decode() if isinstance(key, bytes) else key
+
+
+def _parse_scope(keys: RecordKeys, scope_id: str, value: bytes | str) -> Scope:
     """The scope stored as ``value`` under ``scope_id``, opened when sealed.
 
     Raises:
         ScopeRecordError: a sealed record that ``keys`` cannot open.
         ValidationError: the record is not a scope.
     """
-    return Scope.model_validate_json(
-        keys.open(scope_id, value), context=STORED_SCOPE_CONTEXT
-    )
+    return Scope.model_validate_json(keys.open(scope_id, value), context=STORED_SCOPE_CONTEXT)
 
 
 def _parse_scopes(
-    keys: RecordKeys, records: Sequence[Tuple[str, bytes]]
-) -> Tuple[List[Scope], List[ScopeRecordError]]:
-    """Every record, keyed by its scope id, parsed as a stored one, and the
-    sealed ones that do not open; a record that does not parse raises."""
+    keys: RecordKeys, records: Sequence[tuple[str, bytes]]
+) -> tuple[list[Scope], list[ScopeRecordError]]:
+    """Every record, keyed by its scope id, parsed as a stored one.
+
+    Also the sealed ones that do not open; a record that does not parse
+    raises.
+    """
     scopes = []
     unopened = []
     for scope_id, value in records:
@@ -67,39 +79,35 @@ def _parse_scopes(
     return scopes, unopened
 
 
-def _parse_found(
-    keys: RecordKeys, records: Sequence[Tuple[str, bytes]]
-) -> Dict[str, Scope]:
-    """The scopes ``records`` hold, by scope id; a record that does not open
-    or parse raises, as _parse_scope does."""
-    return {
-        scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records
-    }
+def _parse_found(keys: RecordKeys, records: Sequence[tuple[str, bytes]]) -> dict[str, Scope]:
+    """The scopes ``records`` hold, by scope id.
+
+    A record that does not open or parse raises, as _parse_scope does.
+    """
+    return {scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records}
 
 
 @dataclass
 class ResealPlan:
-    """What a start found in the stored records: what to rewrite, and what
-    it leaves as stored."""
+    """What a start found in the stored records: what to rewrite, and what it leaves as stored."""
 
     #: Each record not in the form the settings ask for, and what to store
     #: in its place.
-    rewrites: List[Replacement] = field(default_factory=list)
+    rewrites: list[Replacement] = field(default_factory=list)
     #: The records sealed with a key the settings do not give.
-    unknown_keys: List[UnknownRecordKeyError] = field(default_factory=list)
+    unknown_keys: list[UnknownRecordKeyError] = field(default_factory=list)
     #: The records that do not open with their key.
-    unopened: List[ScopeRecordError] = field(default_factory=list)
+    unopened: list[ScopeRecordError] = field(default_factory=list)
 
 
-def _plan_reseal(
-    keys: RecordKeys, prefix: str, records: Dict[Union[bytes, str], bytes]
-) -> ResealPlan:
-    """The rewrites that put ``records``, by Redis key, in the form ``keys``
-    store a record in, and the records that cannot be rewritten."""
+def _plan_reseal(keys: RecordKeys, prefix: str, records: dict[bytes | str, bytes]) -> ResealPlan:
+    """The rewrites that put ``records``, by Redis key, in the form ``keys`` store.
+
+    Also the records that cannot be rewritten.
+    """
     plan = ResealPlan()
     for key, value in records.items():
-        name = key.decode() if isinstance(key, bytes) else key
-        scope_id = name[len(prefix) :]
+        scope_id = _key_name(key)[len(prefix) :]
         try:
             rewritten = keys.rewrite(scope_id, value)
         except UnknownRecordKeyError as e:
@@ -113,20 +121,18 @@ def _plan_reseal(
 
 
 def _lost_keys(errors: Sequence[UnknownRecordKeyError]) -> str:
-    """Which key ids the records of ``errors`` are sealed with, and which
-    scopes they are; never a record's contents."""
-    by_key: Dict[str, List[str]] = defaultdict(list)
+    """Which key ids the records of ``errors`` are sealed with, and which scopes they are.
+
+    Never a record's contents.
+    """
+    by_key: dict[str, list[str]] = defaultdict(list)
     for error in errors:
         by_key[str(error.key_id)].append(error.scope_id)
     listed = []
     for key_id, scope_ids in sorted(by_key.items()):
-        shown = ", ".join(
-            repr(scope_id) for scope_id in sorted(scope_ids)[:_LISTED_SCOPE_IDS]
-        )
+        shown = ", ".join(repr(scope_id) for scope_id in sorted(scope_ids)[:_LISTED_SCOPE_IDS])
         more = len(scope_ids) - _LISTED_SCOPE_IDS
-        listed.append(
-            f"key {key_id!r}: {shown}" + (f" and {more} more" if more > 0 else "")
-        )
+        listed.append(f"key {key_id!r}: {shown}" + (f" and {more} more" if more > 0 else ""))
     return (
         f"{len(errors)} stored scope record(s) are sealed with keys that neither "
         f"{KEY_SETTING} nor {OLD_KEYS_SETTING} gives ({'; '.join(listed)}). Give "
@@ -141,7 +147,9 @@ _IDS_SCAN_COUNT = 1000
 
 
 class ScopeRepository:
-    def __init__(self, redis_db: RedisDB):
+    """The scopes stored in Redis, one record per scope."""
+
+    def __init__(self, redis_db: RedisDB) -> None:
         """A store of scopes in ``redis_db``.
 
         Records are sealed and opened with the keys OPAL_SCOPES_SECRETS_KEY
@@ -159,33 +167,42 @@ class ScopeRepository:
 
     @property
     def db(self) -> RedisDB:
+        """The Redis the scopes are stored in."""
         return self._redis_db
 
     @property
-    def sealing_key_id(self) -> Optional[str]:
-        """The id of the key records are sealed with; None when they are
-        stored as their JSON."""
+    def sealing_key_id(self) -> str | None:
+        """The id of the key records are sealed with; None when they are stored as their JSON."""
         return self._keys.sealing_key_id
 
     async def plan_reseal(self) -> ResealPlan:
-        """Read every stored record, and work out how to put each in the
-        form the key settings ask for: sealed with OPAL_SCOPES_SECRETS_KEY,
-        or, without it, as its JSON. A sealed record is opened even when it
-        is in that form already. Nothing is written.
+        """Read every stored record, and work out how to put each in the key settings' form.
+
+        That form is sealed with OPAL_SCOPES_SECRETS_KEY, or, without it, as
+        its JSON. A sealed record is opened even when it is in that form
+        already. Nothing is written.
+
+        Returns:
+            The rewrites, and the records that cannot be rewritten.
         """
         prefix = f"{self._prefix}:"
         # By key: SCAN may return a key more than once.
-        records: Dict[Union[bytes, str], bytes] = {}
-        async for key, value in self._redis_db.scan(f"{prefix}*"):
-            if value:
-                records[key] = value
+        records: dict[bytes | str, bytes] = {
+            key: value
+            async for key, value in self._redis_db.scan(f"{prefix}*")
+            if value is not None and value != b""
+        }
         # On a thread: thousands of records sealed or opened would hold the
         # loop, which on a leader serves requests meanwhile.
         return await run_sync(_plan_reseal, self._keys, prefix, records)
 
-    async def apply_reseal(self, plan: ResealPlan) -> Tuple[int, int]:
-        """Store the rewrites of ``plan``, each only while its record still
-        holds what ``plan_reseal`` read: a PUT or a DELETE since then wins.
+    async def apply_reseal(self, plan: ResealPlan) -> tuple[int, int]:
+        """Store the rewrites of ``plan``, each only while its record holds what was read.
+
+        That is what ``plan_reseal`` read: a PUT or a DELETE since then wins.
+
+        Args:
+            plan: What ``plan_reseal`` found.
 
         Returns:
             How many records were rewritten, and how many were left to a
@@ -195,18 +212,18 @@ class ScopeRepository:
         rewritten = sum(stored)
         return rewritten, len(stored) - rewritten
 
-    async def all(self) -> List[Scope]:
+    async def all(self) -> list[Scope]:
         """Every stored scope.
 
         A sealed record that does not open is left out with an ERROR that
         names its scope and key id: that scope fails, and every other one is
         read. A record that does not parse raises.
         """
-        records: List[Tuple[str, bytes]] = []
+        records: list[tuple[str, bytes]] = []
         prefix = f"{self._prefix}:"
 
         async for key, value in self._redis_db.scan(f"{prefix}*"):
-            if not value:
+            if value is None or value == b"":
                 # The scan lists keys and then reads each one, so a scope
                 # deleted in between comes back as None. Passing that to
                 # model_validate_json raises ValidationError and kills the WHOLE scan —
@@ -220,8 +237,7 @@ class ScopeRepository:
                 # parse still raises, because that is corruption and should not
                 # be silently skipped.
                 continue
-            name = key.decode() if isinstance(key, bytes) else key
-            records.append((name[len(prefix) :], value))
+            records.append((_key_name(key)[len(prefix) :], value))
         # On a thread: a sync pass starts here, and opening and parsing
         # thousands of records on the loop holds it for as long.
         scopes, unopened = await run_sync(_parse_scopes, self._keys, records)
@@ -236,11 +252,10 @@ class ScopeRepository:
         await compute_clone_ids(scope.policy for scope in scopes)
         return scopes
 
-    async def ids(self) -> List[str]:
-        """The id of every stored scope, sorted, from the names of the keys
-        alone: no record is read.
+    async def ids(self) -> list[str]:
+        """The id of every stored scope, sorted, from the names of the keys alone.
 
-        They are the ids of the scopes ``all()`` returns, read the same
+        No record is read. They are the ids of the scopes ``all()`` returns, read the same
         way (a SCAN of the scope keys), without reading and parsing each
         record.
         """
@@ -251,21 +266,34 @@ class ScopeRepository:
         return sorted(found)
 
     async def get(self, scope_id: str) -> Scope:
+        """The stored scope ``scope_id``, opened when sealed.
+
+        Args:
+            scope_id: The id of the scope.
+
+        Returns:
+            The scope.
+
+        Raises:
+            ScopeNotFoundError: no scope is stored under ``scope_id``.
+            ScopeRecordError: a sealed record that does not open.
+            ValidationError: the record is not a scope.
+        """
         key = self._redis_key(scope_id)
         value = await self._redis_db.get(key)
 
-        if value:
+        if value is not None and value:
             scope = _parse_scope(self._keys, scope_id, value)
             # The policy route and a sync compute its clone id next.
             await compute_clone_ids([scope.policy])
             return scope
-        else:
-            raise ScopeNotFoundError(scope_id)
+        raise ScopeNotFoundError(scope_id)
 
-    async def get_many(self, scope_ids: Sequence[str]) -> Dict[str, Scope]:
-        """The stored scopes of ``scope_ids``, by id; an id with no record is
-        left out. The records are read with RedisDB.get_many (a round trip
-        per 1,000 ids) and parsed off the loop.
+    async def get_many(self, scope_ids: Sequence[str]) -> dict[str, Scope]:
+        """The stored scopes of ``scope_ids``, by id; an id with no record is left out.
+
+        The records are read with RedisDB.get_many (a round trip per 1,000 ids) and parsed off the
+        loop.
 
         Raises:
             ScopeRecordError: a sealed record that does not open, as get()
@@ -278,7 +306,7 @@ class ScopeRepository:
         records = [
             (scope_id, value)
             for scope_id, value in zip(scope_ids, values, strict=True)
-            if value
+            if value is not None and value != b""
         ]
         # On a thread, as all() does: hundreds of records opened and parsed
         # on the loop would hold it.
@@ -287,9 +315,8 @@ class ScopeRepository:
         await compute_clone_ids(scope.policy for scope in found.values())
         return found
 
-    async def put(self, scope: Scope):
-        """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is
-        set, else as its JSON."""
+    async def put(self, scope: Scope) -> None:
+        """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is set, else as its JSON."""
         key = self._redis_key(scope.scope_id)
         if self._keys.sealing_key_id is None:
             await self._redis_db.set(key, scope)
@@ -297,17 +324,23 @@ class ScopeRepository:
         record = scope.model_dump_json().encode("utf-8")
         await self._redis_db.set_text(key, self._keys.seal(scope.scope_id, record))
 
-    async def delete(self, scope_id: str):
+    async def delete(self, scope_id: str) -> None:
+        """Delete the stored scope ``scope_id``; nothing happens when there is none.
+
+        Args:
+            scope_id: The id of the scope.
+        """
         key = self._redis_key(scope_id)
         await self._redis_db.delete(key)
 
-    def _redis_key(self, scope_id: str):
+    def _redis_key(self, scope_id: str) -> str:
         return f"{self._prefix}:{scope_id}"
 
 
-async def reseal_at_start(repository: ScopeRepository, refuse: bool) -> None:
-    """Rewrite every stored scope record into the form the key settings ask
-    for (``ScopeRepository.plan_reseal``), once per server: the preload in
+async def reseal_at_start(repository: ScopeRepository, *, refuse: bool) -> None:
+    """Rewrite every stored scope record into the form the key settings ask for.
+
+    As ``ScopeRepository.plan_reseal`` works it out, once per server: the preload in
     gunicorn's master runs it before the fork, and a leader runs it only in a
     process that no preload ran before (uvicorn alone).
 
@@ -321,10 +354,10 @@ async def reseal_at_start(repository: ScopeRepository, refuse: bool) -> None:
     and left as stored.
 
     Raises:
-        StartRefused: with ``refuse``, a record sealed with a key the
+        StartRefusedError: with ``refuse``, a record sealed with a key the
             settings do not give; logged at ERROR first.
     """
-    global _resealed_at_start
+    global _resealed_at_start  # noqa: PLW0603  # module state that tests set by name
     if _resealed_at_start:
         return
     key_id = repository.sealing_key_id
@@ -335,9 +368,7 @@ async def reseal_at_start(repository: ScopeRepository, refuse: bool) -> None:
         lost = _lost_keys(plan.unknown_keys)
         if refuse:
             refuse_to_start(f"Cannot start: {lost}.")
-        logger.error(
-            "{lost}; until then those scopes are left out of every sync", lost=lost
-        )
+        logger.error("{lost}; until then those scopes are left out of every sync", lost=lost)
     for error in plan.unopened:
         logger.error("{error}; it is left as stored", error=str(error))
     rewritten, left = await repository.apply_reseal(plan)

@@ -1,5 +1,4 @@
-"""opal-server started with ``uvicorn --workers 2`` directly stops on a
-setting it cannot use.
+"""opal-server started with ``uvicorn --workers 2`` directly stops on a setting it cannot use.
 
 A worker that cannot read one of its settings, or whose settings model takes
 no value it was given, ends with exit status 3, the error written once and
@@ -9,6 +8,8 @@ starting the worker again, which it does without end on any other status.
 gunicorn's master before it starts a worker; uvicorn run directly has
 neither.
 """
+
+from pathlib import Path
 
 import pytest
 from opal_common.tests.keyless_start import free_port, keyless_env, run
@@ -20,7 +21,7 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
 
 
 @pytest.mark.parametrize(
-    "setting, value, error",
+    ("setting", "value", "error"),
     [
         pytest.param(
             "OPAL_SCOPES",
@@ -44,18 +45,20 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
         pytest.param(
             "OPAL_DATA_CONFIG_SOURCES",
             _DATA_SOURCES_TOPICS_NOT_A_LIST,
-            "Cannot start: Failed parsing config key OPAL_DATA_CONFIG_SOURCES",
+            "Configuration error: OPAL_DATA_CONFIG_SOURCES does not fit its settings model: ",
             id="settings model",
         ),
     ],
 )
 def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
-    setting, value, error, tmp_path
-):
-    """Mutation: without the exit in opal_server.main for a setting it cannot
+    setting: str, value: str, error: str, tmp_path: Path
+) -> None:
+    """A worker stops uvicorn's supervisor on a setting it cannot use.
+
+    Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the
-    run times out; without OPAL's logging configured before a settings
-    model's error is logged, loguru's default handler adds its Traceback."""
+    run times out.
+    """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{setting: value})
     engine = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
 

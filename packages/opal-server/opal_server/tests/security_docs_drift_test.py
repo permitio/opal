@@ -1,13 +1,16 @@
-"""The security page's "What OPAL refuses by default" table has a row for each
+"""The security page's refusals table and the 0.10.0 release notes' upgrade table match.
+
+The security page's "What OPAL refuses by default" table has a row for each
 row of the 0.10.0 release notes' "Before you upgrade" table, and no other.
 
 Each row of "Before you upgrade" is a default that refuses what 0.9 allowed,
 with what it stops on an upgrade; the security page lists the same defaults
 with the setting that turns each off. A default added to one table and not
 the other leaves an operator who reads the security page unaware of a
-refusal, or of the setting that undoes it. Both tables open each row with the
-same bold title, which is what this test compares; either side may be the one
-edited, and the other changes in the same commit.
+refusal, or of the setting that undoes it. Each row of both tables has the
+same bold title, which is what this test compares: in the release notes'
+"Default" column, and at the start of the security page's row. Either side
+may be the one edited, and the other changes in the same commit.
 
 Each section holds that one table, each title once, and the release notes'
 "Setting and its new default" column gives each setting the default the code
@@ -34,10 +37,12 @@ _RELEASE = "## OPAL - 0.10.0"
 _BEFORE_YOU_UPGRADE = "#### Before you upgrade"
 _REFUSED_BY_DEFAULT = "## What OPAL refuses by default"
 
-_TITLE = re.compile(r"^\|\s*\*\*(.+?)\*\*")
+# A bold title at the start of a cell.
+_TITLE = re.compile(r"^\*\*(.+?)\*\*")
 _HEADING = re.compile(r"^#{1,6} ")
 _FENCE = "```"
 
+_TITLE_COLUMN = "Default"
 _SETTING_COLUMN = "Setting and its new default"
 _LINK = r"\[`OPAL_\w+`\]\([^)]*\)"
 # A value in code, or the word `empty` for an empty value.
@@ -66,8 +71,11 @@ def _line_index(lines: list[str], heading: str, start: int, page: Path) -> int:
 
 
 def _section(lines: list[str], heading: int) -> list[str]:
-    """The lines after the heading at line ``heading``, up to the next
-    heading of any level outside a fenced code block."""
+    """The lines after the heading at line ``heading``, up to the next heading.
+
+    The section ends at the next heading of any level outside a fenced code
+    block.
+    """
     section: list[str] = []
     in_fence = False
     for line in lines[heading + 1 :]:
@@ -80,16 +88,16 @@ def _section(lines: list[str], heading: int) -> list[str]:
 
 
 def _table(lines: list[str], heading: int, page: Path) -> list[str]:
-    """Every row, header and separator included, of the table under the
-    heading at line ``heading``. Fails when that section holds no table, or
-    more than one: rows in a second table would be left out of the
-    comparison."""
+    """Every row, header and separator included, of the table under the heading at line ``heading``.
+
+    Fails when that section holds no table, or more than one: rows in a second table would be left
+    out of the comparison.
+    """
     section = _section(lines, heading)
     starts = [
         index
         for index, line in enumerate(section)
-        if line.startswith("|")
-        and (index == 0 or not section[index - 1].startswith("|"))
+        if line.startswith("|") and (index == 0 or not section[index - 1].startswith("|"))
     ]
     if len(starts) > 1:
         pytest.fail(
@@ -116,22 +124,37 @@ def _release_notes_table() -> list[str]:
     return _table(lines, section, _RELEASE_NOTES)
 
 
+def _column(table: list[str], name: str) -> int:
+    """The index of the column whose header is ``name``."""
+    headers = _cells(table[0])
+    if name not in headers:
+        pytest.fail(
+            f"`{_BEFORE_YOU_UPGRADE}` in {_RELEASE_NOTES.name} has no `{name}` column "
+            f"(its columns: {headers}): was it renamed? Update this test."
+        )
+    return headers.index(name)
+
+
 def _release_note_rows() -> list[str]:
-    return _release_notes_table()[2:]
+    """The title cell of each row of the release notes' upgrade table."""
+    table = _release_notes_table()
+    column = _column(table, _TITLE_COLUMN)
+    return [_cells(row)[column] for row in table[2:]]
 
 
 def _security_rows() -> list[str]:
+    """The first cell, which opens with the title, of each row of the security page's table."""
     lines = _SECURITY.read_text(encoding="utf-8").splitlines()
     section = _line_index(lines, _REFUSED_BY_DEFAULT, 0, _SECURITY)
-    return _table(lines, section, _SECURITY)[2:]
+    return [_cells(row)[0] for row in _table(lines, section, _SECURITY)[2:]]
 
 
-def _title_list(rows: list[str]) -> list[str]:
-    return [match.group(1) for match in map(_TITLE.match, rows) if match]
+def _title_list(cells: list[str]) -> list[str]:
+    return [match.group(1) for match in map(_TITLE.match, cells) if match]
 
 
-def _titles(rows: list[str]) -> set[str]:
-    return set(_title_list(rows))
+def _titles(cells: list[str]) -> set[str]:
+    return set(_title_list(cells))
 
 
 def _repeated(titles: list[str]) -> list[str]:
@@ -143,14 +166,15 @@ def _cells(row: str) -> list[str]:
 
 
 def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
-    """(setting key without OPAL_, model field or None, value) for each
-    default the cell gives a setting."""
-    claims = []
+    """The defaults the cell gives its settings.
+
+    One (setting key without OPAL_, model field or None, value) for each
+    default the cell gives a setting.
+    """
+    claims: list[tuple[str, str | None, str]] = []
     for match in _DEFAULT_CLAIM.finditer(cell):
         keys = re.findall(r"`OPAL_(\w+)`", match.group("settings"))
-        values = [
-            value.group(1) or "" for value in re.finditer(_VALUE, match.group("values"))
-        ]
+        values = [value.group(1) or "" for value in re.finditer(_VALUE, match.group("values"))]
         if len(values) == 1:
             values = values * len(keys)
         if len(values) != len(keys):
@@ -159,24 +183,24 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
                 f"give one value for all of them, or one each."
             )
         claims.extend(
-            (key, match.group("field"), value) for key, value in zip(keys, values)
+            (key, match.group("field"), value) for key, value in zip(keys, values, strict=False)
         )
     return claims
 
 
-def _defaults_not_read(
-    cell: str, claims: list[tuple[str, str | None, str]]
-) -> list[str]:
-    """The settings that the cell marks ``(new)``, or follows with a colon and
-    a value, whose default ``_default_claims`` did not read."""
+def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> list[str]:
+    """The settings with a default in the cell that ``_default_claims`` did not read.
+
+    These are the settings that the cell marks ``(new)``, or follows with a
+    colon and a value, whose default ``_default_claims`` did not read.
+    """
     read = {key for key, _, _ in claims}
     marked = re.findall(r"\[`OPAL_(\w+)`\]\([^)]*\)(?= \(new\)|: `)", cell)
     return sorted(set(marked) - read)
 
 
 def _readers(key: str) -> list[tuple[type, str]]:
-    """The config classes that read OPAL_<key>, with the attribute each reads
-    it into."""
+    """The config classes that read OPAL_<key>, with the attribute each reads it into."""
     return [
         (config_class, attribute)
         for config_class in _CONFIG_CLASSES
@@ -185,11 +209,11 @@ def _readers(key: str) -> list[tuple[type, str]]:
     ]
 
 
-def _untitled(rows: list[str]) -> list[str]:
-    return [row[:80] for row in rows if not _TITLE.match(row)]
+def _untitled(cells: list[str]) -> list[str]:
+    return [cell[:80] for cell in cells if not _TITLE.match(cell)]
 
 
-def test_every_release_notes_row_has_a_bold_title():
+def test_every_release_notes_row_has_a_bold_title() -> None:
     """A row the parse cannot title would be left out of the comparison."""
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     rows = _release_note_rows()
@@ -200,12 +224,12 @@ def test_every_release_notes_row_has_a_bold_title():
     )
     untitled = _untitled(rows)
     assert not untitled, (
-        f"these rows of `{_BEFORE_YOU_UPGRADE}` in {_RELEASE_NOTES.name} do not "
-        f"open with a bold title (`| **Title** | ...`): {untitled}"
+        f"these rows of `{_BEFORE_YOU_UPGRADE}` in {_RELEASE_NOTES.name} have no "
+        f"bold title in their `{_TITLE_COLUMN}` column (`**Title**`): {untitled}"
     )
 
 
-def test_every_security_row_has_a_bold_title():
+def test_every_security_row_has_a_bold_title() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     untitled = _untitled(_security_rows())
     assert not untitled, (
@@ -215,7 +239,7 @@ def test_every_security_row_has_a_bold_title():
     )
 
 
-def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
+def test_every_default_in_the_release_notes_has_a_row_on_the_security_page() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     missing = sorted(_titles(_release_note_rows()) - _titles(_security_rows()))
     assert not missing, (
@@ -226,7 +250,7 @@ def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
     )
 
 
-def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
+def test_every_row_on_the_security_page_is_a_default_in_the_release_notes() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     stale = sorted(_titles(_security_rows()) - _titles(_release_note_rows()))
     assert not stale, (
@@ -236,9 +260,12 @@ def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
     )
 
 
-def test_no_title_is_given_twice():
-    """Titles are compared as sets: a title given twice on one side would
-    hide that one of its two rows has no match on the other."""
+def test_no_title_is_given_twice() -> None:
+    """No title opens more than one row of its table.
+
+    Titles are compared as sets: a title given twice on one side would
+    hide that one of its two rows has no match on the other.
+    """
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     repeated = {
         _RELEASE_NOTES.name: _repeated(_title_list(_release_note_rows())),
@@ -250,25 +277,28 @@ def test_no_title_is_given_twice():
     )
 
 
-def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch):
-    """A default the code changes and the release notes do not would tell an
+def test_every_default_in_the_release_notes_is_the_code_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each default the release notes give a setting is the default in the code.
+
+    A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
-    column gives a setting is the value the setting has when it is unset."""
+    column gives a setting is the value the setting has when it is unset.
+    """
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
     table = _release_notes_table()
-    assert _cells(table[0])[2] == _SETTING_COLUMN, (
-        f"the third column of `{_BEFORE_YOU_UPGRADE}` in {_RELEASE_NOTES.name} "
-        f"is no longer `{_SETTING_COLUMN}`: update this test."
-    )
+    column = _column(table, _SETTING_COLUMN)
+    width = len(_cells(table[0]))
     checked = []
     for row in table[2:]:
         cells = _cells(row)
-        assert len(cells) == 4, (
-            f"a row of `{_BEFORE_YOU_UPGRADE}` has {len(cells)} cells: {row[:80]}"
+        assert len(cells) == width, (
+            f"a row of `{_BEFORE_YOU_UPGRADE}` has {len(cells)} cells, not {width}: {row[:80]}"
         )
-        cell = cells[2]
+        cell = cells[column]
         claims = _default_claims(cell)
         unread = _defaults_not_read(cell, claims)
         assert not unread, (
@@ -288,13 +318,15 @@ def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch):
                     monkeypatch.setenv(f"OPAL_{key}", value)
                     documented = getattr(config_class(prefix="OPAL_"), attribute)
                     monkeypatch.delenv(f"OPAL_{key}")
+                field_text = "" if field is None or field == "" else f" {field}"
                 assert documented == unset, (
                     f"{_RELEASE_NOTES.name} gives OPAL_{key}"
-                    f"{f' {field}' if field else ''} the default {value!r}, but "
+                    f"{field_text} the default {value!r}, but "
                     f"unset, {config_class.__name__}.{attribute} is {unset!r}"
                 )
                 checked.append(key)
-    assert "AUTH_DISABLED" in checked and "INLINE_CEDAR_CONFIG" in checked, (
-        f"the parse of `{_SETTING_COLUMN}` found only {sorted(set(checked))}: did "
-        f"the column's shape change? Update _DEFAULT_CLAIM."
-    )
+    for expected in ("AUTH_DISABLED", "INLINE_CEDAR_CONFIG"):
+        assert expected in checked, (
+            f"the parse of `{_SETTING_COLUMN}` found only {sorted(set(checked))}: did "
+            f"the column's shape change? Update _DEFAULT_CLAIM."
+        )

@@ -3,7 +3,7 @@
 # Demo script for Single-Topic Multi-Tenant OPAL
 # Uses remote policy repo with single-topic-multi-tenant subfolder
 
-set -e
+set -euo pipefail
 
 echo "🚀 Starting Single-Topic Multi-Tenant OPAL Demo..."
 echo "📋 Policies from official repo: github.com/permitio/opal-example-policy-repo"
@@ -24,22 +24,22 @@ sleep 15
 # Check service status
 echo "🔍 Checking service status..."
 for i in {1..30}; do
-    if curl -s http://localhost:7002/healthcheck > /dev/null 2>&1; then
-        echo "✅ OPAL Server is ready"
-        break
-    fi
-    echo "⏳ Waiting for OPAL Server... ($i/30)"
-    sleep 2
+  if curl -s http://localhost:7002/healthcheck >/dev/null 2>&1; then
+    echo "✅ OPAL Server is ready"
+    break
+  fi
+  echo "⏳ Waiting for OPAL Server... ($i/30)"
+  sleep 2
 done
 
 # Check OPA
 for i in {1..30}; do
-    if curl -s http://localhost:8181/health > /dev/null 2>&1; then
-        echo "✅ OPA is ready"
-        break
-    fi
-    echo "⏳ Waiting for OPA... ($i/30)"
-    sleep 2
+  if curl -s http://localhost:8181/health >/dev/null 2>&1; then
+    echo "✅ OPA is ready"
+    break
+  fi
+  echo "⏳ Waiting for OPA... ($i/30)"
+  sleep 2
 done
 
 echo ""

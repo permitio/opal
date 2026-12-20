@@ -1,0 +1,78 @@
+[build-system]
+# hatchling, not uv_build: the long description is the repository README, which lives outside
+# this folder, and only a metadata hook can read it in both the repository and the sdist.
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opal-server"
+# Set by the release workflow (on_release.yml) to the PyPI version of the release.
+version = "0.0.0"
+description = "OPAL is an administration layer for Open Policy Agent (OPA), detecting changes to both policy and data and pushing live updates to your agents. The opal-server creates a pub/sub channel clients can subscribe to (i.e: acts as coordinator). The server also tracks a git repository (via webhook) for updates to policy (or static data) and accepts continuous data update notifications via REST api, which are then pushed to clients."
+dynamic = ["readme"]
+license = "Apache-2.0"
+authors = [{ name = "Or Weis" }, { name = "Asaf Cohen" }, { email = "or@permit.io" }]
+requires-python = ">=3.14"
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Internet :: WWW/HTTP :: WSGI",
+]
+dependencies = [
+    # opal-server's own ranges.
+    "click>=8.4.0,<9", # below 8.4.0: click.ParamType[...] in confi.py fails at import
+    "permit-broadcaster[postgres,kafka]==0.2.7",
+    "gitpython>=3.2.1,<4", # 3.2.0 and earlier: GHSA-83vg-56qc-22m7; 3.1.62 and earlier: GHSA-f9j4-qggq-h239 and 5 more
+    "pyjwt[crypto]>=2.15.1,<3", # 2.14.0 and earlier: GHSA-42vr-xj54-vc7v, GHSA-x33g-cr3x-6449 (and 12 more before 2.14.0); 2.15.1 decodes '='-padded segments again
+    "slowapi>=0.1.5,<1", # slowapi is stuck on an old `redis`, so fix that and switch from aioredis to redis
+    "pygit2==1.21.0", # 1.21 bundles libgit2 1.9.7 (1.14 bundled libgit2 1.7.2).
+    "asgiref>=3.5.2,<4",
+    # 6.1.0 or later: the Redis broadcaster turns redis-py's retries off in the API of 6 and later,
+    # and 6.0 makes no TLS context for ssl_cert_reqs=none without ssl_check_hostname=false.
+    "redis>=6.1.0,<9",
+    # The ranges the three OPAL packages share, the same in each package's pyproject.toml.
+    "idna>=3.15,<4", # below 3.15: CVE-2024-3651, CVE-2026-45409
+    "typer>=0.16.0,<1", # below 0.16.0: the command line fails with the click that OPAL needs
+    "fastapi>=0.135.0,<1",
+    "fastapi_websocket_pubsub[postgres,kafka]>=1.0.1,<2",
+    "fastapi_websocket_rpc>=0.1.29,<1",
+    "websockets>=16.0",
+    "gunicorn>=23.0.0",
+    "pydantic[email]>=2.12.0,<3",
+    "starlette>=1.3.1,<2",
+    "uvicorn[standard]>=0.38.0,<1",
+    "uvicorn-worker==0.4.0",
+    "setuptools>=84.1.0", # not directly required; below 84.1.0: CVE-2026-59890, GHSA-xmj3-9gf7-h52w
+    "anyio>=4.14.2", # not directly required; below 4.14.2: CVE-2026-63374, CVE-2026-64847
+    # The package this one is released with.
+    "opal-common==0.0.0", # set by the release workflow, with the version above
+]
+
+[project.urls]
+Homepage = "https://github.com/permitio/opal"
+Repository = "https://github.com/permitio/opal"
+
+[project.scripts]
+opal-server = "opal_server.cli:cli"
+
+[tool.uv.sources]
+opal-common = { workspace = true }
+
+[tool.hatch.metadata.hooks.custom]
+path = "hatch_readme.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["opal_server"]
+exclude = ["opal_server/**/tests/**", "opal_server/**/*_test.py", "opal_server/**/conftest.py", "opal_server/**/README.md"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/opal_server", "/hatch_readme.py", "/pyproject.toml"]
+exclude = ["opal_server/**/tests/**", "opal_server/**/*_test.py", "opal_server/**/conftest.py"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../../README.md" = "README.md"
+"../../LICENSE" = "LICENSE"

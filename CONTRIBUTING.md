@@ -59,7 +59,7 @@ Please follow these guidelines:
 4. **Update Documentation**: Ensure any new features or configurations are documented.
 5. **Check Quality**: Run all tests and linters:
     ```bash
-    pytest
+    uv run --locked pytest
     prek run --all-files
     ```
 6. **Submit PR**: Open a pull request, linking to the issue and explaining your changes clearly.
@@ -96,12 +96,13 @@ We are excited to have you onboard as a contributor to OPAL! 🎉
 - [OPA](https://www.openpolicyagent.org/docs/latest/#running-opa)
 
 1. Fork the repository and clone it to your local machine.
-2. Create a virtual environment and install the dependencies:
+2. Install [uv](https://docs.astral.sh/uv/) 0.13.4 or later, then install the dependencies from the
+   lock file. uv creates `.venv` and runs Python 3.14:
     ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    pip install -r requirements.txt
+    uv sync --locked
     ```
+   Run commands in that environment with `uv run --locked <command>`, for example
+   `uv run --locked pytest`.
 3. Install [prek](https://prek.j178.dev) 0.5.5 or later, which runs the hooks in
    `.pre-commit-config.yaml`, and install the hooks:
     ```bash
@@ -131,39 +132,33 @@ More information about the available configurations can be found in the [OPAL do
 
 #### Using OPAL CLI
 ```bash
-opal-server run
-opal-client run
+uv run --locked opal-server run
+uv run --locked opal-client run
 ```
 
 #### Using uvicorn
 ```bash
-uvicorn opal_server.main:app --reload
-uvicorn opal_client.main:app --reload
+uv run --locked uvicorn opal_server.main:app --reload
+uv run --locked uvicorn opal_client.main:app --reload
 ```
 
 ### Building the Docker Images
 
 You can build the Docker images for the OPAL server and client using the following commands:
 ```bash
-make docker-build-server
-make docker-build-client  # with inline OPA engine
-make docker-build-client-cedar  # with inline cedar agent engine
-make docker-build-client-standalone  # without inline engine
+docker build -t permitio/opal-server --target server -f docker/Dockerfile .
+docker build -t permitio/opal-client --target client -f docker/Dockerfile .  # with inline OPA engine
+docker build -t permitio/opal-client-cedar --target client-cedar -f docker/Dockerfile .  # with inline cedar agent engine
+docker build -t permitio/opal-client-standalone --target client-standalone -f docker/Dockerfile .  # without inline engine
 ```
 
-The images install their Python packages from `docker/lock/requirements.txt`, a hash-locked
-compile of the packages' `requirements.txt` files. After you change one of those, regenerate it
-from the repository root (the `pip-compile` hook fails until you do):
+The images install their Python packages from `uv.lock`: their Dockerfile exports the `image`
+dependency group with the pinned uv at build time, with every file's hash. After you change a
+dependency in `pyproject.toml`, regenerate the lock from the repository root, and `uv lock --check`
+fails until it is current:
 ```bash
-uv pip compile --no-config --directory docker/lock --python-version 3.14 \
-  --python-platform x86_64-unknown-linux-gnu --generate-hashes requirements.in \
-  --output-file requirements.txt
-```
-CI's unit tests install `ci/dev/requirements.txt`, compiled from the same files and the test
-tools; regenerate it too:
-```bash
-uv pip compile --no-config --directory ci/dev --python-version 3.14 --universal \
-  --generate-hashes requirements.in --output-file requirements.txt
+uv lock
+prek run --all-files
 ```
 
 ### Running the Documentation Locally
@@ -202,8 +197,19 @@ prek run --all-files
 
 You can run the tests using the following command:
 ```bash
-pytest
+uv run --locked pytest
 ```
+
+The unit tests of the workflow scripts in `.github/scripts` run with their own settings:
+```bash
+uv run --locked pytest -c .github/scripts/tests/pytest.ini .github/scripts/tests
+```
+
+The files in `api-snapshots/` list what outside code can import and call in the three packages, and one of these tests fails when a change to the code is not in them. This command rewrites them:
+```bash
+uv run --locked python .github/scripts/api_snapshot.py --write
+```
+A line that your PR removes or changes there can break code that uses the packages, so it needs an entry in the release notes, `documentation/docs/release-updates.mdx`.
 
 ### Running E2E Tests
 
@@ -211,6 +217,25 @@ The E2E tests run OPAL Server and Client in a docker-compose environment and tes
 They are external to the OPAL packages and are located in the `app-tests` directory.
 
 Read more about how to run the E2E tests in the [app-tests README](app-tests/README.md).
+
+### Release Process
+
+A release is a GitHub release that a maintainer publishes with a tag. The tag is the version:
+`0.8.0` for a final release, or a tag with a pre-release identifier such as `0.8.0-rc1`, which
+must be marked as a pre-release on GitHub. The tag and the release's pre-release flag must agree,
+or the workflow stops before it builds anything.
+
+The `on_release.yml` workflow then:
+1. Sets the version in each package's `pyproject.toml` (and in the `opal-common` pin of
+   `opal-client` and `opal-server`), and builds the sdists and wheels of `opal-common`,
+   `opal-client` and `opal-server` with `uv build`.
+2. Builds the images for `linux/amd64` and `linux/arm64`, gates them on Trivy and Grype, and
+   tests them.
+3. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
+   digests and attests the images.
+
+The workflow's dry run on a pull request builds and tests the same artifacts under a
+`0.0.0-dev<run number>` version, and publishes nothing.
 
 ---
 

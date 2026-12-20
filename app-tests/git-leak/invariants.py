@@ -12,20 +12,28 @@ leak.
 """
 
 import hashlib
+from typing import TYPE_CHECKING
 
 import requests
 from helpers import compose
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from helpers import OpalServerClient
 
 BASE_DIR_IN_CONTAINER = "/opal/git_sources"
 
 
 def source_id(url: str) -> str:
-    """Host-side mirror of GitPolicyFetcher.source_id for a source without
-    credentials: sha256(url), and ``-0`` for the repository's one clone."""
+    """Host-side mirror of GitPolicyFetcher.source_id for a source without credentials.
+
+    That is sha256(url), and ``-0`` for the repository's one clone.
+    """
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
-def clone_dirs(service: str = "opal_server") -> set:
+def clone_dirs(service: str = "opal_server") -> set[str]:
     out = compose(
         "exec",
         "-T",
@@ -37,13 +45,13 @@ def clone_dirs(service: str = "opal_server") -> set:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
-def live_source_ids(opal) -> set:
+def live_source_ids(opal: OpalServerClient) -> set[str]:
     resp = requests.get(f"{opal.base_url}/scopes", timeout=30)
     resp.raise_for_status()
     return {source_id(s["policy"]["url"]) for s in resp.json()}
 
 
-def check_invariants(opal, exempt=frozenset()) -> None:
+def check_invariants(opal: OpalServerClient, exempt: Iterable[str] = frozenset()) -> None:
     exempt = set(exempt)
     failures = []
     live = live_source_ids(opal)
@@ -60,9 +68,7 @@ def check_invariants(opal, exempt=frozenset()) -> None:
         cached_dirs = {k.rsplit("/", 1)[-1] for k in stats.get("repos_keys", [])}
         stray = cached_dirs - disk
         if stray:
-            failures.append(
-                f"I2: cached repo handle(s) with no dir on disk: {sorted(stray)[:3]}"
-            )
+            failures.append(f"I2: cached repo handle(s) with no dir on disk: {sorted(stray)[:3]}")
     if "I3" not in exempt:
         stray = set(stats.get("repos_last_fetched_keys", [])) - live
         if stray:
@@ -72,12 +78,12 @@ def check_invariants(opal, exempt=frozenset()) -> None:
     if "I4" not in exempt:
         stray = set(stats.get("repo_locks_keys", [])) - live
         if stray:
-            failures.append(
-                f"I4: repo_locks key(s) with no live scope: {sorted(stray)[:3]}"
-            )
-    if "I6" not in exempt:
-        if requests.get(f"{opal.base_url}/scopes", timeout=10).status_code != 200:
-            failures.append("I6: scopes API not answering 200")
+            failures.append(f"I4: repo_locks key(s) with no live scope: {sorted(stray)[:3]}")
+    if (
+        "I6" not in exempt
+        and requests.get(f"{opal.base_url}/scopes", timeout=10).status_code != 200
+    ):
+        failures.append("I6: scopes API not answering 200")
 
     assert not failures, (
         "invariant violations:\n  "

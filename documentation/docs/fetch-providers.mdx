@@ -12,9 +12,11 @@ title: Available Fetch Providers
 | **MongoDB**          | [View here](https://github.com/treedomtrees/opal-fetcher-mongodb)                                                                          | [`@OancaAndrei`](https://github.com/OancaAndrei)      | [Treedom](https://www.treedom.net/en)  |
 | **MySQL**            | [View here](https://github.com/bhimeshagrawal/opal-fetcher-mysql)                                                                          | [`@bhimeshagrawal`](https://github.com/bhimeshagrawal)|                                        |
 
+The **LDAP** provider (1.0.0) requires `pydantic==1.8.2` and `tenacity==6.3.1`, which match the requirements of OPAL 0.1.11 to 0.1.21 but not those of 0.2.0 and later.
+
 OPAL client registers every provider in `OPAL_FETCH_PROVIDER_MODULES`, and a data update may choose any of them in an entry's `config.fetcher`. To limit which ones updates may choose, set [`OPAL_DATA_UPDATE_FETCH_PROVIDERS`](/getting-started/configuration#opal_data_update_fetch_providers) on the client.
 
 :::tip
-**We are always looking for new custom OPAL fetchers providers to be created**. We love the help of our community, so if you
+**We are always looking for new custom OPAL fetch providers to be created**. We love the help of our community, so if you
 do create a fetcher, please **[reach out to us on Slack](https://bit.ly/permit-slack)**, and we will send you some company SWAG :)
 :::

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Mutation testing of the Python code under packages/: on a pull request, the
-lines it changes; weekly, every line.
+"""Mutation testing of the Python code under packages/.
+
+On a pull request, it mutates the lines the change touches; weekly, every line.
 
 ``mutation_gate.py --base <rev> [--summary FILE]`` takes the lines that the diff from the merge
 base of <rev> and HEAD adds or changes in the packages' source (files under packages/<package>/,
-not their tests, conftest.py or setup.py), makes the mutants of those lines, runs the tests that
+not their tests or conftest.py), makes the mutants of those lines, runs the tests that
 cover each mutant's line, and fails when too few mutants are killed. ``--full`` does the same
 for every source line, with a larger budget, and reports only. On a pull request, <rev> is its
 base commit.
@@ -62,6 +63,7 @@ budget also left too many not run.
 import argparse
 import dataclasses
 import io
+import itertools
 import keyword
 import os
 import random
@@ -84,6 +86,8 @@ MIN_SCORE = 0.8
 # Above this share of a change's sample not run, the score is no verdict.
 MAX_NOT_RUN_SHARE = 0.25
 MUTANT_TIMEOUT_SECONDS = 180
+# A source path is packages/<package>/<file>.py at least.
+MIN_SOURCE_PARTS = 3
 # A mutant's timeout is at least this many times what its tests took unmutated.
 TIMEOUT_MARGIN = 4
 SUITE_TIMEOUT_SECONDS = 40 * 60
@@ -113,7 +117,7 @@ CONFTEST_ERROR = "ImportError while loading conftest "
 _DURATION = re.compile(r"^\s*([\d.]+)s (?:setup|call|teardown)\s+(\S.*)$")
 
 
-class NotRun(Exception):
+class NotRunError(Exception):
     """The gate did not run, for the reason in the message."""
 
 
@@ -136,23 +140,26 @@ class Mutant:
     new: str
 
     def label(self) -> str:
+        """How the report names the mutant."""
         new = self.new or "(dropped)"
         return f"{self.path}:{self.line}: {self.old} -> {new}"
 
 
 def is_source(path: str) -> bool:
-    """Whether a path is package source that the gate mutates: a file under
-    packages/<package>/, not a test."""
+    """Return whether a path is package source that the gate mutates.
+
+    That is a file under packages/<package>/, not a test.
+    """
     parts = path.split("/")
     name = parts[-1]
     return (
-        len(parts) >= 3
+        len(parts) >= MIN_SOURCE_PARTS
         and parts[0] == "packages"
         and name.endswith(".py")
         and "tests" not in parts
         and not name.startswith("test_")
         and not name.endswith("_test.py")
-        and name not in ("conftest.py", "setup.py")
+        and name not in ("conftest.py", "hatch_readme.py")
     )
 
 
@@ -160,23 +167,23 @@ def git(*args: str) -> str:
     """A git command's output in the repository root.
 
     Raises:
-        NotRun: git fails.
+        NotRunError: git fails.
     """
-    done = subprocess.run(
-        ["git", "-c", "core.quotePath=false", *args],
+    done = subprocess.run(  # noqa: S603  # argv list, no shell; git is found on PATH by design
+        ["git", "-c", "core.quotePath=false", *args],  # noqa: S607  # see the line above
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
     if done.returncode != 0:
-        raise NotRun(f"git {' '.join(args)} failed: {done.stderr.strip()[:300]}")
+        message = f"git {' '.join(args)} failed: {done.stderr.strip()[:300]}"
+        raise NotRunError(message)
     return done.stdout
 
 
 def parse_diff(diff: str) -> dict[str, set[int]]:
-    """The lines a unified diff with no context adds or changes, per new
-    path."""
+    """Return the lines a unified diff with no context adds or changes, per new path."""
     lines: dict[str, set[int]] = {}
     path = None
     for text in diff.splitlines():
@@ -184,15 +191,14 @@ def parse_diff(diff: str) -> dict[str, set[int]]:
             # git ends the name with a tab when it holds a space.
             name = text[4:].split("\t", 1)[0]
             path = name[2:] if name.startswith("b/") else None
-        elif path and (hunk := _HUNK.match(text)):
+        elif path is not None and (hunk := _HUNK.match(text)):
             start, count = int(hunk[1]), int(hunk[2] or 1)
             lines.setdefault(path, set()).update(range(start, start + count))
     return {path: found for path, found in lines.items() if found and is_source(path)}
 
 
 def changed_lines(start: str) -> dict[str, set[int]]:
-    """The source lines the change from the commit start to HEAD adds or
-    changes."""
+    """Return the source lines the change from the commit start to HEAD adds or changes."""
     diff = git(
         "diff",
         "--unified=0",
@@ -214,8 +220,7 @@ def read_source(path: str) -> str:
 
 
 def source_lines(source: str) -> list[str]:
-    """The lines of a source as tokenize counts them: split after each \\n
-    only."""
+    r"""Return the lines of a source as tokenize counts them: split after each \n only."""
     return io.StringIO(source, newline="").readlines()
 
 
@@ -230,7 +235,7 @@ def every_line() -> dict[str, set[int]]:
 
 
 def is_binary_operator(previous: tokenize.TokenInfo | None) -> bool:
-    """Whether a + or - after this token is binary: it ends an operand."""
+    """Return whether a + or - after this token is binary, because it ends an operand."""
     if previous is None:
         return False
     if previous.type == tokenize.NAME:
@@ -246,45 +251,41 @@ def is_binary_operator(previous: tokenize.TokenInfo | None) -> bool:
     return previous.type == tokenize.OP and previous.string in _OPERAND_ENDS
 
 
+def replacement(
+    token: tokenize.TokenInfo, following: str, previous: tokenize.TokenInfo | None
+) -> str | None:
+    """Return what replaces the token in a mutant, or None when the token has no mutant."""
+    if token.string in SWAPS:
+        return SWAPS[token.string]
+    if token.string == "is":
+        return "is" if following == "not" else "is not"
+    if token.string == "not":
+        return ""
+    if token.string in ("+", "-") and is_binary_operator(previous):
+        return "-" if token.string == "+" else "+"
+    if token.type == tokenize.NUMBER and token.string.isdigit():
+        return str(int(token.string) + 1)
+    return None
+
+
 def mutants_of(path: str, source: str, lines: set[int]) -> list[Mutant]:
-    """The mutants of the given lines of one file that still compile."""
+    """Return the mutants of the given lines of one file that still compile."""
     try:
-        tokens = list(
-            tokenize.generate_tokens(io.StringIO(source, newline="").readline)
-        )
+        tokens = list(tokenize.generate_tokens(io.StringIO(source, newline="").readline))
     except tokenize.TokenError, SyntaxError:
         return []
-    found = []
+    found: list[Mutant] = []
     previous = None
     for index, token in enumerate(tokens):
         line, col = token.start
         following = tokens[index + 1].string if index + 1 < len(tokens) else ""
-        if line in lines and token.type in (
-            tokenize.OP,
-            tokenize.NAME,
-            tokenize.NUMBER,
-        ):
-            new = None
-            if token.string in SWAPS:
-                new = SWAPS[token.string]
-            elif token.string == "is":
-                new = "is" if following == "not" else "is not"
-            elif token.string == "not":
-                new = ""
-            elif token.string in ("+", "-") and is_binary_operator(previous):
-                new = "-" if token.string == "+" else "+"
-            elif token.type == tokenize.NUMBER and token.string.isdigit():
-                new = str(int(token.string) + 1)
+        if line in lines and token.type in (tokenize.OP, tokenize.NAME, tokenize.NUMBER):
+            new = replacement(token, following, previous)
             if new is not None and new != token.string:
                 found.append(Mutant(path, line, col, token.string, new))
         if token.type == tokenize.NEWLINE:
             previous = None
-        elif token.type not in (
-            tokenize.NL,
-            tokenize.COMMENT,
-            tokenize.INDENT,
-            tokenize.DEDENT,
-        ):
+        elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT):
             previous = token
     return [mutant for mutant in found if compiles(apply(source, mutant))]
 
@@ -293,19 +294,19 @@ def apply(source: str, mutant: Mutant) -> str:
     """The source with the mutant's token replaced.
 
     Raises:
-        NotRun: The mutant's token is not where it says.
+        NotRunError: The mutant's token is not where it says.
     """
     lines = source_lines(source)
     text = lines[mutant.line - 1] if mutant.line <= len(lines) else ""
     if text[mutant.col : mutant.col + len(mutant.old)] != mutant.old:
-        raise NotRun(f"{mutant.label()} does not match the source")
-    lines[mutant.line - 1] = (
-        text[: mutant.col] + mutant.new + text[mutant.col + len(mutant.old) :]
-    )
+        message = f"{mutant.label()} does not match the source"
+        raise NotRunError(message)
+    lines[mutant.line - 1] = text[: mutant.col] + mutant.new + text[mutant.col + len(mutant.old) :]
     return "".join(lines)
 
 
 def compiles(source: str) -> bool:
+    """Return whether the source compiles; a SyntaxWarning does not stop it."""
     with warnings.catch_warnings():
         # A mutant such as `x is not 1` compiles with a SyntaxWarning; it is still a mutant.
         warnings.simplefilter("ignore", SyntaxWarning)
@@ -317,10 +318,19 @@ def compiles(source: str) -> bool:
 
 
 def sample(mutants: list[Mutant], cap: int | None, seed: str) -> list[Mutant]:
-    """At most cap mutants, the same ones for the same seed, in file order."""
+    """Return at most cap mutants, the same ones for the same seed, in file order."""
     if cap is None or len(mutants) <= cap:
         return sorted(mutants)
-    return sorted(random.Random(seed).sample(sorted(mutants), cap))
+    return sorted(_rng(seed).sample(sorted(mutants), cap))
+
+
+def _rng(seed: str) -> random.Random:
+    """Return the seeded generator of the gate's samples and orders.
+
+    It is reproducible by design, so that a rerun samples the same mutants; it is not for
+    anything that needs security.
+    """
+    return random.Random(seed)  # noqa: S311  # seeded sampling, not cryptography
 
 
 def package_of(path: str) -> str:
@@ -329,23 +339,19 @@ def package_of(path: str) -> str:
 
 
 def run_order(mutants: list[Mutant], seed: str) -> list[Mutant]:
-    """The order to run the mutants in: each package's mutants shuffled with
-    the seed, and the packages taken in turn, so a budget cut leaves some of
-    every package unrun rather than all of the last one."""
-    rng = random.Random(seed)
-    queues = []
+    """Return the order to run the mutants in.
+
+    Each package's mutants are shuffled with the seed, and the packages are taken in turn, so
+    a budget cut leaves some of every package unrun rather than all of the last one.
+    """
+    rng = _rng(seed)
+    queues: list[list[Mutant]] = []
     for package in sorted({package_of(mutant.path) for mutant in mutants}):
-        queue = sorted(
-            mutant for mutant in mutants if package_of(mutant.path) == package
-        )
+        queue = sorted(mutant for mutant in mutants if package_of(mutant.path) == package)
         rng.shuffle(queue)
         queues.append(queue)
-    order = []
-    while any(queues):
-        for queue in queues:
-            if queue:
-                order.append(queue.pop(0))
-    return order
+    rounds = itertools.zip_longest(*queues)
+    return [mutant for round_ in rounds for mutant in round_ if mutant is not None]
 
 
 def coverage_run(package: str, data_file: Path) -> dict[str, float]:
@@ -355,7 +361,7 @@ def coverage_run(package: str, data_file: Path) -> dict[str, float]:
         How long each test took, by node id (setup, call and teardown together).
 
     Raises:
-        NotRun: The suite fails or does not finish.
+        NotRunError: The suite fails or does not finish.
     """
     command = [
         sys.executable,
@@ -375,7 +381,7 @@ def coverage_run(package: str, data_file: Path) -> dict[str, float]:
     # test only, and pytest-cov's per-test contexts do not make it record the line again.
     env = {**os.environ, "COVERAGE_FILE": str(data_file), "COVERAGE_CORE": "ctrace"}
     try:
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603  # argv list, no shell; the command is ours
             command,
             cwd=ROOT,
             env=env,
@@ -385,10 +391,12 @@ def coverage_run(package: str, data_file: Path) -> dict[str, float]:
             check=False,
         )
     except subprocess.TimeoutExpired as e:
-        raise NotRun(f"the suite of {package} did not finish under coverage") from e
+        message = f"the suite of {package} did not finish under coverage"
+        raise NotRunError(message) from e
     if done.returncode != 0:
         tail = "\n".join(done.stdout.splitlines()[-5:])
-        raise NotRun(f"the suite of {package} fails before any mutant:\n{tail}")
+        message = f"the suite of {package} fails before any mutant:\n{tail}"
+        raise NotRunError(message)
     durations: dict[str, float] = {}
     for line in done.stdout.splitlines():
         if found := _DURATION.match(line):
@@ -409,15 +417,14 @@ class Coverage:
         self._lines: dict[str, dict[int, list[str]]] = {}
 
     def tests(self, data_file: Path, path: str, line: int) -> list[str]:
-        """The pytest node ids or test paths that cover the line; empty when
-        none does.
+        """Return the pytest node ids or test paths that cover the line; empty when none does.
 
         A line that ran only at import (under the empty context) is
         covered by the tests that run any line of its module, or by the
         package's whole suite when none does. More than MAX_NODE_IDS
         node ids become their test files.
         """
-        from coverage import CoverageData  # pytest-cov's dependency
+        from coverage import CoverageData  # noqa: PLC0415  # only this read needs coverage
 
         if path not in self._lines:
             data = CoverageData(basename=str(data_file))
@@ -442,8 +449,10 @@ class Coverage:
 
 
 def unmutated_seconds(tests: list[str], durations: dict[str, float]) -> float:
-    """How long the tests took in the coverage run: a node id's own time, or
-    the time of every test under a path."""
+    """Return how long the tests took in the coverage run.
+
+    A node id counts its own time; a path counts the time of every test under it.
+    """
     total = 0.0
     for test in tests:
         if "::" in test:
@@ -461,9 +470,49 @@ def mutant_timeout(unmutated: float) -> float:
     return max(MUTANT_TIMEOUT_SECONDS, TIMEOUT_MARGIN * unmutated)
 
 
+def _pytest(tests: list[str], unmutated: float) -> tuple[int | None, str]:
+    """Run the tests with pytest -x in a process group of their own.
+
+    Returns:
+        pytest's exit code, or None when the tests timed out, and its output.
+    """
+    process = subprocess.Popen(  # noqa: S603  # argv list, no shell; the command is ours
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-x",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--no-cov",
+            *tests,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        output, _ = process.communicate(timeout=mutant_timeout(unmutated))
+    except subprocess.TimeoutExpired:
+        # The tests' whole process group: servers they forked must not outlive them.
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return None, ""
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+    return int(process.returncode), output
+
+
 def run_mutant(mutant: Mutant, tests: list[str], unmutated: float) -> tuple[str, str]:
-    """Apply the mutant, run its tests, restore the file. A timeout is a
-    kill: it is at least TIMEOUT_MARGIN times what the tests took unmutated.
+    """Apply the mutant, run its tests, and restore the file.
+
+    A timeout is a kill: it is at least TIMEOUT_MARGIN times what the tests took unmutated.
 
     Python reuses a cached .pyc when the source's mtime (in seconds) and
     size match it, and a mutant often keeps the size. So the mutated
@@ -477,56 +526,27 @@ def run_mutant(mutant: Mutant, tests: list[str], unmutated: float) -> tuple[str,
     target = ROOT / mutant.path
     original = target.read_bytes()
     times = target.stat()
-    process = None
     try:
         target.write_bytes(apply(original.decode("utf-8"), mutant).encode("utf-8"))
         os.utime(target, ns=(times.st_atime_ns, times.st_mtime_ns + 2_000_000_000))
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-x",
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                "--no-cov",
-                *tests,
-            ],
-            cwd=ROOT,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-        try:
-            output, _ = process.communicate(timeout=mutant_timeout(unmutated))
-        except subprocess.TimeoutExpired:
-            # The tests' whole process group: servers they forked must not outlive them.
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-            return "killed", ""
+        returncode, output = _pytest(tests, unmutated)
     finally:
-        if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
         target.write_bytes(original)
         os.utime(target, ns=(times.st_atime_ns, times.st_mtime_ns))
-    if process.returncode == 0:
+    if returncode is None:
+        return "killed", ""
+    if returncode == 0:
         return "survived", ""
-    if process.returncode == 1:
+    if returncode == 1:
         return "killed", ""
     # A test module that no longer imports: pytest exits 2 (a collection error) on paths and 4
     # (no collectors) on node ids; a conftest.py that no longer imports makes it exit 4. The
     # coverage run collected and passed the same tests on the unmutated source, so the mutant
     # broke the import.
-    if process.returncode in (2, 4) and (
-        COLLECTION_ERROR in output or CONFTEST_ERROR in output
-    ):
+    if returncode in (2, 4) and (COLLECTION_ERROR in output or CONFTEST_ERROR in output):
         return "killed", ""
     last = (output.strip().splitlines() or ["no output"])[-1]
-    return "error", f"pytest exited {process.returncode}: {last[:200]}"
+    return "error", f"pytest exited {returncode}: {last[:200]}"
 
 
 OUTCOMES = ("killed", "survived", "not covered", "not run", "error")
@@ -543,22 +563,22 @@ class Run:
 
 def tally(outcomes: dict[Mutant, str]) -> dict[str, int]:
     """How many mutants ended in each outcome, in the order of OUTCOMES."""
-    return {
-        name: sum(1 for outcome in outcomes.values() if outcome == name)
-        for name in OUTCOMES
-    }
+    return {name: sum(1 for outcome in outcomes.values() if outcome == name) for name in OUTCOMES}
 
 
-def is_inconclusive(run: Run, full: bool) -> bool:
-    """Whether the budget left more than MAX_NOT_RUN_SHARE of a change's sample
-    not run; never for --full, which only reports, or a run with an error."""
+def is_inconclusive(run: Run, *, full: bool) -> bool:
+    """Return whether the budget left too many of a change's sample not run.
+
+    That is more than MAX_NOT_RUN_SHARE. It is never so for --full, which only reports, or for a
+    run with an error.
+    """
     if full or run.errors or not run.outcomes:
         return False
     return tally(run.outcomes)["not run"] / len(run.outcomes) > MAX_NOT_RUN_SHARE
 
 
-def render(run: Run, mode: str, full: bool) -> str:
-    """The Markdown report."""
+def render(run: Run, mode: str, *, full: bool) -> str:
+    """Return the Markdown report."""
     counts = tally(run.outcomes)
     shown = "n/a" if run.score is None else f"{run.score:.0%}"
     lines = [
@@ -568,23 +588,25 @@ def render(run: Run, mode: str, full: bool) -> str:
         + ", ".join(f"{count} {name}" for name, count in counts.items()),
         "",
     ]
-    if is_inconclusive(run, full):
+    if is_inconclusive(run, full=full):
         lines += [
-            f"**Inconclusive:** the budget left {counts['not run']} of the "
-            f"{len(run.outcomes)} sampled mutants not run, more than "
-            f"{MAX_NOT_RUN_SHARE:.0%}, so the score on the "
-            f"{counts['killed'] + counts['survived']} that ran is no verdict.",
+            (
+                f"**Inconclusive:** the budget left {counts['not run']} of the "
+                f"{len(run.outcomes)} sampled mutants not run, more than "
+                f"{MAX_NOT_RUN_SHARE:.0%}, so the score on the "
+                f"{counts['killed'] + counts['survived']} that ran is no verdict."
+            ),
             "",
         ]
     elif counts["not run"]:
         lines += [
-            f"Budget reached: {counts['not run']} of {len(run.outcomes)} mutants were not run; "
-            "the score is on the ones that ran.",
+            (
+                f"Budget reached: {counts['not run']} of {len(run.outcomes)} mutants were not run; "
+                "the score is on the ones that ran."
+            ),
             "",
         ]
-    survivors = sorted(
-        mutant for mutant, outcome in run.outcomes.items() if outcome == "survived"
-    )
+    survivors = sorted(mutant for mutant, outcome in run.outcomes.items() if outcome == "survived")
     if survivors:
         lines += ["Survived (no test failed with this change):", ""]
         lines += [f"- `{mutant.label()}`" for mutant in survivors[:MAX_LISTED]]
@@ -595,14 +617,18 @@ def render(run: Run, mode: str, full: bool) -> str:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Mutation testing of the package source."
-    )
+    """Parse the command line of the gate.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        The parsed arguments.
+    """
+    parser = argparse.ArgumentParser(description="Mutation testing of the package source.")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--base", help="mutate the lines changed since this revision")
-    which.add_argument(
-        "--full", action="store_true", help="mutate every line, report only"
-    )
+    which.add_argument("--full", action="store_true", help="mutate every line, report only")
     parser.add_argument("--summary", type=Path, help="a file to append the report to")
     return parser.parse_args(argv)
 
@@ -619,20 +645,20 @@ def gate(args: argparse.Namespace, work: Path) -> Run:
     for path, found in sorted(lines.items()):
         mutants += mutants_of(path, read_source(path), found)
     chosen = sample(mutants, None if args.full else MAX_MUTANTS, seed)
-    print(
-        f"mutation: {len(mutants)} mutants in {len(lines)} files; running {len(chosen)}"
+    sys.stdout.write(
+        f"mutation: {len(mutants)} mutants in {len(lines)} files; running {len(chosen)}\n"
     )
     data_files = {}
     durations: dict[str, dict[str, float]] = {}
     for package in sorted({package_of(mutant.path) for mutant in chosen}):
         data_files[package] = work / f"coverage-{package.split('/')[-1]}"
-        print(f"mutation: the suite of {package} under coverage")
+        sys.stdout.write(f"mutation: the suite of {package} under coverage\n")
         durations[package] = coverage_run(package, data_files[package])
     budget = FULL_BUDGET_SECONDS if args.full else BUDGET_SECONDS
     deadline = time.monotonic() + budget
     coverage = Coverage()
     outcomes: dict[Mutant, str] = {}
-    errors = []
+    errors: list[str] = []
     for mutant in run_order(chosen, seed):
         if time.monotonic() >= deadline:
             outcomes[mutant] = "not run"
@@ -649,22 +675,22 @@ def gate(args: argparse.Namespace, work: Path) -> Run:
             outcomes[mutant], reason = run_mutant(mutant, tests, unmutated)
             if reason:
                 errors.append(f"{mutant.label()}: {reason}")
-        print(f"mutation: {outcomes[mutant]}: {mutant.label()}")
+        sys.stdout.write(f"mutation: {outcomes[mutant]}: {mutant.label()}\n")
     killed = sum(1 for outcome in outcomes.values() if outcome == "killed")
     survived = sum(1 for outcome in outcomes.values() if outcome == "survived")
     score = killed / (killed + survived) if killed + survived else None
     return Run(outcomes, errors, score)
 
 
-def verdict(run: Run, full: bool) -> tuple[int, str]:
-    """The exit code and the line that says it."""
+def verdict(run: Run, *, full: bool) -> tuple[int, str]:
+    """Return the exit code and the line that says it."""
     counts = tally(run.outcomes)
     if run.errors:
         return 2, (
             f"mutation: DID NOT RUN: {len(run.errors)} mutants ended in an error: "
             + "; ".join(run.errors[:5])
         )
-    if is_inconclusive(run, full):
+    if is_inconclusive(run, full=full):
         return 3, (
             f"mutation: INCONCLUSIVE: {counts['killed'] + counts['survived']} of the "
             f"{len(run.outcomes)} sampled mutants ran and {counts['not run']} were not run "
@@ -683,24 +709,34 @@ def verdict(run: Run, full: bool) -> tuple[int, str]:
     return 1, f"mutation: FAIL: the score {run.score:.0%} is below {MIN_SCORE:.0%}"
 
 
-def _stop(signum: int, frame: object) -> None:
+def _stop(signum: int, _frame: object) -> None:
     """On SIGTERM, unwind, so that the mutated file is restored."""
     raise SystemExit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the gate: print the report, append it to the summary file, return the exit code.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        0 pass, 1 below the score, 2 did not run, 3 inconclusive.
+    """
     # One line per mutant as it finishes, also when the log is a pipe, as in CI.
-    sys.stdout.reconfigure(line_buffering=True)
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper):
+        stream.reconfigure(line_buffering=True)
     signal.signal(signal.SIGTERM, _stop)
     try:
         args = parse_args(argv)
     except SystemExit as e:
-        return 2 if e.code else 0
+        return 0 if e.code in (None, 0) else 2
     mode = "every line" if args.full else f"lines changed since {args.base}"
     with tempfile.TemporaryDirectory(prefix="mutation.") as work:
         try:
             run = gate(args, Path(work))
-        except NotRun as e:
+        except NotRunError as e:
             code, line = 2, f"mutation: DID NOT RUN: {e}"
             report = f"## Mutation testing ({mode})\n\n"
         except (OSError, UnicodeDecodeError, ValueError) as e:
@@ -708,10 +744,10 @@ def main(argv: list[str] | None = None) -> int:
             code, line = 2, f"mutation: DID NOT RUN: {type(e).__name__}: {e}"
             report = f"## Mutation testing ({mode})\n\n"
         else:
-            code, line = verdict(run, args.full)
-            report = render(run, mode, args.full)
-    print(report, end="")
-    print(line)
+            code, line = verdict(run, full=args.full)
+            report = render(run, mode, full=args.full)
+    sys.stdout.write(report)
+    sys.stdout.write(f"{line}\n")
     if args.summary is not None:
         with args.summary.open("a") as handle:
             handle.write(report + line.removeprefix("mutation: ") + "\n")

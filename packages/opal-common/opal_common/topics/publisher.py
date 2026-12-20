@@ -1,39 +1,51 @@
 import asyncio
-from typing import Any, Optional, Set
+import contextlib
+from types import TracebackType  # noqa: TC003  # inspect.signature evaluates annotations
+from typing import Self, override
 
-from ddtrace import tracer
-from fastapi_websocket_pubsub import PubSubEndpoint, Topic, TopicList
+from ddtrace.trace import tracer
+from fastapi_websocket_pubsub import (  # noqa: TC002  # inspect.signature evaluates annotations
+    PubSubEndpoint,
+    Topic,
+    TopicList,
+)
 from opal_common.logger import logger
 
 
 class TopicPublisher:
     """Abstract publisher, base class for the server-side publishers."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Inits the publisher's asyncio tasks list."""
-        self._tasks: Set[asyncio.Task] = set()
+        self._tasks: set[asyncio.Task[object]] = set()
         self._tasks_lock = asyncio.Lock()
 
-    async def publish(self, topics: TopicList, data: Any = None):
-        raise NotImplementedError()
+    async def publish(self, topics: TopicList, data: object = None) -> None:
+        """Publishes ``data`` on ``topics``."""
+        raise NotImplementedError
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         self.start()
         return self
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.stop()
 
-    def start(self):
+    def start(self) -> None:
         """Starts the publisher."""
         logger.debug("started topic publisher")
 
-    async def _add_task(self, task: asyncio.Task):
+    async def _add_task(self, task: asyncio.Task[object]) -> None:
         async with self._tasks_lock:
             self._tasks.add(task)
             task.add_done_callback(self._cleanup_task)
 
-    async def wait(self):
+    async def wait(self) -> None:
         """Wait for the publishing tasks running when called.
 
         The lock is held only to copy the tasks, not while waiting for
@@ -46,82 +58,93 @@ class TopicPublisher:
             tasks = list(self._tasks)
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def stop(self):
-        """Stops the publisher (cancels any running publishing tasks)"""
+    async def stop(self) -> None:
+        """Stops the publisher (cancels any running publishing tasks)."""
         logger.debug("stopping topic publisher")
         await self.wait()
 
-    def _cleanup_task(self, task: asyncio.Task):
-        try:
+    def _cleanup_task(self, task: asyncio.Task[object]) -> None:
+        with contextlib.suppress(KeyError):
             self._tasks.remove(task)
-        except KeyError:
-            ...
 
 
 class PeriodicPublisher:
-    """Wrapper for a task that publishes to topic on fixed interval
-    periodically."""
+    """Wrapper for a task that publishes to topic on fixed interval periodically."""
 
     def __init__(
         self,
         publisher: TopicPublisher,
-        time_interval: int,
+        time_interval: float,
         topic: Topic,
-        message: Any = None,
+        message: object = None,
         task_name: str = "periodic publish task",
-    ):
+    ) -> None:
         """Inits the publisher.
 
         Args:
             publisher (TopicPublisher): can publish messages on the pub/sub channel
-            interval (int): the time interval between publishing consecutive messages
+            time_interval (float): the seconds between publishing consecutive messages
             topic (Topic): the topic to publish on
             message (Any): the message to publish
+            task_name (str): the name of the task in log messages
         """
         self._publisher = publisher
         self._interval = time_interval
         self._topic = topic
         self._message = message
         self._task_name = task_name
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task[None] | None = None
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         self.start()
         return self
 
-    async def __aexit__(self, exc_type, exc, tb):
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.stop()
 
-    def start(self):
+    def start(self) -> None:
         """Starts the periodic publisher task."""
         if self._task is not None:
-            logger.warning(f"{self._task_name} already started")
+            logger.warning("{} already started", self._task_name)
             return
 
         logger.info(
-            f"started {self._task_name}: topic is '{self._topic}', interval is {self._interval} seconds"
+            "started {}: topic is '{}', interval is {} seconds",
+            self._task_name,
+            self._topic,
+            self._interval,
         )
         self._task = asyncio.create_task(self._publish_task())
 
-    async def stop(self):
-        """Stops the publisher (cancels any running publishing tasks)"""
+    async def stop(self) -> None:
+        """Stops the publisher (cancels any running publishing tasks)."""
         if self._task is not None:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
             self._task = None
-            logger.info(f"cancelled {self._task_name} to topic: {self._topic}")
+            logger.info("cancelled {} to topic: {}", self._task_name, self._topic)
 
-    async def wait_until_done(self):
+    async def wait_until_done(self) -> None:
+        """Waits for the periodic publisher task, which runs until stopped."""
+        if self._task is None:
+            msg = f"{self._task_name} is not started"
+            raise RuntimeError(msg)
         await self._task
 
-    async def _publish_task(self):
+    async def _publish_task(self) -> None:
         while True:
             await asyncio.sleep(self._interval)
             logger.info(
-                f"{self._task_name}: publishing message on topic '{self._topic}', next publish is scheduled in {self._interval} seconds"
+                "{}: publishing message on topic '{}', next publish is scheduled in {} seconds",
+                self._task_name,
+                self._topic,
+                self._interval,
             )
             # Not ``async with self._publisher``: the publisher may be shared
             # (opal-server's data updates use the same one), and leaving that
@@ -132,7 +155,7 @@ class PeriodicPublisher:
 class ServerSideTopicPublisher(TopicPublisher):
     """A simple wrapper around a PubSubEndpoint that exposes publish()."""
 
-    def __init__(self, endpoint: PubSubEndpoint):
+    def __init__(self, endpoint: PubSubEndpoint) -> None:
         """Inits the publisher.
 
         Args:
@@ -146,20 +169,26 @@ class ServerSideTopicPublisher(TopicPublisher):
         """The pub/sub endpoint this publisher publishes through."""
         return self._endpoint
 
-    async def _publish_impl(self, topics: TopicList, data: Any = None):
+    async def _publish_impl(self, topics: TopicList, data: object = None) -> None:
         with tracer.trace("topic_publisher.publish", resource=str(topics)):
             await self._endpoint.publish(topics=topics, data=data)
 
-    async def publish(self, topics: TopicList, data: Any = None):
+    @override
+    async def publish(self, topics: TopicList, data: object = None) -> None:
+        """Publishes ``data`` on ``topics`` through the endpoint, in a task."""
         await self._add_task(asyncio.create_task(self._publish_impl(topics, data)))
 
 
 class ScopedServerSideTopicPublisher(ServerSideTopicPublisher):
-    def __init__(self, endpoint: PubSubEndpoint, scope_id: str):
+    """A ServerSideTopicPublisher that publishes on its scope's topics."""
+
+    def __init__(self, endpoint: PubSubEndpoint, scope_id: str) -> None:
         super().__init__(endpoint)
         self._scope_id = scope_id
 
-    async def publish(self, topics: TopicList, data: Any = None):
+    @override
+    async def publish(self, topics: TopicList, data: object = None) -> None:
+        """Publishes ``data`` on each of ``topics`` prefixed with the scope id."""
         scoped_topics = [f"{self._scope_id}:{topic}" for topic in topics]
         logger.debug("Publishing to topics: {topics}", topics=scoped_topics)
         await super().publish(scoped_topics, data)

@@ -16,18 +16,19 @@ comparable matrix under either pydantic version. ``provider_conformance.py``
 runs it; ``provider_conformance_test.py`` asserts the v2 column in CI.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+import warnings
+from collections.abc import Callable
+from typing import Any, cast
 
-import pydantic
+from opal_common.fetcher.events import FetcherConfig, FetchEvent
+from pydantic import Field
 
-V1 = pydantic.VERSION.startswith("1.")
 
-
-def _ok(**extra) -> Dict[str, Any]:
+def _ok(**extra: Any) -> dict[str, Any]:
     return dict(status="ok", **extra)
 
 
-def _broken(exc: BaseException, when: str) -> Dict[str, Any]:
+def _broken(exc: BaseException, when: str) -> dict[str, Any]:
     return {
         "status": "broken",
         "when": when,  # "import" is the severe one: the provider cannot load
@@ -38,58 +39,56 @@ def _broken(exc: BaseException, when: str) -> Dict[str, Any]:
 # --- shapes -----------------------------------------------------------------
 
 
-def shape_optional_config_annotated():
+def shape_optional_config_annotated() -> dict[str, Any]:
     """The correct form: ``Optional[X] = None``."""
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         empty = Ev(url="u")
         filled = Ev(url="u", config=Cfg(dsn="postgres://h/db"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
-    return _ok(config_optional=empty.config is None, value=filled.config.dsn)
+    # Built with a Cfg just above.
+    filled_config = cast("Cfg", filled.config)
+    return _ok(config_optional=empty.config is None, value=filled_config.dsn)
 
 
-def shape_bare_config_default_none():
+def shape_bare_config_default_none() -> dict[str, Any]:
     """``config: X = None`` without Optional - trap 1.
 
     v1 made a field with a ``None`` default implicitly optional. v2 does not, so
     the field becomes REQUIRED and constructing the event without it raises.
     """
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
     try:
 
         class Cfg(FetcherConfig):
-            dsn: str = None
+            dsn: str = None  # ty: ignore[invalid-assignment]  # trap 1, the shape under test
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Cfg = None
+            config: Cfg = None  # ty: ignore[incompatible-attribute-override, invalid-assignment]  # trap 1
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(config_optional=event.config is None)
 
 
-def shape_optional_without_default():
+def shape_optional_without_default() -> dict[str, Any]:
     """``Optional[X]`` with NO default - the actual trap 1.
 
     Distinct from ``shape_bare_config_default_none``: an explicit ``= None`` is
@@ -97,62 +96,57 @@ def shape_optional_without_default():
     defaulted to None in v1 and is REQUIRED in v2, so a provider whose config
     was constructible with no arguments stops being so.
     """
-    from opal_common.fetcher.events import FetcherConfig
-
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str]  # no default - this is the trap
+            dsn: str | None  # no default - this is the trap
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
-        built = Cfg()
-    except Exception as exc:  # noqa: BLE001
+        built = Cfg()  # ty: ignore[missing-argument]  # trap 1: v1 defaulted dsn to None
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(constructible_with_no_args=True, value=built.dsn)
 
 
-def shape_inner_class_config():
+def shape_inner_class_config() -> dict[str, Any]:
     """An inner ``class Config`` instead of ``model_config``."""
-    from opal_common.fetcher.events import FetcherConfig
-
     try:
 
         class Cfg(FetcherConfig):
-            token: Optional[str] = None
+            token: str | None = None
 
             class Config:
                 allow_population_by_field_name = True
                 use_enum_values = True
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(token="t").token)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
-def shape_v1_validator():
+def shape_v1_validator() -> dict[str, Any]:
     """``@validator`` rather than ``@field_validator``."""
-    from opal_common.fetcher.events import FetcherConfig
-
     try:
-        from pydantic import validator
+        from pydantic import validator  # noqa: PLC0415  # ty: ignore[deprecated]  # the v1 shape under test
 
         class Cfg(FetcherConfig):
-            port: Optional[int] = None
+            port: int | None = None
 
-            @validator("port")
-            def _check(cls, v):  # noqa: N805
+            @validator("port")  # ty: ignore[deprecated]  # the v1 shape under test
+            def _check(cls, v: int | None) -> int | None:
                 if v is not None and v < 0:
-                    raise ValueError("port must be >= 0")
+                    msg = "port must be >= 0"
+                    raise ValueError(msg)  # noqa: TRY301  # the validator's own raise
                 return v
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
@@ -160,133 +154,124 @@ def shape_v1_validator():
         try:
             Cfg(port=-1)
             enforced = False
-        except Exception:  # noqa: BLE001 - the validator firing is the point
+        except Exception:
             enforced = True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=good, validator_enforced=enforced)
 
 
-def shape_bare_root_validator():
+def shape_bare_root_validator() -> dict[str, Any]:
     """A bare ``@root_validator`` - the one break that happens at IMPORT."""
-    from opal_common.fetcher.events import FetcherConfig
-
     try:
-        from pydantic import root_validator
+        from pydantic import root_validator  # noqa: PLC0415  # ty: ignore[deprecated]  # the v1 shape under test
 
         class Cfg(FetcherConfig):
-            a: Optional[str] = None
-            b: Optional[str] = None
+            a: str | None = None
+            b: str | None = None
 
-            @root_validator
-            def _both_or_neither(cls, values):  # noqa: N805
+            @root_validator  # ty: ignore[deprecated, no-matching-overload]  # the v1 shape under test
+            def _both_or_neither(cls, values: dict[str, Any]) -> dict[str, Any]:
                 return values
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(a="x").a)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
-def shape_root_validator_pre_true():
+def shape_root_validator_pre_true() -> dict[str, Any]:
     """``@root_validator(pre=True)`` - the explicitly-parameterised form."""
-    from opal_common.fetcher.events import FetcherConfig
-
     try:
-        from pydantic import root_validator
+        from pydantic import root_validator  # noqa: PLC0415  # ty: ignore[deprecated]  # the v1 shape under test
 
         class Cfg(FetcherConfig):
-            a: Optional[str] = None
+            a: str | None = None
 
-            @root_validator(pre=True)
-            def _normalise(cls, values):  # noqa: N805
+            @root_validator(pre=True)  # ty: ignore[deprecated]  # the v1 shape under test
+            def _normalise(cls, values: dict[str, Any]) -> dict[str, Any]:
                 return values
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         return _ok(value=Cfg(a="x").a)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
 
 
-def shape_dict_based_parse_event():
+def shape_dict_based_parse_event() -> dict[str, Any]:
     """``parse_event`` built on ``.dict()``, as the tutorial showed."""
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
         def parse_event(event: FetchEvent) -> Ev:
-            return Ev(**event.dict(exclude={"config"}), config=event.config)
+            return Ev(**event.dict(exclude={"config"}), config=event.config)  # ty: ignore[deprecated]  # the v1 shape
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         base = FetchEvent(url="u", fetcher="P", config={"dsn": "d"})
         parsed = parse_event(base)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=getattr(parsed.config, "dsn", None))
 
 
-def shape_alias_only_config():
+def shape_alias_only_config() -> dict[str, Any]:
     """A config populated only by alias - the silent-credential-loss case."""
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-    from pydantic import Field
-
     try:
 
         class Cfg(FetcherConfig):
-            api_key: Optional[str] = Field(None, alias="apiKey")
+            api_key: str | None = Field(None, alias="apiKey")
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Cfg] = None
+            config: Cfg | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u", config=Cfg(apiKey="SECRET"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
-    return _ok(value=event.config.api_key, preserved=event.config.api_key == "SECRET")
+    # Built with a Cfg just above.
+    config = cast("Cfg", event.config)
+    return _ok(value=config.api_key, preserved=config.api_key == "SECRET")
 
 
-def shape_subclassed_config_extra_field():
+def shape_subclassed_config_extra_field() -> dict[str, Any]:
     """A config subclass adding a field the declared type does not know."""
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
     try:
 
         class Base(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
         class Extended(Base):
-            extra: Optional[str] = None
+            extra: str | None = None
 
         class Ev(FetchEvent):
             fetcher: str = "P"
-            config: Optional[Base] = None
+            config: Base | None = None  # ty: ignore[incompatible-attribute-override]  # the shape
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = Ev(url="u", config=Extended(dsn="d", extra="keepme"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(
         value=getattr(event.config, "extra", None),
@@ -294,26 +279,24 @@ def shape_subclassed_config_extra_field():
     )
 
 
-def shape_config_model_where_dict_declared():
+def shape_config_model_where_dict_declared() -> dict[str, Any]:
     """Passing a config MODEL to the base event, whose field is a dict."""
-    from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
     try:
 
         class Cfg(FetcherConfig):
-            dsn: Optional[str] = None
+            dsn: str | None = None
 
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "import")
 
     try:
         event = FetchEvent(url="u", fetcher="P", config=Cfg(dsn="d"))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _broken(exc, "runtime")
     return _ok(value=(event.config or {}).get("dsn"))
 
 
-SHAPES: Dict[str, Callable[[], Dict[str, Any]]] = {
+SHAPES = {
     "optional_config_annotated": shape_optional_config_annotated,
     "bare_config_default_none": shape_bare_config_default_none,
     "optional_without_default": shape_optional_without_default,
@@ -328,15 +311,27 @@ SHAPES: Dict[str, Callable[[], Dict[str, Any]]] = {
 }
 
 
-def run_all() -> Dict[str, Dict[str, Any]]:
-    out = {}
+def _run(shape: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Runs one shape, recording the warnings it raises instead of letting the caller's filters act.
+
+    A v1 shape warns under v2 (PydanticDeprecatedSince20) and still works: under ``-W error`` the
+    warning would raise and read as a break. The record lists each warning under ``warned``.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        record = shape()
+    if caught:
+        record["warned"] = sorted(
+            {f"{w.category.__name__}: {str(w.message).splitlines()[0][:120]}" for w in caught}
+        )
+    return record
+
+
+def run_all() -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
     for name, fn in SHAPES.items():
         try:
-            out[name] = fn()
-        except Exception as exc:  # noqa: BLE001 - a shape must never kill the sweep
+            out[name] = _run(fn)
+        except Exception as exc:
             out[name] = _broken(exc, "harness")
     return out
-
-
-def shape_names() -> List[str]:
-    return list(SHAPES)

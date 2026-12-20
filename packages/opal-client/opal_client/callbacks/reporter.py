@@ -1,19 +1,22 @@
 import asyncio
 import json
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
-from opal_client.callbacks.register import CallbackConfig, CallbacksRegister
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_common.fetcher.fetch_targets import EntryFetchGuard
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import is_http_error_response, redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import DataUpdateReport
 
-GetUserDataHandler = Callable[[DataUpdateReport], Awaitable[Dict[str, Any]]]
+if TYPE_CHECKING:
+    from opal_client.callbacks.register import CallbackConfig, CallbacksRegister
+    from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+
+GetUserDataHandler = Callable[[DataUpdateReport], Awaitable[dict[str, Any]]]
 
 # Each entry's fetcher ``config`` (auth headers) and inline ``data`` stay out of
 # the payload sent to callbacks.
@@ -38,21 +41,21 @@ def build_callback_payload(report: DataUpdateReport) -> str:
 
 
 def _requests(
-    callbacks: List[CallbackConfig], report_data: str
-) -> List[Tuple[str, HttpFetcherConfig, None]]:
-    """A (url, config, None) fetch request for each callback, each with its
-    own copy of the config carrying the report: the registered configs are
-    shared (GET /callbacks serves them, and DEFAULT_UPDATE_CALLBACK_CONFIG
-    backs every url-only callback)."""
+    callbacks: list[CallbackConfig], report_data: str
+) -> list[tuple[str, HttpFetcherConfig, None]]:
+    """A (url, config, None) fetch request for each callback.
+
+    Each request has its own copy of the config carrying the report: the
+    registered configs are shared (GET /callbacks serves them, and
+    DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback).
+    """
     return [
-        (url, config.model_copy(update={"data": report_data}), None)
-        for url, config in callbacks
+        (url, config.model_copy(update={"data": report_data}), None) for url, config in callbacks
     ]
 
 
 class CallbacksReporter:
-    """Sends a report to the callbacks on the callbacks register, and to the
-    callbacks a data update message names.
+    """Sends a report to the callbacks on the register and those a data update message names.
 
     The operator's callbacks, those on the register and the operator's
     default urls a message names, are sent through a fetcher that checks
@@ -66,10 +69,11 @@ class CallbacksReporter:
     def __init__(
         self,
         register: CallbacksRegister,
-        data_fetcher: Optional[DataFetcher] = None,
-        message_fetcher: Optional[DataFetcher] = None,
+        data_fetcher: DataFetcher | None = None,
+        message_fetcher: DataFetcher | None = None,
     ) -> None:
-        """
+        """Sets the register and the fetchers the reports are sent with.
+
         Args:
             register: The operator's callbacks.
             data_fetcher: Sends the operator's callbacks.
@@ -82,17 +86,20 @@ class CallbacksReporter:
         self._message_fetcher = message_fetcher or DataFetcher(
             entry_guard=EntryFetchGuard(opal_client_config.POLICY_STORE_URL)
         )
-        self._get_user_data_handler: Optional[GetUserDataHandler] = None
+        self._get_user_data_handler: GetUserDataHandler | None = None
 
-    async def start(self):
+    async def start(self) -> None:
+        """Starts both fetchers."""
         await self._fetcher.start()
         await self._message_fetcher.start()
 
-    async def stop(self):
+    async def stop(self) -> None:
+        """Stops both fetchers."""
         await self._fetcher.stop()
         await self._message_fetcher.stop()
 
-    def set_user_data_handler(self, handler: GetUserDataHandler):
+    def set_user_data_handler(self, handler: GetUserDataHandler) -> None:
+        """Sets the handler whose result is sent as each report's ``user_data``."""
         if self._get_user_data_handler is not None:
             logger.warning("set_user_data_handler called and already have a handler.")
         self._get_user_data_handler = handler
@@ -100,9 +107,9 @@ class CallbacksReporter:
     async def report_update_results(
         self,
         report: DataUpdateReport,
-        extra_callbacks: Optional[List[CallbackConfig]] = None,
-        operator_callbacks: Optional[List[CallbackConfig]] = None,
-    ):
+        extra_callbacks: list[CallbackConfig] | None = None,
+        operator_callbacks: list[CallbackConfig] | None = None,
+    ) -> None:
         """Sends ``report`` to the register's callbacks and to those given.
 
         Args:
@@ -119,22 +126,15 @@ class CallbacksReporter:
                 report.user_data = await self._get_user_data_handler(report)
             report_data = build_callback_payload(report)
 
-            # the register's configs should not be None
-            registered = [
-                (entry.url, entry.config or HttpFetcherConfig())
-                for entry in self._register.all()
-            ]
             operator_requests = _requests(
-                registered + (operator_callbacks or []), report_data
+                self._register.to_send() + (operator_callbacks or []), report_data
             )
             publisher_requests = _requests(extra_callbacks or [], report_data)
 
-            # log only the URLs — FetcherConfig may carry Authorization headers and the full report payload.
-            # Callback URLs are user-supplied and can embed credentials, so redact them too.
-            urls = [
-                redact_url(request[0])
-                for request in operator_requests + publisher_requests
-            ]
+            # log only the URLs — FetcherConfig may carry Authorization headers and the full
+            # report payload. Callback URLs are user-supplied and can embed credentials, so
+            # redact them too.
+            urls = [redact_url(request[0]) for request in operator_requests + publisher_requests]
             logger.info("Reporting the update to requested callbacks", urls=urls)
             sends = []
             if operator_requests:
@@ -144,16 +144,16 @@ class CallbacksReporter:
             sent = await asyncio.gather(*sends)
             report_results = [result for results in sent for result in results]
             # log reports which we failed to send
-            for url, config, result in report_results:
+            for url, _config, result in report_results:
                 if isinstance(result, Exception):
                     logger.error(
                         "Failed to send report to {url}, info={exc_info}",
                         url=redact_url(url),
                         exc_info=describe_error(result),
                     )
-                if isinstance(
-                    result, aiohttp.ClientResponse
-                ) and is_http_error_response(result):  # error responses
+                if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(
+                    result
+                ):  # error responses
                     # Not necessarily JSON (e.g. an HTML page from a proxy), and
                     # result.json() would raise ContentTypeError for it.
                     body = await result.text(errors="replace")
@@ -162,7 +162,8 @@ class CallbacksReporter:
                     except json.JSONDecodeError:
                         error_content = body
                     logger.error(
-                        "Failed to send report to {url}, got response code {status} with error: {error}",
+                        "Failed to send report to {url}, got response code {status} "
+                        "with error: {error}",
                         url=redact_url(url),
                         status=result.status,
                         error=error_content,

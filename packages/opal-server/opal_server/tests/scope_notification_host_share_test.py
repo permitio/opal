@@ -1,4 +1,6 @@
-"""Change notifications are built on a pool of threads sized from the CPU
+"""Notifications are built on a pool of threads, and one host's builds hold at most its share.
+
+Change notifications are built on a pool of threads sized from the CPU
 count, and the builds of one source host hold at most SCOPES_GIT_HOST_SHARE
 of them.
 
@@ -22,19 +24,23 @@ import math
 import os
 import threading
 import time
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, cast
 
 import git
 import pytest
 import pytest_asyncio
-from opal_common.git_utils.commit_viewer import CommitViewer
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.git_utils.commit_viewer import CommitViewer, VersionedFile
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.config import opal_server_config
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.scopes import service
 from opal_server.scopes.service import NewCommitsCallbacks
 from opal_server.tests.scope_fakes import RecordingPubSub
+
+type _Cpus = Callable[[int | None], None]
 
 AUTHOR = git.Actor("test", "test@example.com")
 # The guard of a wait for a build: it only turns a hang into a failure.
@@ -42,26 +48,28 @@ START_WITHIN_SECONDS = 30.0
 
 
 class Builds:
-    """Scope clones whose notification builds block in their tree walk until
-    their gate opens; which builds started their walk, and which ended it, in
-    order."""
+    """Scope clones whose notification builds block in their tree walk until their gate opens.
+
+    It records which builds started their walk, and which ended it, in order.
+    """
 
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
         self.pubsub = RecordingPubSub()
-        self.started: List[str] = []
-        self.built: List[str] = []
-        self._gates: Dict[str, threading.Event] = {}
-        self._by_clone_dir: Dict[str, str] = {}
-        self._heads: Dict[str, Tuple[GitPolicyScopeSource, str]] = {}
-        self._syncs: List["asyncio.Task"] = []
+        self.started: list[str] = []
+        self.built: list[str] = []
+        self._gates: dict[str, threading.Event] = {}
+        self._by_clone_dir: dict[str, str] = {}
+        self._heads: dict[str, tuple[GitPolicyScopeSource, str]] = {}
+        self._syncs: list[asyncio.Task[None]] = []
         self._lock = threading.Lock()
 
-    def clone(self, name: str, url: str, blocked: bool = True) -> None:
+    def clone(self, name: str, url: str, *, blocked: bool = True) -> None:
         """A clone of ``url`` with one commit, for the scope ``name``."""
         source = GitPolicyScopeSource(source_type="git", url=url, auth=NoAuthData())
         path = GitPolicyFetcher.repo_clone_path(self.base_dir, source)
         with git.Repo.init(path) as repo:
+            assert repo.working_tree_dir is not None
             policy = Path(repo.working_tree_dir) / "policy" / "a.rego"
             policy.parent.mkdir(parents=True)
             policy.write_text("package a\n")
@@ -74,17 +82,24 @@ class Builds:
         self._by_clone_dir[path.name] = name
         self._heads[name] = (source, head.hexsha)
 
-    def ask(self, name: str) -> "asyncio.Task":
+    def ask(self, name: str) -> asyncio.Task[None]:
         """The first sync of scope ``name`` builds its notification."""
         source, head = self._heads[name]
-        callbacks = NewCommitsCallbacks(self.base_dir, name, source, self.pubsub)
+        callbacks = self._callbacks(name, source)
         sync = asyncio.ensure_future(callbacks.on_update(None, head))
         self._syncs.append(sync)
         return sync
 
+    def _callbacks(self, name: str, source: GitPolicyScopeSource) -> PolicyFetcherCallbacks:
+        """The scope's NewCommitsCallbacks, as the scope's fetcher holds them."""
+        return NewCommitsCallbacks(self.base_dir, name, source, cast(PubSubEndpoint, self.pubsub))
+
     async def end(self) -> None:
-        """Open every gate and wait for every sync: a test that failed with
-        gates closed leaves no sync waiting and no pool thread blocked."""
+        """Open every gate and wait for every sync.
+
+        A test that failed with gates closed leaves no sync waiting and no
+        pool thread blocked.
+        """
         self.open()
         await asyncio.gather(*self._syncs, return_exceptions=True)
 
@@ -96,16 +111,18 @@ class Builds:
         """How many of the builds asked wait for a slot, holding no thread."""
         return len(service._notification_builds_of_process().slots()._waiting)
 
-    def published_scopes(self) -> List[str]:
+    def published_scopes(self) -> list[str]:
         return sorted(
-            {
-                topic.split(":", 1)[0]
-                for topics, _ in self.pubsub.published
-                for topic in topics
-            }
+            {topic.split(":", 1)[0] for topics, _ in self.pubsub.published for topic in topics}
         )
 
-    def walk(self, files, viewer: CommitViewer, *args, **kwargs):
+    def walk(
+        self,
+        files: Callable[..., Iterable[VersionedFile]],
+        viewer: CommitViewer,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Iterator[VersionedFile]:
         """CommitViewer.files, once the clone's gate opens."""
         name = self._by_clone_dir[Path(viewer._repo.working_dir).name]
         with self._lock:
@@ -118,7 +135,7 @@ class Builds:
 
 
 @pytest_asyncio.fixture
-async def builds(tmp_path, monkeypatch):
+async def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Builds]:
     builds = Builds(tmp_path / "opal")
     files = CommitViewer.files
     monkeypatch.setattr(
@@ -131,18 +148,17 @@ async def builds(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def cpus(monkeypatch):
-    """The process may run on this many CPUs (None: unknown), for a pool made
-    afresh."""
+def cpus(monkeypatch: pytest.MonkeyPatch) -> _Cpus:
+    """The process may run on this many CPUs (None: unknown), for a pool made afresh."""
 
-    def _cpus(count: Optional[int]) -> None:
+    def _cpus(count: int | None) -> None:
         monkeypatch.setattr(os, "process_cpu_count", lambda: count)
         monkeypatch.setattr(service, "_notification_builds", None)
 
     return _cpus
 
 
-async def _until(condition, within: float = START_WITHIN_SECONDS) -> bool:
+async def _until(condition: Callable[[], object], within: float = START_WITHIN_SECONDS) -> bool:
     deadline = time.monotonic() + within
     while not condition():
         if time.monotonic() >= deadline:
@@ -151,22 +167,26 @@ async def _until(condition, within: float = START_WITHIN_SECONDS) -> bool:
     return True
 
 
-async def _end(sync: "asyncio.Task"):
-    """What ``sync`` returns once it ends; a sync that never ends fails the
-    test rather than hang it."""
+async def _end[T](sync: asyncio.Task[T]) -> T:
+    """What ``sync`` returns once it ends; a sync that never ends fails the test.
+
+    It fails the test rather than hang it.
+    """
     assert await _until(sync.done), f"{sync} never ended"
     return await sync
 
 
-def _started_of(builds: Builds, prefix: str) -> List[str]:
+def _started_of(builds: Builds, prefix: str) -> list[str]:
     return [name for name in builds.started if name.startswith(prefix)]
 
 
 @pytest.mark.asyncio
 async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_share(
-    builds, cpus
-):
-    """With a pool of 4, two blocked builds of host A hold A's share (half the
+    builds: Builds, cpus: _Cpus
+) -> None:
+    """Two blocked builds of host A hold A's share; host B builds at once, and A's third waits.
+
+    With a pool of 4, two blocked builds of host A hold A's share (half the
     threads): a build of host B starts at once, and a third build of A waits,
     holding no thread, until one of A's ends.
 
@@ -202,10 +222,15 @@ async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_shar
 
 
 @pytest.mark.asyncio
-async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpus):
-    """A's builds held back start one by one as A's threads come free, in
+async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(
+    builds: Builds, cpus: _Cpus
+) -> None:
+    """A's held builds start in the order they asked, and another host's build passes them.
+
+    A's builds held back start one by one as A's threads come free, in
     the order they asked, while another host's build asked among them passes
-    them."""
+    them.
+    """
     cpus(4)
     for name in ("a1", "a2"):
         builds.clone(name, f"https://a.example.com/org/{name}.git")
@@ -236,14 +261,16 @@ async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cpu_count, threads",
+    ("cpu_count", "threads"),
     [(1, 2), (32, 8), (None, 2)],
     ids=["1 CPU: 2 threads", "32 CPUs: 8 threads", "CPU count unknown: 2 threads"],
 )
 async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
-    builds, cpus, cpu_count, threads
-):
-    """Builds of ten hosts, each blocked: as many run at once as the pool
+    builds: Builds, cpus: _Cpus, cpu_count: int | None, threads: int
+) -> None:
+    """Blocked builds of ten hosts: as many run at once as the pool has threads.
+
+    Builds of ten hosts, each blocked: as many run at once as the pool
     has threads, and the others wait for one.
 
     Fails before for 32 CPUs: the pool had 2 threads whatever the CPU
@@ -256,9 +283,9 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(
-        lambda: len(builds.started) + builds.held_back() == len(names)
-    ), f"{builds.started} run and {builds.held_back()} wait"
+    assert await _until(lambda: len(builds.started) + builds.held_back() == len(names)), (
+        f"{builds.started} run and {builds.held_back()} wait"
+    )
     assert len(builds.started) == threads, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -267,7 +294,7 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "share, held",
+    ("share", "held"),
     [(0.5, 4), (0.3, 2), (0.1, 1), (1.0, 7), (0.0, 7), (math.nan, 7)],
     ids=[
         "half: 4 of 8",
@@ -279,12 +306,15 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
     ],
 )
 async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
-    builds, cpus, monkeypatch, share, held
-):
-    """With a pool of 8, once a build of host B was asked, host A's seven
+    builds: Builds, cpus: _Cpus, monkeypatch: pytest.MonkeyPatch, share: float, held: int
+) -> None:
+    """SCOPES_GIT_HOST_SHARE sets how many of the pool's threads one host's builds hold.
+
+    With a pool of 8, once a build of host B was asked, host A's seven
     blocked builds run ``held`` at once: SCOPES_GIT_HOST_SHARE of the
     threads, rounded down and at least one; every thread with a share that
-    sets no limit per host."""
+    sets no limit per host.
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", share)
     cpus(8)
     builds.clone("b1", "https://b.example.com/org/b1.git", blocked=False)
@@ -295,9 +325,9 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(
-        lambda: len(_started_of(builds, "a")) + builds.held_back() == len(names)
-    ), f"{builds.started} run and {builds.held_back()} wait"
+    assert await _until(lambda: len(_started_of(builds, "a")) + builds.held_back() == len(names)), (
+        f"{builds.started} run and {builds.held_back()} wait"
+    )
     assert len(_started_of(builds, "a")) == held, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -306,12 +336,15 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
 @pytest.mark.asyncio
 async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(
-    builds, cpus
-):
-    """As for the git slots (SCOPES_GIT_MAX_WORKERS), the share holds once
+    builds: Builds, cpus: _Cpus
+) -> None:
+    """The share holds only once builds of more than one host were asked.
+
+    As for the git slots (SCOPES_GIT_MAX_WORKERS), the share holds once
     builds of more than one host were asked: until then nothing is kept for
     hosts that never build. Once one is asked, A's further builds wait for
-    A's share, and B's build passes them."""
+    A's share, and B's build passes them.
+    """
     cpus(4)
     names = [f"a{i}" for i in range(1, 6)]
     for name in names:
@@ -333,11 +366,14 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(
 
 @pytest.mark.asyncio
 async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
-    builds, cpus, monkeypatch
-):
-    """POLICY_REPO_URL's clones and fetches count for no host (share_host),
+    builds: Builds, cpus: _Cpus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLICY_REPO_URL's builds count for no host.
+
+    POLICY_REPO_URL's clones and fetches count for no host (share_host),
     and so do its builds: one starts while the builds of its URL's host
-    hold their share."""
+    hold their share.
+    """
     default_url = "https://a.example.com/org/default.git"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", default_url)
     cpus(4)
@@ -359,9 +395,11 @@ async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
 
 @pytest.mark.asyncio
 async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one(
-    builds, cpus
-):
-    """With a pool of 2 (one thread a host): a sync cancelled while its build
+    builds: Builds, cpus: _Cpus
+) -> None:
+    """A sync cancelled while its build waits or runs leaves no thread taken past the build.
+
+    With a pool of 2 (one thread a host): a sync cancelled while its build
     waits for its host never builds, and leaves no thread taken; a sync
     cancelled while its build runs keeps its host's thread until the build
     ends, which no cancel stops.

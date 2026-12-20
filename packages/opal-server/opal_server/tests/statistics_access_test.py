@@ -12,15 +12,13 @@ list every scope (``GET /scopes``). With authentication off they answer any
 request, as before.
 """
 
-from typing import Dict
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
-from opal_common.authentication.types import JWTAlgorithm
+from opal_common.authentication.types import JWTAlgorithm, JWTClaims
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
@@ -29,6 +27,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID
 from opal_server.server import OpalServer
 from opal_server.statistics import ChannelStats, OpalStatistics, init_statistics_router
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     AUDIENCE,
@@ -59,15 +58,15 @@ REFUSED_LOG = {
 
 
 @pytest.fixture(autouse=True)
-def one_cached_repo(monkeypatch):
+def one_cached_repo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", {SOURCE_ID: object()})
 
 
-def _headers(token: str) -> Dict[str, str]:
+def _headers(token: str) -> dict[str, str]:
     return dict([get_authorization_header(token)])
 
 
-def _authenticator(auth_on: bool = True) -> JWTAuthenticator:
+def _authenticator(*, auth_on: bool = True) -> JWTAuthenticator:
     signer = JWTSigner(
         private_key=PRIVATE_KEY if auth_on else None,
         public_key=PRIVATE_KEY.public_key() if auth_on else None,
@@ -80,37 +79,38 @@ def _authenticator(auth_on: bool = True) -> JWTAuthenticator:
 
 
 def _stats_with_one_client() -> OpalStatistics:
-    stats = OpalStatistics(endpoint=None)
+    stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     stats.state.clients[CLIENT_ID] = [
         ChannelStats(rpc_id=RPC_ID, client_id=CLIENT_ID, topics=[A_DATA])
     ]
     return stats
 
 
-def _get(route: str, headers: Dict[str, str], auth_on: bool = True) -> Response:
-    """GET ``route`` while one client is connected with ``QUERY`` and
-    subscribed to ``A_DATA``, and the git fetcher caches one repository."""
+def _get(route: str, headers: dict[str, str], *, auth_on: bool = True) -> Response:
+    """GET ``route`` while one client is connected and one repository is cached.
+
+    The client is connected with ``QUERY`` and subscribed to ``A_DATA``, and
+    the git fetcher caches one repository.
+    """
     app = FastAPI()
     if route == CLIENT_INFO:
         pubsub = _pubsub() if auth_on else _pubsub_without_auth()
         app.include_router(pubsub.api_router)
-        with pubsub.client_tracker.new_client(
-            "10.0.0.1", 4242, QueryParams(QUERY)
-        ) as client_info:
+        with pubsub.client_tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)) as client_info:
             client_info.subscribed_topics.add(A_DATA)
             return TestClient(app).get(route, headers=headers)
     if route == CACHE_STATS:
         register_internal_stats_route(
-            app, enabled=True, authenticator=_authenticator(auth_on)
+            app, enabled=True, authenticator=_authenticator(auth_on=auth_on)
         )
     else:
         app.include_router(
-            init_statistics_router(_stats_with_one_client(), _authenticator(auth_on))
+            init_statistics_router(_stats_with_one_client(), _authenticator(auth_on=auth_on))
         )
     return TestClient(app).get(route, headers=headers)
 
 
-def _assert_answers(route: str, response: Response):
+def _assert_answers(route: str, response: Response) -> None:
     assert response.status_code == 200
     body = response.json()
     if route == "/statistics":
@@ -124,7 +124,7 @@ def _assert_answers(route: str, response: Response):
         assert body["repos_keys"] == [SOURCE_ID]
 
 
-def _assert_refused(response: Response):
+def _assert_refused(response: Response) -> None:
     assert response.status_code == 401
     for listed in (CLIENT_ID, RPC_ID, ORG_ID, A_DATA, "client_count", SOURCE_ID):
         assert listed not in response.text
@@ -135,7 +135,7 @@ def _assert_refused(response: Response):
     "claims",
     [{"peer_type": "datasource"}],
 )
-def test_a_datasource_token_may_read_the_statistics(route, claims):
+def test_a_datasource_token_may_read_the_statistics(route: str, claims: JWTClaims) -> None:
     _assert_answers(route, _get(route, _headers(_token(**claims))))
 
 
@@ -163,7 +163,7 @@ def test_a_datasource_token_may_read_the_statistics(route, claims):
         "None",
     ],
 )
-def test_any_other_token_may_not_read_the_statistics(route, claims):
+def test_any_other_token_may_not_read_the_statistics(route: str, claims: JWTClaims) -> None:
     with capture_logs() as logs:
         response = _get(route, _headers(_token(**claims)))
     _assert_refused(response)
@@ -176,7 +176,9 @@ def test_any_other_token_may_not_read_the_statistics(route, claims):
     [{}, _headers("not-a-token"), {"Authorization": "Basic dXNlcjpwYXNz"}],
     ids=["no token", "garbage", "not a bearer token"],
 )
-def test_a_request_without_a_valid_token_may_not_read_the_statistics(route, headers):
+def test_a_request_without_a_valid_token_may_not_read_the_statistics(
+    route: str, headers: dict[str, str]
+) -> None:
     _assert_refused(_get(route, headers))
 
 
@@ -186,12 +188,14 @@ def test_a_request_without_a_valid_token_may_not_read_the_statistics(route, head
     [{}, _headers(_token(peer_type="client")), _headers("not-a-token")],
     ids=["no token", "client", "garbage"],
 )
-def test_with_authentication_off_any_request_may_read_the_statistics(route, headers):
+def test_with_authentication_off_any_request_may_read_the_statistics(
+    route: str, headers: dict[str, str]
+) -> None:
     _assert_answers(route, _get(route, headers, auth_on=False))
 
 
 @pytest.mark.parametrize("route", STATISTICS_ROUTES)
-def test_with_statistics_off_a_client_token_is_refused_before_the_501(route):
+def test_with_statistics_off_a_client_token_is_refused_before_the_501(route: str) -> None:
     app = FastAPI()
     app.include_router(init_statistics_router(None, _authenticator()))
     client = TestClient(app)
@@ -203,19 +207,15 @@ def test_with_statistics_off_a_client_token_is_refused_before_the_501(route):
     assert off.status_code == 501
 
 
-def test_with_the_flag_off_the_cache_stats_route_is_not_mounted():
+def test_with_the_flag_off_the_cache_stats_route_is_not_mounted() -> None:
     app = FastAPI()
     register_internal_stats_route(app, enabled=False, authenticator=_authenticator())
-    response = TestClient(app).get(
-        CACHE_STATS, headers=_headers(_token(peer_type="datasource"))
-    )
+    response = TestClient(app).get(CACHE_STATS, headers=_headers(_token(peer_type="datasource")))
     assert response.status_code == 404
 
 
-def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
-    monkeypatch.setattr(
-        opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats
-    )
+def _server_app(monkeypatch: pytest.MonkeyPatch, *, debug_internal_stats: bool) -> FastAPI:
+    monkeypatch.setattr(opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats)
     return OpalServer(
         init_policy_watcher=False,
         broadcaster_uri=None,
@@ -223,16 +223,15 @@ def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
     ).app
 
 
-def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch):
-    """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is
-    on.
+def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is on.
 
     The tests above exercise register_internal_stats_route() on a bare
     FastAPI app; this one covers the wiring in server.py itself —
     without it, removing the register_internal_stats_route() call from
     _init_fast_api_app would leave every unit test green.
     """
-    response = TestClient(_server_app(monkeypatch, True)).get(CACHE_STATS)
+    response = TestClient(_server_app(monkeypatch, debug_internal_stats=True)).get(CACHE_STATS)
     assert response.status_code == 200
     assert set(response.json()) == {
         "pid",
@@ -248,6 +247,6 @@ def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch):
     }
 
 
-def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch):
-    response = TestClient(_server_app(monkeypatch, False)).get(CACHE_STATS)
+def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = TestClient(_server_app(monkeypatch, debug_internal_stats=False)).get(CACHE_STATS)
     assert response.status_code == 404

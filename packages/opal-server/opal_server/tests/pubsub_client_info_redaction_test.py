@@ -1,4 +1,4 @@
-"""Client info must mask sensitive websocket query param values.
+"""Client info lists the open connections, and masks sensitive query param values.
 
 ``/pubsub_client_info`` reports each connected client's websocket query
 params. Values of keys OPAL's log redaction masks (``is_sensitive_name``,
@@ -27,7 +27,7 @@ EXPECTED_PARAMS = {
 }
 
 
-def test_client_tracker_masks_sensitive_query_params():
+def test_client_tracker_masks_sensitive_query_params() -> None:
     tracker = ClientTracker()
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)) as client_info:
@@ -49,18 +49,14 @@ SECRET_WORD_PARAMS = [
 ]
 
 
-def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
-    values = {
-        name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)
-    }
+def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word() -> None:
+    values = {name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)}
     query = "&".join(f"{name}={value}" for name, value in values.items())
     tracker = ClientTracker()
 
-    with tracker.new_client(
-        "10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")
-    ) as client_info:
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")) as client_info:
         assert client_info.query_params == {
-            **{name: "***" for name in SECRET_WORD_PARAMS},
+            **dict.fromkeys(SECRET_WORD_PARAMS, "***"),
             "region": "eu-1",
         }
         for value in values.values():
@@ -68,14 +64,35 @@ def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
 
 
 @pytest.mark.parametrize("name", ["keyword", "monkey", "author", "tokens_count"])
-def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name):
+def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name: str) -> None:
     tracker = ClientTracker()
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{name}=v")) as client_info:
         assert client_info.query_params == {name: "v"}
 
 
-def test_pubsub_client_info_route_masks_sensitive_query_params():
+def _fail_a_connection(tracker: ClientTracker) -> None:
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)):
+        msg = "the broadcast backbone is down"
+        raise ConnectionError(msg)
+
+
+def test_a_connection_that_fails_is_not_listed() -> None:
+    """Nor does it take with it the client's other connection, which shares its record."""
+    tracker = ClientTracker()
+
+    with pytest.raises(ConnectionError):
+        _fail_a_connection(tracker)
+    assert tracker.clients() == {}
+
+    with tracker.new_client("10.0.0.1", 4243, QueryParams(QUERY)):
+        with pytest.raises(ConnectionError):
+            _fail_a_connection(tracker)
+        assert tracker.clients().keys() == {"fake-client"}
+    assert tracker.clients() == {}
+
+
+def test_pubsub_client_info_route_masks_sensitive_query_params() -> None:
     pubsub = _pubsub_without_auth()
     app = FastAPI()
     app.include_router(pubsub.api_router)

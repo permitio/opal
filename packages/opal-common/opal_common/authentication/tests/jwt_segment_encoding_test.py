@@ -1,7 +1,7 @@
 """How JWTVerifier treats the base64url encoding of a token's signature.
 
-Both behaviours come from PyJWT, not OPAL, and are why requirements.txt floors
-pyjwt at 2.15.1:
+Both behaviours come from PyJWT, not OPAL, and are why opal-common's
+pyproject.toml floors pyjwt at 2.15.1:
 
 - PyJWT 2.14.0 rejects a non-canonical signature segment (one whose unused
   trailing bits are set), closing GHSA-hxm8-2xgr-2p9m: such a token decodes
@@ -28,9 +28,7 @@ B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 
 def _verifier() -> JWTVerifier:
-    verifier = JWTVerifier(
-        PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER
-    )
+    verifier = JWTVerifier(PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER)
     assert verifier.enabled
     return verifier
 
@@ -46,12 +44,12 @@ def _with_signature(token: str, signature: str) -> str:
     return f"{header}.{payload}.{signature}"
 
 
-def test_canonical_token_verifies():
+def test_canonical_token_verifies() -> None:
     token = _signed()
     assert _verifier().verify(token)["iss"] == ISSUER
 
 
-def test_padded_signature_verifies():
+def test_padded_signature_verifies() -> None:
     token = _signed()
     signature = token.split(".")[2]
     # A 2048-bit RSA signature is 256 bytes: 342 base64url characters, which
@@ -61,7 +59,7 @@ def test_padded_signature_verifies():
     assert _verifier().verify(padded)["iss"] == ISSUER
 
 
-def test_non_canonical_signature_is_rejected():
+def test_non_canonical_signature_is_rejected() -> None:
     token = _signed()
     signature = token.split(".")[2]
     # 342 characters carry 2052 bits for a 2048-bit signature, so the low 4

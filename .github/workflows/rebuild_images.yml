@@ -436,13 +436,15 @@ jobs:
           exit "$code"
 
   # As on_release.yml's attest-images: a rebuild pushes new digests under the release tag, and
-  # each gets a build provenance attestation signed by this workflow, from the branch it ran on.
+  # each gets a build provenance attestation and an SBOM attestation signed by this workflow, from
+  # the branch it ran on.
   # Not on a dry run, which publishes nothing: verify is skipped with publish, and this job with it.
   attest-images:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read  # the checkout that holds the script which names the SBOM's predicate
       id-token: write  # the GitHub ID token the signing certificate is issued for
       attestations: write  # keeps each attestation with the repository
     strategy:
@@ -458,6 +460,11 @@ jobs:
           - name: server
             repository: permitio/opal-server
     steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Fetch the pushed digest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -483,23 +490,54 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: false
 
-      - name: Check the attestation through GitHub's API
+      # The SBOM of the same digest, in SPDX JSON, made by Syft from the registry's copy of the image
+      # and attested by this workflow next to the provenance above.
+      - name: Make the SBOM of ${{ matrix.name }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest the SBOM of ${{ matrix.name }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          push-to-registry: false
+
+      # The check runs sbom_predicate.py, written for the packages' Python: the runner's python3 is
+      # older.
+      - name: Python setup
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Check the attestations through GitHub's API
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
-        run: >-
-          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
-          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml"
-          --source-ref "$GITHUB_REF"
+          SBOM: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+        run: |
+          predicate=$(python3 .github/scripts/sbom_predicate.py "$SBOM")
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml" \
+            --source-ref "$GITHUB_REF"
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml" \
+            --source-ref "$GITHUB_REF" --predicate-type "$predicate"
 
-  # A scheduled or manual rebuild that failed, other than a dry run: a notice to the security
-  # Slack channel that names the failed jobs.
+  # A scheduled or manual rebuild that failed or was cancelled, other than a dry run: a notice to
+  # the R&D Slack channel that names the release and the jobs that did not pass, through
+  # .github/scripts/rebuild-slack.ts. The tag is an input, so the text is a baseline message.
   notify:
     needs: [resolve, build, test, publish, verify, attest-images]
-    if: ${{ !cancelled() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    if: ${{ always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: security-scan
     permissions:
       contents: read
     steps:
@@ -507,14 +545,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
       - name: Post to Slack
         env:
           NEEDS: ${{ toJSON(needs) }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
-        run: |
-          body=$RUNNER_TEMP/failed-jobs.txt
-          jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
-            | "• \(.key): \(.value.result)"' <<<"$NEEDS" >"$body"
-          .github/scripts/notify.sh "image rebuild ${TAG:-of the latest release}" "failed" "$body"
+          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/rebuild-slack.ts

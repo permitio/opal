@@ -1,5 +1,4 @@
-"""Stdlib records routed through ``InterceptHandler`` keep their caller's
-identity.
+"""Stdlib records routed through ``InterceptHandler`` keep their caller's identity.
 
 ``ModuleFilter`` and everything that reads ``record["name"]`` or
 ``record["function"]`` downstream depend on it.
@@ -9,8 +8,9 @@ import _thread
 import asyncio
 import logging
 import time
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING
 
 import pytest
 from loguru import logger
@@ -18,16 +18,20 @@ from opal_common.logging_utils.filter import ModuleFilter
 from opal_common.logging_utils.formatter import Formatter
 from opal_common.logging_utils.intercept import InterceptHandler
 
-Record = Dict[str, Any]
+if TYPE_CHECKING:
+    from loguru import Record
+
 
 _PACKAGE = __name__.split(".")[0]
 _PARENT_MODULE = __name__.rpartition(".")[0]
 
 
 @contextmanager
-def _intercepted(logger_name: str) -> Iterator[logging.Logger]:
-    """Routes one stdlib logger through the handler, as ``configure_logs``
-    does, and restores it after."""
+def _intercepted(logger_name: str) -> Generator[logging.Logger]:
+    """Routes one stdlib logger through the handler, as ``configure_logs`` does.
+
+    Restores the logger after.
+    """
     stdlib = logging.getLogger(logger_name)
     handler = InterceptHandler()
     saved_level, saved_propagate = stdlib.level, stdlib.propagate
@@ -50,10 +54,10 @@ def stdlib_logger() -> Iterator[logging.Logger]:
 
 @contextmanager
 def _captured_records(
-    module_filter: Optional[ModuleFilter] = None,
-    formatter: Optional[Formatter] = None,
-) -> Iterator[List[Record]]:
-    records: List[Record] = []
+    module_filter: ModuleFilter | None = None,
+    formatter: Formatter | None = None,
+) -> Generator[list[Record]]:
+    records: list[Record] = []
     sink_id = logger.add(
         lambda message: records.append(message.record),
         level="DEBUG",
@@ -67,9 +71,14 @@ def _captured_records(
         logger.remove(sink_id)
 
 
+def _fail() -> None:
+    msg = "probe"
+    raise ValueError(msg)
+
+
 def _log_exception(stdlib: logging.Logger) -> None:
     try:
-        raise ValueError("probe")
+        _fail()
     except ValueError:
         stdlib.exception("probe")
 
@@ -85,7 +94,7 @@ def _log_exception(stdlib: logging.Logger) -> None:
 )
 def test_record_keeps_its_callers_module_and_function(
     stdlib_logger: logging.Logger, call_site: Callable[[logging.Logger], None]
-):
+) -> None:
     with _captured_records() as records:
         call_site(stdlib_logger)
 
@@ -97,20 +106,21 @@ def test_record_keeps_its_callers_module_and_function(
 
 def test_exception_record_keeps_its_caller_and_traceback(
     stdlib_logger: logging.Logger,
-):
+) -> None:
     with _captured_records() as records:
         _log_exception(stdlib_logger)
 
     (record,) = records
     assert record["name"] == __name__
     assert record["function"] == "_log_exception"
-    assert record["exception"].type is ValueError
-    assert record["exception"].traceback is not None
+    exception = record["exception"]
+    assert exception is not None
+    assert exception.type is ValueError
+    assert exception.traceback is not None
 
 
-def test_library_record_keeps_the_librarys_module_name():
-    """A real library call site, not one in this file: the case the module
-    lists are written for."""
+def test_library_record_keeps_the_module_name_of_the_library() -> None:
+    """A real library call site, not one in this file: the case the module lists are written for."""
     with _intercepted("asyncio"), _captured_records() as records:
         asyncio.SelectorEventLoop().close()
 
@@ -120,7 +130,7 @@ def test_library_record_keeps_the_librarys_module_name():
 
 
 @pytest.mark.parametrize(
-    "module_filter, delivered",
+    ("module_filter", "delivered"),
     [
         pytest.param(ModuleFilter(exclude_list=[_PACKAGE]), False, id="excluded"),
         pytest.param(
@@ -129,14 +139,12 @@ def test_library_record_keeps_the_librarys_module_name():
             id="included-over-excluded",
         ),
         pytest.param(ModuleFilter(exclude_list=["other"]), True, id="other-excluded"),
-        pytest.param(
-            ModuleFilter(exclude_list=["logging"]), True, id="logging-excluded"
-        ),
+        pytest.param(ModuleFilter(exclude_list=["logging"]), True, id="logging-excluded"),
     ],
 )
 def test_module_filter_acts_on_the_callers_name(
-    stdlib_logger: logging.Logger, module_filter: ModuleFilter, delivered: bool
-):
+    stdlib_logger: logging.Logger, module_filter: ModuleFilter, *, delivered: bool
+) -> None:
     with _captured_records(module_filter) as records:
         stdlib_logger.info("probe")
 
@@ -145,16 +153,15 @@ def test_module_filter_acts_on_the_callers_name(
 
 def test_record_logged_straight_from_c_keeps_the_last_frame(
     stdlib_logger: logging.Logger,
-):
-    """``_thread`` runs the logging method with no Python frame above it, so no
-    frame in the walk is outside the ``logging`` module."""
+) -> None:
+    """``_thread`` runs the logging method with no Python frame above it.
+
+    So no frame in the walk is outside the ``logging`` module.
+    """
     with _captured_records(ModuleFilter(exclude_list=["other"])) as records:
         _thread.start_new_thread(stdlib_logger.warning, ("probe",))
         deadline = time.monotonic() + 30
-        while (
-            not any(r["message"] == "probe" for r in records)
-            and time.monotonic() < deadline
-        ):
+        while not any(r["message"] == "probe" for r in records) and time.monotonic() < deadline:
             time.sleep(0.01)
 
     (record,) = [r for r in records if r["message"] == "probe"]
@@ -164,13 +171,15 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
 
 def test_record_without_a_module_name_reaches_the_sink(
     stdlib_logger: logging.Logger,
-):
-    """``exec`` with globals that lack ``__name__`` gives loguru no name for
-    the frame, which ``Formatter`` shows as an empty name."""
+) -> None:
+    """``exec`` with globals that lack ``__name__`` gives loguru no name for the frame.
+
+    ``Formatter`` shows that as an empty name.
+    """
     module_filter = ModuleFilter(exclude_list=["other"])
     formatter = Formatter("{name} {message}")
     with _captured_records(module_filter, formatter) as records:
-        exec("stdlib.info('probe')", {"stdlib": stdlib_logger})
+        exec("stdlib.info('probe')", {"stdlib": stdlib_logger})  # noqa: S102  # constant code, globals without __name__
 
     (record,) = records
     assert record["name"] is None

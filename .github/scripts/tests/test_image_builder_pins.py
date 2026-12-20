@@ -16,6 +16,7 @@ relying on BuildKit's default.
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -32,21 +33,19 @@ BUILDKIT = re.compile(rf"image=moby/buildkit:v\d+\.\d+\.\d+{DIGEST}")
 SYFT = re.compile(rf"generator=docker/buildkit-syft-scanner:\d+\.\d+\.\d+{DIGEST}")
 
 
-def build_job(file_name: str) -> dict:
+def build_job(file_name: str) -> dict[str, Any]:
     jobs = yaml.safe_load((WORKFLOWS / file_name).read_text())["jobs"]
     return jobs[BUILD_JOBS[file_name]]
 
 
-def with_of(job: dict, action: str) -> dict:
+def with_of(job: dict[str, Any], action: str) -> dict[str, Any]:
     (step,) = [
-        step
-        for step in job.get("steps") or []
-        if step.get("uses", "").startswith(f"{action}@")
+        step for step in job.get("steps") or [] if step.get("uses", "").startswith(f"{action}@")
     ]
     return step.get("with") or {}
 
 
-def pins(file_name: str) -> tuple[str, str, str]:
+def pins(file_name: str) -> tuple[Any, Any, Any]:
     """The binfmt image, the BuildKit driver option and the SBOM generator."""
     job = build_job(file_name)
     (generator,) = re.findall(
@@ -60,13 +59,12 @@ def pins(file_name: str) -> tuple[str, str, str]:
 
 
 @pytest.fixture(params=sorted(BUILD_JOBS))
-def file_name(request) -> str:
-    return request.param
+def file_name(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
 
 
-def test_runs_binfmt_by_version_and_digest_for_arm64_only(file_name):
-    """setup-qemu-action's own cache of the image is off: it is pulled by its
-    digest."""
+def test_runs_binfmt_by_version_and_digest_for_arm64_only(file_name: str) -> None:
+    """setup-qemu-action's own cache of the image is off: it is pulled by its digest."""
     qemu = with_of(build_job(file_name), "docker/setup-qemu-action")
 
     assert BINFMT.fullmatch(qemu["image"]), qemu["image"]
@@ -74,27 +72,25 @@ def test_runs_binfmt_by_version_and_digest_for_arm64_only(file_name):
     assert qemu["cache-image"] is False
 
 
-def test_builds_with_buildkit_by_version_and_digest(file_name):
+def test_builds_with_buildkit_by_version_and_digest(file_name: str) -> None:
     buildx = with_of(build_job(file_name), "docker/setup-buildx-action")
 
     assert BUILDKIT.fullmatch(buildx["driver-opts"]), buildx["driver-opts"]
 
 
-def test_writes_the_sbom_with_the_syft_scanner_by_version_and_digest(file_name):
+def test_writes_the_sbom_with_the_syft_scanner_by_version_and_digest(file_name: str) -> None:
     _, _, generator = pins(file_name)
 
     assert SYFT.fullmatch(generator), generator
 
 
-def test_asks_for_the_slsa_provenance_version_verify_reads(file_name):
-    provenance = str(
-        with_of(build_job(file_name), "docker/build-push-action")["provenance"]
-    )
+def test_asks_for_the_slsa_provenance_version_verify_reads(file_name: str) -> None:
+    provenance = str(with_of(build_job(file_name), "docker/build-push-action")["provenance"])
 
     assert re.findall(r"mode=max[^' ]*", provenance) == ["mode=max,version=v1"]
 
 
-def test_the_release_and_the_rebuild_pin_the_same_images():
+def test_the_release_and_the_rebuild_pin_the_same_images() -> None:
     assert pins("on_release.yml") == pins("rebuild_images.yml")
 
 
@@ -107,7 +103,7 @@ def test_the_release_and_the_rebuild_pin_the_same_images():
         "docker.io/tonistiigi/binfmt:latest@sha256:" + "a" * 64,
     ],
 )
-def test_a_floating_or_undigested_binfmt_is_not_pinned(image):
+def test_a_floating_or_undigested_binfmt_is_not_pinned(image: str) -> None:
     assert not BINFMT.fullmatch(image)
 
 
@@ -120,5 +116,5 @@ def test_a_floating_or_undigested_binfmt_is_not_pinned(image):
         "image=moby/buildkit:v0.35.2@sha256:" + "A" * 64,
     ],
 )
-def test_a_floating_or_undigested_buildkit_is_not_pinned(option):
+def test_a_floating_or_undigested_buildkit_is_not_pinned(option: str) -> None:
     assert not BUILDKIT.fullmatch(option)

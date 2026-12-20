@@ -5,6 +5,8 @@ come last, after the checks that need a fleet that has not been through one.
 Each test waits for the state it needs, so any one of them also runs alone.
 """
 
+from typing import Any
+
 import pytest
 from stack import (
     BACKBONE_CONNECTED,
@@ -24,9 +26,7 @@ DISCONNECT_ERROR = "list.remove(x): x not in list"
 
 # How many CA certificates the default SSL context loads, the context a client's HTTPS
 # fetches use. It reads the image's trust store and needs no network.
-CA_CERTIFICATES = (
-    "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
-)
+CA_CERTIFICATES = "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
 
 
 def data_applied(user: str) -> str:
@@ -74,23 +74,18 @@ def test_a_data_update_reaches_every_client(fleet: Fleet) -> None:
 
 
 @pytest.mark.policy_repo
-def test_a_pushed_policy_reaches_every_client(
-    fleet: Fleet, policy_repo: PolicyRepo
-) -> None:
+def test_a_pushed_policy_reaches_every_client(fleet: Fleet, policy_repo: PolicyRepo) -> None:
     push_and_expect(fleet, policy_repo, "something")
 
 
 def test_every_server_counts_two_servers_and_two_clients(fleet: Fleet) -> None:
     for replica in REPLICAS:
-        reads: list[dict] = []
+        reads: list[dict[str, Any]] = []
 
-        def eight_reads_agree() -> bool:
+        def eight_reads_agree(reads: list[dict[str, Any]] = reads, replica: int = replica) -> bool:
             # Each read may land on a different worker of the server.
             reads[:] = [fleet.statistics(replica) for _ in range(8)]
-            return all(
-                read["client_count"] == 2 and read["server_count"] == 2
-                for read in reads
-            )
+            return all(read["client_count"] == 2 and read["server_count"] == 2 for read in reads)
 
         assert wait_until(eight_reads_agree, timeout=60), (replica, reads)
 
@@ -131,9 +126,10 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
 
 
 def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> None:
-    """A data update published while the broadcast channel is down reaches no
-    client, so the clients of one server never see what the other server's
-    clients do not.
+    """A data update published while the broadcast channel is down reaches no client.
+
+    So the clients of one server never see what the other server's clients do
+    not.
 
     One-off updates are not part of the clients' data sources, so the
     frozen update is dropped; publishing it again after the recovery
@@ -143,8 +139,7 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     before_gap = fleet.resync_mark()
     before = {
-        text: fleet.server_lines(text)
-        for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
+        text: fleet.server_lines(text) for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
     }
 
     fleet.compose("kill", "broadcast_channel")

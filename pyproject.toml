@@ -1,0 +1,289 @@
+# Settings for the repository's tools. The three packages keep their own metadata in
+# packages/opal-{common,client,server}.
+
+[tool.uv]
+required-version = ">=0.13.4"
+# Only releases at least 7 days old resolve, for the lock and for every `uv` command here.
+exclude-newer = "7 days"
+
+[tool.uv.workspace]
+members = ["packages/opal-common", "packages/opal-client", "packages/opal-server"]
+
+[dependency-groups]
+# Everything a contributor and CI install with `uv sync --locked`: the test tools and the linters.
+dev = [
+    { include-group = "server-test" },
+    "coverage==7.18.0",
+    "griffe==2.4.1",
+    "ipython==9.19.1",
+    "pyyaml==6.0.4",
+    "pytest-cov==7.1.0",
+    "hatchling==1.33.0",
+    "ruff==0.17.6",
+    "ty==1.3.0",
+    "typos==1.53.0",
+    "uv==0.13.12",
+    "types-aiofiles==25.1.0.20261107",
+]
+# The unit tests of the packages and the tests of the workflow scripts, on the test runner's image.
+server-test = [
+    "httpx2==2.18.1", # the TestClient's HTTP library; starlette warns when it falls back to httpx
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-rerunfailures==16.7",
+    "pytest-timeout==2.4.0",
+]
+# The E2E suite (app-tests) and the git-leak bed, which the workflows install with the dev group.
+app-tests = [
+    "requests==2.34.2",
+]
+git-leak = [
+    "GitPython==3.2.1",
+    "pytest==9.2.0",
+    "pytest-timeout==2.4.0",
+    "requests==2.34.2",
+]
+# The release: the version the release computes with semver2pypi.py, and the tools of the build.
+release = [
+    "hatchling==1.33.0",
+    "packaging==26.4",
+    "semver==3.2.1",
+]
+# The packages' runtime dependencies and the tools the images build with. docker/Dockerfile
+# exports this group from uv.lock as hashed requirements at build time. hatchling is the build
+# backend the image builds the packages with (pip install --no-build-isolation).
+image = [
+    "hatchling==1.33.0",
+    "pip==26.3.1",
+    "setuptools==84.2.1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+# prek passes file names explicitly, which bypasses exclusions unless this is set.
+force-exclude = true
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    # Conflicts with `ruff format` (listed as such in the ruff formatter docs).
+    "COM812",
+    # Per-file license headers: the Apache-2.0 LICENSE file at the root and the package
+    # metadata carry the license.
+    "CPY001",
+    # Long messages at the raise site. The alternative is an exception subclass per message,
+    # which would widen the packages' exception API.
+    "TRY003",
+    # Module and package docstrings: most modules hold one class or one router, whose own
+    # docstring says what the module is for.
+    "D100",
+    "D104",
+    # Magic-method docstrings restate the protocol (`__repr__`, `__eq__`).
+    "D105",
+    # Google style documents constructor arguments in the class docstring.
+    "D107",
+    # The limit is on positional parameters, enforced by PLR0917 (max 5). PLR0913 counts
+    # keyword-only parameters too, which is the shape PLR0917 steers towards.
+    "PLR0913",
+    # OPAL logs through loguru, which formats a message's arguments with str.format (`{}`).
+    # These two count %-style placeholders, so they flag every loguru call that passes
+    # arguments. The few calls to a standard-library logger go unchecked with them.
+    "PLE1205",
+    "PLE1206",
+]
+# OPAL logs through loguru's logger, re-exported by opal_common.logger. Naming it lets ruff
+# see `logger.exception(...)` in a broad `except` as handling the error (BLE001).
+logger-objects = ["opal_client.logger.logger", "opal_common.logger.logger"]
+
+[tool.ruff.lint.flake8-annotations]
+# `*args: Any` and `**kwargs: Any` pass arguments through to FastAPI, pydantic and the
+# websocket libraries, which accept any value; Any elsewhere is still flagged (ANN401).
+allow-star-arg-any = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"websockets.legacy".msg = "Deprecated in websockets 17, and pytest cannot report its use here."
+
+[tool.ruff.lint.flake8-type-checking]
+# pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
+# move under `if TYPE_CHECKING:`.
+runtime-evaluated-base-classes = [
+    "opal_common.schemas.policy.BaseSchema",
+    "pydantic.BaseModel",
+    "pydantic_settings.BaseSettings",
+]
+runtime-evaluated-decorators = [
+    "fastapi.APIRouter.get",
+    "fastapi.APIRouter.post",
+    "fastapi.APIRouter.put",
+    "fastapi.APIRouter.patch",
+    "fastapi.APIRouter.delete",
+    "fastapi.APIRouter.websocket",
+    "fastapi.FastAPI.get",
+    "fastapi.FastAPI.post",
+    "fastapi.FastAPI.put",
+    "fastapi.FastAPI.patch",
+    "fastapi.FastAPI.delete",
+    "fastapi.FastAPI.websocket",
+]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI and typer read these defaults to declare a dependency or an option; the call
+# runs once, at import, by design.
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Depends",
+    "fastapi.Header",
+    "fastapi.Query",
+    "typer.Argument",
+    "typer.Option",
+]
+
+[tool.ruff.lint.pep8-naming]
+# pydantic's validator decorators make the method a classmethod, whose first argument is cls.
+classmethod-decorators = [
+    "pydantic.root_validator",
+    "pydantic.v1.root_validator",
+    "pydantic.v1.validator",
+    "pydantic.validator",
+]
+# The name of fastapi_websocket_rpc's RpcChannel method, which channel test doubles define.
+extend-ignore-names = ["isClosed"]
+
+[tool.ruff.lint.isort]
+# An OPAL package's own imports sort among the third-party ones, as the other OPAL
+# packages' do.
+detect-same-package = false
+
+[tool.ruff.lint.per-file-ignores]
+# The workflow scripts run as files (`.github/scripts/check_dist.py`), never imported as packages.
+".github/scripts/**" = ["INP001"]
+# Each package's build hook: hatchling loads it by its path beside pyproject.toml.
+"packages/*/hatch_readme.py" = ["INP001"]
+# The test helper runs the workflow scripts, which are the repository's own files, with fake
+# commands first on PATH: running a command by its name is the point of it.
+".github/scripts/tests/throwaway.py" = ["S603", "S607"]
+"{**/tests/**,**/*_test.py,**/test_*.py,**/conftest.py,app-tests/**}" = [
+    "S101",    # assert is how pytest checks things
+    "S105",    # hard-coded fake credentials are test fixtures
+    "S106",    # hard-coded fake credentials are test fixtures
+    "PLR2004", # literal expected values are the point of an assertion
+    "SLF001",  # white-box tests reach into private state on purpose
+    "D1",      # test names document the test; docstrings where they add something
+    "S603",    # tests run opa, git, docker or this interpreter with the test's own arguments
+    "TC001",   # tests import at runtime, so an import's side effects run when the test loads
+    "TC002",   # same: third-party imports stay plain, not under TYPE_CHECKING
+    "TC003",   # same: standard-library imports stay plain, not under TYPE_CHECKING
+    "TC006",   # casts in tests name the imported types directly, not as quoted strings
+]
+# Probes that record every exception a provider raises as that probe's result, and print
+# the report: narrowing the catch would end the sweep at the first failure.
+"packages/opal-common/opal_common/tests/wire_compat/*.py" = ["BLE001", "T201"]
+# Programs run by path, not importable packages; printing is their output.
+"{app-tests/**,scripts/**,semver2pypi.py}" = ["INP001", "T201"]
+
+[tool.ty.environment]
+python-version = "3.14"
+# The images and CI run on Linux; the same answer on every machine.
+python-platform = "linux"
+# The three packages' source roots, so first-party imports resolve without an install.
+extra-paths = [
+    "packages/opal-common",
+    "packages/opal-client",
+    "packages/opal-server",
+    # The test helpers of .github/scripts/tests import one another by their file names.
+    ".github/scripts/tests",
+]
+
+[tool.ty.src]
+include = ["packages", "app-tests", ".github/scripts", "scripts", "conftest.py", "semver2pypi.py"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.analysis]
+# Only `# ty: ignore[rule]` silences ty, so a `# type: ignore` cannot hide a ty diagnostic.
+respect-type-ignore-comments = false
+
+[tool.typos.files]
+# Lock files and the docs site's package metadata hold hashes and names, not prose.
+extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
+
+[tool.typos.default]
+# Base64 runs (PEM keys and certificates in tests): their letters are data, not prose.
+extend-ignore-re = ["[A-Za-z0-9+/]{40,}={0,2}"]
+
+[tool.typos.default.extend-identifiers]
+# pydantic's model_config key, as in ser_json_timedelta.
+ser_json_timedelta = "ser_json_timedelta"
+# The 0.9 name of end_transaction, which the release notes give.
+end_transcation = "end_transcation"
+
+[tool.typos.default.extend-words]
+# A module name (opal_common.logging_utils.thirdparty), not a misspelling.
+thirdparty = "thirdparty"
+# The Confi boolean and number tests read this misspelling of "true" on purpose.
+ture = "ture"
+# pydantic's serializer name, as in ser_json_timedelta.
+ser = "ser"
+# The PyPI package name, in a Dockerfile's pip command.
+certifi = "certifi"
+
+[tool.pytest]
+# Handling DeprecationWarning 'asyncio_mode' default value
+asyncio_mode = "strict"
+xfail_strict = true
+# Every warning fails its test, so a deprecation shows up when it is raised. A third-party warning
+# that cannot be fixed at the source is listed below with the reason, and nothing else is.
+filterwarnings = [
+  "error",
+  # fastapi_websocket_pubsub 1.0.1 copies subscriptions with pydantic's deprecated BaseModel.copy.
+  'ignore:The `copy` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.(event_notifier|rpc_event_methods)',
+  # fastapi_websocket_pubsub 1.0.1 reads each broadcast with pydantic's deprecated parse_raw.
+  'ignore:The `parse_raw` method is deprecated:pydantic.warnings.PydanticDeprecatedSince20:fastapi_websocket_pubsub\.event_broadcaster',
+  # pydantic 2.14.4's parse_raw, which that broadcaster calls, calls its deprecated load_str_bytes.
+  'ignore:`load_str_bytes` is deprecated:pydantic.warnings.PydanticDeprecatedSince20:pydantic\.main',
+  # slowapi 0.1.10 calls asyncio.iscoroutinefunction, which Python 3.14 deprecates.
+  "ignore:'asyncio\\.iscoroutinefunction' is deprecated:DeprecationWarning:slowapi\\.extension",
+  # fastapi_websocket_rpc 0.1.29 catches websockets 17's deprecated InvalidStatusCode alias.
+  'ignore:websockets\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_rpc\.websocket_rpc_client',
+  # fastapi_websocket_pubsub 1.0.1 catches websockets 17's deprecated InvalidStatusCode alias.
+  'ignore:websockets\.exceptions\.InvalidStatusCode is deprecated:DeprecationWarning:fastapi_websocket_pubsub\.pub_sub_client',
+  # websockets 17 deprecates websockets.legacy, which those InvalidStatusCode aliases import.
+  # The warning names websockets whoever imports it, so ruff bans the import in OPAL (TID251).
+  'ignore:websockets\.legacy is deprecated:DeprecationWarning:websockets\.legacy',
+]
+# Each async fixture runs in its test's event loop. Set, as pytest-asyncio warns when it is not.
+asyncio_default_fixture_loop_scope = "function"
+# Scope the default (rootdir) collection to the unit tests under packages/.
+# The heavyweight, docker-compose-driven test bed under app-tests/git-leak/ runs in
+# its own CI job (e2e-scopes in .github/workflows/tests.yml) and must
+# not be collected by the repo's CI `pytest` run. testpaths only applies when
+# pytest is invoked from the rootdir with no args, so running it explicitly
+# (e.g. `cd app-tests/git-leak && pytest`) still works.
+testpaths = ["packages"]
+# ddtrace registers a pytest plugin (Datadog Test Optimization). It acts only with --ddtrace,
+# but pytest loads it into every run, and loading it imports ddtrace before conftest.py can set
+# DD_TRACE_ENABLED=false: the test process then traces, and the trace writer ddtrace 4 starts
+# for that deadlocked os.fork() in tests that fork servers (see conftest.py). OPAL does
+# not use Test Optimization, so the plugin is not loaded.
+addopts = ["-p", "no:ddtrace", "--strict-markers", "--strict-config", "-ra"]
+# pytest-timeout: a test that runs longer than this, its fixtures included, fails the run with
+# the stack of every thread instead of hanging it until the CI job's own timeout. The thread
+# method, unlike the signal one, also ends a test stuck where no signal handler runs (a deadlock
+# in os.fork(), say); it ends the whole run. The slowest test takes about 12 s on Linux; a test
+# that needs longer says so with @pytest.mark.timeout.
+timeout = "60"
+timeout_method = "thread"

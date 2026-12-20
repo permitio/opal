@@ -1,8 +1,9 @@
-from typing import Optional
+import os  # noqa: TC003  # inspect.signature evaluates annotations
+from typing import override
 
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker
-from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.http_utils import redact_url
@@ -11,8 +12,9 @@ from opal_common.sources.base_policy_source import BasePolicySource
 
 
 class GitPolicySource(BasePolicySource):
-    """Watches a git repository for changes and can trigger callbacks when
-    detecting new commits on the tracked branch.
+    """Watches a git repository for changes.
+
+    It can trigger callbacks when detecting new commits on the tracked branch.
 
     Checking for changes is done following a fetch of the tracked branch,
     which the clone then follows, a rewritten history included
@@ -21,7 +23,8 @@ class GitPolicySource(BasePolicySource):
     by a polling task.
 
     Args:
-        remote_source_url(str): the base address to request the policy from
+        remote_source_url(str | None): the base address to request the policy from; the
+            cloner refuses None with a ValueError
         local_clone_path(str):  path for the local git to manage policies
         branch_name(str):  name of remote branch in git to pull, default to master
         ssh_key (str, optional): private ssh key used to gain access to the cloned repo
@@ -31,13 +34,14 @@ class GitPolicySource(BasePolicySource):
 
     def __init__(
         self,
-        remote_source_url: str,
-        local_clone_path: str,
+        remote_source_url: str | None,
+        local_clone_path: str | os.PathLike[str],
+        *,
         branch_name: str = "master",
-        ssh_key: Optional[str] = None,
+        ssh_key: str | None = None,
         polling_interval: int = 0,
         request_timeout: int = 0,
-    ):
+    ) -> None:
         super().__init__(
             remote_source_url=remote_source_url,
             local_clone_path=local_clone_path,
@@ -53,15 +57,16 @@ class GitPolicySource(BasePolicySource):
             clone_timeout=request_timeout,
         )
         self._branch_name = branch_name
-        self._tracker = None
+        self._tracker: BranchTracker | None = None
 
-    async def get_initial_policy_state_from_remote(self):
+    @override
+    async def get_initial_policy_state_from_remote(self) -> None:
         """Init remote data to local repo."""
         try:
             try:
                 # Check if path already contains valid repo
                 repo = Repo(self._cloner.path)
-            except:
+            except BaseException:  # noqa: BLE001  # as the bare except was: any failure clones
                 # If it doesn't - clone it
                 result = await self._cloner.clone()
                 repo = result.repo
@@ -74,19 +79,21 @@ class GitPolicySource(BasePolicySource):
                 remote_urls = list(repo.remote().urls)
                 expected = stored_remote_url(self._cloner.url)
                 if all(stored_remote_url(u) != expected for u in remote_urls):
-                    # Don't bother with remove and reclone because this case shouldn't happen on reasobable usage
-                    raise GitFailed(
+                    # Don't bother with remove and reclone because this case shouldn't
+                    # happen on reasobable usage
+                    raise GitFailedError(
                         RuntimeError(
-                            f"Existing repo has wrong remote url: {[redact_url(u) for u in remote_urls]}"
+                            "Existing repo has wrong remote url: "
+                            f"{[redact_url(u) for u in remote_urls]}"
                         )
                     )
-                else:
-                    logger.info(
-                        "SKIPPED cloning policy repo, found existing repo at '{path}' with remotes: {remote_urls}",
-                        path=self._cloner.path,
-                        remote_urls=[redact_url(u) for u in remote_urls],
-                    )
-        except GitFailed as e:
+                logger.info(
+                    "SKIPPED cloning policy repo, found existing repo at '{path}' "
+                    "with remotes: {remote_urls}",
+                    path=self._cloner.path,
+                    remote_urls=[redact_url(u) for u in remote_urls],
+                )
+        except GitFailedError as e:
             await self._on_git_failed(e)
             return
 
@@ -97,23 +104,34 @@ class GitPolicySource(BasePolicySource):
                 ssh_key=self._ssh_key,
                 repo_url=self._cloner.url,
             )
-        except GitFailed as e:
+        except GitFailedError as e:
             # The tracked branch cannot be checked out (logged by the
             # tracker): the watcher's failure path, as for a failed clone.
             await self._on_git_failed(e)
 
-    async def check_for_changes(self):
-        """Calling this method will bring the tracked branch to the remote's
-        (BranchTracker.pull).
+    @override
+    async def check_for_changes(self) -> None:
+        """Calling this method will bring the tracked branch to the remote's (BranchTracker.pull).
 
         If after the pull the watcher detects new commits, it will call
         the callbacks registered with _on_new_policy().
+
+        Raises:
+            RuntimeError: no branch is tracked, as get_initial_policy_state_from_remote
+                did not run or failed.
         """
+        tracker = self._tracker
+        if tracker is None:
+            msg = (
+                "The policy repo's branch is not tracked: "
+                "get_initial_policy_state_from_remote did not run, or failed"
+            )
+            raise RuntimeError(msg)
         logger.info(
             "Pulling changes from remote: '{remote}'",
-            remote=self._tracker.tracked_remote.name,
+            remote=tracker.tracked_remote.name,
         )
-        has_changes, prev, latest = self._tracker.pull()
+        has_changes, prev, latest = tracker.pull()
         if not has_changes:
             logger.info("No new commits: HEAD is at '{head}'", head=latest.hexsha)
         else:

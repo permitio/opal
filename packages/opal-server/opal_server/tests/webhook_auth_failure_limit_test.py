@@ -10,17 +10,20 @@ from that address (or from every address) get 429 with Retry-After, the
 secret unchecked, until the oldest failure is a minute old. A WARNING says
 when a limit is reached. Requests with the right secret do not count, and a
 server without a secret takes every webhook as before. 0 turns a limit off.
+
+Each 401 is a WARNING too, at most one a minute for an address and ten a
+minute for all.
 """
 
 import hashlib
 import hmac
 import json
-from typing import List
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.config import OpalServerConfig, PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import (
@@ -47,12 +50,18 @@ def _signature(secret: str) -> str:
 
 
 class _Server:
-    def __init__(self, monkeypatch, secret=SECRET, per_address=3, total=100) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        secret: str | None = SECRET,
+        per_address: int = 3,
+        total: int = 100,
+    ) -> None:
         monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
         self.clock = _Clock()
-        self.published: List[str] = []
+        self.published: list[str] = []
 
-        async def publish(topic):
+        async def publish(topic: str) -> None:
             self.published.append(topic)
 
         app = FastAPI()
@@ -77,15 +86,16 @@ class _Server:
         )
         self.app = app
 
-    def post(self, address: str, secret: str) -> int:
+    def post(self, address: str, secret: str | None) -> int:
         client = TestClient(self.app, client=(address, 4000))
+        signature = {} if secret is None else {"x-hub-signature-256": _signature(secret)}
         response = client.post(
             "/webhook",
             content=BODY,
             headers={
                 "Content-Type": "application/json",
                 "X-GitHub-Event": "push",
-                "x-hub-signature-256": _signature(secret),
+                **signature,
             },
         )
         self.last = response
@@ -93,8 +103,8 @@ class _Server:
 
 
 def test_an_address_past_its_failures_gets_429_even_with_the_right_secret(
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     server = _Server(monkeypatch, per_address=3)
     with capture_records() as logs:
         assert [server.post("10.0.0.1", "guess") for _ in range(3)] == [401] * 3
@@ -108,7 +118,7 @@ def test_an_address_past_its_failures_gets_429_even_with_the_right_secret(
     assert SECRET not in line["message"]
 
 
-def test_other_addresses_are_not_affected(monkeypatch):
+def test_other_addresses_are_not_affected(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, per_address=3)
     for _ in range(3):
         server.post("10.0.0.1", "guess")
@@ -117,7 +127,9 @@ def test_other_addresses_are_not_affected(monkeypatch):
     assert server.published == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
 
 
-def test_the_limit_lifts_once_the_failures_are_a_minute_old(monkeypatch):
+def test_the_limit_lifts_once_the_failures_are_a_minute_old(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     server = _Server(monkeypatch, per_address=3)
     for _ in range(3):
         server.post("10.0.0.1", "guess")
@@ -127,12 +139,12 @@ def test_the_limit_lifts_once_the_failures_are_a_minute_old(monkeypatch):
     assert server.post("10.0.0.1", SECRET) == 200
 
 
-def test_the_right_secret_does_not_count(monkeypatch):
+def test_the_right_secret_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, per_address=3)
     assert [server.post("10.0.0.1", SECRET) for _ in range(10)] == [200] * 10
 
 
-def test_all_addresses_together_are_limited(monkeypatch):
+def test_all_addresses_together_are_limited(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, per_address=10, total=4)
     with capture_records() as logs:
         for number in range(4):
@@ -142,18 +154,18 @@ def test_all_addresses_together_are_limited(monkeypatch):
     assert "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL" in line["message"]
 
 
-def test_without_a_secret_every_webhook_is_taken(monkeypatch):
+def test_without_a_secret_every_webhook_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, secret=None, per_address=1, total=1)
     assert [server.post("10.0.0.1", "anything") for _ in range(5)] == [200] * 5
 
 
-def test_zero_turns_the_limits_off(monkeypatch):
+def test_zero_turns_the_limits_off(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _Server(monkeypatch, per_address=0, total=0)
     assert [server.post("10.0.0.1", "guess") for _ in range(30)] == [401] * 30
     assert server.post("10.0.0.1", SECRET) == 200
 
 
-def test_the_limits_by_default(monkeypatch):
+def test_the_limits_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS",
         "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",
@@ -162,3 +174,60 @@ def test_the_limits_by_default(monkeypatch):
     config = OpalServerConfig(prefix="OPAL_")
     assert config.POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS == 10
     assert config.POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL == 100
+
+
+def _refusals(logs: CapturedRecords) -> list[str]:
+    """The line of each refused webhook in OPAL's default log."""
+    refusals = starting_with(logs.deployed, "Refused a webhook")
+    assert {line["level"].name for line in refusals} <= {"WARNING"}
+    return [line["message"] for line in refusals]
+
+
+@pytest.mark.parametrize(
+    ("secret", "reason"),
+    [("guess", "signatures didn't match!"), (None, "No secret was provided!")],
+)
+def test_a_refused_webhook_is_a_warning_with_its_address_and_the_reason(
+    monkeypatch: pytest.MonkeyPatch, secret: str | None, reason: str
+) -> None:
+    server = _Server(monkeypatch)
+    with capture_records() as logs:
+        assert server.post("10.0.0.1", secret) == 401
+
+    [line] = _refusals(logs)
+    assert line.startswith(f"Refused a webhook from 10.0.0.1 with 401: {reason}")
+    assert "OPAL_POLICY_REPO_WEBHOOK_SECRET" in line
+    for private in (SECRET, _signature(SECRET), _signature("guess")):
+        assert private.removeprefix("sha256=") not in str(logs.emitted)
+
+
+def test_the_refusals_of_an_address_are_logged_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server(monkeypatch, per_address=0)
+    with capture_records() as logs:
+        for _ in range(12):  # one each ten seconds
+            server.post("10.0.0.1", "guess")
+            server.clock.now += 10
+    assert len(_refusals(logs)) == 2
+
+
+def test_the_refusals_of_many_addresses_do_not_fill_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server(monkeypatch, per_address=0, total=0)
+    with capture_records() as logs:
+        for number in range(40):
+            assert server.post(f"10.0.1.{number}", "guess") == 401
+        server.clock.now += 60
+        assert server.post("10.0.2.1", "guess") == 401
+    refusals = _refusals(logs)
+    assert len(refusals) == 11
+    assert "10.0.2.1" in refusals[-1]
+
+
+def test_a_webhook_with_the_right_secret_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _Server(monkeypatch)
+    with capture_records() as logs:
+        assert server.post("10.0.0.1", SECRET) == 200
+    assert _refusals(logs) == []

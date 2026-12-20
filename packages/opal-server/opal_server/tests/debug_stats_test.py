@@ -1,12 +1,14 @@
 import os
 import sys
+from typing import Never, override
 
+import pytest
 from opal_server.config import opal_server_config
 from opal_server.debug_stats import git_fetcher_cache_stats
 from opal_server.git_fetcher import GitPolicyFetcher
 
 
-def test_stats_report_dict_sizes(monkeypatch):
+def test_stats_report_dict_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", {"a": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos", {"p1": object(), "p2": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", {})
@@ -25,11 +27,11 @@ def test_stats_report_dict_sizes(monkeypatch):
         assert stats["rss_kb"] >= 0
 
 
-def test_internal_stats_flag_defaults_off():
+def test_internal_stats_flag_defaults_off() -> None:
     assert opal_server_config.DEBUG_INTERNAL_STATS is False
 
 
-def test_stats_include_pid_and_cache_keys(monkeypatch):
+def test_stats_include_pid_and_cache_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", {"/clones/x": object()})
     monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", {"sid-1": "ts"})
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", {"sid-1": object()})
@@ -46,19 +48,21 @@ def test_stats_include_pid_and_cache_keys(monkeypatch):
     assert stats["branch_attempts_keys"] == ["sid-3"]
 
 
-class _ChurningDict(dict):
-    """Simulates a dict being resized by another thread mid-iteration: any
-    direct keys() iteration blows up; only an atomic .copy() snapshot is safe."""
+class _ChurningDict(dict[str, object]):
+    """Simulates a dict being resized by another thread mid-iteration.
 
-    def keys(self):
-        raise RuntimeError("dictionary changed size during iteration (simulated)")
+    Any direct keys() iteration blows up; only an atomic .copy() snapshot is safe.
+    """
+
+    @override
+    def keys(self) -> Never:
+        msg = "dictionary changed size during iteration (simulated)"
+        raise RuntimeError(msg)
 
 
-def test_stats_survive_concurrent_cache_mutation(monkeypatch):
+def test_stats_survive_concurrent_cache_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", _ChurningDict({"/c/x": object()}))
-    monkeypatch.setattr(
-        GitPolicyFetcher, "repos_last_fetched", _ChurningDict({"sid-1": "ts"})
-    )
+    monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", _ChurningDict({"sid-1": "ts"}))
     monkeypatch.setattr(GitPolicyFetcher, "repo_locks", _ChurningDict({"sid-1": 1}))
 
     stats = git_fetcher_cache_stats()  # must not iterate the live dicts

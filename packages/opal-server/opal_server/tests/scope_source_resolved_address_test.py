@@ -11,11 +11,15 @@ too: ssh gets it as its HostName, and git:// in the host's place
 (git_source_pinning_test.py).
 """
 
+import shutil
 import socket
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.scopes import source_url
@@ -24,22 +28,29 @@ from opal_server.scopes.source_url import (
     check_stored_source,
     source_url_refusal,
 )
+from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 
+# The addresses each name resolves to, and the names asked for, in order.
+type _Resolver = tuple[dict[str, list[str]], list[str]]
+type _AddressInfo = list[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[str, int]]]
+
 
 @pytest.fixture(autouse=True)
-def _refuse_local_addresses(monkeypatch):
+def _refuse_local_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
 
 
 @pytest.fixture
-def resolver(monkeypatch):
+def resolver(monkeypatch: pytest.MonkeyPatch) -> _Resolver:
     """Names resolve to what the test says; any other name does not resolve."""
-    answers = {}
-    asked = []
+    answers: dict[str, list[str]] = {}
+    asked: list[str] = []
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    def _getaddrinfo(
+        host: str, port: int | None, *_args: object, **_kwargs: object
+    ) -> _AddressInfo:
         asked.append(host)
         if host not in answers:
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
@@ -81,7 +92,9 @@ def resolver(monkeypatch):
         "git@repo.example.test:org/r.git",
     ],
 )
-def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, resolver):
+def test_a_name_that_resolves_to_a_local_address_is_refused(
+    url: str, addresses: list[str], resolver: _Resolver
+) -> None:
     answers, _ = resolver
     answers["repo.example.test"] = addresses
 
@@ -100,9 +113,10 @@ def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, reso
         "https://alice:pa%2Fss@repo%2Eexample.test/org/r.git",
     ],
 )
-def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver):
-    """The name curl connects to resolves to a local address, and the one
-    Python reads elsewhere."""
+def test_the_host_git_reads_is_checked_where_python_reads_another(
+    url: str, resolver: _Resolver
+) -> None:
+    """The name curl connects to resolves to a local address, and the one Python reads elsewhere."""
     answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     answers["repo"] = ["93.184.216.34"]
@@ -112,14 +126,16 @@ def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver)
 
 
 @pytest.mark.parametrize("addresses", [["10.0.0.5"], ["93.184.216.34", "2001:db8::1"]])
-def test_a_name_that_resolves_elsewhere_is_taken(addresses, resolver):
+def test_a_name_that_resolves_elsewhere_is_taken(addresses: list[str], resolver: _Resolver) -> None:
     answers, _ = resolver
     answers["repo.example.test"] = addresses
 
     check_stored_source("https://repo.example.test/org/r.git")
 
 
-def test_with_the_setting_on_no_name_is_resolved(resolver, monkeypatch):
+def test_with_the_setting_on_no_name_is_resolved(
+    resolver: _Resolver, monkeypatch: pytest.MonkeyPatch
+) -> None:
     answers, asked = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
@@ -130,21 +146,16 @@ def test_with_the_setting_on_no_name_is_resolved(resolver, monkeypatch):
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData())
 
 
-def _config(env) -> dict:
+def _config(env: dict[str, str]) -> list[tuple[str, str]]:
     count = int(env["GIT_CONFIG_COUNT"])
-    pairs = [
-        (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)
-    ]
-    return pairs
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
 
 
 @pytest.mark.parametrize(
-    "url, port",
+    ("url", "port"),
     [
         ("https://repo.example.test/org/r.git", 443),
         ("http://repo.example.test/org/r.git", 80),
@@ -152,8 +163,8 @@ def _config(env) -> dict:
     ],
 )
 def test_git_fetches_an_http_source_from_the_addresses_checked(
-    url, port, resolver, tmp_path
-):
+    url: str, port: int, resolver: _Resolver, tmp_path: Path
+) -> None:
     answers, _ = resolver
     answers["repo.example.test"] = ["93.184.216.34", "2001:db8::1"]
     source = _source(url)
@@ -175,16 +186,19 @@ def test_git_fetches_an_http_source_from_the_addresses_checked(
 _ENCODED_URL = "https://repo%2Eexample.test/org/r.git"
 
 
-def _two_names(resolver) -> None:
-    """The name before the first % of the encoded host, and the name curl
-    decodes it to, resolve to different addresses."""
+def _two_names(resolver: _Resolver) -> None:
+    """The encoded host's name before its first %, and the name curl decodes, differ.
+
+    The name before the first % of the encoded host, and the name curl
+    decodes it to, resolve to different addresses.
+    """
     answers, _ = resolver
     answers["repo"] = ["93.184.216.34"]
     answers["repo.example.test"] = ["93.184.216.35"]
 
 
 @pytest.mark.parametrize(
-    "url, host, port",
+    ("url", "host", "port"),
     [
         (_ENCODED_URL, "repo.example.test", 443),
         ("http://Repo%2EExample%2ETest:8080/org/r.git", "repo.example.test", 8080),
@@ -193,10 +207,13 @@ def _two_names(resolver) -> None:
     ],
 )
 def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(
-    url, host, port, resolver
-):
-    """curl percent-decodes the host it is given and connects to that name:
-    git is given the addresses that name was checked at, under that name."""
+    url: str, host: str, port: int, resolver: _Resolver
+) -> None:
+    """An http source is pinned on its host name as curl decodes it.
+
+    Curl percent-decodes the host it is given and connects to that name:
+    git is given the addresses that name was checked at, under that name.
+    """
     _two_names(resolver)
 
     pinned = source_url.pinned_http_addresses(url, check_stored_source(url))
@@ -204,7 +221,7 @@ def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(
     assert pinned == (host, port, ["93.184.216.35"])
 
 
-def test_an_encoded_http_name_is_looked_up_as_curl_decodes_it(resolver):
+def test_an_encoded_http_name_is_looked_up_as_curl_decodes_it(resolver: _Resolver) -> None:
     """Without the op's check, the name curl connects to is looked up."""
     _two_names(resolver)
 
@@ -220,10 +237,13 @@ def test_an_encoded_http_name_is_looked_up_as_curl_decodes_it(resolver):
         "https://93%2E184%2E216%2E34/org/r.git",
     ],
 )
-def test_an_http_source_on_an_address_gets_no_pin(url, resolver):
-    """An IPv6 address with a zone, or a host that decodes to an address:
+def test_an_http_source_on_an_address_gets_no_pin(url: str, resolver: _Resolver) -> None:
+    """An http source on an address gets no pin and looks no name up.
+
+    An IPv6 address with a zone, or a host that decodes to an address:
     curl connects to the address itself, so there is no name to pin or look
-    up."""
+    up.
+    """
     _two_names(resolver)
     _, asked = resolver
 
@@ -232,13 +252,17 @@ def test_an_http_source_on_an_address_gets_no_pin(url, resolver):
 
 
 @pytest.mark.parametrize("host", ["pinned%2Einvalid", "Pinned%2EInvalid%2E"])
+@pytest.mark.usefixtures("resolver")
 def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
-    host, resolver, git_http, make_origin
-):
-    """What git does with the pin given for a percent-encoded host name: it
+    host: str, git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin]
+) -> None:
+    """The git on PATH connects to the addresses pinned for a percent-encoded host name.
+
+    What git does with the pin given for a percent-encoded host name: it
     connects to the addresses pinned, never resolving the name itself. The
     addresses are the test server's, given as the op's check found them (the
-    check itself refuses a local address)."""
+    check itself refuses a local address).
+    """
     make_origin(git_http.root / "repo.git")
     port = git_http.server_address[1]
     url = f"http://{host}:{port}/repo.git"
@@ -246,10 +270,12 @@ def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
     pinned = source_url.pinned_http_addresses(url, checked)
     assert pinned is not None
     name, pinned_port, addresses = pinned
+    git = shutil.which("git")
+    assert git is not None
 
     done = subprocess.run(
         [
-            "git",
+            git,
             "-c",
             f"http.curloptResolve={name}:{pinned_port}:{','.join(addresses)}",
             "ls-remote",
@@ -258,6 +284,7 @@ def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
 
     assert done.returncode == 0, done.stderr
@@ -266,16 +293,21 @@ def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
 
 @pytest.mark.asyncio
 async def test_opal_s_own_request_of_an_encoded_name_asks_no_other_name_s_address(
-    resolver, tmp_path, monkeypatch
-):
-    """OPAL asks an http(s) source for its redirects itself before git runs
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPAL's own request for an encoded name asks no address of another name.
+
+    OPAL asks an http(s) source for its redirects itself before git runs
     (_follow_redirects): for a percent-encoded host name it asks no address
     of the name before the first %. It refuses the source there, before git
-    runs."""
+    runs.
+    """
     _two_names(resolver)
-    asked = []
+    asked: list[str] = []
 
-    async def _ask(addresses, port, host, scheme, request):
+    async def _ask(
+        addresses: list[str], _port: int, _host: str, _scheme: str, _request: bytes
+    ) -> bytes:
         asked.extend(addresses)
         return b"HTTP/1.1 200 OK\r\n\r\n"
 
@@ -295,7 +327,9 @@ async def test_opal_s_own_request_of_an_encoded_name_asks_no_other_name_s_addres
     assert not (tmp_path / "clone").exists()
 
 
-def test_git_is_given_no_addresses_with_the_setting_on(resolver, monkeypatch, tmp_path):
+def test_git_is_given_no_addresses_with_the_setting_on(
+    resolver: _Resolver, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     answers, asked = resolver
     answers["repo.example.test"] = ["93.184.216.34"]
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
@@ -316,20 +350,21 @@ def test_git_is_given_no_addresses_with_the_setting_on(resolver, monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address_now(
-    resolver, tmp_path
-):
-    """The name was checked before the op, and resolves to a local address by
+    resolver: _Resolver, tmp_path: Path
+) -> None:
+    """A name that resolves to a local address by the time git is set up is refused.
+
+    The name was checked before the op, and resolves to a local address by
     the time the op sets git up: refused, before git runs, and the clone's
-    lock released."""
+    lock released.
+    """
     answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     url = "https://repo.example.test/org/r.git"
     source = _source(url)
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match=_SETTING):
-        await git_cli.cli_clone(
-            url, tmp_path / "clone", source, remote="origin", timeout=30
-        )
+        await git_cli.cli_clone(url, tmp_path / "clone", source, remote="origin", timeout=30)
 
     assert not (tmp_path / "clone").exists()
     fd = git_cli.take_clone_lock(tmp_path / "clone")
@@ -337,7 +372,7 @@ async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address
     git_cli.drop_clone_lock(fd)
 
 
-def _git_of_version(tmp_path, monkeypatch, version: str) -> None:
+def _git_of_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     """A git first on PATH that says it is ``version``."""
     shims = tmp_path / f"git-{version}"
     shims.mkdir()
@@ -347,19 +382,25 @@ def _git_of_version(tmp_path, monkeypatch, version: str) -> None:
     monkeypatch.setattr(git_cli, "_pin_warned", False)
 
 
-def _warnings(logs):
-    return [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
+def _warnings(logs: CapturedRecords) -> list[str]:
+    return [str(r["message"]) for r in logs.emitted if r["level"].name == "WARNING"]
 
 
-@pytest.mark.parametrize("version, pins", [("2.36.6", False), ("2.37.0", True)])
+@pytest.mark.parametrize(("version", "pins"), [("2.36.6", False), ("2.37.0", True)])
 def test_only_a_git_that_takes_curlopt_resolve_is_given_the_addresses(
-    version, pins, resolver, tmp_path, monkeypatch
-):
-    """Git before 2.37 takes http.curloptResolve and ignores it: the addresses
-    are not given to it, and a WARNING says, once, that its own resolution is
-    not checked."""
-    from opal_common.tests.log_capture import capture_records
+    *,
+    version: str,
+    pins: bool,
+    resolver: _Resolver,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a git that takes http.curloptResolve is given the addresses.
 
+    Git before 2.37 takes http.curloptResolve and ignores it: the addresses
+    are not given to it, and a WARNING says, once, that its own resolution is
+    not checked.
+    """
     answers, _ = resolver
     answers["repo.example.test"] = ["93.184.216.34"]
     _git_of_version(tmp_path, monkeypatch, version)
@@ -373,17 +414,17 @@ def test_only_a_git_that_takes_curlopt_resolve_is_given_the_addresses(
         assert first == second == ("repo.example.test", 443, ["93.184.216.34"])
         assert [w for w in _warnings(logs) if "2.37" in w] == []
     else:
-        assert first is None and second is None
+        assert first is None
+        assert second is None
         warned = [w for w in _warnings(logs) if "2.37" in w]
-        assert len(warned) == 1 and version in warned[0], _warnings(logs)
+        assert len(warned) == 1, _warnings(logs)
+        assert version in warned[0], _warnings(logs)
 
 
 @pytest.mark.parametrize("allow", [False, True])
 def test_a_scopes_server_with_a_git_that_cannot_pin_warns_at_start(
-    allow, tmp_path, monkeypatch
-):
-    from opal_common.tests.log_capture import capture_records
-
+    *, allow: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _git_of_version(tmp_path, monkeypatch, "2.34.1")
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow)

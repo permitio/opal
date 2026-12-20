@@ -16,6 +16,8 @@ enforcing the token from its environment or ignoring it.
 import asyncio
 import stat
 import sys
+from collections.abc import Callable
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -56,18 +58,14 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
 @pytest.fixture
-def fake_agent(monkeypatch, tmp_path):
-    def install(ignores_token: bool) -> CedarRunner:
+def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., CedarRunner]:
+    def install(*, ignores_token: bool) -> CedarRunner:
         script = tmp_path / "cedar-agent"
-        script.write_text(
-            FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token)
-        )
+        script.write_text(FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token))
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
-        monkeypatch.setattr(
-            opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}"
-        )
+        monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}")
         monkeypatch.setenv("CEDAR_AGENT_LOG_LEVEL", "not-a-level")
         options = CedarServerOptions(
             authentication="token",
@@ -80,11 +78,10 @@ def fake_agent(monkeypatch, tmp_path):
 
 
 async def _run(runner: CedarRunner) -> bool:
-    """Runs the agent as the client does; returns whether its dependents
-    started."""
+    """Runs the agent as the client does; returns whether its dependents started."""
     started = asyncio.Event()
 
-    async def dependent_tasks():
+    async def dependent_tasks() -> None:
         started.set()
 
     runner.register_process_initial_start_callbacks([dependent_tasks])
@@ -92,9 +89,7 @@ async def _run(runner: CedarRunner) -> bool:
         # shielded: cancelling a wait on the run task would cancel the run task
         done = asyncio.ensure_future(asyncio.shield(runner.wait_until_done()))
         dependents = asyncio.ensure_future(started.wait())
-        await asyncio.wait(
-            {done, dependents}, timeout=10, return_when=asyncio.FIRST_COMPLETED
-        )
+        await asyncio.wait({done, dependents}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
         for task in (done, dependents):
             task.cancel()
     return started.is_set()
@@ -104,9 +99,8 @@ async def _stops_answering(url: str) -> bool:
     """Whether the agent's port refuses connections within two seconds."""
     for _ in range(20):
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{url}/v1/"):
-                    pass
+            async with aiohttp.ClientSession() as session, session.get(f"{url}/v1/"):
+                pass
         except aiohttp.ClientConnectionError:
             return True
         await asyncio.sleep(0.1)
@@ -114,7 +108,9 @@ async def _stops_answering(url: str) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent):
+async def test_an_agent_that_ignores_its_token_is_stopped(
+    fake_agent: Callable[..., CedarRunner],
+) -> None:
     runner = fake_agent(ignores_token=True)
 
     with capture_logs() as logs:
@@ -130,7 +126,9 @@ async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent):
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_enforces_its_token_starts(fake_agent):
+async def test_an_agent_that_enforces_its_token_starts(
+    fake_agent: Callable[..., CedarRunner],
+) -> None:
     runner = fake_agent(ignores_token=False)
 
     with capture_logs() as logs:

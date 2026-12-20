@@ -1,25 +1,32 @@
 import asyncio
 import os
+from collections.abc import Iterator
 from multiprocessing import Process
+from typing import Any, override
 
 import pytest
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi_websocket_rpc import RpcMethodsBase, WebsocketRPCEndpoint
+from fastapi_websocket_rpc.schemas import RpcResponse
 from opal_common.fetcher import FetchingEngine
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchConfig,
     FastApiRpcFetchEvent,
     FastApiRpcFetchProvider,
 )
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.fetcher.providers.http_fetch_provider import (
+    HttpFetcherConfig,
+    HttpFetchEvent,
+    HttpFetchProvider,
+)
 from opal_common.tests.test_utils import wait_for_server
 
 # Configurable
 PORT = int(os.environ.get("PORT") or "9110")
 BASE_URL = f"http://localhost:{PORT}"
-DATA_ROUTE = f"/data"
-AUTHORIZED_DATA_ROUTE = f"/data_authz"
+DATA_ROUTE = "/data"
+AUTHORIZED_DATA_ROUTE = "/data_authz"
 SECRET_TOKEN = "fake-super-secret-token"
 DATA_KEY = "Hello"
 DATA_VALUE = "World"
@@ -30,10 +37,9 @@ RPC_DATA_PREFIX = "I AM DATA - HEAR ME ROAR"
 RPC_SUFFIX = " - Magic!"
 
 
-async def check_token_header(x_token: str = Header(None)):
+async def check_token_header(x_token: str = Header(None)) -> None:
     if x_token != SECRET_TOKEN:
         raise HTTPException(status_code=400, detail="X-Token header invalid")
-    return None
 
 
 class RpcData(RpcMethodsBase):
@@ -41,15 +47,15 @@ class RpcData(RpcMethodsBase):
         return RPC_DATA_PREFIX + suffix
 
 
-def setup_server():
+def setup_server() -> None:
     app = FastAPI()
 
     @app.get(DATA_ROUTE)
-    def get_data():
+    def get_data() -> dict[str, str]:
         return {DATA_KEY: DATA_VALUE}
 
-    @app.get(AUTHORIZED_DATA_ROUTE)
-    def get_authorized_data(token=Depends(check_token_header)):
+    @app.get(AUTHORIZED_DATA_ROUTE, dependencies=[Depends(check_token_header)])
+    def get_authorized_data() -> dict[str, str]:
         return {DATA_KEY: DATA_SECRET_VALUE}
 
     WebsocketRPCEndpoint(RpcData()).register_route(app, RPC_ROUTE)
@@ -58,7 +64,7 @@ def setup_server():
 
 
 @pytest.fixture(scope="module")
-def server():
+def server() -> Iterator[Process]:
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(), daemon=True)
     proc.start()
@@ -71,7 +77,7 @@ def server():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "route, config, expected",
+    ("route", "config", "expected"),
     [
         pytest.param(DATA_ROUTE, None, DATA_VALUE, id="simple"),
         pytest.param(
@@ -89,13 +95,15 @@ def server():
         ),
     ],
 )
-async def test_http_get(server, route, config, expected):
-    """A queued URL is fetched, with its config's headers, and the callback
-    gets the data."""
+@pytest.mark.usefixtures("server")
+async def test_http_get(
+    route: str, config: HttpFetcherConfig | dict[str, Any] | None, expected: str
+) -> None:
+    """A queued URL is fetched, with its config's headers, and the callback gets the data."""
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
 
-        async def callback(data):
+        async def callback(data: dict[str, str]) -> None:
             assert data[DATA_KEY] == expected
             got_data_event.set()
 
@@ -105,24 +113,39 @@ async def test_http_get(server, route, config, expected):
 
 
 @pytest.mark.asyncio
-async def test_simple_http_get_with_wait(server):
-    """
-    Simple http get - with 'queue_url_and_wait'
-    """
+@pytest.mark.usefixtures("server")
+async def test_simple_http_get_with_wait() -> None:
+    """Simple http get - with 'queue_url_and_wait'."""
     async with FetchingEngine() as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
         assert data[DATA_KEY] == DATA_VALUE
 
 
 @pytest.mark.asyncio
-async def test_simple_rpc_fetch(server):
-    """A queued RPC fetch event calls the method with its arguments, and the
-    callback gets the result."""
+@pytest.mark.parametrize("name", ["_config", "_open_session", "_response"])
+@pytest.mark.usefixtures("server", "http_client")
+async def test_a_subclass_can_keep_its_own_data_under_a_plain_name(name: str) -> None:
+    """An outside provider's attribute neither fails nor changes how the fetch ends."""
+
+    class Plugin(HttpFetchProvider):
+        @override
+        async def _process_(self, data: Any) -> object:
+            setattr(self, name, await super()._process_(data))
+            return getattr(self, name)
+
+    async with Plugin(HttpFetchEvent(url=f"{BASE_URL}{DATA_ROUTE}")) as provider:
+        data = await provider.process(await provider.fetch())
+
+    assert data == {DATA_KEY: DATA_VALUE}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("server")
+async def test_simple_rpc_fetch() -> None:
+    """A queued RPC fetch event calls the method with its arguments, and the callback gets it."""
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
-        engine.register.register_fetcher(
-            FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider
-        )
+        engine.register.register_fetcher(FastApiRpcFetchProvider.__name__, FastApiRpcFetchProvider)
         fetch_event = FastApiRpcFetchEvent(
             url=RPC_URL,
             config=FastApiRpcFetchConfig(
@@ -130,7 +153,7 @@ async def test_simple_rpc_fetch(server):
             ),
         )
 
-        async def callback(result):
+        async def callback(result: RpcResponse) -> None:
             assert result.result == RPC_DATA_PREFIX + RPC_SUFFIX
             got_data_event.set()
 

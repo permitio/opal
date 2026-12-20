@@ -12,10 +12,16 @@ import asyncio
 import socket
 import threading
 import time
+import weakref
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Never, TypedDict
 
 import pytest
+from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
@@ -33,7 +39,7 @@ _PASSWORD_URL = f"https://alice:Pa%40Abc123@{_NAME}/org/r.git"
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 3600.0)
     monkeypatch.setattr(git_fetcher_module, "_source_lookups", None)
@@ -42,19 +48,24 @@ def _settings(monkeypatch):
 
 
 class _Resolver:
-    """Names resolve to what the test says, once ``gate`` is set, if there is
-    one, and ``meanwhile()`` has returned; any other name does not resolve, or,
-    with ``unanswered``, gets no answer (EAI_AGAIN)."""
+    """Names resolve to what the test says; any other name does not resolve.
+
+    They resolve once ``gate`` is set, if there is one, and ``meanwhile()``
+    has returned; any other name does not resolve, or, with ``unanswered``,
+    gets no answer (EAI_AGAIN).
+    """
 
     def __init__(self) -> None:
-        self.answers = {_NAME: [_ADDRESS]}
-        self.asked = []
-        self.threads = []
-        self.gate = None
-        self.meanwhile = lambda: None
+        self.answers: dict[str, list[str]] = {_NAME: [_ADDRESS]}
+        self.asked: list[str] = []
+        self.threads: list[threading.Thread] = []
+        self.gate: threading.Event | None = None
+        self.meanwhile: Callable[[], None] = lambda: None
         self.unanswered = False
 
-    def getaddrinfo(self, host, port, *args, **kwargs):
+    def getaddrinfo(
+        self, host: str, port: int | None, *_args: Any, **_kwargs: Any
+    ) -> list[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[str, int]]]:
         self.asked.append(host)
         self.threads.append(threading.current_thread())
         if self.gate is not None:
@@ -71,7 +82,7 @@ class _Resolver:
 
 
 @pytest.fixture
-def resolver(monkeypatch):
+def resolver(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Resolver]:
     fake = _Resolver()
     monkeypatch.setattr(source_url.socket, "getaddrinfo", fake.getaddrinfo)
     yield fake
@@ -83,24 +94,35 @@ class _GitStopped(git_cli.GitCliError):
     """What the stand-in for git raises, once it has seen how it was run."""
 
 
-@pytest.fixture
-def git_runs(monkeypatch):
-    """Git as the command line would run it, stopped before it starts: the
-    timeout and the http.curloptResolve each run was given."""
-    runs = []
+class _GitRun(TypedDict):
+    """How the stand-in for git was run: its timeout and its http.curloptResolve pins."""
 
-    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
+    timeout: float
+    pins: list[str]
+
+
+@pytest.fixture
+def git_runs(monkeypatch: pytest.MonkeyPatch) -> list[_GitRun]:
+    """Git as the command line would run it, stopped before it starts.
+
+    Gives the timeout and the http.curloptResolve each run was given.
+    """
+    runs: list[_GitRun] = []
+
+    async def _run_git(
+        _args: list[str], *, env: dict[str, str], op: git_cli._Op, **kwargs: Any
+    ) -> Never:
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         pins = [
             env[f"GIT_CONFIG_VALUE_{i}"]
             for i in range(count)
             if env[f"GIT_CONFIG_KEY_{i}"] == "http.curloptResolve"
         ]
-        runs.append({"timeout": timeout, "pins": pins})
+        runs.append({"timeout": kwargs["timeout"], "pins": pins})
         await op.not_started()
         raise _GitStopped(128, "fatal: stopped by the test")
 
-    async def _no_redirect(url, remote, resolved, limit, **kwargs):
+    async def _no_redirect(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(git_cli, "_run_git", _run_git)
@@ -118,7 +140,7 @@ async def _asked(resolver: _Resolver) -> None:
         await asyncio.sleep(0.01)
 
 
-def _fetcher(tmp_path, url=f"https://{_NAME}/org/r.git"):
+def _fetcher(tmp_path: Path, url: str = f"https://{_NAME}/org/r.git") -> GitPolicyFetcher:
     source = GitPolicyScopeSource(
         source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
     )
@@ -126,7 +148,7 @@ def _fetcher(tmp_path, url=f"https://{_NAME}/org/r.git"):
 
 
 @pytest.mark.parametrize(
-    "url, pin",
+    ("url", "pin"),
     [
         (f"https://{_NAME}/org/r.git", f"{_NAME}:443:{_ADDRESS}"),
         ("http://Repo.Example.Test.:8080/org/r.git", f"{_NAME}.:8080:{_ADDRESS}"),
@@ -134,8 +156,14 @@ def _fetcher(tmp_path, url=f"https://{_NAME}/org/r.git"):
 )
 @pytest.mark.asyncio
 async def test_a_git_command_line_clone_resolves_the_name_once(
-    url, pin, resolver, git_runs, tmp_path, monkeypatch
-):
+    *,
+    url: str,
+    pin: str,
+    resolver: _Resolver,
+    git_runs: list[_GitRun],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
 
     with pytest.raises(_GitStopped):
@@ -147,10 +175,13 @@ async def test_a_git_command_line_clone_resolves_the_name_once(
 
 @pytest.mark.asyncio
 async def test_only_the_host_the_op_connects_to_is_looked_up(
-    resolver, git_runs, tmp_path, monkeypatch
-):
-    """Not a piece of the password: a resolver that gets no answer for one
-    fails nothing, and git is given the host's addresses."""
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the host the op connects to is looked up, not a piece of the password.
+
+    A resolver that gets no answer for one
+    fails nothing, and git is given the host's addresses.
+    """
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
     resolver.unanswered = True
 
@@ -163,18 +194,17 @@ async def test_only_the_host_the_op_connects_to_is_looked_up(
 
 @pytest.mark.asyncio
 async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_password(
-    resolver, tmp_path, monkeypatch
-):
-    """One ERROR, counted as local, that names the source's URL redacted and
-    the resolver's error."""
-    from opal_common.monitoring import metrics
-    from opal_common.tests.log_capture import capture_records
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One ERROR, counted as local, that names the source's URL redacted.
 
-    counted = []
+    It names the resolver's error too.
+    """
+    counted: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda metric, value=1, tags=None: counted.append((metric, tags)),
+        lambda metric, tags=None: counted.append((metric, tags)),
     )
     resolver.answers = {}
     resolver.unanswered = True
@@ -187,15 +217,16 @@ async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_passwor
         {"op": "clone", "reason": "local"},
     ) in counted
     (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
-    assert _RESOLVER_DOWN in error and f"***@{_NAME}" in error
+    assert _RESOLVER_DOWN in error
+    assert f"***@{_NAME}" in error
     assert "abc123" not in error.lower()
     assert resolver.asked == [_NAME]
 
 
 @pytest.mark.asyncio
 async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
-    resolver, git_runs, tmp_path, monkeypatch
-):
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Git would resolve it again, unchecked: refused before git runs."""
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
     url = "https://nowhere.example.test/org/r.git"
@@ -208,11 +239,15 @@ async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("git_runs")
 async def test_the_lookup_does_not_wait_for_the_default_executor(
-    resolver, git_runs, tmp_path
-):
-    """The loop's default executor, which builds policy bundles, is busy: the
-    source's lookup does not queue behind it."""
+    resolver: _Resolver, tmp_path: Path
+) -> None:
+    """The source's lookup does not queue behind the loop's busy default executor.
+
+    The loop's default executor, which builds policy bundles, is busy: the
+    source's lookup does not queue behind it.
+    """
     loop = asyncio.get_running_loop()
     busy = ThreadPoolExecutor(max_workers=1)
     loop.set_default_executor(busy)
@@ -222,9 +257,7 @@ async def test_the_lookup_does_not_wait_for_the_default_executor(
         async with asyncio.timeout(30):  # the executor stays busy until the end
             await _fetcher(tmp_path)._check_source_allowed()
         assert resolver.asked == [_NAME]
-        assert not any(
-            thread.name.startswith("ThreadPoolExecutor") for thread in resolver.threads
-        )
+        assert not any(thread.name.startswith("ThreadPoolExecutor") for thread in resolver.threads)
     finally:
         release.set()
         await blocked
@@ -232,8 +265,8 @@ async def test_the_lookup_does_not_wait_for_the_default_executor(
 
 @pytest.mark.asyncio
 async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
-    resolver, tmp_path, monkeypatch
-):
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()  # never set: the lookup never ends
 
@@ -243,24 +276,26 @@ async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
 
     assert isinstance(failed.value, TimeoutError)
     message = str(failed.value)
-    assert "SCOPES_GIT_FETCH_TIMEOUT" in message and "0.3" in message
-    assert "resolv" in message and "nothing was fetched" in message
+    assert "SCOPES_GIT_FETCH_TIMEOUT" in message
+    assert "0.3" in message
+    assert "resolv" in message
+    assert "nothing was fetched" in message
 
 
 @pytest.mark.asyncio
 async def test_a_hung_lookup_fails_the_sync_as_a_timeout(
-    resolver, tmp_path, monkeypatch
-):
-    """The sync of a scope whose lookup hangs: counted and logged as a
-    timeout, naming the lookup, and backed off as one."""
-    from opal_common.monitoring import metrics
-    from opal_common.tests.log_capture import capture_records
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync of a scope whose lookup hangs fails as a timeout.
 
-    counted = []
+    It is counted and logged as a
+    timeout, naming the lookup, and backed off as one.
+    """
+    counted: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda metric, value=1, tags=None: counted.append((metric, tags)),
+        lambda metric, tags=None: counted.append((metric, tags)),
     )
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()
@@ -281,8 +316,8 @@ async def test_a_hung_lookup_fails_the_sync_as_a_timeout(
 
 @pytest.mark.asyncio
 async def test_lookups_queued_behind_hung_ones_fail_at_their_timeout_too(
-    resolver, tmp_path, monkeypatch
-):
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()
@@ -305,14 +340,14 @@ async def test_lookups_queued_behind_hung_ones_fail_at_their_timeout_too(
 
 @pytest.mark.asyncio
 async def test_git_gets_what_the_lookup_left_of_the_timeout(
-    resolver, git_runs, tmp_path, monkeypatch
-):
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A clone's timeout is SCOPES_GIT_CLONE_TIMEOUT, here the fetch's."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 3600.0)
     clock = ManualClock()
     monkeypatch.setattr(git_fetcher_module, "time", TimeWith(clock))
 
-    def _ten_minutes_pass():
+    def _ten_minutes_pass() -> None:
         clock.now += 600
 
     resolver.meanwhile = _ten_minutes_pass
@@ -323,12 +358,42 @@ async def test_git_gets_what_the_lookup_left_of_the_timeout(
     assert 0 < git_runs[0]["timeout"] <= 3000
 
 
-@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf")])
+@pytest.mark.asyncio
+async def test_git_does_not_start_when_the_check_left_nothing_of_the_timeout(
+    git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git reads a timeout of 0 or less as no limit, so the clone must not be given one."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 600.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 600.0)
+    clock = ManualClock()
+    monkeypatch.setattr(git_fetcher_module, "time", TimeWith(clock))
+    fetcher = _fetcher(tmp_path)
+    check = fetcher._check_source_allowed
+
+    async def ten_minutes_check() -> object:
+        checked = await check()
+        clock.now += 600
+        return checked
+
+    monkeypatch.setattr(fetcher, "_check_source_allowed", ten_minutes_check)
+
+    with pytest.raises(git_fetcher_module.SourceLookupTimeoutError, match="SCOPES_GIT_CLONE"):
+        await fetcher._clone_measured()
+
+    assert git_runs == []
+
+
+@pytest.mark.parametrize("fetch_timeout", [0.0, -1.0, float("inf")])
 @pytest.mark.asyncio
 async def test_with_no_timeout_the_lookup_is_not_bounded(
-    timeout, resolver, git_runs, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
+    *,
+    fetch_timeout: float,
+    resolver: _Resolver,
+    git_runs: list[_GitRun],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", fetch_timeout)
     resolver.gate = threading.Event()
     clock = LoopClock()
 
@@ -342,13 +407,13 @@ async def test_with_no_timeout_the_lookup_is_not_bounded(
         async with asyncio.timeout(30):
             await cloning
 
-    assert git_runs[0]["timeout"] == timeout
+    assert git_runs[0]["timeout"] == fetch_timeout
 
 
 @pytest.mark.asyncio
 async def test_a_name_that_resolves_to_a_local_address_is_still_refused(
-    resolver, tmp_path
-):
+    resolver: _Resolver, tmp_path: Path
+) -> None:
     resolver.answers[_NAME] = ["127.0.0.1"]
 
     with pytest.raises(source_url.ScopeSourceRefusedError):
@@ -357,16 +422,16 @@ async def test_a_name_that_resolves_to_a_local_address_is_still_refused(
 
 @pytest.mark.asyncio
 async def test_a_forked_worker_gets_lookup_threads_of_its_own(
-    resolver, tmp_path, monkeypatch
-):
-    """The lookup threads of the master a worker was forked from are not the
+    resolver: _Resolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forked worker's lookups run on threads it starts, not on the master's.
+
+    The lookup threads of the master a worker was forked from are not the
     worker's: after the fork handler, lookups run on threads it starts.
 
     The handler runs here on stand-ins for the globals it resets that
     belong to the whole session.
     """
-    import weakref
-
     await _fetcher(tmp_path)._check_source_allowed()
     master_threads = set(resolver.threads)
     for name, value in (

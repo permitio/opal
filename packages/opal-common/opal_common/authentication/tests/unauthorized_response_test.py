@@ -1,7 +1,10 @@
-"""A rejected bearer token is never echoed back in the 401 body (which clients
-log) nor written to the server's logs."""
+"""A rejected bearer token is never echoed back in the 401 body nor written to the server's logs.
+
+Clients log the 401 body.
+"""
 
 import time
+from collections.abc import Callable
 from uuid import uuid4
 
 import jwt
@@ -19,7 +22,7 @@ ISSUER = "https://opal.example/"
 PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def _signed(**claims) -> str:
+def _signed(**claims: object) -> str:
     now = int(time.time())
     payload = {
         "sub": uuid4().hex,
@@ -34,19 +37,17 @@ def _signed(**claims) -> str:
 
 def _client() -> TestClient:
     app = FastAPI()
-    verifier = JWTVerifier(
-        PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER
-    )
+    verifier = JWTVerifier(PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER)
     assert verifier.enabled
     jwt_auth = JWTAuthenticator(verifier)
     static_auth = StaticBearerAuthenticator("expected-master-token")
 
     @app.get("/jwt", dependencies=[Depends(jwt_auth)])
-    async def jwt_protected():  # pragma: no cover - never reached on 401
+    async def jwt_protected() -> dict[str, str]:  # pragma: no cover - never reached on 401
         return {}
 
     @app.get("/static", dependencies=[Depends(static_auth)])
-    async def static_protected():  # pragma: no cover - never reached on 401
+    async def static_protected() -> dict[str, str]:  # pragma: no cover - never reached on 401
         return {}
 
     return TestClient(app)
@@ -55,7 +56,7 @@ def _client() -> TestClient:
 # Tokens are signed when the test runs: one signed at collection time can
 # expire before a long suite reaches it, and fail on "expired" instead.
 @pytest.mark.parametrize(
-    "path,make_token,error",
+    ("path", "make_token", "error"),
     [
         ("/jwt", lambda: "FAKE-KEY-123", "Could not decode access token"),
         (
@@ -78,7 +79,7 @@ def _client() -> TestClient:
     ],
     ids=["undecodable", "expired", "audience", "issuer", "not-yet-valid", "static"],
 )
-def test_rejected_token_is_not_echoed(path, make_token, error):
+def test_rejected_token_is_not_echoed(path: str, make_token: Callable[[], str], error: str) -> None:
     token = make_token()
     with capture_logs() as logs:
         response = _client().get(path, headers={"Authorization": f"Bearer {token}"})

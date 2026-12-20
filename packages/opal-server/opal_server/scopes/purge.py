@@ -79,7 +79,7 @@ the leader's confirmation and is self-healing in both directions.
 
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, cast
 
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -88,10 +88,16 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import SOURCE_ID_RE, GitPolicyFetcher, git_op_in_flight
 from pydantic import BaseModel, ValidationError
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine, Iterable, Mapping
 
-def confined_clone_path(base_dir, source_id: str):
-    """Derive the on-disk clone dir for ``source_id``, or ``None`` if the id is
-    malformed.
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.schemas.scopes import Scope
+    from opal_server.scopes.scope_repository import ScopeRepository
+
+
+def confined_clone_path(base_dir: str | Path, source_id: str) -> str | None:
+    """Derive the on-disk clone dir for ``source_id``, or ``None`` if the id is malformed.
 
     SECURITY: a purge command's ``clone_path`` field arrives over pub/sub and
     must NEVER reach the filesystem. ``source_id`` is a sha256 hex digest +
@@ -108,6 +114,13 @@ def confined_clone_path(base_dir, source_id: str):
     still right: it is the only thing standing between a forged ``source_id``
     and an arbitrary ``repos`` key, and it is what would keep the confinement
     property should an rmtree come back on this path.
+
+    Args:
+        base_dir: BASE_DIR, whose git_sources directory holds the clones.
+        source_id: The source id a purge command names.
+
+    Returns:
+        The clone dir, or None when ``source_id`` is not a source id.
     """
     if not SOURCE_ID_RE.match(source_id):
         return None
@@ -115,6 +128,8 @@ def confined_clone_path(base_dir, source_id: str):
 
 
 class ScopePurgeCommand(BaseModel):
+    """A request to purge a source's caches, or the leader's confirmation of one."""
+
     source_id: str  # cache key for repos_last_fetched / repo_locks
     # Informational only: every handler re-derives the clone dir from source_id
     # (never trusts this path); kept for readable logs and forward-compat.
@@ -136,9 +151,10 @@ def purge_local_memory(source_id: str, clone_path: str) -> None:
 
     Never pops ``repo_locks``: lock_source's recheck loop protects waiters,
     not a current holder — popping is only safe while holding the lock, which
-    this function does not (its callers that DO hold it pop there). ``forget_repo`` is skipped while a
-    git op is in flight: freeing a pygit2 handle a pool thread still uses
-    (e.g. a lingering timed-out fetch) is a crash risk.
+    this function does not (its callers that DO hold it pop there).
+    ``forget_repo`` is skipped while a git op is in flight: freeing a pygit2
+    handle a pool thread still uses (e.g. a lingering timed-out fetch) is a
+    crash risk.
 
     A skipped free is NOT self-healing on this worker: ``forget_repo`` is
     otherwise only reached from the invalid-repo branch of a SYNC, and a purged
@@ -162,10 +178,17 @@ def purge_local_memory(source_id: str, clone_path: str) -> None:
     GitPolicyFetcher.forget_repack_due(source_id)
 
 
-async def handle_purge_message(subscription, data: Any) -> None:
-    """Every-worker subscriber for SCOPES_PURGE_CHANNEL."""
+async def handle_purge_message(_subscription: object, data: object) -> None:
+    """Every-worker subscriber for SCOPES_PURGE_CHANNEL.
+
+    Args:
+        _subscription: The pub/sub subscription the message came on.
+        data: The message, a purge command's fields; anything else is
+            logged and ignored.
+    """
     try:
-        cmd = ScopePurgeCommand(**data)
+        # A payload that is not a mapping raises TypeError, handled below.
+        cmd = ScopePurgeCommand(**cast("Mapping[str, Any]", data))
     except ValidationError, TypeError:
         logger.warning("Ignoring malformed scope purge message: {data}", data=data)
         return
@@ -208,17 +231,17 @@ async def handle_purge_message(subscription, data: Any) -> None:
         GitPolicyFetcher.repo_locks.pop(cmd.source_id, None)
 
 
-async def subscribe_worker_purge_handler(endpoint) -> None:
-    await endpoint.subscribe(
-        [opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message
-    )
+async def subscribe_worker_purge_handler(endpoint: PubSubEndpoint) -> None:
+    """Subscribe ``handle_purge_message`` to SCOPES_PURGE_CHANNEL on ``endpoint``.
+
+    Args:
+        endpoint: This worker's pub/sub endpoint.
+    """
+    await endpoint.subscribe([opal_server_config.SCOPES_PURGE_CHANNEL], handle_purge_message)
 
 
-def _scope_sharing_source(
-    scopes_snapshot, source_id: str, excluded_scope_id: Optional[str] = None
-) -> Optional[str]:
-    """First live scope in a pre-fetched list mapping to ``source_id``, else
-    None.
+def _scope_sharing_source(scopes_snapshot: Iterable[Scope], source_id: str) -> str | None:
+    """First live scope in a pre-fetched list mapping to ``source_id``, else None.
 
     Pure (no I/O): RAISES if a scope's ``source_id()`` derivation raises —
     the caller owns the fail-open/fail-closed policy for that.
@@ -227,17 +250,14 @@ def _scope_sharing_source(
         (
             s.scope_id
             for s in scopes_snapshot
-            if s.scope_id != excluded_scope_id
-            and isinstance(s.policy, GitPolicyScopeSource)
+            if isinstance(s.policy, GitPolicyScopeSource)  # ty: ignore[redundant-condition-strict]  # guards other source types
             and GitPolicyFetcher.source_id(s.policy) == source_id
         ),
         None,
     )
 
 
-async def find_scope_sharing_source(
-    scopes, source_id: str, excluded_scope_id: Optional[str] = None
-) -> Optional[str]:
+async def find_scope_sharing_source(scopes: ScopeRepository, source_id: str) -> str | None:
     """Return the id of a live scope mapping to ``source_id``, or None.
 
     RAISES on a store/scan error (was: swallowed and returned None). The
@@ -245,8 +265,15 @@ async def find_scope_sharing_source(
     source still has a live record (just moved elsewhere), so a raising
     scan must NOT read as "unshared"; a delete's record is already gone,
     so under-purging there is a permanent leak.
+
+    Args:
+        scopes: The scope store.
+        source_id: The source to look for.
+
+    Returns:
+        The id of the first stored scope on ``source_id``, or None.
     """
-    return _scope_sharing_source(await scopes.all(), source_id, excluded_scope_id)
+    return _scope_sharing_source(await scopes.all(), source_id)
 
 
 class LeaderScopePurger:
@@ -262,10 +289,10 @@ class LeaderScopePurger:
     def __init__(
         self,
         base_dir: Path,
-        scopes,
-        pubsub_endpoint,
-        forget_scope: Optional[Callable[[str], None]] = None,
-    ):
+        scopes: ScopeRepository,
+        pubsub_endpoint: PubSubEndpoint | None,
+        forget_scope: Callable[[str], None] | None = None,
+    ) -> None:
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
@@ -274,7 +301,7 @@ class LeaderScopePurger:
         self._forget_scope = forget_scope
         # Strong refs to in-flight background purges (create_task results are
         # otherwise GC-able); discarded on completion.
-        self._pending_purges = set()
+        self._pending_purges: set[asyncio.Task[None]] = set()
         # Set by signal_stop(): no new purge is queued once shutdown started.
         self._stopping = False
 
@@ -285,13 +312,23 @@ class LeaderScopePurger:
             # Detached background task: without this, an unexpected failure
             # (e.g. the confirmation publish hitting a broadcaster error)
             # surfaces only as asyncio's unretrieved-exception noise.
-            logger.exception(
-                f"Background purge of source {cmd.source_id} ({cmd.reason}) failed"
-            )
+            logger.exception("Background purge of source {} ({}) failed", cmd.source_id, cmd.reason)
 
-    async def handle(self, subscription, data: Any):
+    async def handle(self, _subscription: object, data: object) -> asyncio.Task[None] | None:
+        """Take a purge request from SCOPES_PURGE_CHANNEL and check it in the background.
+
+        Args:
+            _subscription: The pub/sub subscription the message came on.
+            data: The message, a purge command's fields; anything else is
+                ignored.
+
+        Returns:
+            The background check, or None when the message is not a request
+            or the purger is stopping.
+        """
         try:
-            cmd = ScopePurgeCommand(**data)
+            # A payload that is not a mapping raises TypeError, handled below.
+            cmd = ScopePurgeCommand(**cast("Mapping[str, Any]", data))
         except ValidationError, TypeError:
             # The worker-level handler already logged the malformed payload.
             return None
@@ -310,8 +347,9 @@ class LeaderScopePurger:
             # delete, the serving worker's local floor has still reclaimed its
             # own pod's clone dir.
             logger.info(
-                f"Ignoring purge request for {cmd.source_id} ({cmd.reason}): "
-                "purger is stopping"
+                "Ignoring purge request for {} ({}): purger is stopping",
+                cmd.source_id,
+                cmd.reason,
             )
             return None
         # publish() awaits subscriber callbacks inline — never do lock-waiting
@@ -324,9 +362,10 @@ class LeaderScopePurger:
         self._stopping = True
 
     async def stop(self) -> None:
-        """Await in-flight background purges so a shutdown can't abandon a
-        sibling check mid-flight (or start a fresh one after the watcher
-        stopped).
+        """Await in-flight background purges.
+
+        So a shutdown can't abandon a sibling check mid-flight (or start a
+        fresh one after the watcher stopped).
 
         These tasks are spawned detached in ``handle`` and are NOT in the
         watcher's ``self._tasks``, so ``BasePolicyWatcherTask.stop`` never waits
@@ -344,9 +383,11 @@ class LeaderScopePurger:
         if self._pending_purges:
             await asyncio.gather(*list(self._pending_purges), return_exceptions=True)
 
-    def _schedule(self, coro) -> asyncio.Task:
-        """Run ``coro`` detached, holding a strong ref so it can't be GC'd, and
-        make ``stop()``'s drain wait for it."""
+    def _schedule(self, coro: Coroutine[object, object, None]) -> asyncio.Task[None]:
+        """Run ``coro`` detached, holding a strong ref so it can't be GC'd.
+
+        Also makes ``stop()``'s drain wait for it.
+        """
         task = asyncio.create_task(coro)
         self._pending_purges.add(task)
         task.add_done_callback(self._pending_purges.discard)
@@ -372,9 +413,7 @@ class LeaderScopePurger:
         handle just re-opens on next use), which is why the two split here.
         """
         if confined_clone_path(self._base_dir, cmd.source_id) is None:
-            logger.warning(
-                f"Ignoring leader purge with malformed source_id: {cmd.source_id}"
-            )
+            logger.warning("Ignoring leader purge with malformed source_id: {}", cmd.source_id)
             return
         confirm = False
         async with GitPolicyFetcher.lock_source(cmd.source_id):
@@ -387,15 +426,13 @@ class LeaderScopePurger:
             # (test_shared_repo_survives_sibling_scope_delete).
             minted = GitPolicyFetcher.repo_locks.get(cmd.source_id)
             try:
+                timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
                 try:
-                    timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
                     check = find_scope_sharing_source(self._scopes, cmd.source_id)
                     sharer = await (
-                        asyncio.wait_for(check, timeout=timeout)
-                        if timeout > 0
-                        else check
+                        asyncio.wait_for(check, timeout=timeout) if timeout > 0 else check
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Bounded because this read is held under lock_source and the
                     # Redis client has no socket timeout — an unreachable store
                     # would otherwise wedge this source's lock for the life of
@@ -426,22 +463,26 @@ class LeaderScopePurger:
                         reason=cmd.reason,
                     )
                     sharer = None
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001  # any failure takes the fail-open path by reason
                     if cmd.reason == "repoint":
                         logger.warning(
-                            f"Sibling check for {cmd.source_id} failed on repoint; "
-                            f"not confirming: {describe_error(e)}"
+                            "Sibling check for {} failed on repoint; not confirming: {}",
+                            cmd.source_id,
+                            describe_error(e),
                         )
                         return
                     logger.warning(
-                        f"Sibling check for {cmd.source_id} failed on {cmd.reason}; "
-                        f"confirming defensively: {describe_error(e)}"
+                        "Sibling check for {} failed on {}; confirming defensively: {}",
+                        cmd.source_id,
+                        cmd.reason,
+                        describe_error(e),
                     )
                     sharer = None
                 if sharer is not None:
                     logger.info(
-                        f"Scope {sharer} still shares source {cmd.source_id}, "
-                        "keeping the fleet's cache entries"
+                        "Scope {} still shares source {}, keeping the fleet's cache entries",
+                        sharer,
+                        cmd.source_id,
                     )
                     minted = None  # live source — leave its lock alone
                 else:
@@ -479,8 +520,5 @@ class LeaderScopePurger:
                 # well; it was removed because it is unreachable-as-true and so
                 # could not be tested — mutating it changed nothing, while
                 # mutating this check fails two tests.
-                if (
-                    minted is not None
-                    and GitPolicyFetcher.repo_locks.get(cmd.source_id) is minted
-                ):
+                if minted is not None and GitPolicyFetcher.repo_locks.get(cmd.source_id) is minted:
                     GitPolicyFetcher.repo_locks.pop(cmd.source_id, None)

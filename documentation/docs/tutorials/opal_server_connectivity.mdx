@@ -97,11 +97,11 @@ curl -H "Authorization: Bearer $TOKEN" \
   -X POST http://localhost:7000/opal-server/connectivity/enable
 ```
 
-## Behavior on OPA restart
+## Behavior on policy engine restart
 
-If the OPA process restarts (e.g., crash recovery), rehydration callbacks check the current connectivity state dynamically:
+If the inline OPA or Cedar agent process restarts (e.g., crash recovery), rehydration callbacks check the current connectivity state dynamically:
 
-- **Connectivity enabled**: Policies and data are refetched from the server
+- **Connectivity enabled**: Policies and data are refetched from the server. With offline mode enabled, the local backup is loaded first, so the server's state replaces it
 - **Connectivity disabled**: Only the local backup is loaded (if offline mode is enabled)
 
-This ensures consistent behavior regardless of when OPA restarts relative to a connectivity toggle.
+This ensures consistent behavior regardless of when the engine restarts relative to a connectivity toggle.

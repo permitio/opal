@@ -49,7 +49,7 @@ helm install -f myvalues.yaml --create-namespace -n opal-ns --version x.x.x opal
 
 ### Verify installation
 
-OPAL Client should populate embedded OPA instance with polices and data from configured Git repository.
+OPAL Client should populate embedded OPA instance with policies and data from the configured Git repository.
 To validate it - one could create port-forwarding to OPAL client Pod. Port 8181 is the embedded OPA agent.
 
 ```
@@ -71,11 +71,12 @@ client:
 
 This value replaces the whole of `OPAL_INLINE_OPA_CONFIG`. If your values already set it, add
 `"addr": "0.0.0.0:8181"` to that JSON instead, for example
-`'{"addr": "0.0.0.0:8181", "authentication": "token", "authorization": "basic", "files": ["/opal/authz.rego"]}'`.
+`'{"addr": "0.0.0.0:8181", "log_level": "error"}'`.
 The same holds for the values below that set it.
 
 OPA checks no caller unless its token check is on, so it then answers anything that reaches the
-pod's port. Turn on the token check, or limit what reaches the pod with a NetworkPolicy: see
+pod's port. [Turn on the token check](#turn-on-the-inline-opas-token-check), or limit what reaches
+the pod with a NetworkPolicy: see
 [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 
 ### Running OPAL 0.10.0 or later
@@ -134,6 +135,56 @@ client:
 Anyone who can reach the server or the client can then use its API without a token. In either
 case, set `OPAL_INLINE_OPA_CONFIG` only for what queries OPA through the client's Service, the
 chart's `helm test` included (see above).
+
+### Turn on the inline OPA's token check
+
+The token check is off by default. These steps, for OPAL 0.10.0 or later, turn it on with a
+`system.authz` policy that OPA loads at startup. Write the policy in `client.opaStartupData`: the
+chart puts each key in a ConfigMap, `opa-startup-data`, and mounts it in the client pod as a file
+under `/opt/opa/startup-data`. You do not create the ConfigMap or the mount yourself.
+
+1. Add `OPAL_POLICY_STORE_AUTH_TOKEN`, a long random token, to the client's Secret
+   (`opal-client-auth` above). OPAL client sends it when it writes policies and data to OPA.
+
+2. Add the policy, and the settings that use it, to your values:
+
+   ```yaml
+   client:
+     secrets:
+       - opal-client-auth
+     extraEnv:
+       OPAL_POLICY_STORE_AUTH_TYPE: token
+       OPAL_INLINE_OPA_CONFIG: '{"addr": "0.0.0.0:8181", "authentication": "token", "authorization": "basic", "files": ["/opt/opa/startup-data/authz.rego"]}'
+     opaStartupData:
+       authz.rego: |
+         package system.authz
+
+         import rego.v1
+
+         default allow := false
+
+         allow if input.identity == "<the token>"
+
+         # OPAL client checks OPA's health without a token.
+         allow if input.path == ["health"]
+   ```
+
+3. Install or upgrade with these values, then query OPA with the token, through the port-forward
+   above:
+
+   ```
+   curl -H "Authorization: Bearer <the token>" http://localhost:8181/v1/data
+   ```
+
+The policy holds the token, so it is readable in your values and in the ConfigMap, which is not a
+Secret: limit who can read both. OPA reads the file only when it starts, so restart the client
+after you change it:
+
+```
+kubectl rollout restart -n opal-ns deployment/opal-client
+```
+
+The chart's `helm test` queries OPA without a token, so it fails while the token check is on.
 
 ### Important Configuration
 

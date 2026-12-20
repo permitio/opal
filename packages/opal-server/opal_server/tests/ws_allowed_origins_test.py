@@ -18,41 +18,41 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
-
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+from websockets.asyncio.client import ClientConnection
+from websockets.typing import Origin
 
 SITE = "https://admin.example.com"
 
 
-async def _connect(host: str, origin=None):
+async def _connect(host: str, origin: str | None = None) -> ClientConnection:
     return await websockets.connect(
         f"ws://{host}/ws",
         additional_headers=[get_authorization_header(_token(peer_type="client"))],
-        origin=origin,
+        origin=None if origin is None else Origin(origin),
     )
 
 
-async def _connects(host: str, origin=None) -> bool:
+async def _connects(host: str, origin: str | None = None) -> bool:
     try:
         peer = await _connect(host, origin)
     except websockets.exceptions.InvalidStatus as refused:
-        assert refused.response.status_code == 403
-        return False
-    await peer.close()
-    return True
+        status = refused.response.status_code
+    else:
+        await peer.close()
+        return True
+    assert status == 403
+    return False
 
 
 @pytest.mark.asyncio
-async def test_by_default_any_origin_connects():
+async def test_by_default_any_origin_connects() -> None:
     async with _serving(_app(_pubsub())) as host:
         assert await _connects(host, "https://anywhere.example")
         assert await _connects(host)
 
 
 @pytest.mark.asyncio
-async def test_with_origins_listed_only_those_connect(monkeypatch):
+async def test_with_origins_listed_only_those_connect(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", [SITE])
     with capture_records() as logs:
         async with _serving(_app(_pubsub())) as host:
@@ -64,6 +64,6 @@ async def test_with_origins_listed_only_those_connect(monkeypatch):
     assert "https://other.example" in line["message"]
 
 
-def test_no_origin_is_checked_by_default(monkeypatch):
+def test_no_origin_is_checked_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_WS_ALLOWED_ORIGINS", raising=False)
     assert OpalServerConfig(prefix="OPAL_").WS_ALLOWED_ORIGINS == []

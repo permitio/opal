@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import ClassVar, Optional, Set
+from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
@@ -11,12 +11,14 @@ PEER_TYPE_DESCRIPTION = (
 )
 TTL_DESCRIPTION = (
     "Token lifetime (timedelta), can accept duration in seconds or ISO_8601 format."
-    + " see: https://en.wikipedia.org/wiki/ISO_8601#Durations"
+    " see: https://en.wikipedia.org/wiki/ISO_8601#Durations"
 )
 CLAIMS_DESCRIPTION = "extra claims to attach to the jwt"
 
 
-class PeerType(str, Enum):
+class PeerType(str, Enum):  # noqa: UP042  # authz.py messages format members with !s
+    """The kind of peer an access token is issued to."""
+
     client = "client"
     datasource = "datasource"
     listener = "listener"
@@ -25,7 +27,7 @@ class PeerType(str, Enum):
 DEFAULT_TTL = timedelta(days=365)
 
 
-def _ttl_wire_schema(schema: dict) -> None:
+def _ttl_wire_schema(schema: dict[str, Any]) -> None:
     """Publish ``ttl`` as the number of seconds it is sent as.
 
     pydantic 2.14 renders a timedelta field's validation-mode (input) JSON
@@ -50,7 +52,7 @@ class AccessTokenRequest(BaseModel):
     ttl: timedelta = Field(
         DEFAULT_TTL, description=TTL_DESCRIPTION, json_schema_extra=_ttl_wire_schema
     )
-    claims: dict = Field({}, description=CLAIMS_DESCRIPTION)
+    claims: dict[Any, Any] = Field({}, description=CLAIMS_DESCRIPTION)
 
     # ``ser_json_timedelta="float"`` keeps ``ttl`` on the wire as float seconds,
     # the way pydantic v1 sent it. v2 defaults to an ISO-8601 duration and
@@ -67,24 +69,33 @@ class AccessTokenRequest(BaseModel):
 
     @field_validator("type")
     @classmethod
-    def force_enum(cls, v):
+    def force_enum(cls, v: object) -> PeerType:
+        """Make the peer type a ``PeerType`` member again.
+
+        ``use_enum_values`` hands the validator the member's value; any other type is refused.
+        """
         if isinstance(v, str):
             return PeerType(v)
         if isinstance(v, PeerType):
             return v
-        raise ValueError(f"invalid value: {v}")
+        msg = f"invalid value: {v}"
+        raise ValueError(msg)
 
 
 class TokenDetails(BaseModel):
+    """The details of an issued access token."""
+
     id: UUID
     type: PeerType = Field(PeerType.client, description=PEER_TYPE_DESCRIPTION)
     expired: datetime
-    claims: dict
+    claims: dict[Any, Any]
 
 
 class AccessToken(RedactedReprMixin, BaseModel):
-    _redacted_repr_fields: ClassVar[Set[str]] = {"token"}
+    """An access token, with its details."""
+
+    _redacted_repr_fields: ClassVar[set[str]] = {"token"}
 
     token: str
     type: str = "bearer"
-    details: Optional[TokenDetails] = None
+    details: TokenDetails | None = None

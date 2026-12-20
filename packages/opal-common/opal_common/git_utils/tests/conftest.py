@@ -5,9 +5,10 @@ import secrets
 import shutil
 import subprocess
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Iterator, List, Tuple, Union
+from typing import cast, override
 
 import pytest
 from git import Actor, Repo
@@ -35,12 +36,12 @@ class Helpers:
     @staticmethod
     def create_new_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
+        filename: str | Path,
         contents: str = "bla bla\n",
         commit_msg: str = "add file",
-    ):
+    ) -> None:
         filename = str(filename)
-        open(filename, "w").write(contents)
+        Path(filename).write_text(contents)
         author = Actor("John doe", "john@doe.com")
         repo.index.add([filename])
         repo.index.commit(commit_msg, author=author)
@@ -48,20 +49,21 @@ class Helpers:
     @staticmethod
     def create_modify_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
+        filename: str | Path,
         contents: str = "more\ncontent\n",
         commit_msg: str = "change file",
-    ):
+    ) -> None:
         filename = str(filename)
-        open(filename, "a").write(contents)
+        with Path(filename).open("a") as file:
+            file.write(contents)
         author = Actor("John doe", "john@doe.com")
         repo.index.add([filename])
         repo.index.commit(commit_msg, author=author)
 
     @staticmethod
     def create_delete_file_commit(
-        repo: Repo, filename: Union[str, Path], commit_msg: str = "delete file"
-    ):
+        repo: Repo, filename: str | Path, commit_msg: str = "delete file"
+    ) -> None:
         filename = str(filename)
         author = Actor("John doe", "john@doe.com")
         repo.index.remove([filename], working_tree=True)
@@ -70,10 +72,10 @@ class Helpers:
     @staticmethod
     def create_rename_file_commit(
         repo: Repo,
-        filename: Union[str, Path],
-        new_filename: Union[str, Path],
+        filename: str | Path,
+        new_filename: str | Path,
         commit_msg: str = "rename file",
-    ):
+    ) -> None:
         filename = str(filename)
         new_filename = str(new_filename)
         author = Actor("John doe", "john@doe.com")
@@ -81,9 +83,8 @@ class Helpers:
         repo.index.commit(commit_msg, author=author)
 
     @staticmethod
-    def files_holding(git_dir: Path, secret: str) -> List[str]:
-        """The files under ``git_dir`` whose bytes hold ``secret``, relative
-        to it."""
+    def files_holding(git_dir: Path, secret: str) -> list[str]:
+        """The files under ``git_dir`` whose bytes hold ``secret``, relative to it."""
         return sorted(
             str(path.relative_to(git_dir))
             for path in Path(git_dir).rglob("*")
@@ -97,14 +98,14 @@ def helpers() -> Helpers:
 
 
 @pytest.fixture
-def local_repo(tmp_path, helpers: Helpers) -> Repo:
-    """creates a dummy repo with the following file structure:
+def local_repo(tmp_path: Path, helpers: Helpers) -> Repo:
+    """Creates a dummy repo with the following file structure.
 
     # .
     # ├── other
-    # │   ├── abac.rego
-    # │   └── data.json
-    # │   └── some.json
+    # │   ├── abac.rego
+    # │   └── data.json
+    # │   └── some.json
     # ├── rbac.rego
     # ├── ignored.json
     # ├── mylist.txt
@@ -124,12 +125,8 @@ def local_repo(tmp_path, helpers: Helpers) -> Repo:
     helpers.create_new_file_commit(repo, root / "mylist.txt")
 
     # create rego module file at root dir
-    helpers.create_new_file_commit(
-        repo, root / "rbac.rego", contents=helpers.rego_contents()
-    )
-    helpers.create_new_file_commit(
-        repo, root / "ignored.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, root / "rbac.rego", contents=helpers.rego_contents())
+    helpers.create_new_file_commit(repo, root / "ignored.json", contents=helpers.json_contents())
 
     # create another rego and data module files at subdirectory
     other = root / "other"
@@ -137,13 +134,9 @@ def local_repo(tmp_path, helpers: Helpers) -> Repo:
     helpers.create_new_file_commit(
         repo, other / "abac.rego", contents=helpers.rego_contents("app.abac")
     )
-    helpers.create_new_file_commit(
-        repo, other / "data.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, other / "data.json", contents=helpers.json_contents())
     # this json is not an opa data module
-    helpers.create_new_file_commit(
-        repo, other / "some.json", contents=helpers.json_contents()
-    )
+    helpers.create_new_file_commit(repo, other / "some.json", contents=helpers.json_contents())
 
     # create another rego at another subdirectory
     somedir = root / "some/dir/to"
@@ -162,17 +155,17 @@ def local_repo(tmp_path, helpers: Helpers) -> Repo:
 
 @pytest.fixture
 def local_repo_clone(local_repo: Repo) -> Repo:
-    clone_root = Path(local_repo.working_tree_dir).parent / "myclone"
+    clone_root = Path(local_repo.working_dir).parent / "myclone"
     return local_repo.clone(clone_root)
 
 
 @pytest.fixture
-def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> Tuple[Repo, Commit, Commit]:
+def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> tuple[Repo, Commit, Commit]:
     repo: Repo = local_repo
-    root = Path(repo.working_tree_dir)
+    root = Path(repo.working_dir)
 
     # save initial state as old commit
-    previous_head: Commit = repo.head.commit
+    previous_head = cast(Commit, repo.head.commit)
 
     # create "added", "modify", "delete" and "rename" changes
     helpers.create_new_file_commit(
@@ -180,22 +173,22 @@ def repo_with_diffs(local_repo: Repo, helpers: Helpers) -> Tuple[Repo, Commit, C
     )
     helpers.create_modify_file_commit(repo, root / "mylist.txt")
     helpers.create_delete_file_commit(repo, root / "other/data.json")
-    helpers.create_rename_file_commit(
-        repo, root / "ignored.json", root / "ignored2.json"
-    )
+    helpers.create_rename_file_commit(repo, root / "ignored.json", root / "ignored2.json")
 
     # save the new head as the new commit
-    new_head: Commit = repo.head.commit
+    new_head = cast(Commit, repo.head.commit)
 
     return (repo, previous_head, new_head)
 
 
 class BasicAuthGitServer(ThreadingHTTPServer):
-    """``git http-backend`` over HTTP on 127.0.0.1, serving the repositories
-    under ``root``, for a request with the basic credentials of ``user`` and
+    """``git http-backend`` over HTTP on 127.0.0.1, serving the repositories under ``root``.
+
+    It serves a request with the basic credentials of ``user`` and
     ``password`` only (as they are when the request comes: a test can change
     them): any other request is answered 401. The headers of every request
-    are kept in ``requests``."""
+    are kept in ``requests``.
+    """
 
     daemon_threads = True
 
@@ -204,7 +197,7 @@ class BasicAuthGitServer(ThreadingHTTPServer):
         self.root = root
         self.user = user
         self.password = password
-        self.requests: List[Dict[str, str]] = []
+        self.requests: list[dict[str, str]] = []
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -215,8 +208,10 @@ class BasicAuthGitServer(ThreadingHTTPServer):
 
     @property
     def userinfo(self) -> str:
-        """The user and password as a URL gives them: the user alone when the
-        password is empty."""
+        """The user and password as a URL gives them.
+
+        That is the user alone when the password is empty.
+        """
         return f"{self.user}:{self.password}" if self.password else self.user
 
     @property
@@ -232,6 +227,7 @@ class BasicAuthGitServer(ThreadingHTTPServer):
 class _GitHttpHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
+    @override
     def log_message(self, format: str, *args: object) -> None:
         pass
 
@@ -267,9 +263,9 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             "CONTENT_LENGTH": str(len(body)),
             "REMOTE_ADDR": "127.0.0.1",
         }
-        if self.headers.get("Git-Protocol"):
+        if self.headers.get("Git-Protocol", ""):
             env["GIT_PROTOCOL"] = self.headers["Git-Protocol"]
-        if self.headers.get("Content-Encoding"):
+        if self.headers.get("Content-Encoding", ""):
             env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
         git = shutil.which("git")
         assert git is not None, "this test needs git on PATH"
@@ -294,12 +290,13 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def basic_auth_git_server(
-    request, local_repo: Repo, monkeypatch
+    request: pytest.FixtureRequest, local_repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[BasicAuthGitServer]:
-    """A BasicAuthGitServer of ``local_repo`` (at ``url("myrepo")``), whose
-    user is ``alice`` and whose password is made as the test runs; with the
-    param ``user-alone``, whose user is made as the test runs (a token in the
-    user's place) and whose password is empty.
+    """A BasicAuthGitServer of ``local_repo`` (at ``url("myrepo")``).
+
+    Its user is ``alice`` and its password is made as the test runs; with the
+    param ``user-alone``, its user is made as the test runs (a token in the
+    user's place) and its password is empty.
 
     git reads no config file of the machine's or the user's while the test
     runs, so that a credential helper they name (a keychain, say) is given
@@ -307,7 +304,7 @@ def basic_auth_git_server(
     """
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    root = Path(local_repo.working_tree_dir).parent
+    root = Path(local_repo.working_dir).parent
     made = secrets.token_urlsafe(16)
     if getattr(request, "param", "user-password") == "user-alone":
         server = BasicAuthGitServer(root, made, "")

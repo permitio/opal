@@ -1,10 +1,14 @@
-"""In signature mode the policy repo webhook admits only a body signed with the
-configured secret, and answers any other signature header with 401."""
+"""In signature mode the policy repo webhook admits only a body signed with its secret.
+
+It admits only a body signed with the configured secret, and answers any
+other signature header with 401.
+"""
 
 import hashlib
 import hmac
 import json
 
+import httpx2
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -30,18 +34,18 @@ def _client() -> TestClient:
     validate = validate_git_secret_or_throw_factory(SECRET, SIGNATURE_MODE)
     app = FastAPI()
 
-    @app.post("/webhook", dependencies=[Depends(validate)])
-    async def webhook():
+    @app.post("/webhook", dependencies=[Depends(validate)], response_model=None)
+    async def webhook() -> dict[str, bool]:
         return {"ok": True}
 
     return TestClient(app)
 
 
-def _post(signature_header: bytes):
-    return _client().post("/webhook", content=BODY, headers={HEADER: signature_header})
+def _post(signature_header: bytes) -> httpx2.Response:
+    return _client().post("/webhook", content=BODY, headers={HEADER.encode(): signature_header})
 
 
-def test_a_body_signed_with_the_secret_passes():
+def test_a_body_signed_with_the_secret_passes() -> None:
     response = _post(f"sha256={SIGNATURE}".encode())
 
     assert response.status_code == 200
@@ -58,7 +62,7 @@ def test_a_body_signed_with_the_secret_passes():
     ],
     ids=["same-length", "upper-case", "shorter", "other-secret"],
 )
-def test_any_other_signature_is_rejected(signature):
+def test_any_other_signature_is_rejected(signature: str) -> None:
     response = _post(f"sha256={signature}".encode())
 
     assert response.status_code == 401
@@ -70,7 +74,7 @@ def test_any_other_signature_is_rejected(signature):
     ["é" * len(SIGNATURE), SIGNATURE[:-1] + "ü"],
     ids=["all-non-ascii", "one-non-ascii"],
 )
-def test_a_non_ascii_signature_is_rejected_with_401(signature):
+def test_a_non_ascii_signature_is_rejected_with_401(signature: str) -> None:
     """Header bytes reach the app decoded as latin-1."""
     response = _post(f"sha256={signature}".encode("latin-1"))
 
@@ -78,7 +82,7 @@ def test_a_non_ascii_signature_is_rejected_with_401(signature):
     assert response.json()["detail"] == "signatures didn't match!"
 
 
-def test_a_missing_signature_is_rejected():
+def test_a_missing_signature_is_rejected() -> None:
     response = _client().post("/webhook", content=BODY)
 
     assert response.status_code == 401

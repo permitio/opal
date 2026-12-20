@@ -8,7 +8,7 @@ proxy log and APM trace in front of it.
 """
 
 import json
-from typing import List, Optional
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -20,35 +20,33 @@ SECRET = "Bearer super-secret-token-value-123"
 PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
 
 
-class _Config(BaseModel):
-    headers: Optional[dict] = None
-
-
 class _Entry(BaseModel):
     url: str
-    config: Optional[dict] = None
-    topics: List[str] = ["policy_data"]
+    config: dict[Any, Any] | None = None
+    topics: list[str] = ["policy_data"]
 
 
 class _Update(BaseModel):
-    entries: List[_Entry]
+    entries: list[_Entry]
     reason: str = ""
 
 
-def _client(sanitized: bool) -> TestClient:
+def _client(*, sanitized: bool) -> TestClient:
     app = FastAPI()
     if sanitized:
         register_request_validation_exception_handler(app)
 
-    @app.post("/data/config")
-    async def publish(update: _Update):  # pragma: no cover - body never runs on 422
+    @app.post("/data/config", response_model=None)
+    async def publish(
+        _update: _Update,
+    ) -> dict[str, bool]:  # pragma: no cover - body never runs on 422
         return {"ok": True}
 
     return TestClient(app, raise_server_exceptions=False)
 
 
 @pytest.mark.parametrize(
-    "body,secret",
+    ("body", "secret"),
     [
         # missing `url` on an entry that carries a fetcher Authorization header
         (
@@ -73,26 +71,27 @@ def _client(sanitized: bool) -> TestClient:
         ),
     ],
 )
-def test_422_does_not_echo_credentials(body, secret):
+def test_422_does_not_echo_credentials(body: dict[str, object], secret: str) -> None:
     response = _client(sanitized=True).post("/data/config", json=body)
 
     assert response.status_code == 422
     assert secret not in json.dumps(response.json())
 
 
-def test_422_preserves_the_useful_error_fields():
+def test_422_preserves_the_useful_error_fields() -> None:
     response = _client(sanitized=True).post(
         "/data/config",
         json={"entries": [{"config": {"headers": {"Authorization": SECRET}}}]},
     )
 
     detail = response.json()["detail"]
-    assert detail and all({"loc", "msg", "type"} <= set(e) for e in detail)
+    assert detail
+    assert all({"loc", "msg", "type"} <= set(e) for e in detail)
     assert all(key not in error for error in detail for key in ("input", "ctx", "url"))
     assert ["body", "entries", 0, "url"] in [e["loc"] for e in detail]
 
 
-def test_valid_body_still_reaches_the_endpoint():
+def test_valid_body_still_reaches_the_endpoint() -> None:
     response = _client(sanitized=True).post(
         "/data/config",
         json={"entries": [{"url": "http://example.com"}], "reason": "r"},
@@ -102,7 +101,7 @@ def test_valid_body_still_reaches_the_endpoint():
     assert response.json() == {"ok": True}
 
 
-def test_unsanitized_app_would_leak_the_credential():
+def test_unsanitized_app_would_leak_the_credential() -> None:
     """Pins the behaviour the handler exists to prevent."""
     response = _client(sanitized=False).post(
         "/data/config",

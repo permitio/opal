@@ -85,10 +85,10 @@ services:
     command: ["TCP-LISTEN:80,fork,reuseaddr", "SYSTEM:sleep 3600"]
 
   seed:
-    # The bed's directory, for the bed's requirements.txt, which the image installs.
+    # The repository root, for the root uv.lock the seed image's git-leak group comes from.
     build:
-      context: .
-      dockerfile: seed/Dockerfile
+      context: ../..
+      dockerfile: app-tests/git-leak/seed/Dockerfile
     depends_on:
       gitea:
         condition: service_healthy
@@ -114,9 +114,9 @@ services:
       # deterministic. The leak/boot/offline bugs all reproduce single-worker.
       # The postgres-bounce test (test_resilience.py) overrides this to 2 via
       # OPAL_TEST_WORKERS for its own container, because cross-worker fan-out
-      # over the Postgres backbone only happens with >=2 workers
-      # (references/debug-pubsub.md §3-4) — a single worker can't tell #915's
-      # in-place broadcaster reconnect from a plain worker respawn.
+      # over the Postgres backbone only happens with >=2 workers — a single
+      # worker can't tell #915's in-place broadcaster reconnect from a plain
+      # worker respawn.
       UVICORN_NUM_WORKERS: "${OPAL_TEST_WORKERS:-1}"
       # Repack threshold for the pack-count gate (test_repack.py), which lowers
       # it for its own container only. The default is the code default, so every

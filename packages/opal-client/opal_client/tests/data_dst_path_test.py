@@ -13,6 +13,8 @@ missing parent becomes an object, a numeric segment indexes only an
 existing list, within its length, and no list is ever grown to an index.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
@@ -63,13 +65,13 @@ ACCEPTED_PATHS = {
 
 
 @pytest.mark.parametrize("path", REFUSED_PATHS)
-def test_paths_that_leave_the_data_api_are_refused(path):
+def test_paths_that_leave_the_data_api_are_refused(path: str) -> None:
     with pytest.raises(ValueError, match="dst_path"):
         normalize_data_path(path)
 
 
-@pytest.mark.parametrize("path, normalized", ACCEPTED_PATHS.items())
-def test_paths_under_the_data_api_are_accepted(path, normalized):
+@pytest.mark.parametrize(("path", "normalized"), ACCEPTED_PATHS.items())
+def test_paths_under_the_data_api_are_accepted(path: str, normalized: str) -> None:
     assert normalize_data_path(path) == normalized
 
 
@@ -78,10 +80,11 @@ def _entry(dst_path: str, url: str) -> DataSourceEntry:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
+async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are() -> None:
     dst_path = "/../policies/x"
     updater = _updater({"value": 1})
-    store: MockPolicyStoreClient = updater._policy_store
+    store = updater._policy_store
+    assert isinstance(store, MockPolicyStoreClient)
 
     with capture_logs() as logs:
         await _update(
@@ -90,9 +93,9 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
             _entry("/users", "https://data.example/users"),
         )
 
-    fetched_urls = [
-        call.kwargs["url"] for call in updater._data_fetcher.handle_url.await_args_list
-    ]
+    handle_url = updater._data_fetcher.handle_url
+    assert isinstance(handle_url, AsyncMock)
+    fetched_urls = [call.kwargs["url"] for call in handle_url.await_args_list]
     assert fetched_urls == ["https://data.example/users"]
     assert store._data == {"/users": {"value": 1}}
     warnings = [line for line in logs.text if "Refused data entry" in line]
@@ -107,7 +110,9 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
 
 
 @pytest.mark.asyncio
-async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch):
+async def test_split_root_data_refuses_keys_that_leave_the_data_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
     fetched = {
         "users": [1],
@@ -117,7 +122,8 @@ async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch)
         "": {"replaces": "the root"},
     }
     updater = _updater(fetched)
-    store: MockPolicyStoreClient = updater._policy_store
+    store = updater._policy_store
+    assert isinstance(store, MockPolicyStoreClient)
 
     with capture_logs() as logs:
         await _update(updater, _entry("/", "https://data.example/all"))
@@ -126,7 +132,7 @@ async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch)
     assert len([line for line in logs.text if "Refused data key" in line]) == 4
 
 
-def test_offline_copy_makes_objects_for_missing_parents():
+def test_offline_copy_makes_objects_for_missing_parents() -> None:
     cache = OpaStaticDataCache()
 
     cache.set("/fresh/3000000", {"a": 1})
@@ -138,7 +144,7 @@ def test_offline_copy_makes_objects_for_missing_parents():
     }
 
 
-def test_offline_copy_indexes_existing_lists_only_within_their_length():
+def test_offline_copy_indexes_existing_lists_only_within_their_length() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [1, 2, 3])
 
@@ -153,7 +159,7 @@ def test_offline_copy_indexes_existing_lists_only_within_their_length():
     assert len([line for line in logs.text if "WARNING" in line]) == 3
 
 
-def test_offline_copy_writes_into_a_list_element():
+def test_offline_copy_writes_into_a_list_element() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [{"a": 1}])
 

@@ -34,26 +34,26 @@ list the other changes a 0.9 deployment notices, one line each, with the page th
 
 #### Before you upgrade
 
-| Default | What stops working | Setting and its new default | To keep the 0.9 behaviour |
-| --- | --- | --- | --- |
-| **A public key is required** | opal-server and opal-client do not start without `OPAL_AUTH_PUBLIC_KEY`: `run` prints why and exits 1; in the images, the container logs why at ERROR and exits 3. 0.9 ran them with authentication off. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) (new): `false` | Set `OPAL_AUTH_DISABLED=true` to run without authentication, for local use; with a public key set as well, OPAL does not start either. Or set the keys. |
-| **The inline engines listen on 127.0.0.1** | Other containers and pods (by the client container's name on a Docker network, or by the pod's IP), a port published from the client's container, and a Kubernetes Service no longer reach the inline OPA (8181) or the Cedar agent (8180). The client itself, and processes in its container or pod, still reach them. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) and [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config): `127.0.0.1:8181` and `127.0.0.1:8180` | Add `"addr": "0.0.0.0:8181"` (for Cedar, `"addr": "0.0.0.0:8180"`) to the value you set. The engine then answers anyone who reaches the port unless its token check is on: see [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa). |
-| **A strong webhook secret is required** | With authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), opal-server does not start without a webhook secret of 16 characters or more, also when it only polls. A server without `OPAL_POLICY_REPO_URL` is not checked. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) (new): `true` | Set the setting to `false`. Or set [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret) (`opal-server generate-secret` makes one). |
-| **Unreadable booleans are refused** | A boolean setting with a value other than true/false, 1/0, yes/no, on/off, t/f or y/n (in any case) stops OPAL at start with an error that names the setting. 0.9 read only true/false and 1/0: any other value, `yes` and `on` included, kept the setting's default without a word. An empty value still gives the default. In the images, the start script refuses an unreadable `OPAL_ENABLE_DATADOG_APM` the same way. | Every boolean setting | None: correct the value. A `yes`, `no`, `on` or `off` that 0.9 ignored now counts. |
-| **Unreadable lists, log levels, fetcher clients, load limits and keepalive timeouts are refused** | A list setting whose value starts with `[` but is not a JSON array of strings, a log level that is not one of loguru's levels, an `OPAL_HTTP_FETCHER_PROVIDER_CLIENT` other than `aiohttp` or `httpx`, an `OPAL_CLIENT_LOAD_LIMIT_NOTATION` the rate limiter cannot read, or an `OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT` of 0 or less, `inf` or `nan` (with statistics on or off) stops OPAL at start with an error that names the setting. 0.9 split such a list on its commas (`["a","b"]` became the items `[a` and `b]`), fetched with aiohttp for any client value but `httpx`, served `GET /loadlimit` without a limit it could not read, and, with statistics on, sent keepalives without a pause for a timeout of 0 or less. An empty value still gives the default, except for a list setting, where it is an empty list, as before. | Every list setting, [`OPAL_LOG_LEVEL`](/getting-started/configuration#opal_log_level), [`OPAL_LOG_FILE_LEVEL`](/getting-started/configuration#opal_log_file_level), [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client), [`OPAL_CLIENT_LOAD_LIMIT_NOTATION`](/getting-started/configuration#opal_client_load_limit_notation), [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout) | None: correct the value. A list written as a JSON array now gives its items, and `HTTPX` now means httpx. |
-| **Tokens need `exp`** | opal-server and opal-client refuse a token without an `exp` claim: 401 on routes, 403 at the `/ws` handshake. Tokens from `POST /token` and `opal-client obtain-token` carry `exp` and keep working. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) (new): `true` | Set the setting to `false`. Or replace a token signed outside OPAL with one from `POST /token`. |
-| **The server fetches external data configs** | An `external_source_url` in `OPAL_DATA_CONFIG_SOURCES` gets a request from the server, with the client's token in an `Authorization: Bearer` header, where 0.9 redirected the client to it with the token in `?token=`. The source must be reachable from the server and read the header. The server reads the source's answer under its own [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes) (1 GiB by default), as the client does; a source error, or a larger answer, is answered 502, and so is a URL with a user and password in it. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) (new): `true` | Set the setting to `false` to keep the redirect, also for a URL with a user and password. Or have the source read the header, and for a config over 1 GiB raise the server's `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`. |
-| **Data updates are capped** | A data update over 983040 bytes (1 MiB less 64 KiB) is refused and nothing is published: 413 on `POST /data/config`, `POST /scopes/<scope_id>/data/update` and `PUT /scopes`, and a closed connection for a `/ws` publish. On the routes the limit holds for each topic's part of the update, the update with only that topic's entries, which is what the topic's clients get. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) (new): `983040` | Set it to `0`, for no limit; an update over 10 MiB then also needs [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) raised. Or set it 64 KiB under your clients' [`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes). |
-| **Request bodies are capped at 10 MiB** | opal-server answers 413 to an HTTP request whose body is over 10485760 bytes, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) (new): `10485760` | Set it to `0`, for no limit. Or raise it. |
-| **A scope clone is capped at 5 GiB** | A clone or fetch of a scope's repository that passes 5 GiB is stopped while it downloads, counted as `too_large`, and its source is backed off. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) (new): `5368709120` | Set it to `0`, for no limit. Or raise it. |
-| **A credential in a scope source's URL parameters is refused** | A scope whose source URL gives a value to a parameter of its query string, its fragment or its path (`;private_token=...`) named like a credential is not cloned or fetched, counted as reason `source_refused`: git would put the value on its command line and in its errors. Such a name ends in `token`, `secret`, `signature`, `credential`, `password`, `api_key` or `apikey` (`client_secret`, `refresh_token`, `X-Amz-Signature`), or is one of `key`, `sig`, `auth`, `authorization`, `jwt`, `passwd`, `pwd` and `credentials`, in any case and with `-` read as `_`. | A scope's `policy.url` | None: give the credential in the scope's `policy.auth`. Until then, a clone of such a URL that 0.10.0-rc.7 made is still served at the commit it holds, never fetched, and keeps the URL, credential included, in its `.git/config`; while [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials) is off, so is one that 0.9 or an earlier release candidate made. With that setting on, the default, such an earlier clone is not served and goes: the scope's first sync deletes it, or, for a scope that also has `policy.auth`, the orphan sweep does. After the `PUT`, the scope syncs into a new clone, and the orphan sweep ([`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)) removes the old one, and the URL with it, at its second look. |
-| **`github_token` auth needs an http(s) URL** | `PUT /scopes` answers 422 (`github_token auth needs an http(s) URL`) for a scope with `github_token` auth and an SSH URL (`ssh://`, `git+ssh://`, `ssh+git://` or scp-like), and a scope stored that way fails each clone and fetch with that reason (`source_refused`). Such a scope never connected: ssh gets no token. A scope with `ssh` auth and a URL that is not an SSH URL is accepted as before, and `PUT /scopes` logs a WARNING that its key is not used. | A scope's `policy.auth` | None: give the scope an `https://` URL, or `ssh` auth with a key. |
-| **A client ahead of the server gets a 503, not an older policy** | A client that holds a newer commit than the server it asks (another server, fetched later, served it) no longer gets that server's older full bundle when it sends the commit as `base_hash`. `GET /scopes/<scope_id>/policy` first waits for a fetch of the scope's branch, and `GET /policy`, from a git policy repository, asks the server to pull; while the clone has not caught up, either answers 503 with `Retry-After: 5`, and opal-client keeps the policy it has. A commit that a recent fetch still did not bring (a force push took it off the branch) gets the full bundle, as before. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) (new): `10` | For a scope, set it to `0`: the request is served what the clone holds, and a client with no policy yet does not wait for a fetch either. `GET /policy` has no setting. |
-| **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry on the policy store's port stays refused when it names the store's host, an address that host resolves to or another name for it, or, with the store on the client's machine, a local address or one of the machine's own. |
-| **A data update's callbacks are held to the same rules** | opal-client drops, with a WARNING, a callback that a data update message names when its host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`, or when it is on the policy store's address. The update is still applied, and its report goes to the other callbacks. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. A message's callback on the policy store's address stays refused. |
-| **The inline engines get no credentials from the environment** | The inline OPA and Cedar agent no longer get `OPAL_*` variables or variables named like credentials (`*_KEY`, `*_TOKEN`, `*_SECRET`, `PGPASSWORD`, `SECRET_*`; see [Inline policy engine](#inline-policy-engine)): an OPA config or policy that reads one, such as an S3 bundle's `AWS_SECRET_ACCESS_KEY`, stops working. 0.9 passed the engine the client's whole environment. | [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough) (new): empty | List the variables the engine needs in the setting. |
-| **Scope sources on the server's disk or its own host are refused** | `PUT /scopes` answers 422 for a `file://` or path source, or one on a loopback, link-local, unspecified or cloud metadata address or on `localhost`; a source whose name resolves to such an address, and a scope stored with any of them, is neither fetched nor served (503). 0.9 fetched them. | [`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources) and [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses) (new): `false` | Set `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true` for sources on the server's disk, and `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true` for sources on its own host. |
-| **The client's API hides the policy store's secrets** | `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in the store's URL, and `/callbacks` masks header values and the credentials in callback URLs and bodies. 0.9 returned them by default. | [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets): `true` (0.9: `false`) | Set it to `false`. |
+| ID | Default | What stops working | Setting and its new default | To keep the 0.9 behaviour |
+| --- | --- | --- | --- | --- |
+| `public-key-required` | **A public key is required** | opal-server and opal-client do not start without `OPAL_AUTH_PUBLIC_KEY`: `run` prints why and exits 1; in the images, the container logs why at ERROR and exits 3. 0.9 ran them with authentication off. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) (new): `false` | Set `OPAL_AUTH_DISABLED=true` to run without authentication, for local use; with a public key set as well, OPAL does not start either. Or set the keys. |
+| `inline-engines-loopback` | **The inline engines listen on 127.0.0.1** | Other containers and pods (by the client container's name on a Docker network, or by the pod's IP), a port published from the client's container, and a Kubernetes Service no longer reach the inline OPA (8181) or the Cedar agent (8180). The client itself, and processes in its container or pod, still reach them. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) and [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config): `127.0.0.1:8181` and `127.0.0.1:8180` | Add `"addr": "0.0.0.0:8181"` (for Cedar, `"addr": "0.0.0.0:8180"`) to the value you set. The engine then answers anyone who reaches the port unless its token check is on: see [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa). |
+| `webhook-secret-required` | **A strong webhook secret is required** | With authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), opal-server does not start without a webhook secret of 16 characters or more, also when it only polls. A server without `OPAL_POLICY_REPO_URL` is not checked. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) (new): `true` | Set the setting to `false`. Or set [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret) (`opal-server generate-secret` makes one). |
+| `unreadable-booleans-refused` | **Unreadable booleans are refused** | A boolean setting with a value other than true/false, 1/0, yes/no, on/off, t/f or y/n (in any case) stops OPAL at start with an error that names the setting. 0.9 read only true/false and 1/0: any other value, `yes` and `on` included, kept the setting's default without a word. An empty value still gives the default. In the images, the start script refuses an unreadable `OPAL_ENABLE_DATADOG_APM` the same way. | Every boolean setting | None: correct the value. A `yes`, `no`, `on` or `off` that 0.9 ignored now counts. |
+| `unreadable-lists-refused` | **Unreadable lists, log levels, fetcher clients, load limits and keepalive timeouts are refused** | A list setting whose value starts with `[` but is not a JSON array of strings, a log level that is not one of loguru's levels, an `OPAL_HTTP_FETCHER_PROVIDER_CLIENT` other than `aiohttp` or `httpx`, an `OPAL_CLIENT_LOAD_LIMIT_NOTATION` the rate limiter cannot read, or an `OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT` of 0 or less, `inf` or `nan` (with statistics on or off) stops OPAL at start with an error that names the setting. 0.9 split such a list on its commas (`["a","b"]` became the items `[a` and `b]`), fetched with aiohttp for any client value but `httpx`, served `GET /loadlimit` without a limit it could not read, and, with statistics on, sent keepalives without a pause for a timeout of 0 or less. An empty value still gives the default, except for a list setting, where it is an empty list, as before. | Every list setting, [`OPAL_LOG_LEVEL`](/getting-started/configuration#opal_log_level), [`OPAL_LOG_FILE_LEVEL`](/getting-started/configuration#opal_log_file_level), [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client), [`OPAL_CLIENT_LOAD_LIMIT_NOTATION`](/getting-started/configuration#opal_client_load_limit_notation), [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout) | None: correct the value. A list written as a JSON array now gives its items, and `HTTPX` now means httpx. |
+| `tokens-need-exp` | **Tokens need `exp`** | opal-server and opal-client refuse a token without an `exp` claim: 401 on routes, 403 at the `/ws` handshake. Tokens from `POST /token` and `opal-client obtain-token` carry `exp` and keep working. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) (new): `true` | Set the setting to `false`. Or replace a token signed outside OPAL with one from `POST /token`. |
+| `server-fetches-external-config` | **The server fetches external data configs** | An `external_source_url` in `OPAL_DATA_CONFIG_SOURCES` gets a request from the server, with the client's token in an `Authorization: Bearer` header, where 0.9 redirected the client to it with the token in `?token=`. The source must be reachable from the server and read the header. The server reads the source's answer under its own [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes) (1 GiB by default), as the client does; a source error, or a larger answer, is answered 502, and so is a URL with a user and password in it. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) (new): `true` | Set the setting to `false` to keep the redirect, also for a URL with a user and password. Or have the source read the header, and for a config over 1 GiB raise the server's `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`. |
+| `data-update-cap` | **Data updates are capped** | A data update over 983040 bytes (1 MiB less 64 KiB) is refused and nothing is published: 413 on `POST /data/config`, `POST /scopes/<scope_id>/data/update` and `PUT /scopes`, and a closed connection for a `/ws` publish. On the routes the limit holds for each topic's part of the update, the update with only that topic's entries, which is what the topic's clients get. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) (new): `983040` | Set it to `0`, for no limit; an update over 10 MiB then also needs [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) raised. Or set it 64 KiB under your clients' [`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes). |
+| `request-body-cap` | **Request bodies are capped at 10 MiB** | opal-server answers 413 to an HTTP request whose body is over 10485760 bytes, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) (new): `10485760` | Set it to `0`, for no limit. Or raise it. |
+| `scope-clone-cap` | **A scope clone is capped at 5 GiB** | A clone or fetch of a scope's repository that passes 5 GiB is stopped while it downloads, counted as `too_large`, and its source is backed off. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) (new): `5368709120` | Set it to `0`, for no limit. Or raise it. |
+| `scope-url-credentials-refused` | **A credential in a scope source's URL parameters is refused** | A scope whose source URL gives a value to a parameter of its query string, its fragment or its path (`;private_token=...`) named like a credential is not cloned or fetched, counted as reason `source_refused`: git would put the value on its command line and in its errors. Such a name ends in `token`, `secret`, `signature`, `credential`, `password`, `api_key` or `apikey` (`client_secret`, `refresh_token`, `X-Amz-Signature`), or is one of `key`, `sig`, `auth`, `authorization`, `jwt`, `passwd`, `pwd` and `credentials`, in any case and with `-` read as `_`. | A scope's `policy.url` | None: give the credential in the scope's `policy.auth`. Until then, a clone of such a URL that 0.10.0-rc.7 made is still served at the commit it holds, never fetched, and keeps the URL, credential included, in its `.git/config`; while [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials) is off, so is one that 0.9 or an earlier release candidate made. With that setting on, the default, such an earlier clone is not served and goes: the scope's first sync deletes it, or, for a scope that also has `policy.auth`, the orphan sweep does. After the `PUT`, the scope syncs into a new clone, and the orphan sweep ([`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)) removes the old one, and the URL with it, at its second look. |
+| `github-token-auth-https` | **`github_token` auth needs an http(s) URL** | `PUT /scopes` answers 422 (`github_token auth needs an http(s) URL`) for a scope with `github_token` auth and an SSH URL (`ssh://`, `git+ssh://`, `ssh+git://` or scp-like), and a scope stored that way fails each clone and fetch with that reason (`source_refused`). Such a scope never connected: ssh gets no token. A scope with `ssh` auth and a URL that is not an SSH URL is accepted as before, and `PUT /scopes` logs a WARNING that its key is not used. | A scope's `policy.auth` | None: give the scope an `https://` URL, or `ssh` auth with a key. |
+| `client-ahead-503` | **A client ahead of the server gets a 503, not an older policy** | A client that holds a newer commit than the server it asks (another server, fetched later, served it) no longer gets that server's older full bundle when it sends the commit as `base_hash`. `GET /scopes/<scope_id>/policy` first waits for a fetch of the scope's branch, and `GET /policy`, from a git policy repository, asks the server to pull; while the clone has not caught up, either answers 503 with `Retry-After: 5`, and opal-client keeps the policy it has. A commit that a recent fetch still did not bring (a force push took it off the branch) gets the full bundle, as before. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) (new): `10` | For a scope, set it to `0`: the request is served what the clone holds, and a client with no policy yet does not wait for a fetch either. `GET /policy` has no setting. |
+| `local-data-fetch-refused` | **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry on the policy store's port stays refused when it names the store's host, an address that host resolves to or another name for it, or, with the store on the client's machine, a local address or one of the machine's own. |
+| `callback-host-rules` | **A data update's callbacks are held to the same rules** | opal-client drops, with a WARNING, a callback that a data update message names when its host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`, or when it is on the policy store's address. The update is still applied, and its report goes to the other callbacks. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. A message's callback on the policy store's address stays refused. |
+| `inline-engine-env` | **The inline engines get no credentials from the environment** | The inline OPA and Cedar agent no longer get `OPAL_*` variables or variables named like credentials (`*_KEY`, `*_TOKEN`, `*_SECRET`, `PGPASSWORD`, `SECRET_*`; see [Inline policy engine](#inline-policy-engine)): an OPA config or policy that reads one, such as an S3 bundle's `AWS_SECRET_ACCESS_KEY`, stops working. 0.9 passed the engine the client's whole environment. | [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough) (new): empty | List the variables the engine needs in the setting. |
+| `scope-local-source-refused` | **Scope sources on the server's disk or its own host are refused** | `PUT /scopes` answers 422 for a `file://` or path source, or one on a loopback, link-local, unspecified or cloud metadata address or on `localhost`; a source whose name resolves to such an address, and a scope stored with any of them, is neither fetched nor served (503). 0.9 fetched them. | [`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources) and [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses) (new): `false` | Set `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true` for sources on the server's disk, and `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true` for sources on its own host. |
+| `policy-store-secrets-hidden` | **The client's API hides the policy store's secrets** | `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in the store's URL, and `/callbacks` masks header values and the credentials in callback URLs and bodies. 0.9 returned them by default. | [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets): `true` (0.9: `false`) | Set it to `false`. |
 
 A server that refuses to start for its keys or its webhook secret refuses before it clones any
 scope: in the images, gunicorn's master refuses before its scope preload. `opal-server run` with
@@ -81,6 +81,10 @@ requires redis-py 6.1 or later, and the images are built on Wolfi only, with no 
 only (see [Removed](#removed)); and a user name alone in an http(s) `OPAL_POLICY_REPO_URL`, with
 its password left to a credential helper or `GIT_ASKPASS`, is sent with an empty password: put
 the password or token in the URL (see [Scopes and git](#scopes-and-git)).
+
+Code that imports `opal_common`, `opal_client` or `opal_server` has changes of its own: renamed
+exceptions, parameters that must be passed by keyword, and more. See
+[Code that imports the packages](#code-that-imports-the-packages).
 
 #### Removed
 
@@ -131,22 +135,37 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 - **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
-- **Names in the Python packages that nothing in OPAL used.** Code that imports one of them must
-  carry its own copy:
+- **The `files` option of
+  [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).** It was
+  accepted and never used: no file was loaded. opal-client now does not start with it, or with any
+  other option the inline Cedar agent does not have, and names the option. Remove it from your
+  settings.
+- **Names in the Python packages that nothing in OPAL uses.** Code that imports one of them must
+  carry its own copy, and a call that passes one of the parameters must leave it out:
   - opal-common: `opal_common.topics.listener` (`TopicListener`, `TopicCallback`);
     `ClientSideTopicPublisher` in `opal_common.topics.publisher`; `Emport`, `PyFrame`,
     `emport_by_class`, `get_caller`, `get_caller_module`, `co_to_dict` and
-    `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue` in
-    `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
+    `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue`, `T_result` and
+    `P_args` in `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
     `ArrayAppendAction`; `BaseFetchingEngine.terminate_tasks`; `FetcherRegister.BASIC_CONFIG`;
-    confi's `Placeholder`; and the `filterable_gen` parameter of `CommitViewer.get_node`.
+    confi's `Placeholder`; `commit_local_git` and `validate_tar_or_throw` of
+    `TarFileToLocalGitExtractor`; `Formatter.limit_len` in `opal_common.logging_utils.formatter`;
+    `OpalCommonConfig.PROCESS_NAME`; and the parameters `filterable_gen` of `CommitViewer.get_node`,
+    `ssh_key_file_path` of `RepoCloner` and `ignore` of
+    `BundleUtils.sorted_policy_modules_to_load`.
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
-    `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, and `POLICY_ACTIONS` and
-    `DATA_ACTIONS` of `OpaTransactionLogState`.
-  - opal-server: `ServerRole` in `opal_server.config`.
+    `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, `POLICY_ACTIONS` and
+    `DATA_ACTIONS` of `OpaTransactionLogState`, `root_dir` in `opal_client.cli`, and the
+    `creation_time` parameter of `PolicyStoreTransactionContextManager`. `fail_silently` in
+    `opal_client.policy_store.opa_client` is gone too. It never caught anything: the store's
+    methods it was on raise `tenacity.RetryError` when the store does not answer, as before.
+  - opal-server: `ServerRole` in `opal_server.config`, `root_dir` in `opal_server.cli`,
+    `GitCallback` and `PolicyFetcher.fetch` in `opal_server.git_fetcher`,
+    `RedisDB.set_if_not_exists`, and the `excluded_scope_id` parameter of
+    `find_scope_sharing_source` in `opal_server.scopes.purge`.
 
-  A name that an OPAL module imported but did not use can no longer be imported from that module:
-  import it from the module that defines it.
+  For names that were renamed, or that must be imported from another module, see
+  [Code that imports the packages](#code-that-imports-the-packages).
 - **The operation id `get_callback_by_key_callbacks__key__delete` in opal-client's OpenAPI
   document.** `DELETE /callbacks/{key}` is now `unregister_callback_callbacks__key__delete`, so a
   client generated from the document gets a new method name. The route itself is unchanged.
@@ -406,6 +425,12 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   once in each worker, without a traceback, and its workers exit with status 3, on which uvicorn
   0.54 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
   refuses.
+- **A wrong key, enum or JSON setting ends the start with one line.** It names the setting and
+  what it takes, where the start ended with a traceback that, for a key or an enum, did not name
+  the setting. The line never shows a key or a JSON setting's value. An app started with uvicorn
+  or gunicorn directly ends with status 3 for these too. For a setting of opal-common, such as
+  `OPAL_AUTH_PUBLIC_KEY`, it ended with status 1, and uvicorn with several workers kept starting
+  them again without end.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
   and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
@@ -440,6 +465,190 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   traceback that named none. An empty number setting now keeps its default, where it stopped the
   start. See [Configuration](/getting-started/configuration).
 
+#### Code that imports the packages
+
+These changes matter only to code that imports `opal_common`, `opal_client` or `opal_server`. The
+names that are gone are under [Removed](#removed).
+
+- **Exceptions end in `Error`.** The old names are gone: change each `import` and `except`.
+  - opal-common: `GitFailed` is `GitFailedError` in `opal_common.git_utils.exceptions`;
+    `TarSafeException` is `TarSafeError` in `opal_common.security.tarsafe`;
+    `InvalidJWTCryptoKeysException` is `InvalidJWTCryptoKeysError` in
+    `opal_common.authentication.signer`; `FetcherRegisterException` is `FetcherRegisterError` and
+    `NoMatchingFetchProviderException` is `NoMatchingFetchProviderError` in
+    `opal_common.fetcher.fetcher_register`.
+  - opal-client: `InvalidPolicyStoreTypeException` is `InvalidPolicyStoreTypeError` in
+    `opal_client.policy_store.policy_store_client_factory`.
+  - opal-server: `GitConcurrencyLimitExceeded` is `GitConcurrencyLimitExceededError` in
+    `opal_server.git_fetcher`.
+- **Parameters that must be passed by keyword.** A call that passes one of these by position
+  raises `TypeError`: name it in the call.
+  - opal-common: all but `remote_source_url` and `local_clone_path` of `GitPolicySource` and
+    `ApiPolicySource`; all but `repo_url` and `clone_path` of `RepoCloner`; `use_fixed_path` of
+    `RepoClonePathFinder`; `is_model` of `Confi` and of the config classes built on it, and
+    `description` of `Confi.list`; `force` of `TasksPool.shutdown`; `rethrow` of `log_exception`;
+    `reload` of `run_uvicorn`; and all the parameters of `obtain_token` and `publish_data_update`
+    in `opal_common.cli.commands`.
+  - opal-client: all but `opa_server_url` of `OpaClient`; all but `cedar_server_url` of
+    `CedarClient`; all but `store_type` and `url` of `PolicyStoreClientFactory.create` and
+    `PolicyStoreClientFactory.get`; and both parameters of `OpaTransactionLogState`.
+  - opal-server: all the parameters of `OpalServer` and of `opal_server.main.create_app`; all but
+    `publisher` and `pubsub_endpoint` of `setup_watcher_task`; all the parameters of `get_policy`
+    in `opal_server.policy.bundles.api`; all but `app` of `register_internal_stats_route`;
+    `remote_name` and `liveness_probe` of `GitPolicyFetcher`, and all but `hinted_hash` of its
+    `fetch_and_notify_on_changes`; all the parameters of `ScopesService.sync_scope` and
+    `ScopesService.sync_scopes`; and `publish` of `OpalStatistics.remove_client`.
+- **Parameters that a call must pass.** Without them it raises `TypeError`.
+  - opal-common: `path`, the folder to extract into, is the first parameter of
+    `TarFileToLocalGitExtractor.extract_bundle_tar`, which used `local_clone_path`. A `mode` passed
+    by position is now taken as that folder: pass it by name.
+  - opal-client: `credentials` of `PolicyStoreClientFactory.get_cache_key`.
+  - opal-server: `loadlimit_notation` and `authenticator` of `init_loadlimit_router`, `stats` and
+    `authenticator` of `init_statistics_router`, and, in `opal_server.policy.bundles.api`, `repo`,
+    `input_paths` and `asker` of `get_policy` and `repo` of `get_input_paths_or_throw`.
+- **Functions to call without `await`.** `create_policy_update` and
+  `create_update_all_directories_in_repo` in `opal_server.policy.watcher.callbacks` are plain
+  functions. `get_repo` in `opal_server.policy.bundles.api` takes no parameters and yields the
+  repository: use it with FastAPI's `Depends`.
+- **`JWTVerifier.get_jwk` is gone, for `JWTSigner` too.** `get_jwks` returns the key set as a dict,
+  with the keys under `keys`.
+- **click 8.4.0 and typer 0.16.0, or later.** The packages no longer install next to an older one:
+  see [Dependencies and images](#dependencies-and-images).
+- **Four calls that failed or gave the wrong type.** `queue_fetch_event` and `queue_url` of a
+  `FetchingEngine` with `enqueue_timeout=None` queue the fetch, where they raised `TypeError`.
+  `OpaClient.get_policy_module_ids` returns a list, not the keys of a dict, and the mock store's
+  returns an empty list, not `None`. `OpaClient.full_export` without a copy of the data
+  (`OPAL_OFFLINE_MODE_ENABLED` off) raises a `RuntimeError` that says so, where it raised
+  `AttributeError`.
+- **A wrong setting raises `UnreadableSettingError`, a `SystemExit`.** A key, enum or model value
+  that a `Confi` class cannot read raised `ValueError` or another exception when the config was
+  built. `except Exception` does not catch the new one: catch `SystemExit`, or
+  `UnreadableSettingError` from `opal_common.confi.confi`.
+- **`CedarServerOptions` refuses options it does not have,** and no longer has `files`. Remove the
+  argument: see [Removed](#removed).
+- **The method that ends a policy store's transaction is `end_transaction`,** not
+  `end_transcation`. OPAL calls only the new name: a store of your own that overrides the old one
+  must rename its method, and its call through `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
+  keyword, as 0.9 did. In `BasePolicyStoreClient` the first and the third are now named
+  `_exc_type` and `_tb`, and the parameters after them must be passed by keyword.
+- **A store built on `LivenessProbeMixin` gets `value` by keyword.** Declare its method as
+  `def _set_engine_reachable(self, *, value)`.
+- **Startup and shutdown handlers added to opal-server's app do not run.** The app has a lifespan,
+  so FastAPI skips what `app.on_event` and `app.router.add_event_handler` add to it. Wrap its
+  lifespan instead. The app of opal-client still runs such handlers.
+
+  ```python
+  from contextlib import asynccontextmanager
+
+  from opal_server.main import create_app
+
+  app = create_app()
+  opal_lifespan = app.router.lifespan_context
+
+
+  @asynccontextmanager
+  async def lifespan(app):
+      async with opal_lifespan(app) as state:
+          ...  # your startup
+          yield state
+          ...  # your shutdown
+
+
+  app.router.lifespan_context = lifespan
+  ```
+
+  Code that started opal-server's app by running its router's startup handlers, such as a parent
+  app that mounts it, now starts nothing that way. Enter `app.router.lifespan_context(app)`
+  instead.
+
+- **`GitPolicyFetcher.repos_last_fetched` holds UTC times with a timezone.** Comparing one with a
+  time that has none, such as `datetime.now()`, raises `TypeError`: use `datetime.now(UTC)`.
+- **Renamed parameters.** Only a call that names one of them is affected: use the new name, or
+  pass it by position.
+  - opal-common: `type` of confi's `FromStr` is `value_type`; `name` of
+    `opal_common.logger.get_logger` is `_name`; `service_name` of `configure_apm` is
+    `_service_name`.
+  - opal-server: `id` of `ScopeNotFoundError` is `scope_id`; `previous_head` of
+    `NewCommitsCallbacks.on_update` is `old_head`; `subscriber_id` of `ClientTracker.on_subscribe`
+    and `ClientTracker.on_unsubscribe` is `_subscriber_id`; `topics` of
+    `OpalStatistics.remove_client` is `_topics`; `subscription` of `LeaderScopePurger.handle` and
+    `handle_purge_message` is `_subscription`.
+- **Names to import from the module that defines them.** An OPAL module no longer offers every
+  name it imports for itself. For OPAL's own names:
+
+  | Name | Import it from | No longer in |
+  | --- | --- | --- |
+  | `ConfiEntry` | `opal_common.confi.types` | `opal_common.confi.cli` |
+  | `EncryptionKeyFormat` | `opal_common.authentication.types` | `opal_common.confi.confi` |
+  | `FetcherRegister` | `opal_common.fetcher.fetcher_register` | `opal_common.fetcher.engine.fetch_worker` |
+  | `OnFetchFailureCallback` | `opal_common.fetcher.engine.core_callbacks` | `opal_common.fetcher.engine.base_fetching_engine`, `opal_common.fetcher.engine.fetching_engine` |
+  | `BasePolicyStoreClient` | `opal_client.policy_store.base_policy_store_client` | `opal_client.client`, `opal_client.data.updater`, `opal_client.policy.updater` |
+  | `CallbackConfig` | `opal_client.callbacks.register` | `opal_client.callbacks.reporter` |
+  | `CallbacksRegister` | `opal_client.callbacks.register` | `opal_client.callbacks.api`, `opal_client.callbacks.reporter` |
+  | `CedarServerOptions` | `opal_client.engine.options` | `opal_client.client` |
+  | `OpaServerOptions` | `opal_client.engine.options` | `opal_client.client` |
+  | `DataUpdater` | `opal_client.data.updater` | `opal_client.data.api` |
+  | `FetcherConfig` | `opal_common.fetcher.events` | `opal_client.data.fetcher` |
+  | `HttpFetcherConfig` | `opal_common.fetcher.providers.http_fetch_provider` | `opal_client.callbacks.reporter` |
+  | `JsonableValue` | `opal_common.schemas.data` | `opal_client.data.fetcher`, `opal_client.data.updater` |
+  | `JWTAuthenticator` | `opal_common.authentication.deps` | `opal_client.callbacks.api`, `opal_client.connectivity.api`, `opal_server.policy.webhook.api` |
+  | `PolicyStoreTransactionContextManager` | `opal_client.policy_store.base_policy_store_client` | `opal_client.data.updater` |
+  | `PolicyUpdater` | `opal_client.policy.updater` | `opal_client.policy.api` |
+  | `RemoteStatus` | `opal_common.schemas.store` | `opal_client.policy_store.base_policy_store_client` |
+  | `BasePolicySource` | `opal_common.sources.base_policy_source` | `opal_server.policy.watcher.task` |
+  | `DataUpdate` | `opal_common.schemas.data` | `opal_server.data.data_update_publisher` |
+  | `DataUpdatePublisher` | `opal_server.data.data_update_publisher` | `opal_server.data.api` |
+  | `GitWebhookRequestParams` | `opal_common.schemas.webhook` | `opal_server.policy.webhook.api` |
+  | `JWTSigner` | `opal_common.authentication.signer` | `opal_server.pubsub`, `opal_server.security.api`, `opal_server.security.jwks` |
+  | `PolicyBundle` | `opal_common.schemas.policy` | `opal_server.git_fetcher` |
+  | `PolicyUpdateMessageNotification` | `opal_common.schemas.policy` | `opal_server.scopes.service` |
+  | `PolicyWatcherTask` | `opal_server.policy.watcher.task` | `opal_server.server` |
+  | `RedisDB` | `opal_server.redis_utils` | `opal_server.scopes.scope_repository` |
+  | `ScopesService` | `opal_server.scopes.service` | `opal_server.scopes.api` |
+  | `ServerDataSourceConfig` | `opal_common.schemas.data` | `opal_server.server` |
+  | `StaticBearerAuthenticator` | `opal_common.authentication.deps` | `opal_server.security.api` |
+  | `TopicPublisher` | `opal_common.topics.publisher` | `opal_server.policy.watcher.callbacks`, `opal_server.policy.watcher.factory` |
+  | `VersionedFile` | `opal_common.git_utils.commit_viewer` | `opal_server.scopes.service` |
+  | `cast_private_key` | `opal_common.authentication.casting` | `opal_server.scopes.api` |
+
+  The same goes for names of the standard library and of other packages, such as `Optional`,
+  `FastAPI`, `PubSubEndpoint`, `PubSubClient` and GitPython's `Repo`: import them from the package
+  they belong to. `from ... import *` from `opal_common.confi`, `opal_common.engine`,
+  `opal_common.fetcher`, `opal_client.config` and `opal_client.logger` gives only the names in
+  the module's `__all__`.
+- **`str()` of an enum member gives its value.** `str(WaitStrategy.fixed)` is `fixed`, where it was
+  `WaitStrategy.fixed`. Code that needs the old text builds it from the member's class and `name`.
+  Comparing a member with its value works as before.
+  - opal-common: `SecretFormat` in `opal_common.cli.commands`, `TransactionType` in
+    `opal_common.schemas.store` and `SecretTypeEnum` in `opal_common.schemas.webhook`.
+  - opal-client: `WaitStrategy` in `opal_client.policy.options`.
+- **Using an object before it is ready raises `RuntimeError`.** `FetchingEngine.queue_url`,
+  `queue_fetch_event` and `create_worker` before `start_workers`,
+  `GitPolicySource.check_for_changes` before `get_initial_policy_state_from_remote`,
+  `PeriodicPublisher.wait_until_done` before `start`, and `NamedLock.release` of a lock that is
+  not held. They raised `AttributeError` or `TypeError`, and `create_worker` returned a task that
+  failed: change an `except` that names one of those.
+- **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on some functions of
+  the three packages, mostly of opal-client and opal-server, for a type that is imported only for
+  type checkers. `inspect.signature()` still reads every method of `Confi`, `BaseFetchProvider`,
+  `HttpFetchProvider`, `AbstractPolicyStore` and `BasePolicyStoreClient`. Read the others with
+  `inspect.signature(f, annotation_format=annotationlib.Format.FORWARDREF)` and
+  `typing.get_type_hints(f, format=annotationlib.Format.FORWARDREF)`.
+- **Names that came with the release candidates** changed the same way, for code written against
+  0.10.0-rc.7:
+  - opal-common: `PolicyBundleTooLarge` is `PolicyBundleTooLargeError` in
+    `opal_common.sources.api_policy_source`. By keyword only: `require_exp` and
+    `revoked_token_ids` of `JWTSigner` and `JWTVerifier`, `sensitive` of confi's `FromStr`, and
+    `flagged` of `is_sensitive` in `opal_common.confi.types`.
+  - opal-client: `EngineStartRefused` is `EngineStartRefusedError` in `opal_client.engine.runner`.
+  - opal-server: `GitHostShareExceeded` is `GitHostShareExceededError` and `GitScopeOpInFlight` is
+    `GitScopeOpInFlightError` in `opal_server.git_fetcher`. By keyword only: `resubscribe` of
+    `RedisBroadcastBackend` and `notify_all` of `NewCommitsCallbacks`. `channel` of
+    `RedisBroadcastBackend.subscribe` and `RedisBroadcastBackend.unsubscribe` is `group`. Import
+    `JWTAuthenticator` from `opal_common.authentication.deps`, not from `opal_server.debug_stats`,
+    `opal_server.policy.bundles.api` or `opal_server.statistics`, and `Scope` from
+    `opal_common.schemas.scopes`, not from `opal_server.scopes.orphans`.
+
 #### Operations
 
 - **A stalled event loop leaves its stacks.** When an opal-server worker's event loop stalls for
@@ -469,6 +678,9 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   configuration has been fetched and saved once; until then an entry that fails or is refused
   keeps it at 503, with a WARNING. Once ready, the client stays ready through later reloads. Off
   by default. See [Health checks](/tutorials/monitoring_opal#opal-client).
+- **More ERROR log lines carry a traceback.** About a dozen rare errors, such as a failed clean-up
+  after git or a data callback that raised, now print one below the same text and level. An alert
+  that counts tracebacks can count more of them.
 - **A force push to a scope's branch is logged and counted.** The server logs a WARNING with the
   old and the new head and counts `opal_server.policy_repo.history_rewritten`, tagged
   `repo:scope`, as it does for the policy repository. See
@@ -666,9 +878,110 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 - **`/ws` subscribes hold a topic once.** A pub/sub peer that subscribes to a topic it already
   holds keeps one subscription, so a publish on the topic reaches it once, and repeated
   subscribes use no memory.
+- **The inline Cedar agent gets its policy and data back after it restarts.** When the agent
+  exited and opal-client started it again, it stayed empty and denied every request: a later
+  policy commit brought only the files it changed, and the other policies came back only once
+  the client was restarted or told to fetch them all (`POST /policy-updater/trigger`). The
+  client now fetches the whole policy and data again by itself, as it does for the inline OPA.
+- **An inline engine that restarts while the server is down gets its policy once the server is
+  back.** After about a minute without the server, opal-client reconnected and asked only for the
+  policy's changes since the version the engine had before it restarted, so the engine, OPA or
+  Cedar, stayed without the policy until the client was restarted or told to fetch it all
+  (`POST /policy-updater/trigger`). A full policy update that fails is now followed by full ones
+  until one is stored.
+- **After the inline engine restarts in offline mode, the server's policy and data win over the
+  backup.** The client loaded its backup and fetched from the server at the same time, so the older
+  backup could overwrite what it had just fetched. It now loads the backup first and then fetches.
+- **An engine restart no longer empties the offline backup.** A backup taken just after the inline
+  engine restarted, or while OPA refused to list its policies, could replace a good one with one
+  that has none. The client now keeps the last backup, with a WARNING or an ERROR, until the engine
+  has its policies back. A failed backup leaves no temporary file.
+- **The inline OPA can serve TLS with a private CA or client certificates.** The client's start
+  check ignored `OPAL_POLICY_STORE_TLS_CA` and the client certificate settings, so the client never
+  became ready.
+- **An inline engine that is slow to start is waited for.** The client gave up for good after 30
+  checks, about a minute. It now checks as long as the engine runs, and logs one ERROR after 30.
+- **A JSON patch of the whole data document reaches OPA.** A data update with `save_method: PATCH`
+  and an empty `dst_path` was sent in a form OPA refuses, so it always failed.
+- **A JSON patch is applied once in offline mode.** With `OPAL_OFFLINE_MODE_ENABLED`, a patch fetched
+  from a URL was sent to OPA twice and reported as failed, and an inline one that was used again
+  went to the wrong path. A patch the backup copy cannot take is now logged as a WARNING and not
+  sent to OPA again.
+- **A full policy bundle with a renamed file is stored.** OPA refuses the new file while the old one
+  has the same `default` rule, and the old one was deleted only after every write had worked: OPA
+  kept the old policy, and each update failed, until the old file was deleted by hand.
+- **Deleting a policy that OPA no longer has does not fail the update.** After a commit that deleted
+  one file and broke another, every later policy update was reported as failed, the one that fixed
+  the broken file included, until the client was restarted.
+- **A policy that cedar-agent refuses fails the policy update.** opal-client reported such a policy as
+  loaded, with nothing in its log, while the agent had no policy for that file or an old one. It now
+  logs the agent's reply as an ERROR, applies the rest of the bundle and reports the update as
+  failed, as it does with OPA. A client that starts on a bundle with such a policy is not ready until
+  the policy is fixed.
+- **A periodic data fetch that fails to start waits before the next try.** A data source entry with a
+  `periodic_update_interval` was tried again at once, without a pause, which could hold up
+  everything else in opal-client. The interval now follows a failed try too.
+- **An empty `OPAL_POLICY_REPO_URL` counts as unset.** The server tried to clone from no address,
+  again and again, and in scopes mode it stored a default scope that could never sync. It now runs
+  as with the variable unset. A default scope that an earlier start stored stays until
+  `DELETE /scopes/default`.
+- **A policy check that fails after a webhook is logged when it fails.** The ERROR appeared only
+  when the next webhook came, which could be hours later or never.
+- **With `OPAL_BROADCAST_RECONNECT_ENABLED=false`, a worker whose first client came while the
+  broadcaster was down gets the other workers' updates again.** It never started reading, so its
+  clients stayed connected and missed those updates until a restart. The next client now starts the
+  reader. Until the broadcaster is back, such a worker refuses its clients.
+- **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
+  connection ended with an error stayed listed, and in memory, until the worker restarted.
+- **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one
+  took the statistics sent to another worker that was starting, and could list clients that were
+  gone until it restarted.
+- **The log says why a scope's sync request, a bundle or the statistics failed.** For a Redis error
+  the line gave only the error's class. It now gives the type and the message, with credentials
+  masked. A log filter that matches the old `Type('message')` form needs a change.
+- **A lost engine or server connection is logged as a WARNING**
+  ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
+  level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
+  and the wait before the next one. A connection that the client ends itself stays at INFO. These
+  were at INFO or not logged at all, and show at WARNING or above now:
+  - an inline OPA or Cedar agent that exits by itself, with its return code and, for an error code,
+    the last errors it printed, such as a policy file that does not parse. This works with the
+    default log format, `none`, too, with which OPA now runs with `--log-level=error`;
+  - an inline engine that cannot be started, such as a missing executable, with the error;
+  - a server that does not answer the client's load limit request in time;
+  - a webhook that the server refuses with 401, with its address and the reason. Each server worker
+    logs an address at most once a minute, and at most ten addresses a minute.
+- **An inline engine that ends right after its start is not started again at once.** One that ended
+  with return code 0 or by a signal was, without end. The client now waits half a second, and longer
+  each time, up to 10 seconds, as it did for an engine that ended with an error code. An engine that
+  ran for 10 seconds or more is started again at once, however it ended.
+- **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
+  stop failed with a `ProcessLookupError`, or the client started the engine once more.
+- **The example compose file shows callbacks that the client reads**
+  ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
+  JSON, so a client that copied it did not start.
+- **opal-client's default callback works with authentication on**
+  ([#166](https://github.com/permitio/opal/issues/166)). With
+  [`OPAL_DEFAULT_UPDATE_CALLBACKS`](/getting-started/configuration#opal_default_update_callbacks)
+  not set, the client reports to the OPAL server, which answered 401 because the report had no
+  token. It now sends `OPAL_CLIENT_TOKEN` there, and to no other callback.
+- **The server answers while it applies a large API policy bundle.** The worker that loads the
+  bundle hashed, unpacked and committed it on its event loop and answered nothing meanwhile: 27
+  seconds for a bundle of 4,000 files. Past gunicorn's worker timeout it was killed, and started
+  again with the same bundle. That work now runs in a thread.
+- **The server stops while it downloads an API policy bundle.** The stop was taken for a failed
+  download, which was tried again, and the shutdown waited until something killed the process.
+- **A first scope clone always has its time limit.** When the check of the source's URL used up
+  [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
+  git was started with no limit at all. The clone now fails with an error that names the setting,
+  and is tried again later.
+- **A `safe.directory` with no value in a git config no longer stops scope syncs.** The server
+  reads it as git does: it clears the values before it.
 - **opal-client applies data updates that wait for the same path in the order they arrived.**
   An update that asked for the path while another released it could be written ahead of
-  updates already waiting, and the policy store could keep an older value than the newest.
+  updates already waiting, and the policy store could keep an older value than the newest. An
+  update with several entries still takes its turn for each path only when it reaches that entry,
+  so a later update can write a path before it.
 - **opal-client reports a policy store's error reply that is not JSON**
   ([#506](https://github.com/permitio/opal/issues/506)). A proxy's error page or cedar-agent's
   422 is reported with its status and the start of its body, where the client reported a
@@ -754,6 +1067,15 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   [offline mode](/getting-started/configuration#opal_offline_mode_enabled) never wrote its policy
   store backup: it logged `failed to backup policy store` each time. The images ship tenacity
   9.2.1 and aiofiles 25.1.0.
+- **The repository has no `setup.py`, `requirements.txt` or `Makefile`.** Each package has a
+  `pyproject.toml`, and `uv.lock` at the root pins every dependency. A Dockerfile or script that
+  copies or installs from one of the old files must move: install the packages from PyPI, or run
+  `uv sync --locked` in a checkout. `CONTRIBUTING.md` lists the commands that build the images.
+- **click 8.4.0 or later.** opal-common and opal-server require click 8.4.0 or later, below 9,
+  where 0.9 took click 8.1.3 or later; opal-client gets it through opal-common. An environment that
+  pins an older click must move it. The images ship click 8.5.1.
+- **typer 0.16.0 or later.** All three packages require typer 0.16.0 or later, below 1, where 0.9
+  took typer 0.4.1 or later: an older typer does not work with click 8.2 and later.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
@@ -802,9 +1124,12 @@ Thanks to the people whose reports and pull requests led to changes in 0.10.0:
 - `@tyndra` ([#584](https://github.com/permitio/opal/issues/584),
   [#596](https://github.com/permitio/opal/issues/596)): the startup warnings about a `%` in the
   broadcaster URI's password, and credentials masked in logs, error messages and callback reports.
+- `@Manoj7ar` ([#1036](https://github.com/permitio/opal/pull/1036)): `GET /statistics` no longer
+  brings back clients that disconnected.
 
 And the people whose reports led to these changes: `@hongbo-miao`
-([#99](https://github.com/permitio/opal/issues/99)), `@NBCUDmytroKoka`
+([#99](https://github.com/permitio/opal/issues/99),
+[#166](https://github.com/permitio/opal/issues/166)), `@NBCUDmytroKoka`
 ([#506](https://github.com/permitio/opal/issues/506)), `@WellyHong`
 ([#516](https://github.com/permitio/opal/issues/516)), `@ojecborec`
 ([#685](https://github.com/permitio/opal/issues/685)), `@kreyyser`
@@ -812,7 +1137,8 @@ And the people whose reports led to these changes: `@hongbo-miao`
 ([#773](https://github.com/permitio/opal/issues/773)), `@dadrus`
 ([#779](https://github.com/permitio/opal/issues/779)), `@drennalls`
 ([#883](https://github.com/permitio/opal/issues/883)), `@emily-zall`
-([#578](https://github.com/permitio/opal/issues/578)), `@jsbloo`
+([#578](https://github.com/permitio/opal/issues/578),
+[#711](https://github.com/permitio/opal/issues/711)), `@jsbloo`
 ([#687](https://github.com/permitio/opal/issues/687)) and `@goncalo-silva-prt`
 ([#844](https://github.com/permitio/opal/issues/844)).
 
