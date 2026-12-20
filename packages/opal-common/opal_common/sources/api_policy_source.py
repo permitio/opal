@@ -24,7 +24,7 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
-from tenacity import AsyncRetrying, retry_if_not_exception_type
+from tenacity import AsyncRetrying, retry_if_exception
 from tenacity.wait import wait_fixed
 
 BundleHash = str
@@ -47,6 +47,12 @@ class PolicyBundleTooLargeError(ValueError):
 
     It is refused as any bundle the server refuses: the last policy stays served.
     """
+
+
+def _retry_unless_refused(error: BaseException) -> bool:
+    # cancellation and interpreter exits end the retries, and a bundle over
+    # the size limit would be refused again
+    return isinstance(error, Exception) and not isinstance(error, PolicyBundleTooLargeError)
 
 
 class ApiPolicySource(BasePolicySource):
@@ -173,10 +179,9 @@ class ApiPolicySource(BasePolicySource):
         again.
         """
         applied_versions = (self.etag, self.bundle_hash)
-        # A bundle over the size limit is refused, not retried.
         retrying = AsyncRetrying(
             wait=wait_fixed(5),
-            retry=retry_if_not_exception_type(PolicyBundleTooLargeError),
+            retry=retry_if_exception(_retry_unless_refused),
             reraise=True,
         )
         fetch_with_retries = retrying.wraps(self._fetch_bundle)
