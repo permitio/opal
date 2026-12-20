@@ -1175,7 +1175,10 @@ names that are gone are under [Removed](#removed).
   that client left again. Until the broadcaster is back, such a worker refuses its clients with
   close code 1013 (try again later) and the reason, which opal-client logs as it tries again, and
   logs an ERROR with the broadcaster's error once a minute for a token. It refused that first client
-  with HTTP 403, as if its token were not valid, and logged a traceback.
+  with HTTP 403, as if its token were not valid, and logged a traceback. A worker also lets its first
+  client in only once the broadcaster has taken the worker's subscription, for up to 10 seconds: on
+  a pooled Postgres connection that was open but dead, the subscription failed after the client was
+  let in, and the worker read nothing.
 - **Policy webhooks work again after the broadcaster was down as the leader started.** The worker that
   became the leader then started no policy check on a webhook, not even on one sent to itself, until
   it restarted. It now checks on those sent to itself at once, and on those sent to other workers
@@ -1184,6 +1187,8 @@ names that are gone are under [Removed](#removed).
   it makes one check for the webhooks that other workers got meanwhile.
 - **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
   connection ended with an error stayed listed, and in memory, until the worker restarted.
+- **`GET /pubsub_client_info` lists only a client's own topics.** The first client of each worker was
+  also listed with `__EventNotifier_ALL_TOPICS__`, the topic that worker's broadcaster subscribes to.
 - **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one
   took the statistics sent to another worker that was starting, and could list clients that were
   gone until it restarted.
