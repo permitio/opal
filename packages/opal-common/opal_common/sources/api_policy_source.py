@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from collections.abc import Callable  # noqa: TC003  # module_annotations_test evaluates annotations
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Literal, override
@@ -9,6 +10,7 @@ import aiohttp
 from fastapi import status
 from fastapi.exceptions import HTTPException
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
+from opal_common.async_utils import run_sync
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
@@ -55,6 +57,24 @@ def _retry_unless_refused(error: BaseException) -> bool:
     return isinstance(error, Exception) and not isinstance(error, PolicyBundleTooLargeError)
 
 
+async def _run_sync_to_its_end[**P, R](
+    func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
+) -> R:
+    """``run_sync``, but a cancelled caller ends only once ``func`` has returned.
+
+    Cancelling does not stop the thread: the caller keeps its lock until the
+    thread is done with the files the lock guards.
+    """
+    work = asyncio.ensure_future(run_sync(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({work})
+        raise
+
+
 class ApiPolicySource(BasePolicySource):
     """Watches an OPA-like bundle server for changes.
 
@@ -63,7 +83,8 @@ class ApiPolicySource(BasePolicySource):
     Checking for changes is done by sending an HTTP GET request to the remote bundle server.
     OPAL will check for changes either when triggered a webhook or periodically if configured
     to run a polling task. Checks run one at a time, from the download to the commit and the
-    callbacks: each downloads the bundle to the same file.
+    callbacks: each downloads the bundle to the same file. A bundle is hashed, unpacked and
+    committed in a thread, and a check cancelled meanwhile ends once its commit is done.
 
     You can read more on OPA bundles here:
     https://www.openpolicyagent.org/docs/latest/management-bundles/
@@ -143,8 +164,8 @@ class ApiPolicySource(BasePolicySource):
                 ) = await self.fetch_policy_bundle_from_api_source(
                     self.remote_source_url, self.token
                 )
-                self.local_git = self.tar_to_git.create_local_git(
-                    commit_msg=f"new version {current_hash}"
+                self.local_git = await _run_sync_to_its_end(
+                    self.tar_to_git.create_local_git, commit_msg=f"new version {current_hash}"
                 )
             except PolicyBundleTooLargeError as error:
                 self.etag, self.bundle_hash = applied_versions
@@ -193,9 +214,13 @@ class ApiPolicySource(BasePolicySource):
                 self.local_git,
                 prev_commit,
                 new_commit,
-            ) = self.tar_to_git.extract_bundle_to_local_git(
-                commit_msg=f"new version {current_hash}"
+            ) = await _run_sync_to_its_end(
+                self.tar_to_git.extract_bundle_to_local_git,
+                commit_msg=f"new version {current_hash}",
             )
+        except asyncio.CancelledError:
+            self.etag, self.bundle_hash = applied_versions
+            raise
         except Exception:
             self.etag, self.bundle_hash = applied_versions
             logger.exception(
@@ -333,7 +358,7 @@ class ApiPolicySource(BasePolicySource):
                         logger.info(
                             "Etag is turned off, you may want to turn it on at your bundle server"
                         )
-                        current_bundle_hash = hash_file(tmp_file_path)
+                        current_bundle_hash = await run_sync(hash_file, tmp_file_path)
                         logger.info("Bundle hash is {hash}", hash=current_bundle_hash)
                         if self.bundle_hash == current_bundle_hash:
                             logger.info(
