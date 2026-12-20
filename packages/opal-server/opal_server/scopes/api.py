@@ -37,7 +37,7 @@ from opal_common.authentication.casting import load_private_key_from_text
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
-from opal_common.http_utils import redact_url, redact_url_in_text
+from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
@@ -464,7 +464,7 @@ def _branch_refresh_failed(
         "Scope {scope_id} has no {missing}, and its sync could not be requested: {exc}",
         scope_id=scope_id,
         missing=_MISSING[key[0]],
-        exc=redact_url_in_text(repr(exc)),
+        exc=describe_error(exc),
     )
 
 
@@ -652,7 +652,7 @@ def _fresh_publish_failed(key: _FreshClaimKey, claim: float, exc: BaseException)
         "Could not ask the servers to fetch the branch of scope {scope_id} for a "
         "policy request: {exc}",
         scope_id=key[0],
-        exc=redact_url_in_text(repr(exc)),
+        exc=describe_error(exc),
     )
 
 
@@ -1315,7 +1315,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                 scope_id=scope_id,
                 waiting_for=waiting_for,
                 waited=loop.time() - started,
-                exc=redact_url_in_text(repr(exc)),
+                exc=describe_error(exc),
             )
             _note_wait(exc, loop.time() - started)
         raise
@@ -2395,7 +2395,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "Scope {scope_id} clone is not populated yet ({exc}), "
                     "returning 503 after waiting {waited:.1f}s",
                     scope_id=scope_id,
-                    exc=redact_url_in_text(repr(exc)),
+                    exc=describe_error(exc),
                     waited=exc.waited_seconds,
                 )
                 metrics.event(
@@ -2452,7 +2452,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                         "{waited:.1f}s: {exc} (non-retryable; {counted})",
                         scope_id=scope_id,
                         waited=exc.waited_seconds,
-                        exc=redact_url_in_text(repr(exc)),
+                        exc=describe_error(exc),
                         counted=refusals.counted(refused),
                     )
                 metrics.event(
@@ -2491,7 +2491,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "Scope {scope_id} is live but its clone is unavailable ({exc}), "
                     "returning 503 after waiting {waited:.1f}s",
                     scope_id=scope_id,
-                    exc=redact_url_in_text(repr(exc)),
+                    exc=describe_error(exc),
                     waited=getattr(exc, "waited_seconds", 0.0),
                 )
                 metrics.event(
@@ -2569,7 +2569,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "returning 503",
                     scope_id=scope_id,
                     waited=exc.waited_seconds,
-                    exc=redact_url_in_text(repr(exc)),
+                    exc=describe_error(exc),
                 )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2589,7 +2589,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                     "Default-scope bundle for {scope_id} is unavailable: {exc}, "
                     "returning 503 ({counted}, for any requested scope id)",
                     scope_id=scope_id,
-                    exc=redact_url_in_text(repr(exc)),
+                    exc=describe_error(exc),
                     counted=refusals.counted(refused),
                 )
             raise HTTPException(
@@ -2617,7 +2617,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 "Default-scope bundle for {scope_id} is temporarily unavailable "
                 "({exc}), returning 503",
                 scope_id=scope_id,
-                exc=redact_url_in_text(repr(exc)),
+                exc=describe_error(exc),
             )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,

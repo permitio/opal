@@ -100,9 +100,10 @@ def _client(repo: FakeScopeRepository, base_dir: Path) -> TestClient:
 
 
 def _assert_logged_and_redacted(text: list[str], serialized: list[str], fragment: str) -> None:
+    """The line with ``fragment`` gives the error's type and its message, the auth masked."""
     matching = [line for line in serialized if fragment in line]
     assert matching, f"no log line containing {fragment!r}: {serialized}"
-    assert "git.example.com/org/policy.git" in matching[0]
+    assert "Error: failed to fetch https://***@git.example.com/org/policy.git" in matching[0]
     for output in (text, serialized):
         assert FAKE_KEY not in "\n".join(output)
 
@@ -167,6 +168,12 @@ def _base_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             503,
             "temporarily unavailable after waiting",
         ),
+        (
+            "missing",
+            _raise_always(BranchHeadNotFoundError(GIT_ERROR_TEXT)),
+            503,
+            "Default-scope bundle for missing is unavailable",
+        ),
     ],
     ids=[
         "branch_head_not_found",
@@ -174,6 +181,7 @@ def _base_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "clone_not_populated",
         "default_scope_unavailable",
         "default_scope_not_populated",
+        "default_scope_branch_head_not_found",
     ],
 )
 def test_policy_bundle_error_logs_redact_remote_auth(

@@ -45,6 +45,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import GitCliError
@@ -937,12 +938,15 @@ async def test_a_request_riding_a_claim_whose_publish_failed_stops_waiting(
         await until(lambda: scopes_api._clone_wait_inflight == 1)
         rider = asyncio.ensure_future(client.get("/scopes/live/policy"))
         await until(lambda: scopes_api._clone_wait_inflight == 2)
-        bed.leader.reachable.set()
-        await first
-        second = await rider
+        with capture_records() as logs:
+            bed.leader.reachable.set()
+            await first
+            second = await rider
 
     assert second.status_code == 200, second.text
     assert sorted(_outcomes(emitted)) == ["published_failed", "published_failed"]
+    [line] = starting_with(logs.emitted, "Could not ask the servers to fetch the branch")
+    assert line["message"].endswith(": ConnectionError: broadcaster down")
 
 
 @pytest.mark.asyncio
