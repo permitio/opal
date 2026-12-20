@@ -642,7 +642,11 @@ class OpalServerConfig(Confi):
         "of those branches, and of the branches whose names start with one of "
         "them: a branch deleted on the remote leaves the clone at the next fetch "
         "that asks for it (its scope's refresh, or a sync pass), and one that no "
-        "scope tracks only at a fetch of every branch.",
+        "scope tracks only at a fetch of every branch. Whatever this says, a "
+        "deleted branch leaves the clone when git cannot hold it beside a branch "
+        "the remote has now (release beside release/1.0, either way round): the "
+        "fetch that brings the new one fails on the old one, and is made once "
+        "more without it, within the same SCOPES_GIT_FETCH_TIMEOUT.",
     )
     SCOPES_GIT_MAX_WORKERS = confi.int(
         "SCOPES_GIT_MAX_WORKERS",

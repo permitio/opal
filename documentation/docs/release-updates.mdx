@@ -1005,6 +1005,15 @@ names that are gone are under [Removed](#removed).
   objects it could not open for want of file descriptors. A clone that cannot be made because its
   directory could not be removed counts `opal_server.scopes.git_op_failures` with the reason
   `local`. See [Scope git metrics](/tutorials/monitoring_opal#scope-git-metrics).
+- **A branch that becomes a folder of branches no longer stops its repository's scopes.** When a
+  team deleted the branch `release` and made `release/1.0`, or the other way round, every later
+  fetch of the scope clone failed on the old branch, and every scope of the repository stopped
+  getting updates until someone deleted the clone. The server now removes the old branch from the
+  clone and fetches once more, with a WARNING that names the branches it removed, and counts
+  `opal_server.scopes.git_ref_clashes_healed`. A scope that still names the old branch finds it
+  missing. This holds with
+  [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune) off,
+  which stays the default: other deleted branches are still served as before.
 - **The images read `OPAL_ENABLE_DATADOG_APM` as OPAL reads a boolean.** The start script ran
   gunicorn under `ddtrace-run` only for a lower-case `true` or an empty value. Now `true`, `1`,
   `yes`, `on`, `t` or `y`, in any case, runs it; an empty value does not; and a value that is not

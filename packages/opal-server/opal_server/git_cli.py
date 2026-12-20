@@ -60,7 +60,14 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Container,
+    Coroutine,
+    Generator,
+    Sequence,
+)
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -80,8 +87,9 @@ from opal_common.git_utils.url_credentials import (
     CREDENTIAL_HELPER,
     stored_remote_url,
 )
-from opal_common.http_utils import is_sensitive_name, redact_sensitive_text
+from opal_common.http_utils import is_sensitive_name, redact_sensitive_text, redact_url
 from opal_common.logger import logger
+from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -164,6 +172,10 @@ class GitCliRefusedSourceError(GitCliLocalError):
 
     Nothing ran; only a change of the source makes it work.
     """
+
+
+class _OpHeldError(GitCliError):
+    """git ended with the status its op is held at (_Op.held_at): the op is not finished."""
 
 
 class GitCliTimeoutError(TimeoutError):
@@ -1751,6 +1763,241 @@ def _remove_clone_dirs(repo_path: Path) -> bool:
 # clone's lock file).
 OnGone = Callable[[bool | None], None]
 
+# git's exit status for a fetch that ran to its end and could not write every
+# ref: one that clashes with a ref the clone holds (_RefClash), or whose lock
+# is taken. A fetch git could not make or finish (no connection, no such
+# repository, a refused credential) ends with 128.
+_REFS_NOT_WRITTEN = 1
+# How many branches a log line names.
+_LOGGED_BRANCHES = 10
+
+
+def _direct_refs(repo_path: Path) -> dict[str, str]:
+    """Return what each ref of the clone names, by its name, without the symbolic ones (HEAD)."""
+    repo = pygit2.Repository(os.fspath(repo_path))
+    try:
+        return {
+            ref.name: str(ref.target)
+            for ref in repo.references.iterator()
+            if ref.type == pygit2.enums.ReferenceType.DIRECT
+        }
+    finally:
+        repo.free()
+
+
+def _folders_of(ref: str) -> list[str]:
+    """Return every folder ``ref`` is in: refs/a and refs, for refs/a/b."""
+    folders = []
+    while "/" in ref:
+        ref = ref.rpartition("/")[0]
+        folders.append(ref)
+    return folders
+
+
+def _folder_refspecs(asked: Sequence[str], refs: Container[str]) -> list[str]:
+    """Return the refspecs of the refs in ``refs`` that are a folder of one ``asked`` writes.
+
+    Where ``refs/heads/release/1.0*`` is asked for and the clone holds the
+    branch ``release``, the pattern ``refs/heads/release*``. Not one that is
+    in ``asked`` already.
+    """
+    found = []
+    for refspec in asked:
+        source, _, destination = refspec.removeprefix("+").partition(":")
+        sources, destinations = _folders_of(source), _folders_of(destination)
+        for above, folder in zip(sources, destinations, strict=False):
+            wider = f"+{above}*:{folder}*"
+            if folder in refs and wider not in asked and wider not in found:
+                found.append(wider)
+    return found
+
+
+@dataclass
+class _RefClash:
+    """The refs of a clone that keep a fetch from writing its own, and the fetch past them.
+
+    git cannot hold a ref ``release`` beside a ref ``release/1.0``. Once the
+    remote has deleted one and made the other, every fetch that brings the new
+    one into a clone that holds the old one ends with _REFS_NOT_WRITTEN. Only
+    the remote knows which branches it deleted, so a second fetch removes their
+    refs, with git's own --prune: before it writes the new refs, and never a
+    ref whose branch the remote still has.
+
+    --prune removes the ref of every deleted branch that the fetch's patterns
+    match, though, and without SCOPES_GIT_FETCH_PRUNE a scope is served such a
+    branch's last head: ``settle`` puts back those that no new ref took the
+    place of.
+    """
+
+    repo_path: Path
+    remote: str
+    # The remote's URL as a log line gives it.
+    url: str
+    # SCOPES_GIT_FETCH_PRUNE: the first fetch pruned too, and what the second
+    # one prunes stays away.
+    prune: bool
+    # What the second fetch can prune, as it was before it.
+    before: dict[str, str] = field(default_factory=dict)
+
+    def second_refspecs(self, asked: Sequence[str]) -> list[str]:
+        """Return what to fetch, pruned, after a fetch of ``asked`` did not write every ref.
+
+        ``asked``, and the patterns of the clone's refs that are a folder of
+        one it asks for, which its own patterns do not match. Empty when the
+        clone holds no ref that could be in the way, or the first fetch has
+        pruned every one that could.
+        """
+        try:
+            refs = _direct_refs(self.repo_path)
+        except (OSError, pygit2.GitError) as e:
+            logger.warning("Could not read the refs of {path}: {err!r}", path=self.repo_path, err=e)
+            return []
+        folders = _folder_refspecs(asked, refs)
+        if self.prune and not folders:
+            return []
+        refspecs = [*asked, *folders]
+        destinations = (refspec.partition(":")[2] for refspec in refspecs)
+        stems = tuple(name.removesuffix("*") for name in destinations if name)
+        self.before = {name: target for name, target in refs.items() if name.startswith(stems)}
+        return refspecs if self.before else []
+
+    def settle(self) -> None:
+        """Put back what the second fetch pruned without need; log and count what was in the way.
+
+        For the holder of the clone's lock, once that fetch is over, however
+        it ended: one that failed before it wrote the new refs leaves the
+        clone's as they were. Nothing to do when there was none. Never raises.
+        """
+        before, self.before = self.before, {}
+        if not before:
+            return
+        try:
+            repo = pygit2.Repository(os.fspath(self.repo_path))
+            try:
+                replaced = self._put_back_unreplaced(repo, before)
+            finally:
+                repo.free()
+        except (OSError, pygit2.GitError) as e:
+            logger.warning(
+                "Could not read the refs of {path} after a pruned fetch: {err!r}",
+                path=self.repo_path,
+                err=e,
+            )
+            return
+        if not replaced:
+            return
+        metrics.increment("opal_server.scopes.git_ref_clashes_healed")
+        prefix = f"refs/remotes/{self.remote}/"
+        named = ", ".join(name.removeprefix(prefix) for name in replaced[:_LOGGED_BRANCHES])
+        if len(replaced) > _LOGGED_BRANCHES:
+            named += f" and {len(replaced) - _LOGGED_BRANCHES} more"
+        logger.warning(
+            "Healed the scope clone {path} of {url}, whose fetch failed: removed the "
+            "branches its remote deleted and whose names clash with a branch it has now "
+            "(git cannot hold release beside release/1.0): {branches}. A scope that still "
+            "names one of them finds its branch missing",
+            path=self.repo_path,
+            url=self.url,
+            branches=named,
+        )
+
+    def _put_back_unreplaced(self, repo: pygit2.Repository, before: dict[str, str]) -> list[str]:
+        """Return the refs of ``before`` that a new ref took the place of; put back the others."""
+        now = set(repo.listall_references())
+        folders = {folder for name in now for folder in _folders_of(name)}
+        replaced = []
+        for name in sorted(before.keys() - now):
+            if name in folders or not now.isdisjoint(_folders_of(name)):
+                replaced.append(name)
+                continue
+            if self.prune:
+                continue
+            try:
+                repo.references.create(name, before[name])
+            except (OSError, ValueError, pygit2.GitError) as e:
+                logger.warning(
+                    "Could not put back {ref} of {path}, pruned while the clone was "
+                    "healed: {err!r}",
+                    ref=name,
+                    path=self.repo_path,
+                    err=e,
+                )
+        return replaced
+
+
+async def _fetch_past_a_clash(
+    op: _Op,
+    clash: _RefClash,
+    fetch: Callable[..., Awaitable[None]],
+    *,
+    asked: Sequence[str],
+    tips: Sequence[str],
+    timeout: float,  # noqa: ASYNC109  # for both fetches; handed on to what stops git at it
+    on_started: Callable[[], None] | None,
+) -> None:
+    """Fetch the refspecs ``asked``, and once more when refs of the clone can be in the way.
+
+    ``fetch`` runs git for ``op``: it takes the refspecs, the negotiation
+    tips, whether to prune, its timeout and what to call as git starts. The
+    second fetch gets what the first left of ``timeout``, counted from its
+    git's start.
+
+    Returns once git exited 0, with the op still to finish; any other end
+    finishes it, and raises as _run_op does.
+    """
+    started = 0.0
+
+    def _git_starts() -> None:
+        nonlocal started
+        started = asyncio.get_running_loop().time()
+        if on_started is not None:
+            on_started()
+
+    op.held_at = _REFS_NOT_WRITTEN
+    try:
+        await fetch(asked, tips, prune=clash.prune, timeout=timeout, on_started=_git_starts)
+    except _OpHeldError as e:
+        failed = e
+    else:
+        return
+    op.held_at = None
+    try:
+        refspecs = await _off_loop(clash.second_refspecs, asked)
+        left = _time_left(timeout, started, f"git {op.what}") if refspecs else 0.0
+    except BaseException:
+        await op.finish(succeeded=False, status=failed.returncode)
+        raise
+    if not refspecs:
+        await op.finish(succeeded=False, status=failed.returncode)
+        raise GitCliError(failed.returncode, failed.stderr_tail)
+    logger.info(
+        "git could not write every ref a fetch brought to {path}, so it fetches once more "
+        "and removes the refs whose branches the remote deleted: {err}",
+        path=op.repo_path,
+        err=failed.stderr_tail,
+    )
+    # What the first git left goes even when the second never starts.
+    op.on_unstarted = functools.partial(op.clean_up, failed.returncode)
+    # A tip must name a ref the clone has, and a first fetch that pruned can
+    # have removed one.
+    tips = [tip for tip in tips if tip in clash.before]
+    await fetch(refspecs, tips, prune=True, timeout=left)
+
+
+def _empty_fetch_head(repo_path: Path) -> None:
+    fetch_head = repo_path / ".git" / "FETCH_HEAD"
+    try:
+        fetch_head.write_bytes(b"")
+    except OSError as e:
+        # git fetched; only the mark of when it did is missing. What
+        # reads FETCH_HEAD's age (a liveness probe) notices a disk that
+        # stays full.
+        logger.error(  # noqa: TRY400  # repeats at each fetch while the disk is full: one line
+            "Could not rewrite {path} after a fetch that succeeded: {err!r}",
+            path=fetch_head,
+            err=e,
+        )
+
 
 async def cli_fetch(
     repo_path: Path,
@@ -1779,6 +2026,12 @@ async def cli_fetch(
     downloading, the dumb HTTP transport's included, nor a .keep without its
     pack.
 
+    A fetch that could not write every ref, because a branch became a folder
+    of branches (``release``, then ``release/1.0``) or the other way round, is
+    made once more, as the same op and within the same ``timeout``, and
+    removes the refs in the way whatever ``prune`` says (_RefClash). How the
+    second one ends is how the op ends.
+
     Args:
         repo_path: The clone (non-bare; its git dir is ``repo_path/.git``).
         remote: The remote's name in the clone's config.
@@ -1788,7 +2041,8 @@ async def cli_fetch(
         timeout: Seconds before git is stopped, counted from git's start
             (what the op does before git starts, the read of the clone's
             size included, is not counted; following the source's redirects
-            is, see _run_op); 0 or less, or not finite, means no limit.
+            is, see _run_op), a second fetch included; 0 or less, or not
+            finite, means no limit.
         on_gone: Called exactly once, however the op ends (see OnGone),
             once nothing of the op is left: its process group gone, what it
             left in the clone removed and the clone's lock released. That
@@ -1805,7 +2059,7 @@ async def cli_fetch(
             the remote it has (``--negotiation-tip``); none: every ref. Each
             must name a ref the clone has: git 2.39 fails the fetch on one
             that does not, where later versions ignore it.
-        on_started: Called once, on the event loop, as git starts, which
+        on_started: Called once, on the event loop, as git first starts, which
             ``timeout`` counts from; never for an op that ends before git
             starts (a busy clone, a refused source, a cancel). What runs the
             op counts its own view of ``timeout`` from there.
@@ -1830,16 +2084,21 @@ async def cli_fetch(
     # The objects' leftovers as the op starts, under its lock: none of them is
     # this op's to remove.
     pack_leftovers_before: frozenset[Path] = frozenset()
+    clash = _RefClash(repo_path, remote, redact_url(source.url), prune)
 
     def _clean_up(status: int | None) -> bool:
         if killed_by_signal(status):
-            return remove_kill_leftovers(repo_path)
-        # git's own error exit (a full disk, a cut connection) rolls back its
-        # locks, not the temp files of what it was downloading, which would
-        # keep the disk full; the dumb HTTP transport keeps them on purpose,
-        # to resume them, which a server that ignores ranges turns into a
-        # corrupt download.
-        return _remove_new_pack_leftovers(repo_path, pack_leftovers_before)
+            complete = remove_kill_leftovers(repo_path)
+        else:
+            # git's own error exit (a full disk, a cut connection) rolls back
+            # its locks, not the temp files of what it was downloading, which
+            # would keep the disk full; the dumb HTTP transport keeps them on
+            # purpose, to resume them, which a server that ignores ranges
+            # turns into a corrupt download.
+            complete = _remove_new_pack_leftovers(repo_path, pack_leftovers_before)
+        # Last: a ref whose lock a killed git left cannot be put back.
+        clash.settle()
+        return complete
 
     op = _Op(
         f"fetch of {repo_path}",
@@ -1860,44 +2119,53 @@ async def cli_fetch(
     except BaseException:
         await op.not_started()
         raise
-    args = [
-        "-C",
-        os.fspath(repo_path),
-        *_GIT_CONFIG_ARGS,
-        *_FETCH_ARGS,
-        "--prune" if prune else "--no-prune",
-        *(f"--negotiation-tip={tip}" for tip in negotiation_tips),
-        # Ends git's options: neither the URL nor a refspec can be taken for one.
-        "--",
-        remote_for_git.url,
-        *(configured if refspecs is None else refspecs),
-    ]
-    await _run_op(
+
+    async def _fetch(
+        refspecs: Sequence[str],
+        tips: Sequence[str],
+        *,
+        prune: bool,
+        timeout: float,  # noqa: ASYNC109  # handed to _run_op, which stops git at it
+        on_started: Callable[[], None] | None = None,
+    ) -> None:
+        args = [
+            "-C",
+            os.fspath(repo_path),
+            *_GIT_CONFIG_ARGS,
+            *_FETCH_ARGS,
+            "--prune" if prune else "--no-prune",
+            *(f"--negotiation-tip={tip}" for tip in tips),
+            # Ends git's options: neither the URL nor a refspec can be taken for one.
+            "--",
+            remote_for_git.url,
+            *refspecs,
+        ]
+        await _run_op(
+            op,
+            args,
+            source,
+            remote_for_git,
+            timeout,
+            resolved=resolved,
+            check_hop=check_hop,
+            on_started=on_started,
+        )
+
+    await _fetch_past_a_clash(
         op,
-        args,
-        source,
-        remote_for_git,
-        timeout,
-        resolved=resolved,
-        check_hop=check_hop,
+        clash,
+        _fetch,
+        asked=configured if refspecs is None else refspecs,
+        tips=negotiation_tips,
+        timeout=timeout,
         on_started=on_started,
     )
 
-    def _empty_fetch_head() -> None:
-        fetch_head = repo_path / ".git" / "FETCH_HEAD"
-        try:
-            fetch_head.write_bytes(b"")
-        except OSError as e:
-            # git fetched; only the mark of when it did is missing. What
-            # reads FETCH_HEAD's age (a liveness probe) notices a disk that
-            # stays full.
-            logger.error(  # noqa: TRY400  # repeats at each fetch while the disk is full: one line
-                "Could not rewrite {path} after a fetch that succeeded: {err!r}",
-                path=fetch_head,
-                err=e,
-            )
+    def _succeeded() -> None:
+        clash.settle()
+        _empty_fetch_head(repo_path)
 
-    await op.finish(succeeded=True, then=_empty_fetch_head)
+    await op.finish(succeeded=True, then=_succeeded)
 
 
 async def cli_clone(
@@ -2143,21 +2411,23 @@ async def _check_hop_here(
     return await _run_local(check_stored_source, url), timeout
 
 
-def _time_left(timeout: float, started: float) -> float:
+def _time_left(
+    timeout: float, started: float, what: str = "following the redirects of the source's URL"
+) -> float:
     """Return what is left of ``timeout`` since ``started``.
 
     What is left of ``timeout`` (all of it when it sets no limit) since the
     event loop's ``started``.
 
     Raises:
-        GitCliTimeoutError: nothing is.
+        GitCliTimeoutError: nothing is; it says ``what`` took that long.
     """
     limit = _timeout_or_none(timeout)
     if limit is None:
         return timeout
     left = limit - (asyncio.get_running_loop().time() - started)
     if left <= 0:
-        msg = f"following the redirects of the source's URL exceeded {limit}s"
+        msg = f"{what} exceeded {limit}s"
         raise GitCliTimeoutError(msg)
     return left
 
@@ -2562,6 +2832,9 @@ class _Op:
     # Where git writes what it downloads, the objects of the git directory it
     # writes in (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, SCOPES_GIT_MAX_CLONE_BYTES).
     objects_dir: Path | None = None
+    # An exit status of git's that leaves the op, and so its clone's lock, with
+    # its caller (_OpHeldError), which runs git again or finishes it.
+    held_at: int | None = None
     lock_fd: int | None = None
     _done: bool = False
     _starting: asyncio.Future[bool] | None = None
@@ -4330,11 +4603,12 @@ async def _run_git(
     still to finish. ``on_started`` is called as git's group starts, which
     ``timeout`` counts from; one that raises stops it.
 
-    Every other outcome finishes the op (removes what git left, releases
-    the lock, calls on_gone) once the group is gone, which for a stop
-    (timeout, cancellation) or a member that outlives SIGKILL can be
-    after this raised. The stop runs to its end even when the caller is
-    cancelled again meanwhile.
+    Every other outcome, but the status the op is held at (_Op.held_at),
+    finishes the op (removes what git left, releases the lock, calls
+    on_gone) once the group is gone, which for a stop (timeout,
+    cancellation) or a member that outlives SIGKILL can be after this
+    raised. The stop runs to its end even when the caller is cancelled
+    again meanwhile.
     """
     git = shutil.which("git", path=env.get("PATH"))
     if git is None:
@@ -4490,6 +4764,8 @@ async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> N
     """Return once git exited 0; else finish the op and raise how git ended (_run_git).
 
     Raises:
+        _OpHeldError: git exited with the status the op is held at; the op is
+            not finished.
         GitCliLocalError: sh could not be waited for.
         GitCliError: git exited non-zero, or sh was killed before it said.
     """
@@ -4508,6 +4784,8 @@ async def _end_git_op(group: _Group, op: _Op, redact: Callable[[str], str]) -> N
     status = group.status()
     if status == 0:
         return
+    if status is not None and status == op.held_at:
+        raise _OpHeldError(status, group.stderr_tail(redact))
     # A git killed by a signal OPAL did not send (an OOM kill), or whose sh
     # was, removed none of its locks: they are removed before the lock goes.
     await op.finish(succeeded=False, status=status)

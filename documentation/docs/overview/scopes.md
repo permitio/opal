@@ -142,7 +142,12 @@ changed. A scope's branch is looked up by its exact name,
 its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
-logs it once for each branch of each clone.
+logs it once for each branch of each clone. A branch deleted on the remote
+after the server fetched it is still served at its last commit, unless
+[`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
+is on or a new branch needs its name: git cannot hold `release` beside
+`release/1.0`, so once `release/1.0` takes its place a scope on `release` gets
+no policy until it names another branch.
 
 The server reads a scope's branch from the clone's remote-tracking branch of
 that name and nothing else: a tag named like it (`origin/<branch>`, fetched

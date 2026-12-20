@@ -6781,8 +6781,9 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
-        head. ``branches`` (not None) are the only branches asked for (see
-        _narrow_fetch_args).
+        head. Pruned or not, the ref of a deleted branch that git cannot hold
+        beside a new one leaves it (cli_fetch). ``branches`` (not None) are the
+        only branches asked for (see _narrow_fetch_args).
 
         Raises:
             ScopeSourceRefusedError: the source's URL is one this server's

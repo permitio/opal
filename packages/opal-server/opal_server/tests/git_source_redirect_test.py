@@ -49,7 +49,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import ResolvedHosts
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, remote_refs
 from opal_server.tests.scope_fakes import RecordingPubSub, ScopeStore
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -246,6 +246,48 @@ async def test_a_redirect_to_a_local_address_is_refused(
     assert "/repo.git" not in message
     assert git_http.requests == []
     assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_the_second_fetch_past_a_renamed_branch_is_checked_as_the_first(
+    *,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source that redirects to a local address by the second fetch is refused there.
+
+    The remote made its branch ``release`` into ``release/1.0``, so that the
+    server fetches twice (git_cli_ref_clash_test). The source redirects the
+    first fetch to a host the settings take.
+    """
+    origin = make_origin(git_http.root / "repo.git")
+    origin.branch("release")
+    path, port = "/repo.git" + _SUFFIX, git_http.server_address[1]
+    redirector.routes[path] = f"http://other.example.test:{port}{path}"
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+    repo = await fetcher._clone_measured()
+    before = remote_refs(fetcher._repo_path)
+    origin.delete("release")
+    origin.branch("release/1.0")
+    runs = 0
+    run_git = git_cli._run_git
+
+    async def _run_git_then_redirect_elsewhere(args: list[str], **kwargs: Any) -> None:
+        nonlocal runs
+        runs += 1
+        redirector.routes[path] = f"http://127.0.0.1:{port}{path}"
+        await run_git(args, **kwargs)
+
+    monkeypatch.setattr(git_cli, "_run_git", _run_git_then_redirect_elsewhere)
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match=r"127\.0\.0\.1"):
+        await fetcher._fetch(repo)
+
+    assert runs == 1
+    assert remote_refs(fetcher._repo_path) == before
 
 
 @pytest.mark.parametrize("allow_local", [False, True])
