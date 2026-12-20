@@ -308,6 +308,7 @@ async def test_with_authentication_off_the_limit_counts_every_connection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_other_topics_of_the_publish_get_the_data_as_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

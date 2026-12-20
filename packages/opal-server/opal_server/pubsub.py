@@ -92,6 +92,16 @@ NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 # further unacknowledged messages log at DEBUG; after it, the next one logs a
 # WARNING again.
 _CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
+# How long a token refused a publish on its own scopes' topics is remembered:
+# within it, its further such refusals log at DEBUG, so that a client that
+# connects again and retries does not fill the log.
+_REFUSED_PUBLISHER_MEMORY_SECONDS = 60.0
+# What such a peer is told as its connection closes. A websocket close reason
+# takes at most 123 bytes.
+_OWN_SCOPE_PUBLISH_REFUSED = (
+    "client tokens may not publish updates here unless the server sets "
+    "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true"
+)
 
 
 class ClientInfo(BaseModel):
@@ -249,6 +259,24 @@ def foreign_topics_for_log(
     return topics_for_log(foreign)
 
 
+def _is_new_to(memory: dict[str, float], key: str, now: float, seconds: float) -> bool:
+    """Whether ``key`` is new to ``memory``, which forgets a key after ``seconds``.
+
+    It is in the memory after, with ``now`` as its time if it was new.
+    """
+    # Keys are added in time order and never refreshed, so the forgotten ones
+    # are at the front.
+    while memory:
+        oldest = next(iter(memory))
+        if memory[oldest] > now - seconds:
+            break
+        del memory[oldest]
+    if key in memory:
+        return False
+    memory[key] = now
+    return True
+
+
 def _may_publish_on(topic: object, allowed_scopes: Sequence[object]) -> bool:
     """Whether a token held to its own topics, with ``allowed_scopes``, may publish on ``topic``.
 
@@ -272,7 +300,9 @@ def _refuse_publishes_outside_peer_topics(topics: object, claims: JWTClaims) -> 
     (``<scope_id>:policy:...`` and ``<scope_id>:data:...``): not on
     ``webhook``, which asks the server to sync scopes, nor on a topic that
     belongs to no scope. A publish that names any other topic is refused
-    whole.
+    whole. A token that is not a ``datasource`` token needs
+    ``OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`` for its own scopes' topics too
+    (``_PeerRpcMethods._refuse_publishes_in_own_scope``).
 
     Args:
         topics: the topics of the publish, as the peer sent them.
@@ -295,8 +325,10 @@ def _refuse_publishes_outside_peer_topics(topics: object, claims: JWTClaims) -> 
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: a token with peer_type "
         "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
-        "{statistics_channel} and on its own scopes' topics. Only a datasource "
-        "token without an allowed_scopes claim may publish on other topics.",
+        "{statistics_channel} and, if it is a datasource token or "
+        "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE is on, on its own scopes' topics. Only "
+        "a datasource token without an allowed_scopes claim may publish on other "
+        "topics.",
         topics=shown_topics,
         peer_type=peer_type,
         allowed_scopes=claims.get("allowed_scopes"),
@@ -933,19 +965,12 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 
     def _remember_closed(self, subscriber_id: SubscriberId) -> bool:
         """Whether this subscriber is new to the memory; it is in it after."""
-        now = self._clock()
-        forget_before = now - _CLOSED_SUBSCRIBER_MEMORY_SECONDS
-        # Entries are added in time order and never refreshed, so the
-        # forgotten ones are at the front.
-        while self._closed_subscribers:
-            oldest = next(iter(self._closed_subscribers))
-            if self._closed_subscribers[oldest] > forget_before:
-                break
-            del self._closed_subscribers[oldest]
-        if subscriber_id in self._closed_subscribers:
-            return False
-        self._closed_subscribers[subscriber_id] = now
-        return True
+        return _is_new_to(
+            self._closed_subscribers,
+            subscriber_id,
+            self._clock(),
+            _CLOSED_SUBSCRIBER_MEMORY_SECONDS,
+        )
 
     def _acknowledged(self, channel: RpcChannel, size: int = 0) -> None:
         left = self._pending.get(channel.id, 1) - 1
@@ -1044,6 +1069,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._max_topics_per_subscribe = max_topics_per_subscribe
         self._max_topics = max_topics
         self._max_topic_length = max_topic_length
+        # Token -> when the WARNING for its refused publish was logged, oldest
+        # first. Each connection's methods are a shallow copy of these, so the
+        # worker's connections share it.
+        self._refused_publishers: dict[str, float] = {}
 
     @override
     async def subscribe(self, topics: TopicList | None = None) -> bool:
@@ -1214,6 +1243,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         claims = self.channel.context.get("claims", {})
         if self._authenticator.enabled:
             _refuse_publishes_outside_peer_topics(topics, claims)
+            self._refuse_publishes_in_own_scope(topics, claims)
             _refuse_large_publishes(topics, data, claims, self._max_publish_bytes)
         statistics_channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
         if not self._authenticator.enabled or is_unscoped_datasource(claims):
@@ -1233,6 +1263,63 @@ class _PeerRpcMethods(RpcEventServerMethods):
             if not topics:
                 return published
         return await super().publish(topics=topics, data=data, sync=sync, notifier_id=notifier_id)
+
+    def _refuse_publishes_in_own_scope(self, topics: list[str], claims: JWTClaims) -> None:
+        """Refuse a publish on the token's own scopes' topics, unless a setting allows it.
+
+        The setting is ``OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE``; a
+        ``datasource`` token needs none.
+
+        What is on such a topic goes to every client of the scope, so without
+        the setting only a ``datasource`` token may publish there, as on the
+        routes that publish updates. ``_refuse_publishes_outside_peer_topics``
+        runs first, so every topic but the statistics channel is one of the
+        token's scopes'. The peer is told why as its connection closes.
+
+        Args:
+            topics: the topics of the publish.
+            claims: the claims of the token the peer connected with.
+
+        Raises:
+            Unauthorized: a topic is one of the token's scopes' topics.
+        """
+        if (
+            opal_server_config.WS_CLIENT_PUBLISH_IN_OWN_SCOPE
+            or claims.get("peer_type") == PeerType.datasource
+        ):
+            return
+        statistics_channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+        refused_topics = [topic for topic in topics if topic != statistics_channel]
+        if not refused_topics:
+            return
+        shown_topics = topics_for_log(refused_topics)
+        token = repr((claims.get("sub"), claims.get("allowed_scopes")))
+        is_new = _is_new_to(
+            self._refused_publishers, token, time.monotonic(), _REFUSED_PUBLISHER_MEMORY_SECONDS
+        )
+        logger.log(
+            "WARNING" if is_new else "DEBUG",
+            "Refused a pub/sub publish on topics {topics}: a token with peer_type "
+            "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
+            "{statistics_channel} while OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE is off. Set "
+            "it to true if this server's clients publish updates, or publish with a "
+            "datasource token; closing the peer's connection. Further refusals of this "
+            "token log at DEBUG for {seconds:.0f} seconds.",
+            topics=shown_topics,
+            peer_type=claims.get("peer_type"),
+            allowed_scopes=claims.get("allowed_scopes"),
+            statistics_channel=statistics_channel,
+            seconds=_REFUSED_PUBLISHER_MEMORY_SECONDS,
+        )
+        peer_websocket = self.channel.context.get("peer_websocket")
+        if peer_websocket is not None:
+            peer_websocket.state.pubsub_refusal = _OWN_SCOPE_PUBLISH_REFUSED
+        raise Unauthorized(
+            description=(
+                f"This token may not publish on topics {shown_topics}: only a datasource "
+                "token may publish updates while OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE is off"
+            )
+        )
 
     def _own_statistics_record(self, data: object) -> object:
         """The peer's statistics record, filed under the id of the peer's own connection.
@@ -1600,7 +1687,14 @@ class PubSub:
             try:
                 await self._serve_peer(websocket, claims)
             finally:
-                await _close_unless_gone(websocket)
+                # The library ends the connection of a peer whose call raised,
+                # and drops the error: a call that has a reason for the peer
+                # leaves it on the websocket.
+                refusal = getattr(websocket.state, "pubsub_refusal", None)
+                if refusal is None:
+                    await _close_unless_gone(websocket)
+                else:
+                    await _close_unless_gone(websocket, code=1008, reason=refusal)
 
     async def _serve_peer(self, websocket: WebSocket, claims: JWTClaims | None) -> None:
         """Serve a ``/ws`` peer's connection until it ends; refused peers are not accepted.

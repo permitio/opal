@@ -580,6 +580,7 @@ async def test_one_foreign_topic_refuses_the_whole_subscription() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_publish_on_another_scopes_topics_is_refused() -> None:
     """The server closes the publishing peer's connection; the peer connects again by itself."""
     pubsub = _pubsub()

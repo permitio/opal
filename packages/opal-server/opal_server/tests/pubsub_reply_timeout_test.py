@@ -161,6 +161,7 @@ async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection() -> None:
     pubsub = _pubsub()
     async with (

@@ -187,6 +187,18 @@ def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
 
+@pytest.fixture
+def client_publishes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server where a scoped client token may publish updates on its own scopes' topics."""
+    monkeypatch.setattr(opal_server_config, "WS_CLIENT_PUBLISH_IN_OWN_SCOPE", True)
+
+
+@pytest.fixture
+def client_publishes_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server where only a datasource token may publish updates over ``/ws``."""
+    monkeypatch.setattr(opal_server_config, "WS_CLIENT_PUBLISH_IN_OWN_SCOPE", False)
+
+
 @pytest.fixture(autouse=True)
 def records_resealed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     """The stored scope records already rewritten at start, as a preload leaves them.

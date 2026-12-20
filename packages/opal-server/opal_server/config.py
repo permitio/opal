@@ -1410,6 +1410,19 @@ class OpalServerConfig(Confi):
         "other programs send none) is not affected. Empty (the default) checks "
         "nothing.",
     )
+    WS_CLIENT_PUBLISH_IN_OWN_SCOPE = confi.bool(
+        "WS_CLIENT_PUBLISH_IN_OWN_SCOPE",
+        False,
+        description="With authentication on, whether a /ws peer whose token is not a "
+        "datasource token may publish policy and data updates on the topics of the "
+        "scopes its token's allowed_scopes claim lists. When off, such a peer may "
+        "publish only an opal-client's statistics; any other publish is refused and the "
+        "peer's connection closed. Turn it on for clients that publish updates through "
+        "their own connection, such as a policy decision point that forwards local data "
+        "updates: each client of a scope is then trusted with the data of the scope's "
+        "other clients. Datasource tokens, and servers with authentication off, are not "
+        "affected.",
+    )
     PUBSUB_CLIENT_MAX_TOPIC_LENGTH = confi.int(
         "PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
         1024,

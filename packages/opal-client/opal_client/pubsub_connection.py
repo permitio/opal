@@ -22,6 +22,9 @@ PubSubDisconnectCallback = Callable[[RpcChannel], Awaitable[None]]
 HANDSHAKE_REFUSED_STATUSES = (401, 403)
 # the close code a websocket endpoint sends for a message over its size limit
 CLOSE_MESSAGE_TOO_BIG = 1009
+# the close code opal-server gives a reason with: the token expired, or the
+# server refused what the client published
+_CLOSE_POLICY_VIOLATION = 1008
 
 
 def handshake_refused_status(error: BaseException) -> int | None:
@@ -98,7 +101,11 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
 
 
 class _PubSubWebSocketHandler(WebSocketsClientHandler):
-    """The RPC library's websocket handler, logging a message it drops for size."""
+    """The RPC library's websocket handler, logging why a connection was closed.
+
+    It logs a message the client drops for its size, and the reason the server
+    gives when it closes the connection itself.
+    """
 
     @override
     async def recv(self) -> str | bytes | None:
@@ -126,6 +133,11 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
                     limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
                     reason=closed.sent.reason,
                 )
+            if closed.rcvd is not None and closed.rcvd.code == _CLOSE_POLICY_VIOLATION:
+                logger.warning(
+                    "The server closed the pub/sub connection: {reason}",
+                    reason=closed.rcvd.reason,
+                )
             # as the library's handler: a closed connection ends the reader
             return None
 
@@ -134,7 +146,8 @@ def pubsub_connect_kwargs() -> dict[str, Any]:
     """Websocket arguments for a pub/sub client's connections to the server.
 
     Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
-    0 for none) and a handler that logs a message dropped for its size.
+    0 for none) and a handler that logs a message dropped for its size, and the
+    reason the server gives for refusing the client.
 
     Returns:
         Keyword arguments to give ``PubSubClient``.

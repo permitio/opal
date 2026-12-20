@@ -16,8 +16,12 @@ With the OPAL's data-update-triggers feature the billing-service, another servic
 
 Every service that **publishes** to OPAL needs a `datasource` identity token.
 This includes publishing over the server's pub/sub websocket (`/ws`): from
-OPAL 0.10, any other token may publish there only an opal-client's statistics
-and on its own scopes' topics (see [Scopes](/overview/scopes)).
+OPAL 0.10, any other token may publish there only an opal-client's statistics.
+If you publish updates through a client's own connection, with its `client` token,
+the server refuses them and closes the connection: publish with a `datasource` token
+instead, or, for tokens with an `allowed_scopes` claim (see [Scopes](/overview/scopes)), set
+[`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope)
+to `true` on the server.
 Obtaining one is easy, but you need access to the corresponding OPAL Server **master token**.
 
 Obtain a data source token with the cli, which reads the master token from `OPAL_MASTER_TOKEN`

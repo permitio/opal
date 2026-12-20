@@ -462,7 +462,7 @@ async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("bounds")
+@pytest.mark.usefixtures("bounds", "client_publishes_on")
 async def test_a_client_publish_the_backbone_refuses_is_not_kept() -> None:
     """A client publish that the backbone refuses for its size is not kept.
 
