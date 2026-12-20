@@ -275,10 +275,17 @@ class StockBroadcaster(EventBroadcaster):
     not connect, as they are: no later listener is the first then, and the
     worker gets no update from the other workers until it restarts. Here a
     failed start leaves neither, so the next listener starts the reader.
+
+    The library also forgets the reader it cancels as the last listener
+    leaves, and a reader that ends closes the broadcaster's channel, whoever
+    uses it. So a reader started meanwhile would lose its channel: here it
+    starts once the old one has ended.
     """
 
     # The reader task, which the library leaves unannotated.
     _subscription_task: asyncio.Task[None] | None
+    # The last reader started, which may still be ending when the library forgot it.
+    _last_reader: asyncio.Task[None] | None = None
 
     @override
     async def start_reader_task(self) -> asyncio.Task[None] | None:
@@ -287,12 +294,19 @@ class StockBroadcaster(EventBroadcaster):
         A start that fails, or is cancelled, raises and leaves no listener
         counted: the only one counted is the one it is for.
         """
+        if self._subscription_task is None and self._last_reader is not None:
+            try:
+                await asyncio.wait({self._last_reader})
+            except asyncio.CancelledError:
+                self._listen_count = 0
+                raise
         try:
             await super().start_reader_task()
         except BaseException:
             self.listening_broadcast_channel = None
             self._listen_count = 0
             raise
+        self._last_reader = self._subscription_task
         return self._subscription_task
 
 

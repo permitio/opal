@@ -1030,7 +1030,8 @@ names that are gone are under [Removed](#removed).
 - **With `OPAL_BROADCAST_RECONNECT_ENABLED=false`, a worker whose first client came while the
   broadcaster was down gets the other workers' updates again.** It never started reading, so its
   clients stayed connected and missed those updates until a restart. The next client now starts the
-  reader. Until the broadcaster is back, such a worker refuses its clients.
+  reader. Until the broadcaster is back, such a worker refuses its clients. The same happened to a
+  worker whose only client left and connected again at once, until that client left again.
 - **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
   connection ended with an error stayed listed, and in memory, until the worker restarted.
 - **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one
