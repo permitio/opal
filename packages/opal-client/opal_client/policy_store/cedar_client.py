@@ -16,6 +16,7 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import (
     RETRY_CONFIG,
+    _refuse_other_statuses,
     affects_transaction,
     proxy_response_unless_invalid,
     should_ignore_path,
@@ -166,6 +167,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 async with session.get(
                     f"{self._cedar_url}/policies", headers=headers
                 ) as cedar_response:
+                    await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                     result = await cedar_response.json()
                     return {policy["id"]: policy["content"] for policy in result}
             except aiohttp.ClientError as e:
@@ -300,6 +302,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 ) as session,
                 session.get(f"{self._cedar_url}/data", headers=headers) as cedar_response,
             ):
+                await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                 return await cedar_response.json()
         except aiohttp.ClientError as e:
             logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
