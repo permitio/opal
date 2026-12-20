@@ -6884,10 +6884,22 @@ class GitPolicyFetcher(PolicyFetcher):
 
         _clone_measured's clone itself, within SCOPES_GIT_CLONE_TIMEOUT,
         the source's check included.
+
+        Raises:
+            SourceLookupTimeoutError: the check left nothing of the timeout.
         """
         started = time.monotonic()
         resolved, _ = await self._check_source_allowed()
-        timeout = _time_left(clone_timeout(), started)
+        limit = clone_timeout()
+        timeout = _time_left(limit, started)
+        # 0 or less would be no limit to git, unless it is the setting itself
+        if timeout <= 0 < limit:
+            msg = (
+                "checking the source's URL, resolving its host name included, used up "
+                f"SCOPES_GIT_CLONE_TIMEOUT ({limit}s), so nothing was cloned; check the "
+                "server's DNS resolver"
+            )
+            raise SourceLookupTimeoutError(msg)
         async with self._noting_a_recorded_host_key():
             await run_git_cli_op(
                 partial(

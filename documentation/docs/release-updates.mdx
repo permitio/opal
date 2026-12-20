@@ -151,7 +151,9 @@ exceptions, parameters that must be passed by keyword, and more. See
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
     `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, `POLICY_ACTIONS` and
     `DATA_ACTIONS` of `OpaTransactionLogState`, `root_dir` in `opal_client.cli`, and the
-    `creation_time` parameter of `PolicyStoreTransactionContextManager`.
+    `creation_time` parameter of `PolicyStoreTransactionContextManager`. `fail_silently` in
+    `opal_client.policy_store.opa_client` is gone too. It never caught anything: the store's
+    methods it was on raise `tenacity.RetryError` when the store does not answer, as before.
   - opal-server: `ServerRole` in `opal_server.config`, `root_dir` in `opal_server.cli`,
     `GitCallback` and `PolicyFetcher.fetch` in `opal_server.git_fetcher`,
     `RedisDB.set_if_not_exists`, and the `excluded_scope_id` parameter of
@@ -501,6 +503,12 @@ names that are gone are under [Removed](#removed).
   with the keys under `keys`.
 - **click 8.4.0 and typer 0.16.0, or later.** The packages no longer install next to an older one:
   see [Dependencies and images](#dependencies-and-images).
+- **Four calls that failed or gave the wrong type.** `queue_fetch_event` and `queue_url` of a
+  `FetchingEngine` with `enqueue_timeout=None` queue the fetch, where they raised `TypeError`.
+  `OpaClient.get_policy_module_ids` returns a list, not the keys of a dict, and the mock store's
+  returns an empty list, not `None`. `OpaClient.full_export` without a copy of the data
+  (`OPAL_OFFLINE_MODE_ENABLED` off) raises a `RuntimeError` that says so, where it raised
+  `AttributeError`.
 - **The method that ends a policy store's transaction is `end_transaction`,** not
   `end_transcation`. OPAL calls only the new name: a store of your own that overrides the old one
   must rename its method, and its call through `super()`. OPAL passes the exception's type, value and traceback by position and the rest by
@@ -857,6 +865,20 @@ names that are gone are under [Removed](#removed).
   policy commit brought only the files it changed, and the other policies came back only once
   the client was restarted or told to fetch them all (`POST /policy-updater/trigger`). The
   client now fetches the whole policy and data again by itself, as it does for the inline OPA.
+- **An inline engine that restarts while the server is down gets its policy once the server is
+  back.** After about a minute without the server, opal-client reconnected and asked only for the
+  policy's changes since the version the engine had before it restarted, so the engine, OPA or
+  Cedar, stayed without the policy until the client was restarted or told to fetch it all
+  (`POST /policy-updater/trigger`). A full policy update that fails is now followed by full ones
+  until one is stored.
+- **A JSON patch of the whole data document reaches OPA.** A data update with `save_method: PATCH`
+  and an empty `dst_path` was sent in a form OPA refuses, so it always failed.
+- **A first scope clone always has its time limit.** When the check of the source's URL used up
+  [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
+  git was started with no limit at all. The clone now fails with an error that names the setting,
+  and is tried again later.
+- **A `safe.directory` with no value in a git config no longer stops scope syncs.** The server
+  reads it as git does: it clears the values before it.
 - **opal-client applies data updates that wait for the same path in the order they arrived.**
   An update that asked for the path while another released it could be written ahead of
   updates already waiting, and the policy store could keep an older value than the newest.

@@ -317,6 +317,7 @@ opal_client.policy.updater:PolicyUpdater.__aexit__ async function (exc_type, exc
 opal_client.policy.updater:PolicyUpdater.__init__ function (token=..., pubsub_url=..., subscription_directories=..., policy_store=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., on_connect=..., on_disconnect=...)
 opal_client.policy.updater:PolicyUpdater.callbacks_reporter attribute
 opal_client.policy.updater:PolicyUpdater.handle_policy_updates async function ()
+opal_client.policy.updater:PolicyUpdater.require_full_update function ()
 opal_client.policy.updater:PolicyUpdater.reset function ()
 opal_client.policy.updater:PolicyUpdater.start async function ()
 opal_client.policy.updater:PolicyUpdater.stop async function ()
@@ -445,7 +446,6 @@ opal_client.policy_store.opa_client:OpaTransactionLogState.transaction_data_stat
 opal_client.policy_store.opa_client:OpaTransactionLogState.transaction_policy_statistics attribute
 opal_client.policy_store.opa_client:RETRY_CONFIG attribute
 opal_client.policy_store.opa_client:affects_transaction function (func)
-opal_client.policy_store.opa_client:fail_silently function (fallback=...)
 opal_client.policy_store.opa_client:proxy_response_unless_invalid async function (raw_response, accepted_status_codes)
 opal_client.policy_store.opa_client:should_ignore_path function (path, ignore_paths)
 opal_client.policy_store.policy_store_client_factory module

@@ -128,6 +128,8 @@ class PolicyUpdater:
         self._tasks = TasksPool()
         self._on_connect_callbacks = on_connect or []
         self._on_disconnect_callbacks = on_disconnect or []
+        # Whether the store needs a full bundle, whatever version it says it has
+        self._needs_full_update = False
         # Whether this run has been connected before (a connect is then a reconnect)
         self._has_connected = False
         # Set by stop(): ends a wait before a reconnect reload at once
@@ -191,6 +193,14 @@ class PolicyUpdater:
             force_full_update: fetch the full bundle, ignoring the store's hash.
         """
         await self._policy_update_queue.put((directories, force_full_update))
+
+    def require_full_update(self) -> None:
+        """Makes every update a full one, until a full bundle is in the store.
+
+        For a store that lost its policies: a diff from the version it had
+        would leave it without them.
+        """
+        self._needs_full_update = True
 
     async def _on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Pub/Sub on_connect callback.
@@ -326,12 +336,14 @@ class PolicyUpdater:
                 policy code.
             directories (List[str], optional): specific source directories we want.
             force_full_update (bool, optional): if true, ignore stored hash and fetch full policy
-                bundle.
+                bundle. When this fails, the next updates are full too.
         """
         directories = (
             directories if directories is not None else default_subscribed_policy_directories()
         )
         if force_full_update:
+            self.require_full_update()
+        if self._needs_full_update:
             logger.info("full update was forced (ignoring stored hash if exists)")
             base_hash = None
         else:
@@ -394,6 +406,8 @@ class PolicyUpdater:
             if bundle:
                 await store_transaction.set_policies(bundle)
                 # if we got here, we did not throw during the transaction
+                if bundle.old_hash is None:
+                    self._needs_full_update = False
                 if self._should_send_reports:
                     # spin off reporting (no need to wait on it)
                     report = DataUpdateReport(policy_hash=bundle.hash, reports=[])

@@ -17,7 +17,6 @@ from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import (
     RETRY_CONFIG,
     affects_transaction,
-    fail_silently,
     proxy_response_unless_invalid,
     should_ignore_path,
 )
@@ -130,7 +129,6 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @fail_silently()
     @retry(**RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
         async with aiohttp.ClientSession(
@@ -150,9 +148,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
-    @fail_silently()
     @retry(**RETRY_CONFIG)
-    async def get_policies(self) -> dict[str, str] | None:
+    async def get_policies(self) -> dict[str, str]:
         """Return the policies in cedar-agent by id."""
         async with aiohttp.ClientSession(
             trust_env=True,
@@ -276,7 +273,6 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @fail_silently()
     @retry(**RETRY_CONFIG)
     async def get_data(self, path: str) -> object:
         """Wraps opa's "GET /data" api that extracts base data documents from opa cache.
@@ -391,9 +387,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         if bundle.old_hash is None:
             stored = await self.get_policies()
-            deleted_modules = set(stored.keys()) - {  # ty: ignore[missing-union-attribute]  # None fails here as before
-                policy.path for policy in bundle.policy_modules
-            }
+            deleted_modules = set(stored) - {policy.path for policy in bundle.policy_modules}
         elif bundle.deleted_files is not None:
             deleted_modules = [str(module) for module in bundle.deleted_files.policy_modules]
 

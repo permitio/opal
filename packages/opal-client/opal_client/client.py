@@ -299,9 +299,11 @@ class OpalClient:
     # follow an updater replaced after construction and a runtime enable/disable toggle.
     async def _rehydrate_policy(self) -> None:
         updater = self.policy_updater
-        if updater is None or not updater or self.opal_server_connectivity_disabled:
+        if updater is None or not updater:
             return
-        await updater.trigger_update_policy(force_full_update=True)
+        updater.require_full_update()
+        if not self.opal_server_connectivity_disabled:
+            await updater.trigger_update_policy(force_full_update=True)
 
     async def _rehydrate_data(self) -> None:
         updater = self.data_updater

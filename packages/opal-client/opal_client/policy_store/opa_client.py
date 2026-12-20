@@ -4,16 +4,11 @@ import json
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from types import CoroutineType  # noqa: TC003  # inspect.signature() evaluates annotations
 from typing import (
     TYPE_CHECKING,
     Any,
-    Concatenate,
-    Protocol,
-    Self,
     TypedDict,
     cast,
-    overload,
     override,
 )
 from urllib.parse import urlencode
@@ -72,29 +67,6 @@ class _OAuthToken(TypedDict):
     expires: float
 
 
-class _Silenced[S, **P, R](Protocol):
-    """A method that ``fail_silently`` wrapped: a coroutine function bound to ``S``."""
-
-    def __call__(
-        self, instance: S, /, *args: P.args, **kwargs: P.kwargs
-    ) -> CoroutineType[Any, Any, R]: ...
-
-    @overload
-    def __get__(self, instance: None, owner: type | None = None) -> Self: ...
-    @overload
-    def __get__(
-        self, instance: S, owner: type | None = None
-    ) -> Callable[P, CoroutineType[Any, Any, R]]: ...
-
-
-class _SilencingDecorator[T](Protocol):
-    """What ``fail_silently`` returns: a decorator of coroutine methods."""
-
-    def __call__[S, **P, R](
-        self, func: Callable[Concatenate[S, P], Awaitable[R]], /
-    ) -> _Silenced[S, P, R | T]: ...
-
-
 def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
     """Helper function to check if the policy-store should ignore the given path."""
     paths_to_ignore = [p for p in ignore_paths if not p.startswith("!")]
@@ -106,32 +78,6 @@ def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
 
     # Check if the path matches any path to be ignored
     return PathUtils.glob_style_match_path_to_list(path, paths_to_ignore) is not None
-
-
-def fail_silently[T = None](fallback: T | None = None) -> _SilencingDecorator[T | None]:
-    """Make a coroutine method return ``fallback`` when it raises ``aiohttp.ClientError``.
-
-    Args:
-        fallback: What the decorated method returns instead of raising.
-
-    Returns:
-        The decorator.
-    """
-
-    def decorator[S, **P, R](
-        func: Callable[Concatenate[S, P], Awaitable[R]],
-    ) -> _Silenced[S, P, R | T | None]:
-        @functools.wraps(func)
-        async def wrapper(*args: Any, **kwargs: Any) -> R | T | None:
-            try:
-                return await func(*args, **kwargs)
-            except aiohttp.ClientError:
-                return fallback
-
-        # a function binds to an instance as _Silenced.__get__ describes
-        return cast("_Silenced[S, P, R | T | None]", wrapper)
-
-    return decorator
 
 
 def affects_transaction[F: Callable[..., object]](func: F) -> F:
@@ -694,7 +640,6 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @fail_silently()
     @retry(**RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
         async with aiohttp.ClientSession(
@@ -715,9 +660,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 logger.warning("Opa connection error: {err}", err=describe_error(e))
                 raise
 
-    @fail_silently()
     @retry(**RETRY_CONFIG)
-    async def get_policies(self) -> dict[str, str] | None:
+    async def get_policies(self) -> dict[str, str]:
         """Return the policy modules in OPA by id, without OPA's own and the health check."""
         async with aiohttp.ClientSession(
             trust_env=True,
@@ -774,8 +718,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     async def get_policy_module_ids(self) -> list[str]:
-        modules = await self.get_policies()
-        return modules.keys()  # ty: ignore[missing-union-attribute, invalid-explicit-return]  # dict keys, as before
+        return list(await self.get_policies())
 
     @staticmethod
     def _extract_modules_from_policies_json(result: dict[str, Any]) -> dict[str, str]:
@@ -996,14 +939,6 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data."""
         path = self._safe_data_module_path(path)
 
-        # in OPA, the root document must be an object, so we must wrap list values
-        if not path and isinstance(policy_data, list):
-            logger.warning(
-                "OPAL client was instructed to put a list on OPA's root document. In OPA the "
-                "root document must be an object so the original value was wrapped."
-            )
-            policy_data = {"items": policy_data}
-
         async with aiohttp.ClientSession(
             trust_env=True,
         ) as session:
@@ -1067,7 +1002,6 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @fail_silently()
     @retry(**RETRY_CONFIG)
     async def get_data(self, path: str) -> object:
         """Wraps opa's "GET /data" api that extracts base data documents from opa cache.
@@ -1218,8 +1152,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+        if self._policy_data_cache is None:
+            msg = (
+                "The OPA client keeps no copy of the data to export: set "
+                "OPAL_OFFLINE_MODE_ENABLED, or build it with cache_policy_data=True"
+            )
+            raise RuntimeError(msg)
         policies = await self.get_policies()
-        data = self._policy_data_cache.get_data()  # ty: ignore[missing-union-attribute]  # offline mode turns the cache on
+        data = self._policy_data_cache.get_data()
         await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     @override

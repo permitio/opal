@@ -287,6 +287,32 @@ async def test_safe_directory_in_the_server_s_git_config_reaches_git(
 
 
 @pytest.mark.asyncio
+async def test_a_safe_directory_with_no_value_does_not_stop_the_git_op(
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    home: Path,
+) -> None:
+    """``safe.directory`` with no value means an empty one to git, which clears the list."""
+    origin = make_origin(git_http.root / "repo.git")
+    url = git_http.url("repo.git")
+    clone = tmp_path / "cli"
+    level = pygit2.enums.ConfigLevel.GLOBAL
+    search_path = pygit2.settings.search_path
+    before = search_path[level]
+    search_path[level] = str(home)
+    (home / ".gitconfig").write_text("[safe]\n\tdirectory\n")
+    try:
+        await _clone(url, clone)
+        new = origin.commit("master")
+        await _fetch(clone, _source(url))
+    finally:
+        search_path[level] = before
+
+    assert _refs(clone)["refs/remotes/origin/master"] == new
+
+
+@pytest.mark.asyncio
 async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
     git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home: Path
 ) -> None:

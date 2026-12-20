@@ -3669,9 +3669,9 @@ def _safe_directories() -> list[str]:
     ):
         try:
             values = open_config().get_multivar("safe.directory")
-            # pygit2 gives None for a safe.directory with no value; kept, it
-            # fails the op where git's environment is handed to Popen.
-            found += values  # ty: ignore[unsupported-operator]  # None kept as before
+            # pygit2 gives None for a safe.directory with no value, which git
+            # reads as an empty one: it clears the values before it.
+            found += [value or "" for value in values]
         except OSError, pygit2.GitError:
             continue
     return found

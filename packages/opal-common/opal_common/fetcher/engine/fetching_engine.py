@@ -40,7 +40,7 @@ class FetchingEngine(BaseFetchingEngine):
         register_config: dict[str, type[BaseFetchProvider]] | None = None,
         worker_count: int = DEFAULT_WORKER_COUNT,
         callback_timeout: int = DEFAULT_CALLBACK_TIMEOUT,
-        enqueue_timeout: int = DEFAULT_ENQUEUE_TIMEOUT,
+        enqueue_timeout: float | None = DEFAULT_ENQUEUE_TIMEOUT,
         retry_config: dict[str, Any] | None = None,
         *,
         entry_guard: EntryFetchGuard | None = None,
@@ -241,7 +241,7 @@ class FetchingEngine(BaseFetchingEngine):
         # add to the queue for handling
         # if no timeout we return immediately or raise QueueFull
         if enqueue_timeout is None:
-            await self._started_queue().put_nowait((event, callback))
+            self._started_queue().put_nowait((event, callback))
         # if timeout
         else:
             await asyncio.wait_for(

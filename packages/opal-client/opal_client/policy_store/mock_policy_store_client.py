@@ -50,8 +50,8 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
         pass
 
     @override
-    async def get_policy_module_ids(self) -> list[str]:  # ty: ignore[invalid-implicit-return-in-function-with-stub-body]  # returns None, as before
-        pass
+    async def get_policy_module_ids(self) -> list[str]:
+        return []
 
     @override
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
