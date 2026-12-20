@@ -17,12 +17,13 @@ import json
 import os
 import signal
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 import pytest
 from aiofiles.threadpool.text import AsyncTextIOWrapper
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
+from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.policy import PolicyBundle
@@ -68,12 +69,22 @@ class _Fetcher:
         )
 
 
+class _DataUpdater:
+    """Says whether the client's data sources are in the store."""
+
+    data_sources_loaded = False
+
+
 def _client(
-    store: _Store, backup: Path, *, policy_updater: PolicyUpdater | None = None
+    store: _Store,
+    backup: Path,
+    *,
+    policy_updater: PolicyUpdater | None = None,
+    data_updater: DataUpdater | None = None,
 ) -> OpalClient:
     return OpalClient(
         policy_store=store,
-        data_updater=False,
+        data_updater=data_updater or False,
         policy_updater=policy_updater or False,
         inline_opa_enabled=True,
         offline_mode_enabled=True,
@@ -201,3 +212,23 @@ async def test_a_backup_that_could_not_be_loaded_is_kept_until_the_server_gave_a
 
     assert kept == EXPORT
     assert _content(good_backup) == EMPTY
+
+
+@pytest.mark.asyncio
+async def test_without_policy_updates_a_backup_that_could_not_be_loaded_is_replaced_once_data_is_in(
+    good_backup: Path,
+) -> None:
+    """Nothing fills the policies of such a client, so its data is what it waits for."""
+    store = _Store({"policies": {}, "data": {"users": ["bob"]}})
+    store.refusing = True
+    data_updater = _DataUpdater()
+    client = _client(store, good_backup, data_updater=cast("DataUpdater", data_updater))
+
+    await client.load_store_from_backup()
+    await client.backup_store()
+    kept = _content(good_backup)
+    data_updater.data_sources_loaded = True
+    await client.backup_store()
+
+    assert kept == EXPORT
+    assert _content(good_backup) == store.content

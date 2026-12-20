@@ -211,7 +211,6 @@ opal_client.engine.options:CedarServerOptions class (opal_common.logging_utils.r
 opal_client.engine.options:CedarServerOptions.addr attribute
 opal_client.engine.options:CedarServerOptions.authentication attribute
 opal_client.engine.options:CedarServerOptions.authentication_token attribute
-opal_client.engine.options:CedarServerOptions.files attribute
 opal_client.engine.options:CedarServerOptions.get_args function ()
 opal_client.engine.options:CedarServerOptions.get_env function ()
 opal_client.engine.options:CedarServerOptions.model_config attribute
@@ -267,6 +266,7 @@ opal_client.engine.runner:PolicyEngineRunner.get_executable_path function ()
 opal_client.engine.runner:PolicyEngineRunner.handle_log_line async function (line)
 opal_client.engine.runner:PolicyEngineRunner.health_check async function ()
 opal_client.engine.runner:PolicyEngineRunner.pipe_logs async function ()
+opal_client.engine.runner:PolicyEngineRunner.register_before_process_restart_callbacks function (callbacks)
 opal_client.engine.runner:PolicyEngineRunner.register_process_initial_start_callbacks function (callbacks)
 opal_client.engine.runner:PolicyEngineRunner.register_process_restart_callbacks function (callbacks)
 opal_client.engine.runner:PolicyEngineRunner.start function ()
@@ -317,6 +317,7 @@ opal_client.policy.updater:PolicyUpdater.__aexit__ async function (exc_type, exc
 opal_client.policy.updater:PolicyUpdater.__init__ function (token=..., pubsub_url=..., subscription_directories=..., policy_store=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., on_connect=..., on_disconnect=...)
 opal_client.policy.updater:PolicyUpdater.callbacks_reporter attribute
 opal_client.policy.updater:PolicyUpdater.handle_policy_updates async function ()
+opal_client.policy.updater:PolicyUpdater.needs_full_update attribute
 opal_client.policy.updater:PolicyUpdater.require_full_update function ()
 opal_client.policy.updater:PolicyUpdater.reset function ()
 opal_client.policy.updater:PolicyUpdater.start async function ()

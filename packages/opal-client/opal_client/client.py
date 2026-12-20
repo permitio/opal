@@ -326,9 +326,17 @@ class OpalClient:
             self.policy_updater.require_full_update()
 
     def _backup_holds_more_than_the_engine(self) -> bool:
-        """Whether there is a backup, and the engine lost its policies and was not refilled."""
-        if self._engine_lost_policies and self.policy_updater is not None and self.policy_updater:
-            self._engine_lost_policies = self.policy_updater.needs_full_update
+        """Whether there is a backup, and the engine lost its policies and was not refilled.
+
+        Without policy updates, the data sources are what refills it.
+        """
+        if self._engine_lost_policies:
+            if self.policy_updater is not None and self.policy_updater:
+                self._engine_lost_policies = self.policy_updater.needs_full_update
+            elif self.data_updater is not None and self.data_updater:
+                self._engine_lost_policies = not self.data_updater.data_sources_loaded
+            else:
+                self._engine_lost_policies = False
         return self._engine_lost_policies and Path(self.store_backup_path).is_file()
 
     async def _rehydrate_store(self) -> None:

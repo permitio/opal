@@ -10,6 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaClient
+from tenacity import RetryError
 
 
 async def _policies(_request: web.Request) -> web.Response:
@@ -44,3 +45,22 @@ async def test_an_export_without_the_data_copy_says_what_it_needs(
     async with aiofiles.open(tmp_path / "backup.json", "w") as backup:
         with pytest.raises(RuntimeError, match="OPAL_OFFLINE_MODE_ENABLED"):
             await client.full_export(backup)
+
+
+@pytest.mark.asyncio
+async def test_policies_that_opa_does_not_give_are_not_taken_for_none(tmp_path: Path) -> None:
+    """An export would replace a good backup with one without policies."""
+
+    async def unauthorized(_request: web.Request) -> web.Response:
+        return web.json_response({"code": "unauthorized"}, status=401)
+
+    app = web.Application()
+    app.router.add_get("/v1/policies", unauthorized)
+    async with (
+        TestServer(app) as server,
+        aiofiles.open(tmp_path / "backup.json", "w") as backup,
+    ):
+        client = OpaClient(str(server.make_url("")).rstrip("/"), cache_policy_data=True)
+        with pytest.raises(RetryError) as refused:
+            await client.full_export(backup)
+    assert "401" in str(refused.value.last_attempt.exception())

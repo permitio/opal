@@ -135,6 +135,11 @@ exceptions, parameters that must be passed by keyword, and more. See
 - **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
+- **The `files` option of
+  [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).** It was
+  accepted and never used: no file was loaded. opal-client now does not start with it, or with any
+  other option the inline Cedar agent does not have, and names the option. Remove it from your
+  settings.
 - **Names in the Python packages that nothing in OPAL uses.** Code that imports one of them must
   carry its own copy, and a call that passes one of the parameters must leave it out:
   - opal-common: `opal_common.topics.listener` (`TopicListener`, `TopicCallback`);
@@ -871,6 +876,18 @@ names that are gone are under [Removed](#removed).
   Cedar, stayed without the policy until the client was restarted or told to fetch it all
   (`POST /policy-updater/trigger`). A full policy update that fails is now followed by full ones
   until one is stored.
+- **After the inline engine restarts in offline mode, the server's policy and data win over the
+  backup.** The client loaded its backup and fetched from the server at the same time, so the older
+  backup could overwrite what it had just fetched. It now loads the backup first and then fetches.
+- **An engine restart no longer empties the offline backup.** A backup taken just after the inline
+  engine restarted, or while OPA refused to list its policies, could replace a good one with one
+  that has none. The client now keeps the last backup, with a WARNING or an ERROR, until the engine
+  has its policies back. A failed backup leaves no temporary file.
+- **The inline OPA can serve TLS with a private CA or client certificates.** The client's start
+  check ignored `OPAL_POLICY_STORE_TLS_CA` and the client certificate settings, so the client never
+  became ready.
+- **An inline engine that is slow to start is waited for.** The client gave up for good after 30
+  checks, about a minute. It now checks as long as the engine runs, and logs one ERROR after 30.
 - **A JSON patch of the whole data document reaches OPA.** A data update with `save_method: PATCH`
   and an empty `dst_path` was sent in a form OPA refuses, so it always failed.
 - **A JSON patch is applied once in offline mode.** With `OPAL_OFFLINE_MODE_ENABLED`, a patch fetched
@@ -891,6 +908,24 @@ names that are gone are under [Removed](#removed).
 - **A periodic data fetch that fails to start waits before the next try.** A data source entry with a
   `periodic_update_interval` was tried again at once, without a pause, which could hold up
   everything else in opal-client. The interval now follows a failed try too.
+- **An empty `OPAL_POLICY_REPO_URL` counts as unset.** The server tried to clone from no address,
+  again and again, and in scopes mode it stored a default scope that could never sync. It now runs
+  as with the variable unset. A default scope that an earlier start stored stays until
+  `DELETE /scopes/default`.
+- **A policy check that fails after a webhook is logged when it fails.** The ERROR appeared only
+  when the next webhook came, which could be hours later or never.
+- **With `OPAL_BROADCAST_RECONNECT_ENABLED=false`, a worker whose first client came while the
+  broadcaster was down gets the other workers' updates again.** It never started reading, so its
+  clients stayed connected and missed those updates until a restart. The next client now starts the
+  reader. Until the broadcaster is back, such a worker refuses its clients.
+- **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
+  connection ended with an error stayed listed, and in memory, until the worker restarted.
+- **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one
+  took the statistics sent to another worker that was starting, and could list clients that were
+  gone until it restarted.
+- **The log says why a scope's sync request, a bundle or the statistics failed.** For a Redis error
+  the line gave only the error's class. It now gives the type and the message, with credentials
+  masked. A log filter that matches the old `Type('message')` form needs a change.
 - **A first scope clone always has its time limit.** When the check of the source's URL used up
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
   git was started with no limit at all. The clone now fails with an error that names the setting,

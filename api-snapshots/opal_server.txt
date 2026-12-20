@@ -555,6 +555,8 @@ opal_server.pubsub_resilience:SafeConnectionManager class (fastapi_websocket_rpc
 opal_server.pubsub_resilience:SafeConnectionManager.close_all_staggered async function (min_interval=..., max_interval=...)
 opal_server.pubsub_resilience:SafeConnectionManager.connect async function (websocket)
 opal_server.pubsub_resilience:SafeConnectionManager.disconnect function (websocket)
+opal_server.pubsub_resilience:StockBroadcaster class (fastapi_websocket_pubsub.EventBroadcaster)
+opal_server.pubsub_resilience:StockBroadcaster.start_reader_task async function ()
 opal_server.pubsub_resilience:TOPICS_SHOWN attribute
 opal_server.pubsub_resilience:TOPIC_CHARS_SHOWN attribute
 opal_server.pubsub_resilience:backbone_is_postgres function (uri)

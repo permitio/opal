@@ -109,10 +109,10 @@ def _error_reply_detail(body: str) -> object:
     return text
 
 
-async def proxy_response_unless_invalid(
+async def _refuse_other_statuses(
     raw_response: aiohttp.ClientResponse, accepted_status_codes: list[int]
-) -> Response:
-    """The policy store's reply, proxied.
+) -> None:
+    """Accept the policy store's reply for its status.
 
     Raises:
         ValueError: the reply's status is not one of
@@ -124,6 +124,18 @@ async def proxy_response_unless_invalid(
         error = _error_reply_detail(await raw_response.text(errors="replace"))
         msg = f"Policy store: unexpected status code: {raw_response.status}, error: {error}"
         raise ValueError(msg)
+
+
+async def proxy_response_unless_invalid(
+    raw_response: aiohttp.ClientResponse, accepted_status_codes: list[int]
+) -> Response:
+    """The policy store's reply, proxied.
+
+    Raises:
+        ValueError: the reply's status is not one of
+            ``accepted_status_codes``.
+    """
+    await _refuse_other_statuses(raw_response, accepted_status_codes)
     return await proxy_response(raw_response)
 
 
@@ -682,6 +694,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
+                    await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
                     result = await opa_response.json()
                     return OpaClient._extract_modules_from_policies_json(result)
             except aiohttp.ClientError as e:
