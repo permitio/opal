@@ -24,18 +24,20 @@ import contextlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Never, Protocol, Self, cast, override
+from typing import Any, Never, Protocol, Self, cast
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
 from opal_common.config import opal_common_config
+from opal_common.tests.keyless_start import free_port
 from opal_common.topics.publisher import TopicPublisher
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.server import OpalServer
 from opal_server.statistics import OpalStatistics
+from opal_server.tests.broadcaster_redis_reconnect_test import FakeRedis, _wait_for
 
 
 class _SetStatistics(Protocol):
@@ -84,9 +86,8 @@ class _FakeListeningContext:
     """Stands in for EventBroadcasterContextManager, its enters, exits and shared listen count.
 
     Stands in for EventBroadcasterContextManager: counts enters/exits AND
-    mirrors the library's shared ``_listen_count`` — incremented in __aenter__
-    BEFORE the reader is started, decremented in __aexit__ — because that
-    ordering is what the failed-enter unwind is about.
+    mirrors the library's shared ``_listen_count``, incremented in __aenter__
+    and decremented in __aexit__.
     """
 
     def __init__(self) -> None:
@@ -97,14 +98,10 @@ class _FakeListeningContext:
         self._event_broadcaster = _FakeEventBroadcaster()
 
     async def __aenter__(self) -> Self:
-        self.listen_count += 1  # library: count first...
+        self.listen_count += 1
         self.entered += 1
         self.entered_event.set()
-        await self._start_reader()  # ...then start the reader (may raise)
         return self
-
-    async def _start_reader(self) -> None:
-        pass
 
     async def __aexit__(  # STRICT arity, like the real one
         self,
@@ -117,19 +114,6 @@ class _FakeListeningContext:
         if self.listen_count == 0:
             # library behaviour: the last exit CANCELS the reader task
             self._event_broadcaster.reader_task.complete(cancelled=True)
-
-
-class _RaisingListeningContext(_FakeListeningContext):
-    """The eager-connect failure of the legacy broadcaster.
-
-    The eager-connect failure of the legacy broadcaster: the reader start
-    inside __aenter__ raises — AFTER the shared count was incremented.
-    """
-
-    @override
-    async def _start_reader(self) -> Never:
-        msg = "backbone down at boot"
-        raise ConnectionRefusedError(msg)
 
 
 class _FakePublisher:
@@ -377,14 +361,20 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
 ) -> None:
     """A raising enter is one WARNING, and the rest of the background task still runs.
 
-    Belt and braces: if entering the context raises anyway, the worker must
-    still subscribe the purge handler and take the leadership lock; the failure
-    is one WARNING and the context is dropped (so exit does not touch it).
+    The stock broadcaster connects as the context is entered, so a Redis that
+    is down at boot raises there. The worker must still subscribe the purge
+    handler and take the leadership lock; the failure is one WARNING and the
+    context is dropped (so exit does not touch it). Once Redis is back, the
+    worker's first client starts the reader.
     """
     statistics(enabled=False)
-    server = _build("postgres://localhost/test")
-    ctx = _RaisingListeningContext()
-    server.broadcast_listening_context = cast(EventBroadcasterContextManager, ctx)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    redis = FakeRedis()
+    redis.port = free_port()
+    server = _build(redis.url())
+    broadcaster = server.pubsub.broadcaster
+    assert broadcaster is not None
+    server.broadcast_listening_context = broadcaster.get_listening_context()
     warnings: list[str] = []
     monkeypatch.setattr(
         server_module.logger, "warning", lambda msg, *_args, **_kwargs: warnings.append(str(msg))
@@ -392,18 +382,14 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
 
     subscribed = await _run_to_completion(server, monkeypatch)
 
-    assert ctx.entered == 1
     assert subscribed, "purge subscription must still happen after a failed enter"
     assert _GrantingLock.acquired == 1, "leadership must still be attempted after a failed enter"
     assert server.broadcast_listening_context is None
     assert any("Could not start listening on the broadcast channel" in m for m in warnings), (
         warnings
     )
-    # The real __aenter__ increments the shared listen count BEFORE it starts the
-    # reader, so a raise leaves it at 1 unless we unwind: every later client
-    # context would take it to 2, 3, ... and the reader would never start again.
-    assert ctx.exited == 1, "a failed enter must be unwound with __aexit__"
-    assert ctx.listen_count == 0, "listen count must be back to 0 after the unwind"
+    async with redis, broadcaster.get_listening_context():
+        await _wait_for(lambda: redis.subscribes == 1, within=5)
 
 
 @pytest.mark.usefixtures("scopes_config")

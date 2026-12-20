@@ -58,6 +58,7 @@ from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
     SafeConnectionManager,
+    StockBroadcaster,
     backbone_is_postgres,
     topic_for_log,
     topics_for_log,
@@ -1528,7 +1529,7 @@ class PubSub:
                         "data as a URL the clients fetch.",
                         limit=POSTGRES_NOTIFY_MAX_BYTES,
                     )
-                broadcaster = EventBroadcaster(
+                broadcaster = StockBroadcaster(
                     broadcaster_uri,
                     notifier=self.notifier,
                     channel=opal_server_config.BROADCAST_CHANNEL_NAME,

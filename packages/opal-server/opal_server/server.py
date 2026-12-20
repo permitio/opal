@@ -783,20 +783,8 @@ class OpalServer:
                 etype=type(exc).__name__,
                 err=exc,
             )
-            # UNWIND before dropping the reference: the library's
-            # __aenter__ increments _listen_count BEFORE it starts the
-            # reader, so a raise leaves the count at 1. Left there,
-            # every later client context takes it to 2, 3, ... and
-            # start_reader_task() never fires again — that worker
-            # would serve clients that never receive a broadcast,
-            # forever, with /healthcheck 200. __aexit__ decrements to
-            # 0, skips the cancel (no task) and swallows its own errors.
-            try:
-                await context.__aexit__(None, None, None)
-            except Exception:  # best effort, already failing
-                logger.exception(
-                    "Could not unwind the broadcast listening context after a failed enter"
-                )
+            # The failed enter left no listener counted (StockBroadcaster),
+            # so this worker's first client starts the reader.
             self.broadcast_listening_context = None
             self.health.backbone_subscribed = False
         if self.broadcast_listening_context is not None and self.opal_statistics is not None:
