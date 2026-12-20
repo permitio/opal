@@ -225,7 +225,7 @@ must install it itself: the packages no longer do.
   `result` and `kid`: see
   [Token verification metric](/tutorials/monitoring_opal#token-verification-metric).
 - **With `OPAL_ALLOWED_ORIGINS=*` (the default), CORS answers allow no credentials**; list the origins to allow them. A bearer token in the `Authorization` header is unaffected. See [`OPAL_ALLOWED_ORIGINS`](/getting-started/configuration#opal_allowed_origins).
-- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all addresses 100, webhooks from it, or from all, get 429 until the oldest failure is a minute old. A server without a webhook secret is not affected. See [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address).
+- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all addresses 100, the next ones from it, or from all, get 429 in place of 401 until the oldest failure is a minute old. A webhook with the right secret is taken all the same. A server without a webhook secret is not affected. See [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address).
 - **An identical signed webhook delivery starts no new check.** With a webhook secret of the
   signature type (the default
   [`OPAL_POLICY_REPO_WEBHOOK_PARAMS`](/getting-started/configuration#opal_policy_repo_webhook_params)),

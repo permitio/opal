@@ -1380,7 +1380,7 @@ Path for temporary policy files. Must be writable.
 
 Default: `None`
 
-Secret for validating webhook requests from the policy repository. Without it, `POST /webhook` takes any request with a git policy source and a policy repository ([`OPAL_POLICY_REPO_URL`](#opal_policy_repo_url) set), so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. With a git policy source, a policy repository and authentication on, the server does not start when the secret is unset or shorter than that, also when it only polls the repository (see [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](#opal_policy_repo_webhook_require_strong_secret)).
+Secret for validating webhook requests from the policy repository. Without it, or with an empty one, `POST /webhook` takes any request with a git policy source and a policy repository ([`OPAL_POLICY_REPO_URL`](#opal_policy_repo_url) set), so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. With a git policy source, a policy repository and authentication on, the server does not start when the secret is unset or shorter than that, also when it only polls the repository (see [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](#opal_policy_repo_webhook_require_strong_secret)).
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
@@ -1398,13 +1398,13 @@ Not checked with [`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled), when every ro
 
 Default: `10`
 
-With a webhook secret, how many failed webhook authentications (401) from one peer address in the last minute make a server worker answer that address's webhooks 429, with `Retry-After`, without checking their secret, until the oldest failure is a minute old: the secret cannot be guessed online. The server logs a warning when an address reaches it. Requests with the right secret do not count. Behind a proxy the address is the proxy's unless uvicorn takes the forwarded address (`--proxy-headers`). Each server worker counts its own. `0` sets no limit.
+With a webhook secret, how many failed webhook authentications (401) from one peer address in the last minute make a server worker answer that address's next ones 429, with `Retry-After`, until the oldest failure is a minute old. The server logs a warning when an address reaches it. The secret is checked first: a webhook with the right secret is taken however many others failed, and does not count. The limit does not protect a secret that can be guessed: use a random one of at least 16 characters. Behind a proxy the address is the proxy's unless uvicorn takes the forwarded address (`--proxy-headers`). Each server worker counts its own. `0` sets no limit.
 
 #### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL
 
 Default: `100`
 
-The same, for failed webhook authentications from all addresses together: once a server worker counts this many in the last minute, it answers every webhook 429 until the oldest is a minute old, so guessing from many addresses is limited too. While it lasts, a git service's webhooks are refused as well. `0` sets no limit.
+The same, for failed webhook authentications from all addresses together: once a server worker counts this many in the last minute, it answers every webhook that fails 429 until the oldest failure is a minute old. `0` sets no limit.
 
 #### OPAL_POLICY_REPO_WEBHOOK_ENFORCE_BRANCH
 

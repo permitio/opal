@@ -1661,15 +1661,16 @@ class OpalServerConfig(Confi):
         10,
         description="With a webhook secret, how many failed webhook authentications "
         "from one address in the last minute make a server worker answer that "
-        "address's webhooks 429, unchecked, until the oldest is a minute old. 0 for "
-        "no limit.",
+        "address's next ones 429, not 401, until the oldest is a minute old. A "
+        "webhook with the right secret is taken all the same. 0 for no limit.",
     )
     POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL = confi.int(
         "POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",
         100,
         description="With a webhook secret, how many failed webhook authentications "
-        "from all addresses in the last minute make a server worker answer every "
-        "webhook 429, unchecked, until the oldest is a minute old. 0 for no limit.",
+        "from all addresses in the last minute make a server worker answer the next "
+        "ones 429, not 401, until the oldest is a minute old. A webhook with the "
+        "right secret is taken all the same. 0 for no limit.",
     )
     # The topic the event of the webhook will publish
     POLICY_REPO_WEBHOOK_TOPIC = "webhook"
