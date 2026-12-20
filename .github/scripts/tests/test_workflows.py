@@ -1318,12 +1318,12 @@ class TestUvLock:
         assert owners == [("uv", ["."])]
         assert strs_of(workspace, "members") == [f"packages/{name}" for name in PACKAGE_NAMES]
 
-    def test_the_ranges_move_only_when_a_release_needs_it(self) -> None:
-        """Dependabot leaves a range that admits the new release as it is.
+    def test_asks_for_ranges_that_move_only_when_a_release_needs_it(self) -> None:
+        """The packages' pyproject.toml ranges are floors that every install of a package resolves.
 
-        The packages' pyproject.toml ranges are floors that every install of a package resolves.
-        An entry that raises a floor whenever a newer release exists, as increase does, would raise
-        them; increase-if-necessary moves a range only when the new release is outside it.
+        increase raises them whenever a newer release exists; increase-if-necessary moves a range
+        only when the new release is outside it. Dependabot does not apply the setting to uv yet
+        (dependabot/dependabot-core#14908), so dependabot.yml says what to do with a raised floor.
         """
         (entry,) = ecosystem_entries("uv")
 
