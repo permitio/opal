@@ -642,7 +642,8 @@ _PRIVATE_ADDRESSES = (
     "100.64.0.0/10 or fc00::/7), another that the internet does not route, or "
     "another of the server's own, which a scope's "
     f"source may be only with {ALLOW_PRIVATE_ADDRESSES_SETTING}=true on the server, "
-    f"or with its host in the server's {ALLOWED_HOSTS_SETTING}"
+    f"or with {ALLOWED_HOSTS_SETTING} there naming the hosts of all scopes' sources: "
+    "every other host is then refused, and no redirect is followed"
 )
 _ON_PRIVATE_ADDRESS = f"names a host on an address of {_PRIVATE_ADDRESSES}"
 _RESOLVES_PRIVATE = f"names a host that resolves to an address of {_PRIVATE_ADDRESSES}"

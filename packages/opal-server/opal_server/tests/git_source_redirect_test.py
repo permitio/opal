@@ -361,6 +361,38 @@ async def test_a_redirect_to_the_policy_repo_is_refused_as_to_any_private_addres
     assert not clone.exists()
 
 
+@pytest.mark.parametrize(
+    ("location", "lifted_by"),
+    [
+        ("http://10.0.0.5/repo.git", "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true"),
+        ("http://127.0.0.1/repo.git", "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true"),
+        ("ftp://other.example.test/repo.git", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_refused_redirect_s_log_line_says_what_can_fix_it(
+    location: str,
+    lifted_by: str | None,
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not that only the scope's source can, where the refusal names a setting that does."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    redirector.routes["/repo.git" + _SUFFIX] = location + _SUFFIX
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    [line] = [r["message"] for r in logs.emitted if r["message"].startswith("Refused to clone ")]
+    if lifted_by is None:
+        assert line.endswith(" Only a change to the scope's source fixes this.")
+    else:
+        assert lifted_by in line
+        assert "Only a change" not in line
+
+
 @pytest.mark.asyncio
 async def test_a_scope_redirected_to_a_private_address_is_in_the_start_count(
     redirector: _Redirector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

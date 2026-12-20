@@ -6,7 +6,8 @@ command line) is no problem of the server's.
 
 Its clone or fetch is counted with reason ``source_refused`` and logged once
 at WARNING, with the refusal and that only a change to the scope's source
-fixes it; the source is backed off as before. Any other failure on the
+fixes it (a refused redirect, which a setting can allow, is in
+git_source_redirect_test); the source is backed off as before. Any other failure on the
 server's own side (a filesystem below SCOPES_GIT_MIN_FREE_BYTES, a host name
 lookup the resolver could not do) stays an ERROR counted as ``local``, with no
 backoff. Either line names the source's URL redacted.

@@ -4896,21 +4896,24 @@ class GitPolicyFetcher(PolicyFetcher):
         Git was not given the source (its host name resolves to no address,
         a redirect leads where this server does not fetch from, its URL or
         credentials cannot be given to git safely): no problem of this
-        server's, and it repeats until the scope's source changes. Counted
-        with reason source_refused, logged at WARNING with why, and backed
-        off; a PUT, which changes the source, syncs regardless.
+        server's, and it repeats until the scope's source changes, or the
+        setting that refuses a redirect's host, which the reason names.
+        Counted with reason source_refused, logged at WARNING with why, and
+        backed off; a PUT, which changes the source, syncs regardless.
         """
         metrics.increment(
             "opal_server.scopes.git_op_failures",
             tags={"op": op, "reason": "source_refused"},
         )
+        # The cause of a refused redirect's error is the refusal by the settings.
+        by_settings = isinstance(err.__cause__, ScopeSourceRefusedError)
         logger.warning(
-            "Refused to {op} {url} for scope {scope}: {reason}. Only a change to "
-            "the scope's source fixes this.",
+            "Refused to {op} {url} for scope {scope}: {reason}.{fix}",
             op=op,
             url=redact_url(self._source.url),
             scope=self._scope_id,
             reason=err.stderr_tail.removeprefix("fatal: "),
+            fix="" if by_settings else " Only a change to the scope's source fixes this.",
         )
         self._record_source_failure(err)
 

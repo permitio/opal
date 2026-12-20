@@ -202,6 +202,7 @@ def test_a_source_on_a_private_address_is_refused_naming_the_settings(url: str) 
     assert reason is not None
     assert f"{_SETTING}=true" in reason
     assert _HOSTS_SETTING in reason
+    assert "every other host is then refused, and no redirect is followed" in reason
     assert _LOCAL_SETTING not in reason
     assert url not in reason
     with pytest.raises(PrivateAddressRefusedError, match=_SETTING):
