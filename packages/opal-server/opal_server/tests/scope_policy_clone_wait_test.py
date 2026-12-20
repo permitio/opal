@@ -4,9 +4,10 @@ It does so instead of answering 503 the instant it finds an empty clone.
 
 The 503 is honest but useless to the caller that matters: opal-client 0.9.6
 ignores Retry-After. It makes five attempts with random-exponential backoff
-capped at 10s (~20-40s of coverage) and then goes quiet until the next pub/sub
-policy message or a reconnect. A clone that outlives those attempts leaves the
-PDP with no policy and nothing scheduled to fix it — and the update-all
+(at most 15s of waits in all) and then goes quiet until the next pub/sub policy
+message or a reconnect; from 0.10.0 on, opal-client asks again, but only after a
+wait that grows up to 2 minutes. A clone that outlives those attempts leaves an
+older client with no policy and nothing scheduled to fix it — and the update-all
 notification published when the clone finishes only names the scope that was
 syncing, so siblings sharing that clone get nothing.
 

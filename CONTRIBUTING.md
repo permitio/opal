@@ -161,6 +161,27 @@ uv lock
 prek run --all-files
 ```
 
+### Taking an Urgent Security Fix
+
+uv resolves only releases that are at least 7 days old (`exclude-newer` in the root
+`pyproject.toml`). To take a security fix sooner, give its package a later limit there: a time
+just after the fix was uploaded to PyPI, so that no later release comes with it:
+```toml
+[tool.uv]
+exclude-newer = "7 days"
+exclude-newer-package = { some-package = "2026-01-31T12:00:00Z" }
+```
+If a `pyproject.toml` pins the package or sets its lowest version, raise that too. Then update the
+lock, and commit it with the `pyproject.toml`:
+```bash
+uv lock --upgrade-package some-package
+```
+Once the release is 7 days old, remove the entry, which holds back the package's later releases, and
+run `uv lock` again.
+
+The docs site has the same limit for pnpm: list the fix's exact version (`some-package@1.2.3`)
+under `minimumReleaseAgeExclude` in `documentation/pnpm-workspace.yaml`.
+
 ### Running the Documentation Locally
 
 When contributing to the documentation, you can run the documentation locally and preview your changes live.
