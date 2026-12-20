@@ -966,6 +966,7 @@ opal_common.security.tarsafe module
 opal_common.security.tarsafe:TarSafe class (tarfile.TarFile)
 opal_common.security.tarsafe:TarSafe.extract function (member, path=..., set_attrs=..., *, numeric_owner=..., filter=...)
 opal_common.security.tarsafe:TarSafe.extractall function (path=..., members=..., numeric_owner=..., *, filter=...)
+opal_common.security.tarsafe:TarSafe.next function ()
 opal_common.security.tarsafe:TarSafeError class (Exception)
 opal_common.security.tarsafe:open attribute
 opal_common.sources module
