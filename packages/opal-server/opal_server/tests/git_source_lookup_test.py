@@ -360,7 +360,7 @@ async def test_git_gets_what_the_lookup_left_of_the_timeout(
 
 @pytest.mark.asyncio
 async def test_git_does_not_start_when_the_check_left_nothing_of_the_timeout(
-    git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    resolver: _Resolver, git_runs: list[_GitRun], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git reads a timeout of 0 or less as no limit, so the clone must not be given one."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 600.0)
@@ -380,6 +380,7 @@ async def test_git_does_not_start_when_the_check_left_nothing_of_the_timeout(
     with pytest.raises(git_fetcher_module.SourceLookupTimeoutError, match="SCOPES_GIT_CLONE"):
         await fetcher._clone_measured()
 
+    assert resolver.asked == [_NAME]
     assert git_runs == []
 
 
