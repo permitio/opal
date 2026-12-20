@@ -22,6 +22,12 @@ class _Watcher(BasePolicyWatcherTask):
         del topic, data  # fast no-op so the created task finishes quickly
 
 
+async def _webhook(watcher: BasePolicyWatcherTask, data: dict[str, Any] | None = None) -> None:
+    """One webhook, until the trigger it starts has ended."""
+    await watcher._on_webhook("webhook", data)
+    await asyncio.gather(*watcher._webhook_tasks, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_done_tasks_are_all_removed() -> None:
     w = _Watcher(pubsub_endpoint=PubSubEndpoint())
@@ -58,38 +64,43 @@ class _FailingWatcher(BasePolicyWatcherTask):
 
 
 @pytest.mark.asyncio
-async def test_webhook_listener_line_is_debug_and_failure_line_stays_error() -> None:
-    """'Webhook listener triggered (N)' is DEBUG; a failed trigger is still an ERROR.
+async def test_a_failed_trigger_is_logged_when_it_ends() -> None:
+    """One webhook whose trigger fails is one ERROR, with no other webhook.
 
-    'Webhook listener triggered (N)' is DEBUG (at INFO it was one line per
-    webhook message per pod leader); N, the task-list length, is still in the
-    message.
-
-    The next webhook sweeps a failed trigger task: it retrieves the task's
-    exception (not left to asyncio's 'exception was never retrieved'), logs
-    it at ERROR, visible at the deployed level, and drops the task.
+    The next webhook drops the ended task and does not log its failure again.
     """
     w = _FailingWatcher(pubsub_endpoint=PubSubEndpoint())
 
     with capture_records() as logs:
-        await w._on_webhook("webhook", None)  # schedules a trigger that raises
-        await asyncio.gather(*w._webhook_tasks, return_exceptions=True)
-        await w._on_webhook("webhook", None)  # sweeps the failure
-        await asyncio.gather(*w._webhook_tasks, return_exceptions=True)
+        await _webhook(w)
+        [failure] = starting_with(logs.deployed, "Webhook trigger task failed")
+        assert failure["level"].name == "ERROR"
+        assert failure["message"].endswith("RuntimeError: trigger blew up")
 
+        await _webhook(w)
+
+    assert len(starting_with(logs.deployed, "Webhook trigger task failed")) == 2
     assert len(w._webhook_tasks) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_webhook_listener_line_is_debug() -> None:
+    """At INFO it was one line per webhook message per pod leader.
+
+    N, the task-list length, is still in the message.
+    """
+    w = _Watcher(pubsub_endpoint=PubSubEndpoint())
+
+    with capture_records() as logs:
+        await _webhook(w)
+        await _webhook(w)
+
     listener = starting_with(logs.emitted, "Webhook listener triggered")
     assert [r["message"] for r in listener] == [
         "Webhook listener triggered (0)",
         "Webhook listener triggered (1)",
     ]
     assert {r["level"].name for r in listener} == {"DEBUG"}
-    [failure] = starting_with(logs.emitted, "Webhook trigger task failed")
-    assert failure["level"].name == "ERROR"
-    assert "trigger blew up" in failure["message"]
-
-    assert starting_with(logs.deployed, "Webhook trigger task failed")
-    assert not starting_with(logs.deployed, "Webhook listener triggered")
 
 
 class _HangingWatcher(BasePolicyWatcherTask):
@@ -110,9 +121,11 @@ async def test_stop_cancels_and_gathers_inflight_trigger() -> None:
     await w._on_webhook("webhook", None)
     await asyncio.wait_for(w.started.wait(), timeout=5)
 
-    await w.stop()  # must cancel the hung trigger AND await it (gather)
+    with capture_records() as logs:
+        await w.stop()  # must cancel the hung trigger AND await it (gather)
 
     assert all(t.cancelled() for t in w._webhook_tasks)
+    assert not starting_with(logs.emitted, "Webhook trigger task failed")
 
 
 class _DeletedScopes:
@@ -152,21 +165,14 @@ def _scopes_watcher(
     return ScopesPolicyWatcherTask(pubsub_endpoint=PubSubEndpoint())
 
 
-async def _two_webhooks(watcher: ScopesPolicyWatcherTask, data: dict[str, Any]) -> None:
-    """A refresh, then the next one, which sweeps the first's task."""
-    for _ in range(2):
-        await watcher._on_webhook("webhook", data)
-        await asyncio.gather(*watcher._webhook_tasks, return_exceptions=True)
-
-
 @pytest.mark.asyncio
 async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
     monkeypatch: pytest.MonkeyPatch, heartbeat: LeaderHeartbeat, tmp_path: Path
 ) -> None:
     """A deleted scope is an expected case, skipped with one INFO line.
 
-    A deleted scope is an expected case: no failed trigger on the next
-    webhook, no failed attempt on the leader's heartbeat, no repack.
+    A deleted scope is an expected case: no failed trigger, no failed attempt
+    on the leader's heartbeat, no repack.
     """
     watcher = _scopes_watcher(monkeypatch, _DeletedScopes())
     repacks: list[str] = []
@@ -178,10 +184,10 @@ async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
     monkeypatch.setattr(GitPolicyFetcher, "run_due_repack", run_due_repack)
 
     with capture_records() as logs:
-        await _two_webhooks(watcher, {"scope_id": "gone"})
+        await _webhook(watcher, {"scope_id": "gone"})
 
     skipped = starting_with(logs.deployed, "Scope gone is not stored")
-    assert [r["level"].name for r in skipped] == ["INFO", "INFO"]
+    assert [r["level"].name for r in skipped] == ["INFO"]
     assert [r for r in logs.emitted if r["level"].no >= 30] == []
     assert _last_attempt(heartbeat, tmp_path) is None
     assert repacks == []
@@ -194,7 +200,7 @@ async def test_a_refresh_that_fails_otherwise_is_still_an_error(
     watcher = _scopes_watcher(monkeypatch, _BrokenScopes())
 
     with capture_records() as logs:
-        await _two_webhooks(watcher, {"scope_id": "s1"})
+        await _webhook(watcher, {"scope_id": "s1"})
 
     [failure] = starting_with(logs.emitted, "Webhook trigger task failed")
     assert failure["level"].name == "ERROR"

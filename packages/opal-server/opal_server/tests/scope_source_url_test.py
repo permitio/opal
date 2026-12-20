@@ -740,6 +740,34 @@ async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
     assert failures == []
 
 
+@pytest.mark.parametrize("policy_repo_url", [None, ""], ids=["unset", "empty"])
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fetcher_state")
+async def test_a_default_scope_stored_with_an_empty_url_is_refused(
+    *,
+    policy_repo_url: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[dict[str, str] | None],
+    git_ops: list[str],
+) -> None:
+    """An earlier release stored one when OPAL_POLICY_REPO_URL was empty.
+
+    An empty OPAL_POLICY_REPO_URL is an unset one, so this scope's source is
+    checked as any other's: refused before any git op, with the reason.
+    """
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo_url)
+    svc = _service(tmp_path / "opal", _Scopes([_scope("default", "")]), _PubSub())
+
+    with capture_records() as logs:
+        await svc.sync_scope(scope_id="default")
+
+    assert git_ops == []
+    assert failures == [{"op": "clone", "reason": "source_refused"}]
+    [error] = _errors(logs)
+    assert error.endswith("for scope default: the source's URL is empty")
+
+
 # --- the git command line's transports and redirects ------------------------
 
 

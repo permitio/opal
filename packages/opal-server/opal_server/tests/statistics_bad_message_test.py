@@ -159,7 +159,7 @@ async def test_a_sync_response_that_is_not_an_object_is_refused(message: object)
 async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> None:
     stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     response = SyncResponse(
-        requesting_worker_id="worker-1",
+        requesting_worker_id=stats._worker_id,
         clients={"client-0": [ChannelStats(**_record())]},
         rpc_id_to_client_id={"rpc-0": "client-0"},
     )
@@ -169,7 +169,7 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
     await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, response.model_dump())
 
     assert _rpc_ids(stats) == ["rpc-0"]
-    assert stats._received_sync_messages == {"worker-1"}
+    assert stats._received_sync_messages == {stats._worker_id}
 
 
 @pytest.mark.asyncio

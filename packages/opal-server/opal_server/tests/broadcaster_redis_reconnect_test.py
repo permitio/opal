@@ -37,6 +37,7 @@ from opal_common.authentication.signer import JWTSigner
 from opal_common.tests.keyless_start import free_port as _free_port
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
+from opal_common.utils import get_authorization_header
 from opal_server import broadcast_redis
 from opal_server.broadcast_redis import (
     EndOnLossBroadcast,
@@ -49,9 +50,17 @@ from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.conftest import TlsCert
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    _app,
+    _peer,
+    _pubsub,
+    _serving,
+    _token,
+)
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from websockets.asyncio.client import connect
 
 # Longer than any wait a test expects to end: a step still waiting by then is
 # stuck.
@@ -668,6 +677,51 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(
             await _wait_for(lambda: notifier.notified)
             assert not broadcaster.get_reader_task().done()
     assert notifier.notified == [(["policy_data"], 3)]
+
+
+@pytest.mark.asyncio
+async def test_a_client_after_a_failed_start_gets_the_other_workers_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the stock broadcaster, the reader a first client could not start is started later.
+
+    The worker's first client comes while Redis is down, is refused and is
+    not listed as connected. The next one, once Redis is back, starts the
+    reader.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    async with FakeRedis() as fake:
+        fake.on_accept = "close"
+        pubsub = _pubsub(fake.url())
+        async with _serving(_app(pubsub)) as host:
+            headers = [get_authorization_header(_token())]
+            async with connect(f"ws://{host}/ws", additional_headers=headers) as refused:
+                await asyncio.wait_for(refused.wait_closed(), STUCK_AFTER)
+            assert pubsub.client_tracker.clients() == {}
+
+            fake.on_accept = "serve"
+            async with _peer(host, _token(), ["policy_data"]) as peer:
+                await _wait_for(lambda: fake.push("EventNotifier", _notification(3)), within=5)
+                assert await peer.topics_up_to("policy_data") == ["policy_data"]
+
+
+@pytest.mark.asyncio
+async def test_a_listener_after_a_cancelled_start_starts_the_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As after a failed one: the first listener left while Redis did not answer."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    async with FakeRedis() as fake:
+        fake.on_accept = "silent"
+        broadcaster = _pubsub(fake.url()).broadcaster
+        assert broadcaster is not None
+        first = asyncio.ensure_future(broadcaster.get_listening_context().__aenter__())
+        await _wait_for(lambda: fake.sessions)
+        await _stop(first)
+
+        fake.on_accept = "serve"
+        async with broadcaster.get_listening_context():
+            await _wait_for(lambda: fake.subscribes == 1, within=5)
 
 
 @pytest.mark.parametrize("attempt", [1023, 1024, 100_000])

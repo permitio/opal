@@ -267,6 +267,35 @@ class SafeConnectionManager(ConnectionManager):
         return closed
 
 
+class StockBroadcaster(EventBroadcaster):
+    """The library's broadcaster, for a server with BROADCAST_RECONNECT_ENABLED off.
+
+    The library counts a listener before it starts the reader for the first
+    one. When that start fails it leaves the count, and the channel that did
+    not connect, as they are: no later listener is the first then, and the
+    worker gets no update from the other workers until it restarts. Here a
+    failed start leaves neither, so the next listener starts the reader.
+    """
+
+    # The reader task, which the library leaves unannotated.
+    _subscription_task: asyncio.Task[None] | None
+
+    @override
+    async def start_reader_task(self) -> asyncio.Task[None] | None:
+        """Connect to the backbone and start the reader, unless it runs already.
+
+        A start that fails, or is cancelled, raises and leaves no listener
+        counted: the only one counted is the one it is for.
+        """
+        try:
+            await super().start_reader_task()
+        except BaseException:
+            self.listening_broadcast_channel = None
+            self._listen_count = 0
+            raise
+        return self._subscription_task
+
+
 class ReconnectingBroadcaster(EventBroadcaster):
     """An ``EventBroadcaster`` whose listener reconnects instead of dying.
 

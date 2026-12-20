@@ -396,9 +396,10 @@ class OpalStatistics:
     async def _receive_other_worker_synced_state(
         self, _subscription: Subscription, sync_response: object
     ) -> None:
-        """Callback when another server sends us it's statistics data.
+        """Callback when another server sends its statistics data.
 
-        It is a response to a sync request.
+        It is a response to a sync request, this worker's or another's: every
+        worker gets it, and only the one that asked takes the data.
 
         Args:
             _subscription (Subscription): not used, we get it from callbacks.
@@ -415,8 +416,12 @@ class OpalStatistics:
         async with self._lock:
             self._received_sync_messages.add(response.requesting_worker_id)
 
-            # update my state only if this server don't have a state
-            if not len(self._state.clients) and not self._synced_after_wakeup.is_set():
+            # update my state only if I asked for it and don't have a state
+            if (
+                response.requesting_worker_id == self._worker_id
+                and not len(self._state.clients)
+                and not self._synced_after_wakeup.is_set()
+            ):
                 logger.info("[{}] applying server stats", response.requesting_worker_id)
                 for records in response.clients.values():
                     for stats in records:

@@ -604,7 +604,8 @@ def test_a_sync_that_cannot_be_requested_gives_the_interval_back(
 
     Holding would wait for a fetch nobody asked for, so the request gets the
     409; and the claim is dropped, so the next miss asks again instead of
-    getting the immediate 409 for the rest of the interval.
+    getting the immediate 409 for the rest of the interval. The log says why
+    the sync could not be requested.
 
     Mutation: keeping the claim on a failed publish makes the second request
     ride a sync nobody requested: it is answered without any sync being
@@ -613,8 +614,11 @@ def test_a_sync_that_cannot_be_requested_gives_the_interval_back(
     pubsub = RecordingPubSub(fail=True)
     client = _client(pubsub)
     calls = _script(monkeypatch, _missing, _ready)
-    assert client.get("/scopes/live/policy").status_code == 409
+    with capture_records() as logs:
+        assert client.get("/scopes/live/policy").status_code == 409
     assert len(calls) == 1
+    [line] = [m["message"] for m in logs.emitted if "could not be requested" in m["message"]]
+    assert line.endswith(": ConnectionError: broadcaster down")
 
     pubsub.fail = False
     _script(monkeypatch, _missing, _ready)

@@ -139,11 +139,14 @@ async def test_an_error_that_is_not_redis_s_is_raised_at_once(logs: _Logged) -> 
     assert _errors(logs) == []
 
 
+@pytest.mark.parametrize("url", [None, ""], ids=["unset", "empty"])
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("quick")
-async def test_no_default_scope_touches_no_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", None)
-    store = _Store(["hang"])
+async def test_no_default_scope_touches_no_redis(
+    url: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
+    store = _Store([])
     await asyncio.wait_for(load_scopes(store.repository()), timeout=30)
     assert store.attempts == 0
 
