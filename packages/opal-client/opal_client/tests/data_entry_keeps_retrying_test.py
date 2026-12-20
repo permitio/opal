@@ -1905,6 +1905,22 @@ async def _hold_a_late_entry_that_is_being_saved(client: _Client) -> None:
 
 
 @pytest.mark.asyncio
+async def test_stop_does_not_wait_for_a_store_that_does_not_answer(client: _Client) -> None:
+    """The update that is being written gets some seconds, and then is cancelled."""
+    clock = LoopClock()
+    await _hold_an_update_that_is_being_saved(client)
+
+    stopping = asyncio.create_task(client.updater.stop())
+    await loop_turns()
+    assert not stopping.done()
+    clock.advance(5)
+    async with asyncio.timeout(STUCK):
+        await stopping
+
+    assert client.store.document == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("quick_retries")
 async def test_stop_lets_a_late_entry_that_is_being_saved_end(
     client: _Client, monkeypatch: pytest.MonkeyPatch

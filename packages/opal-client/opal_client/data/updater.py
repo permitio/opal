@@ -83,6 +83,9 @@ _RETRIES_OF_ONE_HOST = 2
 #: How long after it came later patches of the same data wait for a patch that cannot be fetched,
 #: or that the store refuses.
 _PATCH_WAIT_SECONDS = 600
+#: How long ``stop`` waits for what is being saved and reported. The client's own limit is longer:
+#: what is left of it is for the last backup.
+_STOP_SECONDS = 3
 #: How many sources whose updates were given up are asked whether they answer again.
 _MOST_LOST_SOURCES = 100
 #: Stands for the policy store among them.
@@ -636,7 +639,8 @@ class DataUpdater:
         - Stops polling tasks.
         - Cancels the subscriber background task.
         - Stops the data fetcher.
-        - Waits for what is being saved and reported, and cancels it when this is cancelled.
+        - Gives what is being saved and reported some seconds, and then cancels it, as it does
+          when this is cancelled.
         - Stops the callback reporter.
         """
         self._stopping = True
@@ -673,7 +677,13 @@ class DataUpdater:
 
         try:
             # Wait for the updates and the reports that run: these need the callbacks reporter
-            await self._tasks.shutdown()
+            async with asyncio.timeout(_STOP_SECONDS):
+                await self._tasks.shutdown()
+        except TimeoutError:
+            logger.warning(
+                "Stopped data updates or reports that did not end within {seconds} seconds",
+                seconds=_STOP_SECONDS,
+            )
         finally:
             await self._tasks.shutdown(force=True)
             await self._callbacks_reporter.stop()

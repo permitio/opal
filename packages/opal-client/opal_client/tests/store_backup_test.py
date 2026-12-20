@@ -30,6 +30,7 @@ from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
@@ -432,6 +433,40 @@ async def test_an_engine_that_does_not_answer_holds_no_stop_up(
     assert asyncio.all_tasks() == tasks
     assert _content(good_backup) == EXPORT
     assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_gets_no_answer_leaves_a_stop_the_time_for_the_backup(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    clock = LoopClock()
+    store = _Store({"policies": {"rbac.rego": "package rbac"}, "data": {"users": {"bob": {}}}})
+    updater = DataUpdater(
+        token="client-token",
+        pubsub_url="ws://127.0.0.1:1/ws",
+        policy_store=store,
+        should_send_reports=True,
+    )
+    client = _client(store, good_backup, data_updater=updater)
+    reporting = asyncio.Event()
+
+    async def report(*_args: object, **_kwargs: object) -> None:
+        reporting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(updater.callbacks_reporter, "report_update_results", report)
+    entry = DataSourceEntry(url="", data={"bob": {}}, dst_path="/users")
+    await updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
+    async with asyncio.timeout(10):
+        await reporting.wait()
+    stopping = asyncio.create_task(client.stop_client_background_tasks())
+    await loop_turns()
+    assert not stopping.done()
+    clock.advance(5)
+    async with asyncio.timeout(10):
+        await stopping
+
+    assert _content(good_backup) == store.content
 
 
 @pytest.mark.asyncio
