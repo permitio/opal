@@ -368,6 +368,41 @@ async def test_a_redirect_to_the_policy_repo_is_refused_as_to_any_private_addres
     assert not clone.exists()
 
 
+@pytest.mark.parametrize("to", ["the same port", "another port"])
+@pytest.mark.asyncio
+async def test_the_policy_repo_s_own_redirect_is_followed_on_a_host_refused_to_other_sources(
+    *,
+    to: str,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As a git host redirects ``/group/repo`` to ``/group/repo.git``, or http to https."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    origin = make_origin(git_http.root / "group" / "repo.git")
+    port = git_http.server_address[1]
+    if to == "the same port":
+        git_http.renames["/group/repo/"] = "/group/repo.git/"
+        git_http.authorization = _basic("git", _TOKEN)
+    else:
+        there = f"http://127.0.0.1:{port}/group/repo.git{_SUFFIX}"
+        redirector.routes["/group/repo" + _SUFFIX] = there
+        port = redirector.port
+    url = f"http://127.0.0.1:{port}/group/repo"
+    with pytest.raises(source_url.ScopeSourceRefusedError):
+        await _fetcher(tmp_path, url, token=True)._clone_measured()
+
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
+    fetcher = _fetcher(tmp_path, url, token=True)
+    repo = await fetcher._clone_measured()
+    new = origin.commit()
+    await fetcher._fetch(repo)
+
+    assert remote_refs(fetcher._repo_path)["refs/remotes/origin/master"] == new
+
+
 @pytest.mark.parametrize(
     ("location", "lifted_by"),
     [
