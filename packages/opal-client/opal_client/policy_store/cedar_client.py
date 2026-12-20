@@ -321,6 +321,10 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     async def is_ready(self) -> bool:
+        return self._ready
+
+    @property
+    def _ready(self) -> bool:
         return self._had_successful_policy_transaction and (
             self._data_updater_disabled or self._had_successful_data_transaction
         )
@@ -328,6 +332,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     async def is_policy_ready(self) -> bool:
         return self._had_successful_policy_transaction
+
+    @override
+    def forget_ready(self) -> bool:
+        was_ready = self._ready
+        self._had_successful_policy_transaction = False
+        self._had_successful_data_transaction = False
+        return was_ready
 
     @override
     async def is_healthy(self) -> bool:

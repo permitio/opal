@@ -231,6 +231,9 @@ class OpaTransactionLogState:
         self._num_failed_policy_transactions = 0
         self._num_successful_data_transactions = 0
         self._num_failed_data_transactions = 0
+        # whether a transaction of each kind succeeded since the engine last started
+        self._engine_has_policy = False
+        self._engine_has_data = False
         self._last_policy_transaction: StoreTransaction | None = None
         self._last_failed_policy_transaction: StoreTransaction | None = None
         self._last_data_transaction: StoreTransaction | None = None
@@ -248,16 +251,21 @@ class OpaTransactionLogState:
 
     @property
     def policy_ready(self) -> bool:
-        """Whether a policy transaction has succeeded."""
-        return self._num_successful_policy_transactions > 0
+        """Whether a policy transaction has succeeded since the engine started."""
+        return self._engine_has_policy
 
     @property
     def ready(self) -> bool:
         """Whether a policy transaction succeeded, and a data one unless data updates are off."""
         is_ready: bool = self.policy_ready and (
-            self._data_updater_disabled or self._num_successful_data_transactions > 0
+            self._data_updater_disabled or self._engine_has_data
         )
         return is_ready
+
+    def forget_ready(self) -> None:
+        """Notes that the engine starts again, without policy and data."""
+        self._engine_has_policy = False
+        self._engine_has_data = False
 
     @property
     def engine_reachable(self) -> bool:
@@ -364,6 +372,7 @@ class OpaTransactionLogState:
             if transaction.success:
                 self._last_policy_transaction = transaction
                 self._num_successful_policy_transactions += 1
+                self._engine_has_policy = True
             else:
                 self._last_failed_policy_transaction = transaction
                 self._num_failed_policy_transactions += 1
@@ -373,6 +382,7 @@ class OpaTransactionLogState:
             if transaction.success:
                 self._last_data_transaction = transaction
                 self._num_successful_data_transactions += 1
+                self._engine_has_data = True
             else:
                 self._last_failed_data_transaction = transaction
                 self._num_failed_data_transactions += 1
@@ -1361,6 +1371,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     async def is_policy_ready(self) -> bool:
         return self._transaction_state.policy_ready
+
+    @override
+    def forget_ready(self) -> bool:
+        was_ready = self._transaction_state.ready
+        self._transaction_state.forget_ready()
+        return was_ready
 
     @override
     async def is_healthy(self) -> bool:

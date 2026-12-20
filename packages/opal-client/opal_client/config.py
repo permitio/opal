@@ -503,7 +503,7 @@ class OpalClientConfig(Confi):
         "included, has been fetched and saved, and a policy update has been saved. "
         "Once ready, the client stays ready through later reloads. Off (the "
         "default), /ready answers 200 once a policy update and one data update "
-        "have been saved.",
+        "have been saved. A restart of the inline engine starts the wait anew.",
     )
 
     SHOULD_REPORT_ON_DATA_UPDATES = confi.bool(

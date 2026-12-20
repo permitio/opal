@@ -236,7 +236,10 @@ class OpalClient:
         self.store_backup_interval = (
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
         )
+        # Whether the backup was loaded into the inline engine since that started
         self._backup_loaded = False
+        # Whether the client was ready before a restart of the inline engine
+        self._was_ready = False
         # How often the inline engine restarted, which leaves it empty
         self._engine_restarts = 0
         # Whether the inline engine started empty, and may lack what the backup has since
@@ -328,6 +331,11 @@ class OpalClient:
 
     def _on_engine_restart(self) -> None:
         self._engine_restarts += 1
+        was_ready = self.policy_store.forget_ready() or self._backup_loaded
+        self._was_ready = self._was_ready or was_ready
+        self._backup_loaded = False
+        if self.data_updater is not None and self.data_updater:
+            self.data_updater.forget_loaded_data()
         self._expect_refill()
 
     def _expect_refill(self) -> None:
@@ -507,9 +515,10 @@ class OpalClient:
                     status_code=status.HTTP_200_OK,
                     content={"status": "ok", "online": True},
                 )
-            if self.offline_mode_enabled and await self._is_ready():
+            if self.offline_mode_enabled and (self._was_ready or await self._is_ready()):
                 # Offline Mode is active. That is enabled, client is "ready" (data loaded) but not
-                # "healthy" (latest updates failed).
+                # "healthy" (latest updates failed). It stays so while an engine that restarted is
+                # refilled: a liveness probe must not restart the client for that.
                 # Open question: if updates were fetched from server, but storing them to OPA
                 # wasn't successful, maybe we should return 503 even with offline mode enabled
                 return JSONResponse(
@@ -523,7 +532,10 @@ class OpalClient:
 
         @app.get("/ready", include_in_schema=False)
         async def ready() -> JSONResponse:
-            """Returns 200 if the policy store is ready to serve requests."""
+            """Returns 200 if the policy store is ready to serve requests.
+
+            An inline engine that restarted is not, until its policy and data are loaded again.
+            """
             if await self._answers_ready():
                 return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ok"})
             return JSONResponse(
@@ -620,8 +632,13 @@ class OpalClient:
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
         await self._stop_updaters()
 
-    async def load_store_from_backup(self) -> None:
-        """Imports the backup file, if exists, to the policy store."""
+    async def load_store_from_backup(self) -> bool:
+        """Imports the backup file, if exists, to the policy store.
+
+        Returns:
+            Whether it was imported. An engine that restarted meanwhile lost a part of it, and
+            gets it again once it is up.
+        """
         restarts = self._engine_restarts
         try:
             if Path(self.store_backup_path).is_file():  # noqa: ASYNC240  # a local check, inline
@@ -629,14 +646,15 @@ class OpalClient:
                     logger.info("importing policy store from backup file...")
                     await self.policy_store.full_import(backup_file)
                     logger.debug("import completed")
-                    self._backup_loaded = True
                     if self._engine_restarts == restarts:
+                        self._backup_loaded = True
                         self._awaits_refill = False
-            else:
-                logger.warning("policy store backup file wasn't found")
+                    return True
+            logger.warning("policy store backup file wasn't found")
         except Exception:
             logger.exception("failed to load backup data to policy store")
             self._expect_refill()
+        return False
 
     async def backup_store(self) -> None:
         """Exports the policy store's data to a backup file.
@@ -822,11 +840,11 @@ class OpalClient:
         if self.offline_mode_enabled:
             # Immediately attempt loading from backup (waiting for failure loading from server
             # would delay availability)
-            await self.load_store_from_backup()
+            imported = await self.load_store_from_backup()
             self._start_background_task(self.periodically_backup_store())
 
             if self.opal_server_connectivity_disabled:
-                if self._backup_loaded:
+                if imported:
                     logger.warning(
                         "Offline mode: OPAL server connectivity disabled and backup loaded, "
                         "the client will not receive any updates and is in complete isolated mode"

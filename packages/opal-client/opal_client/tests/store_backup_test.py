@@ -379,3 +379,23 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
         await disabling
 
     assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_restarts_while_the_backup_is_loaded_does_not_connect_the_client(
+    good_backup: Path,
+) -> None:
+    """The client is to run without the server, and loads the backup again after the restart."""
+
+    class Restarted(_Store):
+        @override
+        async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+            client._on_engine_restart()
+
+    client = _client(Restarted(), good_backup)
+    client.opal_server_connectivity_disabled = True
+
+    await client.launch_policy_store_dependent_tasks()
+
+    assert client.opal_server_connectivity_disabled
+    assert not client._backup_loaded

@@ -929,6 +929,12 @@ names that are gone are under [Removed](#removed).
   Cedar, stayed without the policy until the client was restarted or told to fetch it all
   (`POST /policy-updater/trigger`). A full policy update that fails is now followed by full ones
   until one is stored.
+- **`/ready` answers 503 while a restarted inline engine is empty.** After the inline OPA or Cedar
+  agent restarted, opal-client's `/ready` went on answering 200 with no policy and no data in the
+  engine, for as long as the server was down. It now answers 503 until the offline backup, or the
+  policy and data from the server, are in the engine again, and so does the `ready` rule of the
+  healthcheck policy. `/healthy` answers as before. See
+  [Health checks](/tutorials/monitoring_opal#opal-client).
 - **After the inline engine restarts in offline mode, the server's policy and data win over the
   backup.** The client loaded its backup and fetched from the server at the same time, so the older
   backup could overwrite what it had just fetched. It now loads the backup first and then fetches.

@@ -451,11 +451,16 @@ class DataUpdater:
         saved. Entries for topics the client does not subscribe to do not
         count, and a configuration without entries is loaded at once.
 
-        Once True, it stays True: the reloads that follow (on a reconnect,
-        say) do not count again. A reload before then waits for the entries
-        of the configuration it loaded instead.
+        Once True, it stays True, until forget_loaded_data: the reloads that
+        follow (on a reconnect, say) do not count again. A reload before then
+        waits for the entries of the configuration it loaded instead.
         """
         return self._config_entries_saved
+
+    def forget_loaded_data(self) -> None:
+        """Has data_sources_loaded wait for every entry again, as the store lost its data."""
+        self._config_entries_saved = False
+        self._unsaved_config_entries = None
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
         self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]

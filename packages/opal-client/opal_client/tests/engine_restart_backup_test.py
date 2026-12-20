@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import httpx
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -128,7 +129,11 @@ async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
             await asyncio.sleep(0.02)
 
 
-async def _policy(_request: web.Request) -> web.Response:
+_SERVER_ANSWERS = web.AppKey("server_answers", asyncio.Event)
+
+
+async def _policy(request: web.Request) -> web.Response:
+    await request.app[_SERVER_ANSWERS].wait()
     modules = [
         {"path": path, "package_name": "rbac0", "rego": rego} for path, rego in NEW_POLICIES.items()
     ]
@@ -148,8 +153,11 @@ async def _data_config(_request: web.Request) -> web.Response:
 
 
 @pytest_asyncio.fixture
-async def opal_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+async def opal_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[asyncio.Event]:
+    """Answers the policy requests while the event is set, as it is at first."""
     app = web.Application()
+    app[_SERVER_ANSWERS] = answers = asyncio.Event()
+    answers.set()
     app.router.add_get("/policy", _policy)
     app.router.add_get("/data/config", _data_config)
     async with TestServer(app) as server:
@@ -159,7 +167,8 @@ async def opal_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
         monkeypatch.setattr(
             opal_client_config, "DEFAULT_DATA_SOURCES_CONFIG_URL", f"{url}/data/config"
         )
-        yield
+        yield answers
+        answers.set()
 
 
 @pytest.fixture
@@ -193,7 +202,7 @@ def _offline_client(engine: _Engine, backup: Path) -> OpalClient:
 
 @pytest_asyncio.fixture
 async def client(
-    opal_server: None,  # noqa: ARG001  # the server the client's settings name
+    opal_server: asyncio.Event,  # noqa: ARG001  # the server the client's settings name
     engine: _Engine,
     backup: Path,
 ) -> AsyncIterator[OpalClient]:
@@ -300,3 +309,32 @@ async def test_an_engine_that_never_got_a_policy_is_not_backed_up(
         await _until(up)
 
     assert not backup.exists()  # noqa: ASYNC240  # a small local file
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_engine_that_has_no_policy_back_yet_is_not_ready(
+    client: OpalClient, opal_server: asyncio.Event, engine: _Engine, backup: Path
+) -> None:
+    """/healthy still answers 200: a liveness probe would otherwise restart the client for good."""
+
+    async def up_and_empty() -> bool:
+        return await engine.policies() == {}
+
+    async def ready() -> bool:
+        return (await api.get("/ready")).status_code == 200
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app), base_url="http://opal-client"
+    ) as api:
+        assert await ready()
+        opal_server.clear()
+        backup.write_text("{")  # noqa: ASYNC240  # a small local file
+        await engine.crash()
+        await _until(up_and_empty)
+        assert not await ready()
+        assert (await api.get("/healthy")).status_code == 200
+
+        opal_server.set()
+        await _until(ready)
+        assert await engine.policies() == NEW_POLICIES
+        assert await engine.data() == NEW_DATA

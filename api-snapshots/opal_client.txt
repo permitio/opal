@@ -220,6 +220,7 @@ opal_client.data.updater:DataUpdater.__init__ function (token=..., pubsub_url=..
 opal_client.data.updater:DataUpdater.calc_hash staticmethod function (data)
 opal_client.data.updater:DataUpdater.callbacks_reporter attribute
 opal_client.data.updater:DataUpdater.data_sources_loaded attribute
+opal_client.data.updater:DataUpdater.forget_loaded_data function ()
 opal_client.data.updater:DataUpdater.get_base_policy_data async function (config_url=..., data_fetch_reason=...)
 opal_client.data.updater:DataUpdater.get_policy_data_config async function (url=...)
 opal_client.data.updater:DataUpdater.on_connect async function (client, channel)
@@ -383,6 +384,7 @@ opal_client.policy_store.base_policy_store_client module
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore class ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.forget_ready function ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_export async function (writer)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_import async function (reader)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data async function (path)
@@ -414,6 +416,7 @@ opal_client.policy_store.cedar_client:CedarClient class (opal_client.policy_stor
 opal_client.policy_store.cedar_client:CedarClient.__init__ function (cedar_server_url=..., *, cedar_auth_token=..., auth_type=..., data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.cedar_client:CedarClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.forget_ready function ()
 opal_client.policy_store.cedar_client:CedarClient.full_export async function (writer)
 opal_client.policy_store.cedar_client:CedarClient.full_import async function (reader)
 opal_client.policy_store.cedar_client:CedarClient.get_data async function (path)
@@ -481,6 +484,7 @@ opal_client.policy_store.opa_client:OpaClient class (opal_client.policy_store.li
 opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=..., *, opa_auth_token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., cache_policy_data=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.forget_ready function ()
 opal_client.policy_store.opa_client:OpaClient.full_export async function (writer)
 opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
 opal_client.policy_store.opa_client:OpaClient.get_data async function (path)
@@ -511,6 +515,7 @@ opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.persist async 
 opal_client.policy_store.opa_client:OpaTransactionLogState class ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.__init__ function (*, data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.opa_client:OpaTransactionLogState.engine_reachable attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.forget_ready function ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.healthy attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_data_transaction attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_failed_data_transaction attribute
