@@ -932,8 +932,9 @@ names that are gone are under [Removed](#removed).
 - **`/ready` answers 503 while a restarted inline engine is empty.** After the inline OPA or Cedar
   agent restarted, opal-client's `/ready` went on answering 200 with no policy and no data in the
   engine, for as long as the server was down. It now answers 503 until the offline backup, or the
-  policy and data from the server, are in the engine again, and so does the `ready` rule of the
-  healthcheck policy. `/healthy` answers as before. See
+  policy and data from the server, are in the engine again. The `ready` rule of the healthcheck
+  policy is false for as long, and true once the backup is loaded, where it waited for the next
+  update before. `/healthy` answers as before. See
   [Health checks](/tutorials/monitoring_opal#opal-client).
 - **After the inline engine restarts in offline mode, the server's policy and data win over the
   backup.** The client loaded its backup and fetched from the server at the same time, so the older

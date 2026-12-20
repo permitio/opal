@@ -65,9 +65,10 @@ The healthcheck policy defines two main OPA rules:
   - policy was synced correctly at least once
   - **and** all the initial data sources (defined by `OPAL_DATA_CONFIG_SOURCES`) were synced correctly as well.
     - **or** a following data-update was processed successfully (this part of the behavior is subject to change in upcoming versions)
-  - after the inline OPA restarts, which leaves it empty, both count from that restart on
+  - **or**, in offline mode, the backup was loaded
+  - after the inline OPA restarts, which leaves it empty, all of this counts from that restart on
 - `healthy`, checks that:
-  - OPA is `ready` (as defined above)
+  - policy and data were each synced correctly at least once, also when that was before the inline OPA restarted (a loaded backup does not count)
   - **and** latest policy update bundle synced correctly
   - **and** last published data update was fetched and synced correctly
 
@@ -86,6 +87,8 @@ expected output format:
   "result": true
 }
 ```
+
+Check the value of `result`, not only the status: OPA answers `200` also when the rule is `false`. For a second or two after OPA starts or restarts, until OPAL client has written the policy to it, OPA answers `200` with no `result`.
 
 You can query the `healthy` rule like so (same output format):
 
@@ -136,7 +139,7 @@ async with policy_store.transaction_context(update.id) as store_transaction:
   await store_transaction.set_policy_data(policy_data, path=policy_store_path)
 ```
 
-Every time a transaction [is ended](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/policy_store/base_policy_store_client.py#L116) it is saved into OPA, by rendering the state of `OpaTransactionLogState` using the [healthcheck policy template](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/healthcheck/opal.rego).
+Every time a transaction [is ended](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/policy_store/base_policy_store_client.py#L116) it is saved into OPA, by rendering the state of `OpaTransactionLogState` using the [healthcheck policy template](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/healthcheck/opal.rego). It is also saved when an inline OPA that restarted answers again, before anything else is loaded into it, and once the offline mode backup is loaded.
 
 ## Data update callbacks {#callbacks}
 

@@ -12,6 +12,7 @@ fetches from it only after a restart.
 import asyncio
 import contextlib
 import json
+import re
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -29,13 +30,15 @@ from opal_client.config import opal_client_config
 from opal_client.engine.options import OpaServerOptions
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.tests.keyless_start import free_port
+from opal_common.tests.redaction_fixtures import capture_logs
+from tenacity import wait_none
 
 FAKE_OPA = """#!{python}
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 [addr] = [arg for arg in sys.argv if arg.startswith("--addr=")]
-policies, data = {{}}, {{}}
+policies, data, written = {{}}, {{}}, []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -58,6 +61,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, {{"result": listed}})
         elif self.path == "/v1/data":
             self.answer(200, {{"result": data}})
+        elif self.path == "/written":
+            self.answer(200, {{"result": written}})
         else:
             self.answer(200, {{}})
 
@@ -66,7 +71,11 @@ class Handler(BaseHTTPRequestHandler):
         name = self.path.removeprefix("/v1/policies/")
         if name != self.path:
             time.sleep(0.2)
+            if name in os.environ.get("REFUSED_POLICY", "").split():
+                self.answer(500)
+                return
             policies[name] = content
+            written.append([name, content])
             self.answer(200, {{}})
             return
         if self.path.rstrip("/") == "/v1/data":
@@ -93,6 +102,13 @@ OLD = {
 }
 NEW_POLICIES = {"rbac0.rego": "package rbac0\n\nallow := false"}
 NEW_DATA = {"users": {"alice": "viewer"}}
+HEALTH_POLICY = opal_client_config.OPA_HEALTH_CHECK_POLICY_PATH
+
+
+def _ready_rule(health_policy: str) -> bool:
+    """What the rule ``ready`` of this health check policy says."""
+    [answer] = re.findall(r"^default ready = (true|false)$", health_policy, re.MULTILINE)
+    return bool(answer == "true")
 
 
 @dataclass
@@ -114,6 +130,15 @@ class _Engine:
         result: dict[str, Any] = (await self._get("/v1/data"))["result"]
         return result
 
+    async def written_policies(self) -> list[tuple[str, str]]:
+        """The policies written since it started, in order."""
+        return [(name, raw) for name, raw in (await self._get("/written"))["result"]]
+
+    async def says_ready(self) -> bool:
+        """Whether it has the health check policy, and the rule ``ready`` in it is true."""
+        health_policy = (await self.policies()).get(HEALTH_POLICY)
+        return health_policy is not None and _ready_rule(health_policy)
+
     async def crash(self) -> None:
         with contextlib.suppress(aiohttp.ClientConnectionError):
             await self._get("/crash")
@@ -126,7 +151,7 @@ async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
             with contextlib.suppress(aiohttp.ClientConnectionError):
                 if await condition():
                     return
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)
 
 
 _SERVER_ANSWERS = web.AppKey("server_answers", asyncio.Event)
@@ -200,6 +225,11 @@ def _offline_client(engine: _Engine, backup: Path) -> OpalClient:
     )
 
 
+@pytest.fixture
+def health_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opal_client_config, "OPA_HEALTH_CHECK_POLICY_ENABLED", True)
+
+
 @pytest_asyncio.fixture
 async def client(
     opal_server: asyncio.Event,  # noqa: ARG001  # the server the client's settings name
@@ -211,7 +241,9 @@ async def client(
     running = asyncio.create_task(client.start_client_background_tasks())
 
     async def holds_the_backup() -> bool:
-        return await engine.data() == OLD["data"] and await engine.policies() == OLD["policies"]
+        policies = await engine.policies()
+        policies.pop(HEALTH_POLICY, None)
+        return await engine.data() == OLD["data"] and policies == OLD["policies"]
 
     await _until(holds_the_backup)
     yield client
@@ -220,14 +252,13 @@ async def client(
 
 
 async def _wait_for_the_refill(engine: _Engine) -> None:
-    """Waits until the engine's content stays the same for a while, after it got a policy."""
+    """Waits until the engine has what the server has, and then for what could replace it."""
 
-    async def settled() -> bool:
-        before = (await engine.policies(), await engine.data())
-        await asyncio.sleep(1)
-        return bool(before[0]) and before == (await engine.policies(), await engine.data())
+    async def has_the_servers_state() -> bool:
+        return await engine.policies() == NEW_POLICIES and await engine.data() == NEW_DATA
 
-    await _until(settled)
+    await _until(has_the_servers_state)
+    await asyncio.sleep(1)
 
 
 @pytest.mark.usefixtures("client")
@@ -356,3 +387,65 @@ async def test_a_restarted_engine_that_has_no_policy_back_yet_is_not_ready(
         await _until(ready)
         assert await engine.policies() == NEW_POLICIES
         assert await engine.data() == NEW_DATA
+
+
+@pytest.mark.usefixtures("health_policy", "client")
+@pytest.mark.asyncio
+async def test_a_restarted_engine_says_that_it_is_not_ready_before_it_gets_anything_else(
+    engine: _Engine,
+) -> None:
+    """Without the rule, OPA answers 200 to a query of it, which a probe can take for ready."""
+    await _until(engine.says_ready)  # so that no write is under way, to be repeated later
+    await engine.crash()
+    await _until(engine.says_ready)
+
+    name, health_policy = (await engine.written_policies())[0]
+    assert name == HEALTH_POLICY
+    assert not _ready_rule(health_policy)
+
+
+@pytest.mark.usefixtures("health_policy")
+@pytest.mark.asyncio
+async def test_with_the_backup_in_the_engine_its_ready_rule_agrees_with_ready(
+    client: OpalClient, opal_server: asyncio.Event, engine: _Engine
+) -> None:
+    """After the client's start and after a restart of the engine, while the server is away."""
+
+    async def ready() -> bool:
+        return (await api.get("/ready")).status_code == 200
+
+    opal_server.clear()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app), base_url="http://opal-client"
+    ) as api:
+        await _until(engine.says_ready)
+        await _until(ready)
+
+        await engine.crash()
+        await _until(engine.says_ready)
+        await _until(ready)
+
+    before_it_was_ready = {}
+    for name, raw in await engine.written_policies():
+        if name == HEALTH_POLICY and _ready_rule(raw):
+            break
+        before_it_was_ready[name] = raw
+    assert OLD["policies"].items() <= before_it_was_ready.items()
+
+
+@pytest.mark.usefixtures("health_policy", "client")
+@pytest.mark.asyncio
+async def test_a_health_policy_the_restarted_engine_does_not_take_does_not_stop_the_refill(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(OpaClient._write_transaction_state.retry, "wait", wait_none())
+    monkeypatch.setattr(OpaClient.init_healthcheck_policy.retry, "wait", wait_none())
+    monkeypatch.setenv("REFUSED_POLICY", HEALTH_POLICY)
+
+    with capture_logs() as logs:
+        await engine.crash()
+        await _wait_for_the_refill(engine)
+
+    assert await engine.data() == NEW_DATA
+    assert await engine.policies() == NEW_POLICIES
+    assert "Could not write the health check policy after the policy engine" in logs.combined

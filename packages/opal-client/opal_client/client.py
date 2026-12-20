@@ -386,7 +386,18 @@ class OpalClient:
 
         Loading the backup replaces all data in the engine, by what can be older than what
         the server has, so policy and data are fetched only once it is loaded, or could not be.
+
+        The health check policy comes first: without it, a query of its ``ready`` rule gets an
+        empty answer with status 200, which a probe can take for an engine that is ready.
         """
+        try:
+            await self.maybe_init_healthcheck_policy()
+        except Exception as err:  # noqa: BLE001  # logged: the engine needs policy and data still
+            logger.error(  # noqa: TRY400  # no traceback: it can have what describe_error redacts
+                "Could not write the health check policy after the policy engine restarted: "
+                "{err}. The next update writes it again.",
+                err=describe_error(err),
+            )
         if self.offline_mode_enabled:
             await self.load_store_from_backup()
         await asyncio.gather(self._rehydrate_policy(), self._rehydrate_data())
@@ -907,8 +918,8 @@ class OpalClient:
         """This function only runs if OPA_HEALTH_CHECK_POLICY_ENABLED is true.
 
         Puts the healthcheck policy in opa cache and inits the
-        transaction log used by the policy. If any action fails, opal
-        client will shutdown.
+        transaction log used by the policy. If any action fails as the
+        client starts, opal client will shutdown.
         """
         if not opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED:
             return  # skip

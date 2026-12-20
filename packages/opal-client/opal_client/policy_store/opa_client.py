@@ -231,7 +231,8 @@ class OpaTransactionLogState:
         self._num_failed_policy_transactions = 0
         self._num_successful_data_transactions = 0
         self._num_failed_data_transactions = 0
-        # whether a transaction of each kind succeeded since the engine last started
+        # whether a transaction of each kind succeeded, or the backup was loaded, since the engine
+        # last started
         self._engine_has_policy = False
         self._engine_has_data = False
         self._last_policy_transaction: StoreTransaction | None = None
@@ -251,12 +252,12 @@ class OpaTransactionLogState:
 
     @property
     def policy_ready(self) -> bool:
-        """Whether a policy transaction has succeeded since the engine started."""
+        """Whether the engine got a policy since it started, by a transaction or a backup."""
         return self._engine_has_policy
 
     @property
     def ready(self) -> bool:
-        """Whether a policy transaction succeeded, and a data one unless data updates are off."""
+        """Whether the engine got a policy, and data unless data updates are off."""
         is_ready: bool = self.policy_ready and (
             self._data_updater_disabled or self._engine_has_data
         )
@@ -266,6 +267,11 @@ class OpaTransactionLogState:
         """Notes that the engine starts again, without policy and data."""
         self._engine_has_policy = False
         self._engine_has_data = False
+
+    def note_loaded_backup(self) -> None:
+        """Notes that the engine has the policy and data of the backup."""
+        self._engine_has_policy = True
+        self._engine_has_data = True
 
     @property
     def engine_reachable(self) -> bool:
@@ -393,7 +399,7 @@ class OpaTransactionLogPolicyWriter:
 
     def __init__(
         self,
-        policy_store: BasePolicyStoreClient,
+        policy_store: OpaClient,
         policy_id: str,
         policy_template: str,
     ) -> None:
@@ -407,7 +413,7 @@ class OpaTransactionLogPolicyWriter:
         return template.format(**encoded)
 
     async def persist(self, state: OpaTransactionLogState) -> Response | None:
-        """Renders the policy template with the current state, and writes it to OPA."""
+        """Renders the policy template with the current state, and tries once to write it to OPA."""
         logger.info(
             "persisting health check policy: ready={ready}, healthy={healthy}",
             ready=state.ready,
@@ -434,7 +440,8 @@ class OpaTransactionLogPolicyWriter:
             transaction_data_statistics=state.transaction_data_statistics,
             transaction_policy_statistics=state.transaction_policy_statistics,
         )
-        return await self._store.set_policy(policy_id=self._policy_id, policy_code=policy_code)
+        # set_policy would repeat the write with a state that can be out of date by then
+        return await self._store._put_policy(self._policy_id, policy_code)  # noqa: SLF001
 
 
 def _list_index(document: list[Any], segment: str, *, allow_append: bool) -> int:
@@ -633,6 +640,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         )
         # as long as this is null, persisting transaction log to OPA is disabled
         self._transaction_state_writer: OpaTransactionLogPolicyWriter | None = None
+        # one write at a time, so that an older state does not replace a newer one
+        self._transaction_state_lock = asyncio.Lock()
+        self._engine_restarts = 0
 
         self._policy_data_cache: OpaStaticDataCache | None = None
         if cache_policy_data:
@@ -769,6 +779,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         policy_code: str,
         transaction_id: str | None = None,
     ) -> Response | None:
+        return await self._put_policy(policy_id, policy_code)
+
+    async def _put_policy(self, policy_id: str, policy_code: str) -> Response | None:
+        """Write a policy module, with one try."""
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
@@ -1340,7 +1354,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             policy_id=policy_id,
             policy_template=policy_code,
         )
-        return await self._transaction_state_writer.persist(self._transaction_state)
+        return await self._write_transaction_state()
+
+    @retry(**RETRY_CONFIG)
+    async def _write_transaction_state(self) -> Response | None:
+        """Writes the health check policy, if it is enabled, with the state as it is at each try.
+
+        OPA can restart between two tries, and is not ready then.
+        """
+        if self._transaction_state_writer is None:
+            return None
+        async with self._transaction_state_lock:
+            return await self._transaction_state_writer.persist(self._transaction_state)
 
     @override
     @retry(**RETRY_CONFIG)
@@ -1349,7 +1374,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         if self._transaction_state_writer:
             try:
-                return await self._transaction_state_writer.persist(self._transaction_state)
+                return await self._write_transaction_state()
             except Exception as e:  # noqa: BLE001  # best effort: the failure is logged
                 # The writes to transaction log in OPA cache are not done a protected
                 # transaction context. If they fail, we do nothing special.
@@ -1376,6 +1401,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     def forget_ready(self) -> bool:
         was_ready = self._transaction_state.ready
         self._transaction_state.forget_ready()
+        self._engine_restarts += 1
         return was_ready
 
     @override
@@ -1431,6 +1457,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+        restarts = self._engine_restarts
         import_data = json.loads(await reader.read())
 
         # first, so that it does not replace what is written while the policies are
@@ -1443,6 +1470,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 for module_id, raw in import_data["policies"].items()
             ]
         )
+
+        if self._engine_restarts != restarts:
+            return  # the engine lost a part of it
+        self._transaction_state.note_loaded_backup()
+        try:
+            await self._write_transaction_state()
+        except Exception as e:  # noqa: BLE001  # logged: the backup is loaded all the same
+            logger.error(  # noqa: TRY400  # no traceback, as in log_transaction
+                "Could not write the health check policy after the backup was loaded: {err}. The "
+                "next update writes it again.",
+                err=describe_error(e),
+            )
 
     @retry(**RETRY_CONFIG)
     async def _restore_data(self, exported: JsonableValue) -> None:
