@@ -6,7 +6,8 @@ has: which is which follows each module's package declaration only.
 From 1.23.3 on OPA refuses them on its Policy API, unless its configuration allows their package.
 For the health check policy, ``system.opal``, the client allows it in the OPA it starts, and that
 one only. A module of the policy repository in such a package fails the policy update, and the log
-says which module it is and what to do.
+says which module it is and what to do. A client that starts on such a repository is not ready,
+unless it loaded a backup.
 """
 
 import contextlib
@@ -18,10 +19,13 @@ from pathlib import Path
 from typing import Any
 
 import aiofiles
+import httpx
 import pytest
+from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.engine.options import OpaServerOptions
 from opal_client.engine.runner import OpaRunner
+from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.inline_engine_exposure_test import _real_opa
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
@@ -84,11 +88,13 @@ def test_a_system_module_is_kept() -> None:
 
 
 @contextlib.contextmanager
-def _opa(options: OpaServerOptions | None = None) -> Generator[OpaClient]:
+def _opa(
+    options: OpaServerOptions | None = None, *, data_updater_enabled: bool = True
+) -> Generator[OpaClient]:
     """A client of the real opa, started as the client starts it."""
     port = free_port()
     with _real_opa(options or OpaServerOptions(), port):
-        yield OpaClient(f"http://127.0.0.1:{port}")
+        yield OpaClient(f"http://127.0.0.1:{port}", data_updater_enabled=data_updater_enabled)
 
 
 def _errors(records: list[dict[str, Any]]) -> list[str]:
@@ -258,6 +264,94 @@ async def test_a_refused_module_fails_the_update_and_is_named_with_what_to_do() 
     assert 'add "system.log" to server.apis.policy.allowed_packages' in error
     assert stored == {"app.rego": APP}
     assert version == "2"
+
+
+class _Repository:
+    """The policy fetcher: answers with the policy repository's modules, as the server does."""
+
+    policy_endpoint_url = "http://opal-server.example.com/policy"
+
+    def __init__(self, modules: dict[str, str]) -> None:
+        self.modules = modules
+
+    async def fetch_policy_bundle(
+        self, _directories: list[str], base_hash: str | None = None
+    ) -> PolicyBundle:
+        return _bundle(f"after-{base_hash}", self.modules)
+
+
+def _policy_updater(
+    monkeypatch: pytest.MonkeyPatch, store: OpaClient, repository: _Repository
+) -> PolicyUpdater:
+    updater = PolicyUpdater(
+        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+    )
+    monkeypatch.setattr(updater, "_policy_fetcher", repository)
+    return updater
+
+
+async def _answers(client: OpalClient) -> tuple[int, int]:
+    """The status of the client's /ready and /healthy."""
+    transport = httpx.ASGITransport(app=client.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://opal-client") as api:
+        return (await api.get("/ready")).status_code, (await api.get("/healthy")).status_code
+
+
+@requires_protecting_opa
+@pytest.mark.asyncio
+async def test_a_client_that_starts_on_a_refused_module_is_ready_once_the_module_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _Repository({"app.rego": APP, "mask.rego": MASK})
+
+    with _opa(data_updater_enabled=False) as store:
+        updater = _policy_updater(monkeypatch, store, repository)
+        client = OpalClient(policy_store=store, policy_updater=updater, data_updater=False)
+        with pytest.raises(RuntimeError, match="Giving up"):
+            await updater.update_policy(None, force_full_update=True)
+        refused = await _answers(client)
+        allowed = await store.get_data("/app/allow")
+        repository.modules = {"app.rego": APP}
+        await updater.update_policy(None, force_full_update=True)
+        without_the_module = await _answers(client)
+
+    assert allowed is True
+    assert refused == (503, 503)
+    assert without_the_module == (200, 200)
+
+
+@requires_protecting_opa
+@pytest.mark.asyncio
+async def test_a_client_with_a_backup_is_ready_without_the_refused_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Offline mode: the loaded backup makes it ready, and the log names the missing module."""
+    backup = tmp_path / "opa.json"
+    backup.write_text(json.dumps({"policies": {"app.rego": APP}, "data": {}}))
+
+    with _opa(data_updater_enabled=False) as store:
+        updater = _policy_updater(
+            monkeypatch, store, _Repository({"app.rego": APP, "mask.rego": MASK})
+        )
+        client = OpalClient(
+            policy_store=store,
+            policy_updater=updater,
+            data_updater=False,
+            offline_mode_enabled=True,
+            store_backup_path=str(backup),
+        )
+        await client.load_store_from_backup()
+        with capture_records() as records, pytest.raises(RuntimeError, match="Giving up"):
+            await updater.update_policy(None, force_full_update=True)
+        answers = await _answers(client)
+        mask = await store.get_data("/system/log/mask")
+
+    assert answers == (200, 200)
+    assert mask == {}
+    named = [
+        error for error in _errors(records.emitted) if "mask.rego (package system.log)" in error
+    ]
+    assert len(named) == 1
 
 
 @requires_protecting_opa
