@@ -523,8 +523,10 @@ class OpalServerConfig(Confi):
         "first sync pass of a start logs one ERROR with how many of the stored "
         "scopes are refused for this, those still served included. Nothing is "
         "refused for it while SCOPES_GIT_ALLOWED_HOSTS is set: the hosts in that "
-        "list may be on private addresses. A clone or fetch of POLICY_REPO_URL (in "
-        "scopes mode, the default scope's source) is not checked. Turn it on when "
+        "list may be on private addresses. POLICY_REPO_URL itself is not checked, "
+        "for any scope that names it, the default scope or another: the server "
+        "clones and fetches it, and follows its redirects, wherever they lead. Only "
+        "a PUT /scopes that names it is checked as for any other URL. Turn it on when "
         "your scopes' git servers are on a private network and you trust whoever "
         "can write scopes with the hosts the server can reach there; otherwise "
         "list the git servers in SCOPES_GIT_ALLOWED_HOSTS.",

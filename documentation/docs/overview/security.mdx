@@ -283,7 +283,9 @@ and each fetch to the sources it is meant for.
   lists its host. Prefer the list: with the setting on and no list, whoever can write a scope can
   have the server connect to any host it can reach on those networks, and each worker of a scopes
   server logs a WARNING at start that says so. An internal host on a public address is not
-  recognised as internal: cover it with the list or an egress policy.
+  recognised as internal: cover it with the list or an egress policy. `OPAL_POLICY_REPO_URL`
+  itself is not checked when it is cloned or fetched, for any scope that names it, nor is where it
+  redirects to: the operator sets it.
 - **git connects to the addresses the server checked**, and the server checks each redirect of
   an `http(s)` source the same way before git follows it (with
   [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)

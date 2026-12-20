@@ -387,8 +387,8 @@ scope's bundle, served for an unknown scope id, when the default scope's source
 is refused. The check reads the URL alone, and resolves no name: a host name
 whose DNS points at the server is refused at the next clone or fetch, not on
 the request. A `PUT` of an accepted URL fixes the scope. A clone or fetch of
-`OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
-checked, nor is its policy refused.
+`OPAL_POLICY_REPO_URL` is not checked, nor is its policy refused, for any scope
+that names it: the default scope, whose source it is in scopes mode, or another.
 
 ### Git credentials
 
@@ -954,7 +954,8 @@ cloned nor fetched (reason `source_refused`), unless
 `OPAL_SCOPES_GIT_ALLOWED_HOSTS` lists its host. With the address in its URL it
 is not served either (503); a source refused for its name's DNS or a redirect
 keeps the clone OPAL 0.10 made of it, if any, which is served without updates.
-`OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. At start, one
+`OPAL_POLICY_REPO_URL` itself is not checked at clone and fetch time, for any
+scope that names it. At start, one
 ERROR says how many stored scopes are refused, those still served included.
 :::
 
