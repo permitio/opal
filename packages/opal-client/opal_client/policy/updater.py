@@ -52,14 +52,6 @@ class _MissedFetch:
     retries: int = 0
 
 
-def _describe_store_error(error: Exception) -> str:
-    """What a write to the policy store failed with.
-
-    The RetryError that ends the attempts of OPAL_POLICY_STORE_CONN_RETRY has it as its cause.
-    """
-    return describe_error(error.__cause__ or error)
-
-
 class PolicyUpdater:
     """Keeps policy-stores (e.g. OPA) up to date with relevant policy code and static data.
 
@@ -487,7 +479,7 @@ class PolicyUpdater:
             logger.info(
                 "Retry {retries} of the policy update failed, the policy was not stored: {err}",
                 retries=missed.retries,
-                err=_describe_store_error(err),
+                err=describe_error(err),
             )
 
     async def _store_fetched_bundle(self, bundle: PolicyBundle, directories: list[str]) -> None:
@@ -514,7 +506,7 @@ class PolicyUpdater:
                     "next to those it took. The policy is not fetched again until the next "
                     "update, such as a commit that fixes it",
                     commit_hash=bundle.hash,
-                    err=_describe_store_error(err),
+                    err=describe_error(err),
                 )
             raise
         self._half_stored.clear()

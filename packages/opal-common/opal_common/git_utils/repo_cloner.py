@@ -20,7 +20,6 @@ from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.utils import get_filepaths_with_glob
 from tenacity import (
-    RetryError,
     retry,
     retry_if_not_exception_type,
     sleep_using_event,
@@ -222,6 +221,8 @@ class RepoCloner:
             "retry": retry_if_not_exception_type(GitStoppedError),
             "sleep": sleep_using_event(self._git.stopping),
             **(retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG),
+            # A clone that gives up fails with git's error, not with a RetryError.
+            "reraise": True,
         }
         if clone_timeout > 0:
             self._retry_config.update({"stop": stop.stop_before_delay(clone_timeout)})
@@ -268,12 +269,6 @@ class RepoCloner:
         except GitStoppedError:
             raise
         except (GitError, OSError) as e:
-            raise GitFailedError(e) from e
-        except RetryError as e:
-            logger.exception(
-                "cannot clone policy repo: {error}",
-                error=redact_url_in_text(str(e), self.url),
-            )
             raise GitFailedError(e) from e
         else:
             logger.info("Clone succeeded", repo_path=self.path)

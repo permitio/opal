@@ -161,6 +161,33 @@ async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
     assert not any("s3cret" in e for e in errors), errors
 
 
+@pytest.mark.asyncio
+async def test_a_clone_that_gives_up_fails_the_watcher_with_git_s_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last ERROR is git's, not the retry library's, with no password of the URL.
+
+    No ERROR has a traceback, which would show git's error as it is.
+    """
+    source = GitPolicySource(
+        remote_source_url=f"http://u:s3cret@127.0.0.1:{free_port()}/org/policy.git",
+        local_clone_path=str(tmp_path / "clone"),
+        branch_name="main",
+        request_timeout=0.5,
+    )
+
+    with capture_records() as logs:
+        failed = await _run_watcher(source, monkeypatch)
+
+    assert len(failed) == 1, failed
+    assert isinstance(failed[0], GitFailedError), failed
+    errors = _errors(logs)
+    assert "unable to access" in errors[-1], errors
+    assert not any("RetryError" in e or "Future" in e for e in errors), errors
+    assert not any("s3cret" in e for e in errors), errors
+    assert all(r["exception"] is None for r in logs.emitted)
+
+
 class _Broken(BasePolicySource):
     @override
     async def get_initial_policy_state_from_remote(self) -> Never:

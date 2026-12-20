@@ -11,6 +11,8 @@ from typing import Any, Never, Self
 
 import aiohttp
 import pytest
+from opal_client.client import OpalClient
+from opal_client.config import opal_client_config
 from opal_client.policy_store.cedar_client import CedarClient
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
@@ -168,6 +170,27 @@ async def test_opa_transaction_log_write_error_omits_auth_header() -> None:
     assert FAKE_KEY not in logs.combined
 
 
+@pytest.mark.asyncio
+async def test_a_healthcheck_policy_the_engine_does_not_get_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client stops on it: the last attempt's error is in the log, without the token."""
+    monkeypatch.setattr(opal_client_config, "OPA_HEALTH_CHECK_POLICY_ENABLED", True)
+    client = OpalClient(
+        policy_store=_opa_with_token(),
+        inline_opa_enabled=False,
+        policy_updater=False,
+        data_updater=False,
+    )
+    with capture_logs() as logs, pytest.raises(RetryError):
+        await client.maybe_init_healthcheck_policy()
+
+    assert (
+        "Failed to connect to OPA agent while init healthcheck policy -- ClientResponseError: 502"
+    ) in logs.combined
+    assert FAKE_KEY not in logs.combined
+
+
 async def _fail_in_a_transaction(client: OpaClient, error: Exception) -> None:
     async with client.transaction_context(
         "t1", transaction_type=TransactionType.policy
@@ -175,6 +198,23 @@ async def _fail_in_a_transaction(client: OpaClient, error: Exception) -> None:
         # a transaction with no recorded action is not logged at all
         await _call(store_transaction.set_policy("p", "package p"))
         raise error
+
+
+@pytest.mark.asyncio
+async def test_a_failed_transaction_names_the_engine_s_error() -> None:
+    """Not the RetryError that ends the attempts of a write."""
+    client = _opa_with_token()
+    with capture_logs() as logs, pytest.raises(RetryError):
+        async with client.transaction_context(
+            "t1", transaction_type=TransactionType.policy
+        ) as store_transaction:
+            await store_transaction.set_policy("p", "package p")
+
+    assert (
+        "OPA transaction failed, transaction id=t1, actions=['set_policy'], "
+        "error=ClientResponseError: 502"
+    ) in logs.combined
+    assert FAKE_KEY not in logs.combined
 
 
 @pytest.mark.asyncio

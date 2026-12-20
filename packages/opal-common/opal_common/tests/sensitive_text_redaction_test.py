@@ -27,6 +27,7 @@ from opal_common.tests.redaction_fixtures import (
     without_log_patcher,
 )
 from pydantic import BaseModel, ValidationError
+from tenacity import RetryError, retry, retry_if_result, stop_after_attempt
 
 FAKE_KEY = "FAKE-KEY-123"
 # The base64 of "fake-user:FAKE-KEY-123".
@@ -263,6 +264,35 @@ def test_describe_error_keeps_the_useful_parts() -> None:
 
 def test_describe_error_without_message_is_the_type_name() -> None:
     assert describe_error(TimeoutError()) == "TimeoutError"
+
+
+def _giving_up(attempt: Callable[[], Never]) -> RetryError:
+    """What ``attempt`` raises once its retries, which do not reraise, are over."""
+    with pytest.raises(RetryError) as exc_info:
+        retry(stop=stop_after_attempt(2))(attempt)()
+    return exc_info.value
+
+
+def test_describe_error_of_retries_that_gave_up_is_the_last_attempt_s_error() -> None:
+    """Not ``RetryError[<Future at 0x... state=finished raised ...>]``, nested retries included."""
+
+    def _fails() -> Never:
+        msg = f"GET https://user:{FAKE_KEY}@h.example/p refused"
+        raise ConnectionError(msg)
+
+    def _gives_up() -> Never:
+        raise _giving_up(_fails)
+
+    expected = "ConnectionError: GET https://***@h.example/p refused"
+    assert describe_error(_giving_up(_fails)) == expected
+    assert describe_error(_giving_up(_gives_up)) == expected
+
+
+def test_describe_error_of_retries_that_gave_up_on_a_result_is_the_retry_error() -> None:
+    with pytest.raises(RetryError) as exc_info:
+        retry(stop=stop_after_attempt(1), retry=retry_if_result(bool))(lambda: True)()
+
+    assert describe_error(exc_info.value).startswith("RetryError: ")
 
 
 class _Entry(BaseModel):

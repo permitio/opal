@@ -39,9 +39,11 @@ from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import configure_logs, logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.middleware import configure_middleware
 from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
+from tenacity import RetryError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -859,10 +861,10 @@ class OpalClient:
                 policy_id=healthcheck_policy_relpath,
                 policy_code=healthcheck_policy_code,
             )
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, RetryError) as err:
             logger.error(  # noqa: TRY400  # re-raised: the caller logs and shuts down
                 "Failed to connect to OPA agent while init healthcheck policy -- {err}",
-                err=repr(err),
+                err=describe_error(err),
             )
             raise
 

@@ -1,5 +1,6 @@
 from opal_common.http_utils import redact_sensitive_text
 from pydantic import ValidationError
+from tenacity import RetryError
 
 
 def describe_validation_error(err: ValidationError) -> str:
@@ -35,6 +36,9 @@ def describe_error(err: BaseException, url: str = "") -> str:
     ``str()`` of those omits the headers; any URL credentials, sensitive query
     params or auth header values left in the message are masked too.
 
+    A ``RetryError``, which says only that the retries are over, is rendered as
+    the error of the last attempt.
+
     Args:
         err: The exception to describe.
         url: A URL the message may quote (e.g. the one being fetched), redacted
@@ -44,6 +48,8 @@ def describe_error(err: BaseException, url: str = "") -> str:
         ``"<ExceptionType>: <redacted message>"``, or just the type name when the
         exception has no message (e.g. a ``TimeoutError``).
     """
+    while isinstance(err, RetryError) and (cause := err.last_attempt.exception()) is not None:
+        err = cause
     if isinstance(err, ValidationError):
         message = describe_validation_error(err)
     else:

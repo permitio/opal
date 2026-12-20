@@ -978,6 +978,9 @@ names that are gone are under [Removed](#removed).
 - **The log says why a scope's sync request, a bundle or the statistics failed.** For a Redis error
   the line gave only the error's class. It now gives the type and the message, with credentials
   masked. A log filter that matches the old `Type('message')` form needs a change.
+- **Retries that give up log the error they failed on.** The last ERROR of a policy repository
+  clone, and opal-client's reports of a write that the policy store did not take, read
+  `RetryError[<Future ...>]`. They now give the error of the last attempt, with credentials masked.
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
