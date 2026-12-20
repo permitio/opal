@@ -464,8 +464,8 @@ class PolicyUpdater:
     async def _retry_missed_fetch(self, missed: _MissedFetch) -> None:
         """Makes a missed fetch again, without the attempts of OPAL_POLICY_UPDATER_CONN_RETRY.
 
-        A fetch that fails is no new transaction: the store's last one, and with it /healthy,
-        still says that the update failed.
+        A fetch that fails is no new transaction: the store's last one, and with
+        OPAL_HEALTH_REFLECTS_LAST_UPDATE /healthy, still says that the update failed.
         """
         missed.retries += 1
         base_hash = await self._bundle_base_hash()

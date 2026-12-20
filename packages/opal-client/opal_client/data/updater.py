@@ -1025,8 +1025,8 @@ class DataUpdater:
 
         The newer entries whose data it overwrites are written again after it. All are
         fetched first, so that the store goes without the newer data for as short as can be.
-        A fetch that fails is no transaction of the store: its last one, and with it
-        /healthy, still says that the entry was not saved.
+        A fetch that fails is no transaction of the store: its last one, and with
+        OPAL_HEALTH_REFLECTS_LAST_UPDATE /healthy, still says that the entry was not saved.
         """
         try:
             async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:

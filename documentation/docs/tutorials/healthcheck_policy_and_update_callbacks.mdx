@@ -142,7 +142,7 @@ Every time a transaction [is ended](https://github.com/permitio/opal/blob/master
 
 #### What is the update callback feature?
 
-This feature, if activated, will trigger a callback (HTTP call to a configurable url) after every successful [data update](trigger_data_updates). It allows you to track which data updates completed successfully and were correctly saved to OPA cache.
+This feature, if activated, will trigger a callback (HTTP call to a configurable url) after every [data update](trigger_data_updates), whether or not its data was saved, and after every policy update that was saved. It allows you to track which data updates completed successfully and were correctly saved to OPA cache.
 
 The report of an update tells, for each of its entries, whether it was `fetched` and `saved`. The client fetches an entry that failed again (see [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)), and once it is saved sends one more report, with the same `update_id` and only that entry.
 
@@ -162,7 +162,7 @@ OPAL_SHOULD_REPORT_ON_DATA_UPDATES=True
 
 OPAL client then reports to the OPAL server's own route, `OPAL_SERVER_URL` followed by `/data/callback_report`. It sends `OPAL_CLIENT_TOKEN` with the report, as the server takes no report without a token while authentication is on.
 
-To report elsewhere, set the default callbacks yourself (they will be called after each successful data update):
+To report elsewhere, set the default callbacks yourself (they will be called after each data update, and after each policy update that was saved):
 
 ```
 OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":["http://opal_server:7002/data/callback_report"]}
@@ -185,7 +185,7 @@ If the item is a url, the configuration defined in `OPAL_DEFAULT_UPDATE_CALLBACK
 
 You may pass a `[url, HttpFetcherConfig]` pair instead of a url (i.e: if your callback needs special headers, bearer token, etc.). Its config replaces `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` whole, so give the method and headers you need: `HttpFetcherConfig` defaults to `GET`.
 
-For example, you may set a default callback (will be called after each successful data update) that has special headers like this:
+For example, you may set a default callback (will be called after each update, as above) that has special headers like this:
 
 ```
 OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","headers":{"content-type":"application/json","X-My-Token":"token"},"process_data":false}]]}
