@@ -339,6 +339,7 @@ opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
 opal_client.policy.fetcher:force_valid_bundle function (bundle, log_level=...)
 opal_client.policy.half_stored module
 opal_client.policy.half_stored:HalfStoredBundles class ()
+opal_client.policy.half_stored:HalfStoredBundles.__bool__ function ()
 opal_client.policy.half_stored:HalfStoredBundles.__init__ function ()
 opal_client.policy.half_stored:HalfStoredBundles.add function (bundle, directories)
 opal_client.policy.half_stored:HalfStoredBundles.add_left_out function (diff, full)
@@ -365,6 +366,7 @@ opal_client.policy.updater:PolicyUpdater.__aexit__ async function (exc_type, exc
 opal_client.policy.updater:PolicyUpdater.__init__ function (token=..., pubsub_url=..., subscription_directories=..., policy_store=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., on_connect=..., on_disconnect=...)
 opal_client.policy.updater:PolicyUpdater.callbacks_reporter attribute
 opal_client.policy.updater:PolicyUpdater.handle_policy_updates async function ()
+opal_client.policy.updater:PolicyUpdater.has_half_stored_bundle attribute
 opal_client.policy.updater:PolicyUpdater.needs_full_update attribute
 opal_client.policy.updater:PolicyUpdater.require_full_update function ()
 opal_client.policy.updater:PolicyUpdater.reset function ()
@@ -568,7 +570,7 @@ opal_client.update_retry:FIRST_RETRY_WAIT_SECONDS attribute
 opal_client.update_retry:MAX_RETRY_WAIT_SECONDS attribute
 opal_client.update_retry:retry_may_help function (error)
 opal_client.update_retry:retry_wait function (retries)
-opal_client.update_retry:run_to_end async function (writes)
+opal_client.update_retry:run_to_end async function (writes, longest_wait=...)
 opal_client.update_retry:store_may_recover function (error)
 opal_client.utils module
 opal_client.utils:SslContextKwargs class (typing.TypedDict)

@@ -942,6 +942,10 @@ names that are gone are under [Removed](#removed).
   The client now keeps the last backup, with a WARNING or an ERROR, until the engine has a whole
   policy. While OPA refuses a file of a commit, the backup stays as it was before that commit. A
   failed backup leaves no temporary file.
+- **A stop no longer cuts a commit in two.** Turning the server connection off
+  (`POST /opal-server/connectivity/disable`), or stopping the client, while it wrote a commit to the
+  policy store left the store with a part of it, and with the connection off it stayed so. The
+  client now writes the commit to its end first, for up to 10 seconds.
 - **The inline OPA can serve TLS with a private CA or client certificates.** The client's start
   check ignored `OPAL_POLICY_STORE_TLS_CA` and the client certificate settings, so the client never
   became ready.

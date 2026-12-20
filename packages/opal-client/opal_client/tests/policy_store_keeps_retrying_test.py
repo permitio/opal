@@ -27,6 +27,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client import update_retry
 from opal_client.config import opal_client_config
+from opal_client.policy import updater as updater_module
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.opa_client import OpaClient
@@ -123,7 +124,8 @@ class _Opa:
     def __init__(self) -> None:
         self.policies: _Files = {}
         self._data_api = FakeOpaData()
-        #: What the write of a policy file meets, by the file's id.
+        #: What the write of a policy file meets, by the file's id. One that is held is written
+        #: once ``release`` is set, unless it is still here.
         self.failures: dict[str, Literal["503", "disconnect", "hold"]] = {}
         self.holding = asyncio.Event()
         self.release = asyncio.Event()
@@ -158,6 +160,7 @@ class _Opa:
             elif failure == "disconnect":
                 assert request.transport is not None
                 request.transport.abort()
+        if name in self.failures:
             return web.json_response({}, status=503)
         if raw == BROKEN:
             return web.json_response({"code": "invalid_parameter"}, status=400)
@@ -405,20 +408,54 @@ async def test_a_revert_leaves_the_data_updates_under_an_unchanged_data_file(
     assert opa.data == {"region": "US", **BASE_DATA, "users": {"bob": "viewer"}}
 
 
+async def _hold_the_store_of_the_next_commit(
+    client: _Client, policy_server: _PolicyServer, opa: _Opa
+) -> None:
+    """Returns when the engine has one file of the commit, and app.rego is being written."""
+    opa.failures["app.rego"] = "hold"
+    policy_server.commits["next"] = NEXT
+    await client.updater.trigger_update_policy()
+    async with asyncio.timeout(STUCK):
+        await opa.holding.wait()
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
-async def test_a_client_that_was_stopped_while_it_stored_a_policy_undoes_it_too(
+async def test_a_stop_waits_for_the_commit_that_is_written(
     policy_server: _PolicyServer, opa: _Opa
 ) -> None:
     client = _Client(opa)
     async with client.handling_updates():
         await client.update()
-        opa.failures["app.rego"] = "hold"
-        policy_server.commits["next"] = NEXT
-        await client.updater.trigger_update_policy()
+        await _hold_the_store_of_the_next_commit(client, policy_server, opa)
+        updates = client.updater._policy_update_task
+        assert updates is not None
+        stop = asyncio.create_task(client.updater.stop())
+        await _until(lambda: updates.cancelling() > 0)
+        opa.failures.clear()
+        opa.release.set()
         async with asyncio.timeout(STUCK):
-            await opa.holding.wait()
+            await stop
+
+    assert opa.policies == _policies(NEXT)
+    assert opa.data == NEXT_DATA
+    assert client.count("successful") == 2
+    assert not client.updater.has_half_stored_bundle
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_comes_due")
+async def test_a_client_that_was_stopped_while_it_stored_a_policy_undoes_it_too(
+    monkeypatch: pytest.MonkeyPatch, policy_server: _PolicyServer, opa: _Opa
+) -> None:
+    """The engine does not answer, so the stop does not wait until the whole policy is in it."""
+    monkeypatch.setattr(updater_module, "_LONGEST_STORE_ON_STOP_SECONDS", 0)
+    client = _Client(opa)
+    async with client.handling_updates():
+        await client.update()
+        await _hold_the_store_of_the_next_commit(client, policy_server, opa)
     assert opa.policies["rbac.rego"] == NEXT["rbac.rego"]
+    assert client.updater.has_half_stored_bundle
 
     opa.failures.clear()
     policy_server.commits["reverted"] = BASE

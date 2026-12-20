@@ -358,3 +358,24 @@ async def test_after_a_commit_the_engine_refused_the_next_whole_one_is_backed_up
 
     assert kept == EXPORT
     assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_commit(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    store.release.clear()
+    updates = updater._policy_update_task = asyncio.create_task(updater.handle_policy_updates())
+    await updater.trigger_update_policy()
+    async with asyncio.timeout(10):
+        await store.writing.wait()
+        disabling = asyncio.create_task(client.disable_opal_server_connectivity())
+        while not updates.cancelling():  # noqa: ASYNC110  # nothing is set when it is cancelled
+            await asyncio.sleep(0.005)
+        store.release.set()
+        await disabling
+
+    assert _content(good_backup) == store.content

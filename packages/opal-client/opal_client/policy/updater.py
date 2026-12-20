@@ -22,7 +22,7 @@ from opal_client.pubsub_connection import (
     pubsub_retry_config,
     wait_before_reconnect_reload,
 )
-from opal_client.update_retry import retry_may_help, retry_wait, store_may_recover
+from opal_client.update_retry import retry_may_help, retry_wait, run_to_end, store_may_recover
 from opal_common.async_utils import TasksPool
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
@@ -42,6 +42,10 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
     from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
     from opal_client.utils import SslContextKwargs
+
+#: How long a stop waits for a bundle that is being stored, which would else be left half stored.
+#: An engine that does not answer must not hold the stop up for longer.
+_LONGEST_STORE_ON_STOP_SECONDS = 10
 
 
 @dataclass
@@ -291,7 +295,10 @@ class PolicyUpdater:
             await self._data_fetcher.start()
 
     async def stop(self) -> None:
-        """Stops the policy updater."""
+        """Stops the policy updater, once the bundle that is being stored is in the store.
+
+        It waits for that for _LONGEST_STORE_ON_STOP_SECONDS at most.
+        """
         self._stopping = True
         self._stop_requested.set()
         logger.info("Stopping policy updater")
@@ -407,7 +414,9 @@ class PolicyUpdater:
             if retry_may_help(err):
                 self._fetch_again_later(directories, "fetched")
         else:
-            await self._store_fetched_bundle(bundle, directories)
+            await run_to_end(
+                self._store_fetched_bundle(bundle, directories), _LONGEST_STORE_ON_STOP_SECONDS
+            )
             return
         await self._store_bundle(None, bundle_error)
 
@@ -485,7 +494,10 @@ class PolicyUpdater:
                 )
             return
         try:
-            await self._store_fetched_bundle(bundle, missed.directories)
+            await run_to_end(
+                self._store_fetched_bundle(bundle, missed.directories),
+                _LONGEST_STORE_ON_STOP_SECONDS,
+            )
         except Exception as err:
             if self._missed_fetch is None:
                 raise
