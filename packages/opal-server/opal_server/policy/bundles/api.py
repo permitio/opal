@@ -50,6 +50,11 @@ _FIRST_HELD_MAX = 10_000
 # reached, within HELD_COMMIT_SECONDS before (epoch seconds, as the clone's
 # fetch record is dated). Event-loop only.
 _first_held_at: OrderedDict[str, float] = OrderedDict()
+# How many requests of a worker read the clone at once (get_repo); the others
+# wait on the event loop. Each reads it through git processes of its own, and
+# in a thread of the default pool, which has at least 5. Event-loop only.
+_MAX_CLONE_READERS = 4
+_clone_readers = asyncio.Semaphore(_MAX_CLONE_READERS)
 
 
 class PolicyPullAsker:
@@ -199,8 +204,13 @@ def _policy_repo_clone_path() -> str | None:
 async def get_repo() -> AsyncIterator[Repo]:
     """Yield the policy repo's clone, at the location the server's configuration gives.
 
-    It is closed once the request is answered: an open git.Repo keeps `git
-    cat-file` processes, and the packs they read, until it is closed.
+    At most _MAX_CLONE_READERS requests have it open: an open git.Repo keeps
+    `git cat-file` processes, and the packs they read, until it is closed. The
+    others wait for their turn with nothing open.
+
+    Whatever depends on it takes it with ``scope="function"``: it is closed
+    once the answer is made, before it is sent, however slowly the client reads
+    it. Two scopes in one route would open it twice for a request.
 
     It takes no parameters: FastAPI would make each a query parameter of
     the routes that depend on it. The routes of a request share one
@@ -218,11 +228,9 @@ async def get_repo() -> AsyncIterator[Repo]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="policy repo was not found",
         )
-    repo = Repo(repo_path)
-    try:
-        yield repo
-    finally:
-        repo.close()
+    async with _clone_readers:
+        with Repo(repo_path) as repo:
+            yield repo
 
 
 def normalize_path(path: str) -> Path:
@@ -238,7 +246,7 @@ def normalize_path(path: str) -> Path:
 
 
 async def get_input_paths_or_throw(
-    repo: Annotated[Repo, Depends(get_repo)],
+    repo: Annotated[Repo, Depends(get_repo, scope="function")],
     paths: Annotated[list[str] | None, Query(alias="path")] = None,
 ) -> list[Path]:
     """Validates the :path query param, and return valid paths.
@@ -383,7 +391,7 @@ def _head_and_diff_base(repo: Repo, base_hash: str | None) -> tuple[Commit, Comm
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
     *,
-    repo: Annotated[Repo, Depends(get_repo)],
+    repo: Annotated[Repo, Depends(get_repo, scope="function")],
     input_paths: Annotated[list[Path], Depends(get_input_paths_or_throw)],
     base_hash: Annotated[
         str | None,
