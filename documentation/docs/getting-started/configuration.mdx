@@ -1667,6 +1667,8 @@ Default: `None`
 
 The authentication server OPAL client will use to authenticate against for retrieving the access token.
 
+The server answers with a JSON object that has the token as `access_token`, and the seconds it is valid as `expires_in`. The client gets a new token shortly before that time is over. Without `expires_in`, it uses a token for 60 seconds, and when OPA answers 401 to it sooner, it gets a new one and sends the request once more.
+
 #### OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID
 
 Default: `None`

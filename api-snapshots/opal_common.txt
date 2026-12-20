@@ -126,6 +126,8 @@ opal_common.cli.typer_app module
 opal_common.cli.typer_app:get_typer_app function ()
 opal_common.confi module
 opal_common.confi.cli module
+opal_common.confi.cli:SettingOption class (click.Option)
+opal_common.confi.cli:SettingOption.handle_parse_result function (ctx, opts, args)
 opal_common.confi.cli:create_click_cli function (confi_entries, callback)
 opal_common.confi.cli:get_cli_object_for_config_objects function (config_objects, typer_app=..., help=..., on_start=...)
 opal_common.confi.confi module
@@ -134,6 +136,7 @@ opal_common.confi.confi:Confi class ()
 opal_common.confi.confi:Confi.__init__ function (prefix=..., *, is_model=...)
 opal_common.confi.confi:Confi.__repr__ function ()
 opal_common.confi.confi:Confi.__setattr__ function (name, value)
+opal_common.confi.confi:Confi.apply_options function (options, texts)
 opal_common.confi.confi:Confi.bool function (key, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.choice function (key, choices, default=..., description=..., **kwargs)
 opal_common.confi.confi:Confi.cli function (config_objects=..., typer_app=..., help=..., on_start=...)
@@ -141,6 +144,7 @@ opal_common.confi.confi:Confi.debug_repr function ()
 opal_common.confi.confi:Confi.delay function (value)
 opal_common.confi.confi:Confi.entries attribute
 opal_common.confi.confi:Confi.enum function (key, enum_type, default=..., description=..., **kwargs)
+opal_common.confi.confi:Confi.export_options function ()
 opal_common.confi.confi:Confi.float function (key, default=..., description=..., *, finite=..., above=..., **kwargs)
 opal_common.confi.confi:Confi.get_cli_object function (config_objects=..., typer_app=..., help=..., on_start=...)
 opal_common.confi.confi:Confi.int function (key, default=..., description=..., **kwargs)
@@ -208,14 +212,17 @@ opal_common.confi.types module
 opal_common.confi.types:ConfiDelay class ()
 opal_common.confi.types:ConfiDelay.__init__ function (value, index=...)
 opal_common.confi.types:ConfiDelay.__repr__ function ()
+opal_common.confi.types:ConfiDelay.compute function (values)
 opal_common.confi.types:ConfiDelay.eval function (config=...)
 opal_common.confi.types:ConfiDelay.index attribute
+opal_common.confi.types:ConfiDelay.reads attribute
 opal_common.confi.types:ConfiDelay.value attribute
 opal_common.confi.types:ConfiEntry class ()
 opal_common.confi.types:ConfiEntry.__init__ function (key, *, default=..., description=..., cast=..., cast_from_json=..., type=..., index=..., flags=..., sensitive=..., **kwargs)
 opal_common.confi.types:ConfiEntry.cast attribute
 opal_common.confi.types:ConfiEntry.cast_from_json attribute
 opal_common.confi.types:ConfiEntry.default attribute
+opal_common.confi.types:ConfiEntry.delay attribute
 opal_common.confi.types:ConfiEntry.description attribute
 opal_common.confi.types:ConfiEntry.flags attribute
 opal_common.confi.types:ConfiEntry.get_cli_option_kwargs function ()
@@ -226,6 +233,10 @@ opal_common.confi.types:ConfiEntry.kwargs attribute
 opal_common.confi.types:ConfiEntry.sensitive attribute
 opal_common.confi.types:ConfiEntry.type attribute
 opal_common.confi.types:ConfiEntry.value attribute
+opal_common.confi.types:DelayedEntryOption class (click.ParamType)
+opal_common.confi.types:DelayedEntryOption.__init__ function (delay, name)
+opal_common.confi.types:DelayedEntryOption.convert function (value, param, ctx)
+opal_common.confi.types:DelayedEntryOption.name attribute
 opal_common.confi.types:FromStr class ()
 opal_common.confi.types:FromStr.__call__ function (arg)
 opal_common.confi.types:FromStr.__init__ function (value_type, cast, *, sensitive=...)
@@ -518,7 +529,6 @@ opal_common.git_utils.bundle_utils module
 opal_common.git_utils.bundle_utils:BundleUtils class ()
 opal_common.git_utils.bundle_utils:BundleUtils.MAX_INDEX attribute
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_data_modules_to_delete staticmethod function (bundle)
-opal_common.git_utils.bundle_utils:BundleUtils.sorted_data_modules_to_load staticmethod function (bundle)
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_policy_modules_to_delete staticmethod function (bundle)
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_policy_modules_to_load staticmethod function (bundle)
 opal_common.git_utils.clone_git module

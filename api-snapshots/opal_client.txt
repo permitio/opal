@@ -425,6 +425,32 @@ opal_client.policy_store.cedar_client:CedarClient.log_transaction async function
 opal_client.policy_store.cedar_client:CedarClient.set_policies async function (bundle, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.set_policy async function (policy_id, policy_code, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.data_files module
+opal_client.policy_store.data_files:ABSENT attribute
+opal_client.policy_store.data_files:DataChange class (typing.NamedTuple)
+opal_client.policy_store.data_files:DataChange.as_patch_action function ()
+opal_client.policy_store.data_files:DataChange.only_if_absent attribute
+opal_client.policy_store.data_files:DataChange.path attribute required
+opal_client.policy_store.data_files:DataChange.value attribute required
+opal_client.policy_store.data_files:DataFilesUpdate class (typing.NamedTuple)
+opal_client.policy_store.data_files:DataFilesUpdate.changes attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.document attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.path attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.replaces_all attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.value_at function (path)
+opal_client.policy_store.data_files:DataPath type alias
+opal_client.policy_store.data_files:StoredDataFiles class ()
+opal_client.policy_store.data_files:StoredDataFiles.__init__ function ()
+opal_client.policy_store.data_files:StoredDataFiles.bundle_stored function ()
+opal_client.policy_store.data_files:StoredDataFiles.changes_at function (path)
+opal_client.policy_store.data_files:StoredDataFiles.data_stored function ()
+opal_client.policy_store.data_files:StoredDataFiles.files_wrote function (path)
+opal_client.policy_store.data_files:StoredDataFiles.others_wrote function (path)
+opal_client.policy_store.data_files:StoredDataFiles.take function (bundle)
+opal_client.policy_store.data_files:data_url_path function (path)
+opal_client.policy_store.data_files:parse_action_path function (path, action_path)
+opal_client.policy_store.data_files:parse_data_path function (path)
+opal_client.policy_store.data_files:wrap_root_list function (data)
 opal_client.policy_store.liveness_probe module
 opal_client.policy_store.liveness_probe:LivenessProbeMixin class ()
 opal_client.policy_store.liveness_probe:LivenessProbeMixin.start_liveness_probe async function ()

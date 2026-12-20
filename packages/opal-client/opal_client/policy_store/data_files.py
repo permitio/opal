@@ -166,7 +166,7 @@ class StoredDataFiles:
         files = {} if self._full else dict(self._files)
         for folder in BundleUtils.sorted_data_modules_to_delete(bundle):
             files.pop(_file_path(str(folder)), None)
-        for module in BundleUtils.sorted_data_modules_to_load(bundle):
+        for module in bundle.data_modules:
             path = _file_path(module.path)
             if _is_json(module, path, bundle.hash):
                 files[path] = module.data

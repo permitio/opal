@@ -163,7 +163,8 @@ must install it itself: the packages no longer do.
     the settings file); `commit_local_git` and `validate_tar_or_throw` of
     `TarFileToLocalGitExtractor`; `Formatter.limit_len` in `opal_common.logging_utils.formatter`;
     `OpalCommonConfig.PROCESS_NAME`; `OpalCommonConfig.ENABLE_DATADOG_APM` (opal-server reads
-    `OpalServerConfig.ENABLE_DATADOG_APM`); and the parameters `filterable_gen` of
+    `OpalServerConfig.ENABLE_DATADOG_APM`); `BundleUtils.sorted_data_modules_to_load`, which
+    returned `PolicyBundle.data_modules` in the order they had; and the parameters `filterable_gen` of
     `CommitViewer.get_node`, `ssh_key_file_path` of `RepoCloner` and `ignore` of
     `BundleUtils.sorted_policy_modules_to_load`.
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
@@ -1132,8 +1133,12 @@ names that are gone are under [Removed](#removed).
   `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, when the OAuth server answered a 5xx status with a JSON body,
   the client failed with a `KeyError` and did not store the policy or data until the next update.
   Now it tries again, as when OPA itself answers 5xx, and a WARNING gives the status. Credentials
-  that the OAuth server refuses are not sent again until the next update. See
+  that the OAuth server refuses are not sent again until the next update. An answer with status 200
+  but no token in it counts as an error that may pass too. See
   [`OPAL_POLICY_STORE_AUTH_OAUTH_SERVER`](/getting-started/configuration#opal_policy_store_auth_oauth_server).
+- **The OAuth server may leave out `expires_in`**, which is optional in OAuth 2.0. The client failed
+  with a `KeyError` on such an answer. Now it uses the token for 60 seconds, and when OPA answers 401
+  to it sooner, it gets a new token and sends the request once more.
 
 #### Dependencies and images
 

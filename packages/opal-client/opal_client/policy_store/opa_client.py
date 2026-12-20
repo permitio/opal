@@ -78,6 +78,8 @@ class _OAuthToken(TypedDict):
 
     token: str | None
     expires: float
+    #: Whether the OAuth server did not say how long the token is valid.
+    is_lifetime_assumed: bool
 
 
 def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
@@ -105,6 +107,11 @@ _ERROR_REPLY_EXCERPT_LENGTH = 200
 
 #: How many changes of the data files go into one request.
 _CHANGES_PER_PATCH = 1000
+
+#: How long an OAuth token is used when the server leaves out ``expires_in``, which is optional.
+#: Short, so that the token is seldom sent after it expired, and long enough for the writes of an
+#: update to share one. If it expires sooner, OPA's 401 makes the client ask for a new one.
+_ASSUMED_TOKEN_LIFETIME_SECONDS = 60
 
 
 def _error_reply_detail(body: str) -> object:
@@ -155,20 +162,52 @@ async def proxy_response_unless_invalid(
     return await proxy_response(raw_response)
 
 
-def _refuse_token_error(oauth_response: aiohttp.ClientResponse) -> None:
-    """Accept the OAuth server's reply for its status.
+async def _read_token_reply(reply: aiohttp.ClientResponse) -> _OAuthToken:
+    """The token in the OAuth server's reply.
 
     Raises:
-        UnexpectedStatusError: the status is an error. The message leaves the reply out, since
-            a server may repeat the client's credentials in it.
+        UnexpectedStatusError: the status is an error.
+        aiohttp.ClientPayloadError: the reply has no token in it, which may pass.
+
+    The messages leave the reply out, since it may hold a token or the client's credentials.
     """
-    if not oauth_response.ok:
-        msg = (
-            "The OAuth server set in OPAL_POLICY_STORE_AUTH_OAUTH_SERVER gave no access token: "
-            f"it answered with status {oauth_response.status}"
-        )
+    msg = (
+        "The OAuth server set in OPAL_POLICY_STORE_AUTH_OAUTH_SERVER gave no access token: "
+        f"it answered with status {reply.status}"
+    )
+    if not reply.ok:
         logger.warning(msg)
-        raise UnexpectedStatusError(msg, oauth_response.status)
+        raise UnexpectedStatusError(msg, reply.status)
+
+    try:
+        content = json.loads(await reply.read())
+    except ValueError:
+        content = None
+    token = content.get("access_token") if isinstance(content, dict) else None
+    if not isinstance(content, dict) or not isinstance(token, str) or not token:
+        msg = f"{msg}, without an access_token in a JSON object"
+        raise aiohttp.ClientPayloadError(msg)
+
+    try:
+        # some servers send the number as a string
+        lifetime = float(content["expires_in"])
+    except KeyError, TypeError, ValueError:
+        logger.info(
+            "got access_token with no lifetime, using it for {} seconds",
+            _ASSUMED_TOKEN_LIFETIME_SECONDS,
+        )
+        return {
+            "token": token,
+            "expires": time.time() + _ASSUMED_TOKEN_LIFETIME_SECONDS,
+            "is_lifetime_assumed": True,
+        }
+    logger.info("got access_token, expires in {:.0f} seconds", lifetime)
+    return {
+        "token": token,
+        # refresh token before it expires, lets subtract 10 seconds
+        "expires": time.time() + lifetime - 10,
+        "is_lifetime_assumed": False,
+    }
 
 
 class OpaTransactionLogState:
@@ -548,7 +587,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self._oauth_client_id = oauth_client_id
         self._oauth_client_secret = oauth_client_secret
         self._oauth_server = oauth_server
-        self._oauth_token_cache: _OAuthToken = {"token": None, "expires": 0}
+        self._oauth_token_cache: _OAuthToken = {
+            "token": None,
+            "expires": 0,
+            "is_lifetime_assumed": False,
+        }
         self._tls_client_cert = tls_client_cert
         self._tls_client_key = tls_client_key
         self._tls_ca = tls_ca
@@ -639,15 +682,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
                     auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
                 ) as oauth_response:
-                    _refuse_token_error(oauth_response)
-                    response = await oauth_response.json()
-                    logger.info("got access_token, expires in {} seconds", response["expires_in"])
-
-                    return {
-                        # refresh token before it expires, lets subtract 10 seconds
-                        "expires": time.time() + response["expires_in"] - 10,
-                        "token": response["access_token"],
-                    }
+                    return await _read_token_reply(oauth_response)
             except aiohttp.ClientError as e:
                 logger.warning("OAuth server connection error: {err}", err=describe_error(e))
                 raise
@@ -669,6 +704,35 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         return headers
 
+    def _opa_session(self) -> aiohttp.ClientSession:
+        """A session for a request to OPA with the headers of ``_get_auth_headers``."""
+        return aiohttp.ClientSession(trust_env=True, middlewares=(self._renew_refused_token,))
+
+    async def _renew_refused_token(
+        self, request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+    ) -> aiohttp.ClientResponse:
+        """Sends a request, and once more with a new token if OPA answers 401 to its OAuth token.
+
+        Only for a token whose lifetime is not known, which may have expired. Any other that OPA
+        refuses would be refused again.
+        """
+        response = await handler(request)
+        # aiohttp leaves the header out of a request that was redirected to another host
+        refused = request.headers.get("Authorization")
+        if (
+            response.status != status.HTTP_401_UNAUTHORIZED
+            or refused is None
+            or not self._oauth_token_cache["is_lifetime_assumed"]
+        ):
+            return response
+        response.release()
+        # unless another request has got a new one since
+        if refused == f"Bearer {self._oauth_token_cache['token']}":
+            logger.info("OPA refused the access_token, whose lifetime is not known")
+            self._oauth_token_cache["token"] = None
+        request.headers.update(await self._get_auth_headers())
+        return await handler(request)
+
     @override
     @affects_transaction
     @retry(**RETRY_CONFIG)
@@ -685,9 +749,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 policy_id,
             )
             return None
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -713,9 +775,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     @retry(**RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -734,9 +794,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**RETRY_CONFIG)
     async def get_policies(self) -> dict[str, str]:
         """Return the policy modules in OPA by id, without OPA's own and the health check."""
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -766,9 +824,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             )
             return None
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -1070,9 +1126,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         Or, with ``only_if_absent``, where it has nothing: otherwise its status is 304.
         """
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
                 if only_if_absent:
@@ -1121,9 +1175,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             return response
 
     async def _patch_data(self, path: str, actions: object) -> Response:
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
                 headers["Content-Type"] = "application/json-patch+json"
@@ -1162,9 +1214,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         if not path:
             return await self._put_data(path, {})
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -1204,9 +1254,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             headers = await self._get_auth_headers()
 
             async with (
-                aiohttp.ClientSession(
-                    trust_env=True,
-                ) as session,
+                self._opa_session() as session,
                 session.get(
                     f"{self._opa_url}/data{path}",
                     headers=headers,
@@ -1244,9 +1292,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             headers = await self._get_auth_headers()
 
             async with (
-                aiohttp.ClientSession(
-                    trust_env=True,
-                ) as session,
+                self._opa_session() as session,
                 session.post(
                     f"{self._opa_url}/data/{path}",
                     data=json.dumps(opa_input),

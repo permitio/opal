@@ -1,7 +1,6 @@
 from pathlib import Path
 
 from opal_common.schemas.policy import (  # noqa: TC002  # inspect.signature evaluates annotations
-    DataModule,
     PolicyBundle,
     RegoModule,
 )
@@ -29,19 +28,6 @@ class BundleUtils:
                 return BundleUtils.MAX_INDEX
 
         return sorted(bundle.policy_modules, key=key_function)
-
-    @staticmethod
-    def sorted_data_modules_to_load(bundle: PolicyBundle) -> list[DataModule]:
-        """Data modules sorted according to manifest."""
-        manifest_paths = [Path(path) for path in bundle.manifest]
-
-        def key_function(module: DataModule) -> int:
-            try:
-                return manifest_paths.index(Path(module.path))
-            except ValueError:
-                return BundleUtils.MAX_INDEX
-
-        return sorted(bundle.data_modules, key=key_function)
 
     @staticmethod
     def sorted_policy_modules_to_delete(bundle: PolicyBundle) -> list[Path]:
