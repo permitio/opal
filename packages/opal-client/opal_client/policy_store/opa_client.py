@@ -1290,7 +1290,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     ) -> Response:
         path = self._safe_data_module_path(path)
         keys = parse_data_path(path)
-        data = policy_store_json(policy_data if keys else wrap_root_list(policy_data))
+        # in a thread: a large document takes seconds
+        data = await asyncio.to_thread(
+            policy_store_json, policy_data if keys else wrap_root_list(policy_data)
+        )
         async with self._lock_data(keys):
             response = await self._put_data(path, data)
             self._note_data_update(keys)
@@ -1338,7 +1341,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     ) -> Response:
         """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data."""
         path = self._safe_data_module_path(path)
-        actions = policy_store_json(policy_data)
+        actions = await asyncio.to_thread(policy_store_json, policy_data)
         async with self._lock_data(parse_data_path(path)):
             response = await self._patch_data(path, actions)
             # OPA took it, so it is a list of JSON-patch actions

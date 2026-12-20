@@ -6,10 +6,13 @@ field and a null field evaluate differently, so writing the nulls would
 change what policies decide. On, data reaches OPA exactly as the source
 sent it. JSON-patch operations keep the nulls of their values when on, and
 leave out their unset fields (``from``) either way. The offline-mode copy
-holds what OPA was sent.
+holds what OPA was sent. For a large document that takes seconds, in which
+the client goes on with its other work.
 """
 
+import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator
 
 import pytest
@@ -19,6 +22,7 @@ from aiohttp.test_utils import TestServer
 from opal_client import client as client_module
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
+from opal_client.policy_store import opa_client
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.schemas.store import JSONPatchAction
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -102,6 +106,28 @@ async def test_patch_writes_the_values(
     )
 
     assert opa.bodies == [("PATCH", [{"op": "add", "path": "/alice", "value": expected_value}])]
+
+
+@pytest.mark.asyncio
+async def test_the_client_does_other_work_while_data_is_prepared_for_opa(
+    opa: OpaStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+
+    def wait_for_other_work(data: object) -> object:
+        other_work = threading.Event()
+        loop.call_soon_threadsafe(other_work.set)
+        assert other_work.wait(2), "the event loop stood still"
+        return data
+
+    monkeypatch.setattr(opa_client, "policy_store_json", wait_for_other_work)
+    client = _client(opa)
+    actions = [{"op": "add", "path": "/alice", "value": {}}]
+
+    await client.set_policy_data({}, path="/users")
+    await client.patch_policy_data(actions, path="/users")
+
+    assert opa.bodies == [("PUT", {}), ("PATCH", actions)]
 
 
 @pytest.mark.parametrize(("keep", "logged"), [(False, True), (True, False)])
