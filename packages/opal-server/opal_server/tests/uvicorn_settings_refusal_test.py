@@ -2,8 +2,8 @@
 
 A worker that cannot read one of its settings, or whose settings model takes
 no value it was given, ends with exit status 3, the error written once and
-with no Traceback: uvicorn's supervisor (0.50 and later) then stops instead of
-starting the worker again, which it does without end on any other status.
+with no Traceback: uvicorn's supervisor then stops instead of starting the
+worker again, which it does without end on any other status.
 ``opal-server run`` reads the settings before it starts uvicorn, and
 gunicorn's master before it starts a worker; uvicorn run directly has
 neither.

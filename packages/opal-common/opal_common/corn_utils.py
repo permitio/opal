@@ -1,6 +1,5 @@
 """Utilities to run UVICORN / GUNICORN."""
 
-import inspect
 import multiprocessing
 import os
 import sys
@@ -92,8 +91,7 @@ def run_uvicorn(
     """Serve the application at ``app_path`` with uvicorn.
 
     A start that fails ends the process with uvicorn's exit code for it, 3.
-    With several workers, uvicorn before 0.50 starts them again instead, and
-    with ``kwargs`` too ``uvicorn.run`` returns.
+    With several workers and ``kwargs``, ``uvicorn.run`` returns instead.
 
     Args:
         app_path: The application's import string, ``module:attribute``.
@@ -129,11 +127,7 @@ def _run_uvicorn_workers(app_path: str, options: dict[str, Any]) -> None:
     from uvicorn.supervisors import Multiprocess  # noqa: PLC0415  # optional dependency
 
     config = uvicorn.Config(app_path, **options)
-    arguments: dict[str, Any] = {"sockets": [config.bind_socket()]}
-    if "target" in inspect.signature(Multiprocess).parameters:
-        # uvicorn before 0.51
-        arguments["target"] = uvicorn.Server(config).run
-    supervisor = Multiprocess(config, **arguments)
+    supervisor = Multiprocess(config, sockets=[config.bind_socket()])
     supervisor.run()
     if any(worker.process.exitcode == START_REFUSED_EXIT_CODE for worker in supervisor.processes):
         sys.exit(START_REFUSED_EXIT_CODE)
