@@ -156,7 +156,7 @@ def sh_starts(monkeypatch: pytest.MonkeyPatch) -> ShStarts:
     def _popen(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         # In subprocess.Popen's place for every caller: text mode or bytes, as asked.
         proc = cast("subprocess.Popen[Any]", popen(args, *rest, **kwargs))
-        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT]:
+        if list(args[:3]) == [git_cli.SH, "-c", git_cli._STATUS_SCRIPT]:
             made.append(proc)
         return proc
 
@@ -625,10 +625,10 @@ def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
     held_sh.write_text(
         "#!/bin/sh\n"
         f'while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done\n'
-        f'exec {git_cli._SH} "$@"\n'
+        f'exec {git_cli.SH} "$@"\n'
     )
     held_sh.chmod(0o755)
-    monkeypatch.setattr(git_cli, "_SH", str(held_sh))
+    monkeypatch.setattr(git_cli, "SH", str(held_sh))
     made, _ = sh_starts
     undo = _sh_wait_fails(monkeypatch, made, after=lambda _sh: None)
     clone = _clone(git_origin, tmp_path)
@@ -820,7 +820,7 @@ def test_sh_and_git_get_what_the_event_loop_s_process_start_gave_them(
     popen = subprocess.Popen
 
     def _popen(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[Any]:
-        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT]:
+        if list(args[:3]) == [git_cli.SH, "-c", git_cli._STATUS_SCRIPT]:
             calls.append((list(args), dict(kwargs)))
         return popen(args, *rest, **kwargs)
 

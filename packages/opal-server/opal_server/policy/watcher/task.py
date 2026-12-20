@@ -148,9 +148,6 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
 
     def __init__(self, policy_source: BasePolicySource, *args: Any, **kwargs: Any) -> None:
         self._watcher = policy_source
-        # At most one check runs and one waits (see trigger).
-        self._check_lock = asyncio.Lock()
-        self._check_waiting = False
         super().__init__(*args, **kwargs)
 
     @override
@@ -179,9 +176,10 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
 
     @override
     async def stop(self) -> None:
-        """Stop the policy source, then every policy watcher task."""
-        await self._watcher.stop()
-        return await super().stop()
+        """Stop the policy source, and every policy watcher task."""
+        # Together: a webhook's check that waits for a poll to end must be gone
+        # by then, rather than start a fetch of its own.
+        await asyncio.gather(self._watcher.stop(), super().stop())
 
     @override
     async def trigger(self, topic: Topic, data: object) -> None:
@@ -190,15 +188,7 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
         The trigger is a webhook, which needs no secret when
         POLICY_REPO_WEBHOOK_SECRET is unset.
 
-        At most one check runs and one waits. A trigger that comes while
-        one waits is served by that one, which starts after it came, and
-        returns at once, so a burst of webhooks costs at most two
-        checks.
+        A burst of webhooks costs at most two checks, polls included
+        (BasePolicySource.check_for_changes).
         """
-        if self._check_waiting:
-            logger.debug("A policy check is already waiting; this trigger joins it")
-            return
-        self._check_waiting = True
-        async with self._check_lock:
-            self._check_waiting = False
-            await self._watcher.check_for_changes()
+        await self._watcher.check_for_changes()

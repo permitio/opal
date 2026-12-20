@@ -253,8 +253,8 @@ async def publish_changed_directories(
     """
     # On a thread: it diffs the commits (or walks the tree) through git
     # processes for as long as the diff or the tree is large. On a Repo of its
-    # own: the watcher's (and its git cat-file processes) stays the loop's,
-    # which a webhook's pull may be using meanwhile.
+    # own: a Repo (and its git cat-file processes) is for one thread at a time,
+    # and the watcher's is its pulls'.
     notification = await run_sync(
         _policy_update_in_a_repo_of_its_own,
         new_commit.repo.git_dir,

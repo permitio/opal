@@ -570,7 +570,7 @@ def _hold_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> 
 
     def _once_trapped(args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         proc = popen(args, *rest, **kwargs)
-        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT] and (command in args[3:]):
+        if list(args[:3]) == [git_cli.SH, "-c", git_cli._STATUS_SCRIPT] and (command in args[3:]):
             deadline = time.monotonic() + 30
             while not held.trapped.exists():
                 assert time.monotonic() < deadline, "the held git never started"

@@ -51,6 +51,7 @@ import pytest
 from ddtrace.trace import Span, Tracer
 from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.async_utils import run_sync
+from opal_common.git_utils import process_group
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import (
@@ -552,7 +553,7 @@ def _free_once_a_stop_returns(probe: Callable[[], bool]) -> bool:
     before the last of them has closed its copy of the lock. Linux reads
     /proc, where a member is a zombie only once its files are closed.
     """
-    if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
+    if process_group.EPERM_MEANS_NO_LIVE_MEMBER:
         return _wait_for(probe)
     return probe()
 
@@ -3557,7 +3558,7 @@ def test_repack_argv_writes_no_oom_score_where_there_is_none(
     argv = git_fetcher._repack_argv("/usr/bin/git", "/clones/x")
     assert argv[:2] == ["/bin/sh", "-c"]
     assert "oom_score_adj" not in argv[2]
-    assert argv[2].startswith(git_cli.WATCHDOG_SCRIPT)
+    assert argv[2].startswith(process_group.WATCHDOG_SCRIPT)
 
 
 @pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")

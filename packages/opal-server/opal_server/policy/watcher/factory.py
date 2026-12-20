@@ -26,7 +26,7 @@ def setup_watcher_task(
     branch_name: str | None = None,
     ssh_key: str | None = None,
     polling_interval: int | None = None,
-    request_timeout: int | None = None,
+    request_timeout: float | None = None,
     policy_bundle_token: str | None = None,
     policy_bundle_token_id: str | None = None,
     policy_bundle_server_type: PolicyBundleServerType | None = None,
@@ -49,7 +49,9 @@ def setup_watcher_task(
         branch_name(str):  name of remote branch in git to pull
         ssh_key (str, optional): private ssh key used to gain access to the cloned repo
         polling_interval(int):  how many seconds need to wait between polling
-        request_timeout(int):  how many seconds need to wait until timeout
+        request_timeout(float):  the seconds the first clone of a Git source gets, its
+            retries included; 0 for no limit. Defaults to POLICY_REPO_CLONE_TIMEOUT, which
+            is unset by default: then each try gets 5 times POLICY_REPO_FETCH_TIMEOUT
         policy_bundle_token(int):  auth token to include in connections to OPAL server.
             Defaults to POLICY_BUNDLE_SERVER_TOKEN.
         policy_bundle_token_id(int):  id token to include in connections to OPAL server.
@@ -113,6 +115,7 @@ def setup_watcher_task(
             ssh_key=ssh_key,
             polling_interval=polling_interval,
             request_timeout=request_timeout,
+            fetch_timeout=opal_server_config.POLICY_REPO_FETCH_TIMEOUT,
         )
     elif source_type == PolicySourceTypes.Api:
         remote_source_url = load_conf_if_none(

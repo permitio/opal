@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import loguru
 from loguru import logger
+from opal_common.logging_utils.errors import describe_error
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -24,6 +26,39 @@ async def run_sync[**P_args, T_result](
             await run_sync(sync_function_that_takes_time_to_run, 1, arg2=5)
     """
     return await asyncio.get_event_loop().run_in_executor(None, partial(func, *args, **kwargs))
+
+
+async def run_to_its_end[T](
+    func: Callable[[], T], *, on_cancel: Callable[[], object] | None = None
+) -> T:
+    """Run ``func`` in an executor; a cancelled caller ends only once it has returned.
+
+    Cancelling does not stop a thread: the caller keeps what it holds, such as a
+    lock, until the thread is done with what that guards.
+
+    Args:
+        func: The blocking function to run.
+        on_cancel: Called on the event loop when the caller is cancelled, to
+            have ``func`` return soon.
+    """
+    # The executor's future, not a task: an event loop that closes cancels its
+    # tasks, and a cancelled one would look done with its thread still running.
+    running = asyncio.get_running_loop().run_in_executor(None, func)
+    try:
+        await asyncio.wait({running})
+    except asyncio.CancelledError:
+        if on_cancel is not None:
+            on_cancel()
+        while not running.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({running})
+        if (error := running.exception()) is not None:
+            logger.info(
+                "The work of a cancelled task ended with {error}",
+                error=describe_error(error),
+            )
+        raise
+    return running.result()
 
 
 class TasksPool:

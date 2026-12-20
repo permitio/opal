@@ -289,10 +289,22 @@ class OpalServerConfig(Confi):
         description="Path of the directory holding the '.manifest' file (new fashion), or of the "
         "manifest file itself (old fashion). Repo's root is used by default",
     )
-    POLICY_REPO_CLONE_TIMEOUT = confi.int(
+    POLICY_REPO_FETCH_TIMEOUT = confi.float(
+        "POLICY_REPO_FETCH_TIMEOUT",
+        120.0,
+        description="Seconds a git fetch of the policy repository gets, outside scopes mode "
+        "(0 = no limit). git is stopped once they are over, with every process it started; "
+        "the server logs an ERROR and fetches again at the next poll or webhook. A scope's "
+        "fetch has SCOPES_GIT_FETCH_TIMEOUT.",
+    )
+    POLICY_REPO_CLONE_TIMEOUT: float | None = confi.float(
         "POLICY_REPO_CLONE_TIMEOUT",
-        0,
-        description="The timeout for cloning the policy repository (0 means wait forever)",
+        None,
+        description="Seconds the first clone of the policy repository gets, its retries "
+        "included, outside scopes mode: git is stopped once they are over, and the server "
+        "shuts down. When unset (the default), each try gets 5 times "
+        "POLICY_REPO_FETCH_TIMEOUT, and the clone is tried again until it succeeds; 0 means "
+        "no limit at all. A scope's clone has SCOPES_GIT_CLONE_TIMEOUT.",
     )
     SCOPES_GIT_FETCH_TIMEOUT = confi.float(
         "SCOPES_GIT_FETCH_TIMEOUT",

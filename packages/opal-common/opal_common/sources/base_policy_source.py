@@ -23,6 +23,10 @@ class _PollingTask(Protocol):
 class BasePolicySource:
     """Base class to support git and api policy source.
 
+    The source's clone has one user at a time: the first load, a poll and a
+    webhook's check each hold ``_update_lock`` from their first request to the
+    callbacks.
+
     Args:
         remote_source_url(str | None): the base address to request the policy from; None
             when it is unset
@@ -40,6 +44,9 @@ class BasePolicySource:
         self._on_new_policy_callbacks: list[OnNewPolicyCallback] = []
         self._polling_interval = polling_interval
         self._polling_task: asyncio.Task[None] | None = None
+        # At most one check runs and one waits (check_for_changes).
+        self._update_lock = asyncio.Lock()
+        self._check_waiting = False
         self.remote_source_url = remote_source_url
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
         self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111  # see above
@@ -60,7 +67,28 @@ class BasePolicySource:
         raise NotImplementedError
 
     async def check_for_changes(self) -> None:
-        """Trigger check for policy change."""
+        """Check the remote for changes, once whatever uses the clone now is done.
+
+        At most one check runs and one waits. A check asked for while one
+        waits is served by that one, which starts after it was asked for, and
+        returns at once: however many webhooks and polls come during a slow
+        fetch, one more follows it.
+        """
+        if self._check_waiting:
+            logger.debug("A policy check is already waiting; this one joins it")
+            return
+        self._check_waiting = True
+        try:
+            await self._update_lock.acquire()
+        finally:
+            self._check_waiting = False
+        try:
+            await self._check_for_changes()
+        finally:
+            self._update_lock.release()
+
+    async def _check_for_changes(self) -> None:
+        """One check of the remote, under ``_update_lock``."""
         raise NotImplementedError
 
     async def run(self) -> None:

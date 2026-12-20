@@ -248,6 +248,10 @@ You may use polling by defining the following environment variable to a value di
 | :-------------------------------- | :--------------------------------------------------------- |
 | OPAL_POLICY_REPO_POLLING_INTERVAL | the interval in seconds to use for polling the policy repo |
 
+A fetch that takes longer than
+[`OPAL_POLICY_REPO_FETCH_TIMEOUT`](/getting-started/configuration#opal_policy_repo_fetch_timeout)
+(120 seconds by default) is stopped, and the next poll or webhook fetches again.
+
 A server that only polls still takes webhooks on `POST /webhook`, so it needs
 `OPAL_POLICY_REPO_WEBHOOK_SECRET` too: set any random secret of at least 16 characters
 (`opal-server generate-secret` makes one), with no webhook to set up. See

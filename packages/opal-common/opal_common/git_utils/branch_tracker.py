@@ -1,10 +1,10 @@
 import os  # noqa: TC003  # inspect.signature evaluates annotations
-from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
-from git import GitCommandError, Head, Remote, Repo
+from git import GitCommandError, GitError, Head, Remote, Repo
 from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
+from opal_common.git_utils.clone_git import CloneGit, GitStoppedError, GitTimeoutError
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.url_credentials import (
@@ -15,7 +15,13 @@ from opal_common.git_utils.url_credentials import (
 from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
-from tenacity import retry, stop_after_attempt, wait_fixed
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    sleep_using_event,
+    stop_after_attempt,
+    wait_fixed,
+)
 
 # The fetch record of a policy repo clone: a file in its .git whose mtime is
 # when its last successful fetch of the tracked branch (BranchTracker.pull),
@@ -77,8 +83,10 @@ class BranchTracker:
         ssh_key: str | None = None,
         *,
         repo_url: str | None = None,
+        git: CloneGit | None = None,
+        fetch_timeout: float = 0,
     ) -> None:
-        """[summary].
+        """Check the branch out; blocking, as git is.
 
         Args:
             repo (Repo): a git repo in which we want to track the latest commit of a branch
@@ -93,6 +101,10 @@ class BranchTracker:
                 first fetch finds it in the clone's config. When given, the
                 remote's URL loses any user and password an earlier
                 release's clone keeps in it now, not at the first fetch.
+            git (CloneGit, optional): what runs git in the clone, to stop it
+                with; by default, one of the tracker's own
+            fetch_timeout (float): seconds after which a fetch is stopped; 0
+                sets no limit
 
         Raises:
             GitFailedError: the branch cannot be checked out (checkout), or
@@ -103,9 +115,16 @@ class BranchTracker:
         self._remote_name = remote_name
         self._ssh_key = ssh_key
         self._repo_url = repo_url
-        self._retry_config: dict[str, Any] = (
-            retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        )
+        self._git = git if git is not None else CloneGit(repo.working_dir)
+        self._fetch_timeout = fetch_timeout
+        self._gc_failed = False
+        self._retry_config: dict[str, Any] = {
+            # A fetch that timed out is tried again by the next check, not
+            # here, which would double the time the clone is held.
+            "retry": retry_if_not_exception_type((GitTimeoutError, GitStoppedError)),
+            "sleep": sleep_using_event(self._git.stopping),
+            **(retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG),
+        }
 
         self.checkout()
         self._save_latest_commit_as_prev_commit()
@@ -133,6 +152,11 @@ class BranchTracker:
         (record_fetch) is dated: GET /policy reads it to tell how recently
         the clone saw the remote's branch.
 
+        A pull that is stopped, at any point, leaves a clone that the next one
+        brings to the remote's. The branch moves only once all of the commit
+        is in the clone, so what reads the clone by commit, as GET /policy
+        does, never finds half of an update.
+
         Returns:
             pull_result (bool, Commit, Commit): a tuple consisting of:
                 has_changes (bool): whether the tracked branch moved
@@ -144,13 +168,14 @@ class BranchTracker:
                 cannot be given the SSH settings or the URL's user and
                 password (a newline or NUL in them, or a GIT_CONFIG_COUNT
                 in the environment that is not a count).
+            GitTimeoutError: the fetch ran past ``fetch_timeout`` and was stopped.
             GitCommandError: the fetch failed on its last try (the branch
                 is gone from the remote, say), which leaves the clone as it
                 was, or the reset failed.
         """
         remote_head = self._fetch()
         if remote_head.hexsha != self.latest_commit.hexsha:
-            self._repo.git.reset("--hard", remote_head.hexsha)
+            self._git.run("reset", "--quiet", "--hard", remote_head.hexsha)
         record_fetch(self._repo.git_dir)
 
         prev = self._prev_commit
@@ -189,12 +214,49 @@ class BranchTracker:
             raise GitFailedError(e) from e
         self._forget_url_credentials(remote, repo_url)
 
-        def _inner_fetch() -> None:
-            with remote.repo.git.custom_environment(**env):
-                remote.fetch(refspec)
-
-        retry(**self._retry_config)(_inner_fetch)()
+        # --no-auto-gc: the gc that fetch starts detaches, and would outlive a
+        # stop and this server (collect_garbage runs it instead).
+        retry(**self._retry_config)(self._git.run)(
+            "fetch",
+            "--quiet",
+            "--no-auto-gc",
+            "--",
+            remote.name,
+            refspec,
+            env=env,
+            timeout=self._fetch_timeout,
+            timeout_setting="OPAL_POLICY_REPO_FETCH_TIMEOUT",
+        )
         return self._repo.commit(remote_ref)
+
+    def collect_garbage(self) -> None:
+        """Run ``git gc --auto``, which repacks the clone once it holds enough loose objects.
+
+        For after the pulls that brought commits. It has the time limit of a
+        fetch. One that fails is logged, and not run again by this tracker:
+        the clone serves all the same.
+        """
+        if self._gc_failed:
+            return
+        try:
+            self._git.run(
+                "gc",
+                "--auto",
+                "--quiet",
+                # It would outlive a stop, and this server.
+                config=("gc.autoDetach=false",),
+                timeout=self._fetch_timeout,
+                timeout_setting="OPAL_POLICY_REPO_FETCH_TIMEOUT",
+            )
+        except GitStoppedError:
+            raise
+        except (GitError, OSError) as e:
+            self._gc_failed = True
+            logger.warning(
+                "Could not repack the policy repo clone; it is not tried again until the "
+                "server restarts, and the clone takes more disk meanwhile: {error}",
+                error=str(e),
+            )
 
     def _forget_url_credentials(self, remote: Remote, repo_url: str) -> None:
         """Give ``remote`` the URL ``repo_url`` without the user and password of an http(s) URL.
@@ -227,20 +289,22 @@ class BranchTracker:
         )
         metrics.increment("opal_server.policy_repo.history_rewritten")
 
-    def checkout(self) -> str:
-        """Checkouts the desired branch; git's output.
+    def checkout(self) -> None:
+        """Checkouts the desired branch.
+
+        It replaces what is in the working tree, which can be half of a
+        checkout that was stopped: the clone holds no work of its own.
 
         Raises:
             GitFailedError: the branch name is not one git takes for a branch
                 (_check_branch_name), or the checkout failed.
         """
         self._check_branch_name()
-        # "--": the name is the branch's, never a path to restore.
-        checkout_func = partial(self._repo.git.checkout, self._branch_name, "--")
-        attempt_checkout = retry(**self._retry_config)(checkout_func)
         try:
-            # GitPython's Git commands give their output as a str, typed Any.
-            return cast("str", attempt_checkout())
+            # "--": the name is the branch's, never a path to restore.
+            retry(**self._retry_config)(self._git.run)(
+                "checkout", "--quiet", "--force", self._branch_name, "--"
+            )
         except GitCommandError as e:
             branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
             # One line, no traceback: git's error can carry the URL's credentials.

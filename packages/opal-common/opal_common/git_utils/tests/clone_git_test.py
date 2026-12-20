@@ -1,0 +1,229 @@
+"""git in the policy repository's clone (CloneGit), with a ``git`` of the test's own on PATH.
+
+Its process group, its limit, its stop, and what is left in the clone after one.
+"""
+
+import asyncio
+import os
+import time
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from git import GitCommandError, GitError
+from opal_common.git_utils import clone_git
+from opal_common.git_utils.clone_git import CloneGit, GitTimeoutError
+from opal_common.git_utils.process_group import live_members
+from opal_common.tests.log_capture import capture_records
+
+_SETTING = "OPAL_A_TIMEOUT"
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    deadline = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < deadline, "condition never held"
+        await asyncio.sleep(0.01)
+
+
+class _FakeGit:
+    """A ``git`` first on PATH that runs a script of the test's."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder
+        self._started = folder / "started"
+
+    def runs(self, script: str) -> None:
+        """Have git run ``script`` (sh), once it has written its process group down."""
+        executable = self._folder / "git"
+        # Its parent is the sh that leads the group.
+        executable.write_text(
+            f'#!/bin/sh\necho "$PPID" > "{self._started}.new"\n'
+            f'mv "{self._started}.new" "{self._started}"\n{script}\n'
+        )
+        executable.chmod(0o755)
+
+    @property
+    def group(self) -> int | None:
+        """The process group of the git that ran last, None before the first."""
+        return int(self._started.read_text()) if self._started.exists() else None
+
+    async def starts(self) -> int:
+        """Wait until git runs; its process group."""
+        await _until(self._started.exists)
+        group = self.group
+        assert group is not None
+        return group
+
+
+@pytest.fixture
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _FakeGit:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return _FakeGit(folder)
+
+
+@pytest.fixture
+def clone(tmp_path: Path) -> Path:
+    clone = tmp_path / "clone"
+    (clone / ".git" / "refs" / "remotes" / "origin").mkdir(parents=True)
+    return clone
+
+
+def _locks(clone: Path) -> list[Path]:
+    return [
+        clone / ".git" / "index.lock",
+        clone / ".git" / "refs" / "remotes" / "origin" / "master.lock",
+    ]
+
+
+def _makes(locks: list[Path]) -> str:
+    return "\n".join(f': > "{lock}"' for lock in locks)
+
+
+def _fetch(git: CloneGit, timeout: float = 0) -> Callable[[], None]:
+    return partial(git.run, "fetch", timeout=timeout, timeout_setting=_SETTING)
+
+
+@pytest.mark.asyncio
+async def test_a_git_past_its_limit_is_stopped_with_the_processes_it_started(
+    fake_git: _FakeGit, clone: Path
+) -> None:
+    fake_git.runs("/bin/sleep 300 &\nwait")
+    git = CloneGit(clone)
+
+    async with asyncio.timeout(30):
+        with pytest.raises(GitTimeoutError, match=f"fetch .* 1 seconds .* {_SETTING}"):
+            await git.in_thread(_fetch(git, timeout=1))
+
+    group = fake_git.group
+    assert group is not None
+    assert not live_members(group)
+
+
+@pytest.mark.asyncio
+async def test_the_locks_of_a_git_that_had_to_be_killed_are_removed(
+    fake_git: _FakeGit, clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This git ignores the SIGTERM, on which git removes them; left, they fail every later one."""
+    monkeypatch.setattr(clone_git, "_TERM_GRACE_SECONDS", 0.2)
+    locks = _locks(clone)
+    fake_git.runs(f"trap '' TERM\n{_makes(locks)}\nexec /bin/sleep 300")
+    git = CloneGit(clone)
+    fetch = asyncio.create_task(git.in_thread(_fetch(git)))
+    group = await fake_git.starts()
+
+    await _until(lambda: all(lock.exists() for lock in locks))
+
+    with capture_records() as captured:
+        fetch.cancel()
+        async with asyncio.timeout(30):
+            with pytest.raises(asyncio.CancelledError):
+                await fetch
+
+    assert any("sending SIGKILL" in r["message"] for r in captured.deployed)
+    assert not live_members(group)
+    assert [lock for lock in locks if lock.exists()] == []
+
+    fake_git.runs("exit 0")
+    await git.in_thread(_fetch(git, timeout=30))
+
+
+@pytest.mark.asyncio
+async def test_the_locks_of_a_git_that_something_else_killed_are_removed(
+    fake_git: _FakeGit, clone: Path
+) -> None:
+    """The kernel, out of memory, say."""
+    locks = _locks(clone)
+    fake_git.runs(f"{_makes(locks)}\nkill -KILL $$")
+    git = CloneGit(clone)
+
+    with pytest.raises(GitCommandError):
+        await git.in_thread(_fetch(git))
+
+    assert [lock for lock in locks if lock.exists()] == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_git_raises_what_it_said(fake_git: _FakeGit, clone: Path) -> None:
+    fake_git.runs("echo 'fatal: no such branch' >&2\nexit 128")
+    git = CloneGit(clone)
+
+    with pytest.raises(GitCommandError, match="no such branch") as failed:
+        await git.in_thread(_fetch(git, timeout=30))
+
+    assert failed.value.status == 128
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_ends_once_its_git_is_gone(
+    fake_git: _FakeGit, clone: Path, tmp_path: Path
+) -> None:
+    """The clone is in use until then, also when the caller is cancelled again meanwhile.
+
+    git here takes the SIGTERM, and ends only once the test lets it.
+    """
+    told, release = tmp_path / "told", tmp_path / "release"
+    fake_git.runs(
+        f'trap \': > "{told}"\' TERM\nwhile [ ! -e "{release}" ]; do /bin/sleep 0.05; done'
+    )
+    git = CloneGit(clone)
+    fetch = asyncio.create_task(git.in_thread(_fetch(git)))
+    group = await fake_git.starts()
+
+    fetch.cancel()
+    await _until(told.exists)
+    fetch.cancel()
+    await asyncio.wait({fetch}, timeout=0.1)
+    ended_before_its_git = fetch.done()
+    release.touch()
+    async with asyncio.timeout(30):
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+
+    assert not ended_before_its_git
+    assert not live_members(group)
+
+    fake_git.runs("exit 0")
+    await git.in_thread(_fetch(git))
+
+
+@pytest.mark.asyncio
+async def test_no_git_runs_beside_one_that_outlived_its_kill(
+    fake_git: _FakeGit, clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One stuck in I/O can still write in the clone; the next runs once it is gone.
+
+    What it left is removed first. The stuck git is made up: no test can make
+    a process that SIGKILL does not end.
+    """
+    stuck = True
+    stop_group = clone_git.stop_group
+
+    def _outlived(*args: Any, **kwargs: Any) -> bool:
+        stop_group(*args, **kwargs)
+        return False
+
+    fake_git.runs("exec /bin/sleep 300")
+    git = CloneGit(clone)
+    with monkeypatch.context() as patch:
+        patch.setattr(clone_git, "stop_group", _outlived)
+        with pytest.raises(GitTimeoutError):
+            await git.in_thread(_fetch(git, timeout=0.5))
+    monkeypatch.setattr(clone_git, "live_members", lambda _group: stuck)
+    locks = _locks(clone)
+    for lock in locks:
+        lock.touch()
+    fake_git.runs("exit 0")
+
+    with pytest.raises(GitError, match="outlived its SIGKILL"):
+        await git.in_thread(_fetch(git))
+    kept = [lock for lock in locks if lock.exists()]
+    stuck = False
+    await git.in_thread(_fetch(git))
+
+    assert kept == locks
+    assert [lock for lock in locks if lock.exists()] == []

@@ -168,7 +168,7 @@ class _Broken(BasePolicySource):
         raise RuntimeError(msg)
 
     @override
-    async def check_for_changes(self) -> None:
+    async def _check_for_changes(self) -> None:
         pass
 
 

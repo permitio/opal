@@ -1,7 +1,7 @@
 """The SSH host key of the policy repository outside scopes mode, against a local sshd.
 
 Outside scopes mode the policy repository is cloned by RepoCloner and fetched
-by BranchTracker, git through GitPython.
+by BranchTracker.
 
 The first clone records the host's key beside the key file; a later
 fetch refuses a host whose key changed. A host the server user's own

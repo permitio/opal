@@ -14,7 +14,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import socket
 import stat
 import subprocess
@@ -41,6 +40,8 @@ from git import Repo
 from git.exc import GitCommandError
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.git_utils.kill_leftovers import killed_by_signal, remove_kill_leftovers
+from opal_common.git_utils.process_group import stop_group, watched_argv
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -2915,100 +2916,17 @@ def _remove_beside_reclaimed_clone(repo_path: Path) -> None:
 # grace, the SIGKILL wait and a sweep of the pack dir.
 _REPACK_STOP_SECONDS = _REPACK_TERM_GRACE_SECONDS + _REPACK_KILL_WAIT_SECONDS + 10.0
 _REMOVE_CLONE_POLL_SECONDS = 0.25
-_REPACK_GROUP_POLL_SECONDS = 0.01
-
-
-def _signal_repack_group(proc: subprocess.Popen[bytes], sig: int) -> None:
-    # The group id is sh's pid (start_new_session made it a session leader).
-    # Signalled only while that pid is unreaped (returncode None): a reaped
-    # leader's pid, and so its group id, could have been reused.
-    if proc.returncode is not None:
-        return
-    try:
-        os.killpg(proc.pid, sig)
-    except ProcessLookupError:
-        pass  # the whole group has already exited
-    except PermissionError as e:
-        if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
-            return  # macOS: every member has exited, none is reaped yet
-        # A member this process may not signal: the stop's wait for the group
-        # then runs out, and the repack counts its git as outliving the stop.
-        logger.warning(
-            "Could not signal the process group {pgid} of a scope clone repack: {err!r}",
-            pgid=proc.pid,
-            err=e,
-        )
 
 
 def _stop_repack(
     proc: subprocess.Popen[bytes], grace: float, what: str = "git of a scope repack"
 ) -> bool:
-    """Stop git's process group: SIGTERM, then SIGKILL after ``grace`` seconds.
+    """Stop a repack's git (process_group.stop_group); whether its whole group has exited.
 
-    SIGTERM git's process group, then SIGKILL it if still running after
-    ``grace`` seconds (``grace`` <= 0 kills at once). ``what`` names the git in
-    the INFO line of the stop.
-
-    Waits with communicate(), not wait(): it drains stderr (a child
-    blocked writing to a full pipe could not exit) and returns only once
-    every process holding the pipe has exited, pack-objects included.
-    After a SIGKILL it also waits for the watchdog, which holds no stderr:
-    the SIGKILL ends sh before sh can reap it, and until it is gone it
-    holds sh's copies of the repack's and the clone's lock (on macOS,
-    whose kill() answers for a member still exiting as for a zombie, the
-    wait can end a moment before it has closed them). Returns whether
-    they have all exited: False when one outlived the SIGKILL wait (stuck in
-    uninterruptible I/O), and so may still be renaming files.
+    False when a member outlived the SIGKILL wait (stuck in uninterruptible
+    I/O), and so may still be renaming files: the next repack sweeps them.
     """
-    if grace > 0:
-        _signal_repack_group(proc, signal.SIGTERM)
-        try:
-            proc.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "git (pid {pid}) of a scope clone repack still running {grace}s "
-                "after SIGTERM; sending SIGKILL",
-                pid=proc.pid,
-                grace=grace,
-            )
-        else:
-            logger.info(
-                "Stopped {what} (pid {pid}): SIGTERM was enough",
-                what=what,
-                pid=proc.pid,
-            )
-            return True
-    _signal_repack_group(proc, signal.SIGKILL)
-    deadline = time.monotonic() + _REPACK_KILL_WAIT_SECONDS
-    try:
-        proc.communicate(timeout=_REPACK_KILL_WAIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return _outlived_sigkill(proc)
-    while git_cli.live_members(proc.pid):
-        if time.monotonic() >= deadline:
-            return _outlived_sigkill(proc)
-        time.sleep(_REPACK_GROUP_POLL_SECONDS)
-    logger.info("Stopped {what} (pid {pid}) with SIGKILL", what=what, pid=proc.pid)
-    return True
-
-
-def _outlived_sigkill(proc: subprocess.Popen[bytes]) -> bool:
-    """Log the git that outlived its SIGKILL, and close the server's end of its stderr.
-
-    Nothing reads that stderr after a stop, and the SIGKILLed members die
-    before they write again. Left open, the pipe lasts until the Popen is
-    freed, which subprocess puts off while sh still runs.
-    """
-    logger.error(
-        "git (pid {pid}) of a scope clone repack still running {secs}s after "
-        "SIGKILL (stuck in uninterruptible I/O?); leaving its files for the "
-        "next repack to sweep",
-        pid=proc.pid,
-        secs=_REPACK_KILL_WAIT_SECONDS,
-    )
-    if proc.stderr is not None:
-        proc.stderr.close()
-    return False
+    return stop_group(proc, grace, kill_wait=_REPACK_KILL_WAIT_SECONDS, what=what)
 
 
 def _repack_clone(
@@ -3436,14 +3354,14 @@ def _tidy_refs(
     (git_repack, or git_pack_refs for a run of the ref steps alone).
 
     The locks a git left are removed only when it was stopped or killed by
-    a signal (git_cli.killed_by_signal): git removes its own when it exits
+    a signal (killed_by_signal): git removes its own when it exits
     with a status of its own, and a lock there then is another op's (a
     pack-refs exits 128 on a packed-refs.lock it finds, git config 255 on a
     config.lock). What cannot be removed keeps the repack recorded in the
     clone's lock file, for the next op on the clone to try again.
 
     That removal takes only the locks made since the step started, to the
-    second (git_cli.remove_kill_leftovers).
+    second (remove_kill_leftovers).
     """
     path = os.fspath(repo_path)
     git_dir = Path(repo_path) / ".git"
@@ -3482,7 +3400,7 @@ def _clean_up_ref_step(
     step: _RepackStep, repo_path: str | os.PathLike[str], step_started: float
 ) -> None:
     """Remove the locks a ref step's git left, made since the step started."""
-    step.removed(complete=git_cli.remove_kill_leftovers(Path(repo_path), made_since=step_started))
+    step.removed(complete=remove_kill_leftovers(Path(repo_path), made_since=step_started))
 
 
 def _run_ref_step(
@@ -3521,7 +3439,7 @@ def _run_ref_step(
         )
         return None
     err = _stderr_tail(stderr)
-    if git_cli.killed_by_signal(returncode):
+    if killed_by_signal(returncode):
         _clean_up_ref_step(step, repo_path, step_started)  # an OOM kill, say
     if returncode != 0:
         _emit_ref_step_failed(name.replace("-", "_"))
@@ -3693,7 +3611,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
     """Return ``argv`` under ``sh``, which starts the watchdog of the git command-line fetch.
 
     ``argv`` under ``sh``, which starts the watchdog the git command-line
-    fetch uses (git_cli.WATCHDOG_SCRIPT: the group ends itself when the process
+    fetch uses (process_group.WATCHDOG_SCRIPT: the group ends itself when the process
     that started it dies, its stdin a pipe from that process), and exits with
     the command's status (over 128 when a signal killed it).
 
@@ -3709,12 +3627,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
         if Path(_OOM_SCORE_ADJ_PATH).exists()
         else ""
     )
-    script = (
-        oom
-        + git_cli.WATCHDOG_SCRIPT
-        + '"$@"; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; exit "$s"'
-    )
-    return [_SH, "-c", script, "sh", *argv]
+    return watched_argv(argv, prelude=oom)
 
 
 def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
@@ -3743,7 +3656,6 @@ def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
 
 
 _OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
-_SH = "/bin/sh"
 
 
 def _indexed_packs(names: frozenset[str]) -> frozenset[str]:

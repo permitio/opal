@@ -199,7 +199,7 @@ async def test_each_failed_poll_logs_one_line(tmp_path: Path) -> None:
             pass
 
         @override
-        async def check_for_changes(self) -> None:
+        async def _check_for_changes(self) -> None:
             self.polls += 1
             if self.polls == 2:
                 polled_twice.set()

@@ -56,7 +56,6 @@ import signal
 import ssl
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -82,6 +81,18 @@ from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsp
 import pygit2
 from opal_common.confi.confi import FALSE_STRINGS
 from opal_common.confi.confi import config as settings_reader
+from opal_common.git_utils.kill_leftovers import (
+    file_names,
+    killed_by_signal,
+    partial_downloads,
+    remove_kill_leftovers,
+)
+from opal_common.git_utils.process_group import (
+    EPERM_MEANS_NO_LIVE_MEMBER,
+    SH,
+    WATCHDOG_SCRIPT,
+    live_members,
+)
 from opal_common.git_utils.url_credentials import (
     CREDENTIAL_ENV,
     CREDENTIAL_HELPER,
@@ -253,7 +264,6 @@ _CA_ENV = (("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH
 # helper. file (a local path or a file:// URL) only for a source that may be
 # local (_allowed_protocols).
 _REMOTE_PROTOCOLS = "http:https:ssh:git"
-_SH = "/bin/sh"
 # git runs under sh, which prints git's exit status on its stdout once git is
 # done. The status is read from there because waitpid cannot be trusted for it:
 # the scope preload runs in the gunicorn master, whose SIGCHLD handler reaps
@@ -261,31 +271,6 @@ _SH = "/bin/sh"
 # handler reaped first (_Reaper).
 # git's own stdout goes to /dev/null, so the status is all that sh's stdout
 # carries, and no status at all means sh was killed before git's came back.
-#
-# sh's stdin is a pipe from this process that nothing writes to. A watchdog in
-# sh's group reads it (on fd 3, as an asynchronous list's stdin is /dev/null)
-# and SIGKILLs the whole group at its end of file: when this process dies, or
-# closes the pipe. sh closes fd 3 before git starts, and SIGKILLs the watchdog
-# once git is done, and reaps it: left to pid 1 (sh's orphan once sh exits) it
-# would be a zombie in the group for as long as pid 1 takes, or for good under
-# a pid 1 that reaps nothing; wait's 2>/dev/null keeps the shell's "Killed"
-# out of git's stderr. The SIGTERM of a stop ends neither: the watchdog ignores
-# it, so a process that dies during the kill grace still takes git with it,
-# and sh traps it (a handler, which git does not inherit as it would an
-# ignored signal), so sh waits for git and reports its status, and is reaped
-# only once git is done. On macOS a kill(0) from a member of a group reaches
-# only that member and the members newer than it: there the watchdog's kill
-# takes git and what git started, but not sh, nor a git that sh starts after
-# it.
-#
-# WATCHDOG_SCRIPT is that start, shared with the repack (git_fetcher), whose sh
-# exits with git's status instead: $w is the watchdog's pid, for sh to SIGKILL
-# and reap once its command is done.
-WATCHDOG_SCRIPT = (
-    "exec 3<&0 </dev/null; "
-    "{ trap '' TERM; read -r _ <&3; kill -KILL 0; } >/dev/null 2>&1 & w=$!; "
-    "exec 3<&-; trap : TERM; "
-)
 _STATUS_SCRIPT = WATCHDOG_SCRIPT + (
     '"$@" >/dev/null; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; echo "$s"'
 )
@@ -400,35 +385,9 @@ _SSH_PORT = 22
 # The password of GitHub's https://<token>:x-oauth-basic@... URLs, whose user
 # is the token.
 _PASSWORD_OF_A_TOKEN_USER = "x-oauth-basic"  # noqa: S105  # GitHub's fixed, public marker, no secret
-# Left in a clone's .git by a git killed while it updated refs, or the clone's
-# config (a repack's git config). git removes its own on SIGTERM, not on
-# SIGKILL. Refs locks are found under refs/.
-# packed-refs.new is the packed-refs git writes (O_EXCL) while it holds
-# packed-refs.lock: left behind, it fails every later rewrite of packed-refs,
-# the ref deletions of a pruning fetch included.
-_GIT_DIR_LOCKS = (
-    "packed-refs.lock",
-    "packed-refs.new",
-    "FETCH_HEAD.lock",
-    "shallow.lock",
-    "index.lock",
-    "config.lock",
-)
 # What a clone's reflogs dir (logs/) is renamed to, plus a random suffix, by a
 # repack that removes it once it has let go of the clone (git_fetcher).
 REFLOGS_SET_ASIDE = "logs.removing-"
-# fetch's in-progress pack, renamed into place only once it is complete.
-_PACK_TEMP_PREFIX = "tmp_"
-# What git's dumb HTTP transport downloads into: a loose object's directory
-# (objects/00 to ff), where each object is written to <name>.temp (resumed,
-# by a later download, from <name>.prev), a pack's <name>.temp in
-# objects/pack, and a pack's index, tmp_pack_<hash>.idx, in objects itself.
-# Each is renamed into place only once complete.
-_LOOSE_OBJECTS_DIR_RE = re.compile(r"\A[0-9a-f]{2}\Z")
-_DOWNLOAD_TEMP_SUFFIXES = (".temp", ".prev")
-# A .keep that index-pack writes beside a fetched pack while fetch updates the
-# refs, so that no gc deletes it meanwhile: "fetch-pack <pid> on <host>".
-_FETCH_KEEP_RE = re.compile(r"\Afetch-pack [0-9]+ on .*\Z")
 _REMOTE_NAME_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 _GIT_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)")
 _GIT_FULL_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
@@ -1065,8 +1024,8 @@ def validate_git_cli_settings() -> None:
         raise ValueError(msg)
     _check_git_version()
     _check_git_pins()
-    if not os.access(_SH, os.X_OK):
-        msg = f"{_SH} is not executable: git runs under it, and scope sources are fetched with git"
+    if not os.access(SH, os.X_OK):
+        msg = f"{SH} is not executable: git runs under it, and scope sources are fetched with git"
         raise ValueError(msg)
     fetch_limit = _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
     if fetch_limit is None and _first_time_in_process("no fetch timeout"):
@@ -3225,7 +3184,7 @@ def _pack_leftovers(repo_path: Path) -> frozenset[Path]:
     """Return the files a fetch can leave behind in the clone's objects.
 
     The files a fetch can leave behind in the clone's objects: what it had
-    not finished downloading (_partial_downloads: a smart fetch's partial
+    not finished downloading (partial_downloads: a smart fetch's partial
     pack, and what git's dumb HTTP transport keeps of a download to resume
     it), and the ``.keep`` files of packs.
 
@@ -3233,12 +3192,12 @@ def _pack_leftovers(repo_path: Path) -> frozenset[Path]:
         OSError: a directory of them could not be listed (logged).
     """
     objects_dir = repo_path / ".git" / "objects"
-    downloads, listed = _partial_downloads(objects_dir)
+    downloads, listed = partial_downloads(objects_dir)
     if not listed:
         msg = f"could not list every directory of {objects_dir}"
         raise OSError(msg)
     pack_dir = objects_dir / "pack"
-    names = _file_names(pack_dir)
+    names = file_names(pack_dir)
     if names is None:
         msg = f"could not list {pack_dir}"
         raise OSError(msg)
@@ -3284,231 +3243,6 @@ def _remove_new_pack_leftovers(repo_path: Path, before: frozenset[Path]) -> bool
             continue
         logger.info("Removed {path}, left by a git fetch that failed", path=path)
     return complete
-
-
-# sh reports a death by signal N as 128 plus N.
-_SH_SIGNAL_BASE = 128
-# The highest signal number sh reports as 128 plus it; Linux's go to 64.
-_MAX_SIGNAL = 64
-
-
-def killed_by_signal(status: int | None) -> bool:
-    """Return whether a git exit ``status`` is a death by a signal.
-
-    Whether a git exit ``status`` is a death by a signal: no status at all
-    (git's sh was killed first), a negative one (a Popen's for a signal), or
-    sh's 128 plus the signal.
-
-    Not git's own 255, which some of its fatal paths exit with (a
-    config.lock it cannot take): what it left is its own to clean up,
-    and the locks it found held may be live.
-    """
-    if status is None or status < 0:
-        return True
-    return _SH_SIGNAL_BASE < status <= _SH_SIGNAL_BASE + _MAX_SIGNAL
-
-
-def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> bool:
-    """Remove what a git op killed by a signal can leave in a clone.
-
-    Remove what a git fetch, or a repack's git config or git pack-refs,
-    killed by a signal can leave in a clone; whether all of it is gone (False:
-    some of it could not be listed or removed, each logged).
-
-    With ``made_since`` (a ``time.time()``: when the killed git's step
-    started), a lock file or packed-refs.new is removed only when it was last
-    written at that second or later, as the step's own would be; an older one
-    is not the step's, and is left, logged at INFO. Seconds, not finer, since a
-    filesystem may keep no more.
-
-    Run only by the holder of the clone's lock, with no other op's process
-    left, and only inside this clone's git dir: the lock files of the refs
-    it was updating, of packed-refs, FETCH_HEAD, shallow, the index and the
-    config, the packed-refs.new it was writing under packed-refs.lock, and
-    what a fetch had not finished downloading (_partial_downloads; a repack,
-    which also holds the clone's lock, cannot be writing any of it). A stale
-    lock or packed-refs.new fails every later fetch that has to write them,
-    a pack with a ``.keep`` is never merged by a repack, and a partial
-    download takes the disk until a later one of the same object resumes
-    it, if one ever does. Never raises.
-
-    Such a ``.keep`` names the pid and host of its fetch, and is removed
-    whatever they are: only a git command-line fetch writes one, and that
-    fetch holds the clone's lock, which needs a filesystem where flock
-    works, for as long as any of its processes lives. A pid can be handed
-    out again (a container restart in the same pod keeps the host name),
-    and a host name can be another pod's (a volume of clones mounted by a
-    new one), so neither says whether the fetch is alive; the lock does.
-    """
-    git_dir = repo_path / ".git"
-    ref_locks, complete = _ref_locks(git_dir / "refs")
-    doomed = [git_dir / name for name in _GIT_DIR_LOCKS] + ref_locks
-    if made_since is not None:
-        doomed = [lock for lock in doomed if _made_since(lock, made_since)]
-    downloads, listed = _partial_downloads(git_dir / "objects")
-    doomed += downloads
-    complete = complete and listed
-    for path in doomed:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            logger.warning(
-                "Could not remove {path}, left by a git op that was killed: "
-                "later fetches of this clone fail while it is there: {err!r}",
-                path=path,
-                err=e,
-            )
-            complete = False
-            continue
-        logger.info("Removed {path}, left by a git op that was killed", path=path)
-    return complete
-
-
-def _file_names(directory: Path) -> list[str] | None:
-    """Return the names of the files directly in ``directory``.
-
-    The names of the files directly in ``directory``: none when it is not
-    there, None (logged) when it cannot be listed.
-    """
-    try:
-        with os.scandir(directory) as entries:
-            return [e.name for e in entries if e.is_file(follow_symlinks=False)]
-    except FileNotFoundError:
-        return []
-    except OSError as e:
-        logger.warning("Could not list {path}: {err!r}", path=directory, err=e)
-        return None
-
-
-def _loose_object_dirs(objects_dir: Path) -> list[Path] | None:
-    """Return the loose objects' directories in ``objects_dir``.
-
-    The loose objects' directories in ``objects_dir`` (00 to ff): none when
-    it is not there, None (logged) when it cannot be listed.
-    """
-    try:
-        with os.scandir(objects_dir) as entries:
-            return [
-                Path(e.path)
-                for e in entries
-                if _LOOSE_OBJECTS_DIR_RE.match(e.name) and e.is_dir(follow_symlinks=False)
-            ]
-    except FileNotFoundError:
-        return []
-    except OSError as e:
-        logger.warning("Could not list {path}: {err!r}", path=objects_dir, err=e)
-        return None
-
-
-def _partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
-    """Return what a killed fetch had not finished downloading into ``objects_dir``.
-
-    What a killed fetch had not finished downloading into ``objects_dir``,
-    and whether every directory there could be listed.
-
-    A smart fetch's partial pack (``pack/tmp_*``) and the ``.keep``
-    index-pack writes beside a pack until fetch has updated the refs; and
-    what git's dumb HTTP transport was downloading: a pack
-    (``pack/pack-*.temp``), its index (``tmp_*`` in ``objects_dir``), and a
-    loose object (``.temp`` or ``.prev`` in 00 to ff). The loose objects the
-    transport completed stay:
-    they are whole objects, counted in the clone's size, and a later fetch
-    over it does not download them again.
-    """
-    doomed: list[Path] = []
-    complete = True
-    pack_dir = objects_dir / "pack"
-    names = _file_names(pack_dir)
-    if names is None:
-        names, complete = [], False
-    doomed.extend(
-        pack_dir / name
-        for name in names
-        if (
-            name.startswith(_PACK_TEMP_PREFIX)
-            or name.endswith(_DOWNLOAD_TEMP_SUFFIXES)
-            or (
-                name.startswith("pack-")
-                and name.endswith(".keep")
-                and _is_fetch_keep(pack_dir / name)
-            )
-        )
-    )
-    names = _file_names(objects_dir)
-    if names is None:
-        names, complete = [], False
-    doomed += [objects_dir / n for n in names if n.startswith(_PACK_TEMP_PREFIX)]
-    loose_dirs = _loose_object_dirs(objects_dir)
-    if loose_dirs is None:
-        loose_dirs, complete = [], False
-    for directory in loose_dirs:
-        names = _file_names(directory)
-        if names is None:
-            complete = False
-            continue
-        doomed += [directory / n for n in names if n.endswith(_DOWNLOAD_TEMP_SUFFIXES)]
-    return doomed, complete
-
-
-def _made_since(lock: Path, since: float) -> bool:
-    """Return whether ``lock`` is there and was last written at ``since`` or later.
-
-    Whether ``lock`` is there and was last written at the second of
-    ``since`` (a ``time.time()``) or later. One whose time cannot be read
-    counts as made since: the removal then tries it, and says why it
-    failed.
-    """
-    try:
-        written = lock.lstat().st_mtime
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    if written >= math.floor(since):
-        return True
-    logger.info(
-        "Left {path}: it is older than the git step that was stopped, so another op's",
-        path=lock,
-    )
-    return False
-
-
-def _ref_locks(refs_dir: Path) -> tuple[list[Path], bool]:
-    """The lock files under ``refs_dir``, and whether every directory there could be listed."""
-    locks = []
-    complete = True
-    directories = [refs_dir]
-    while directories:
-        directory = directories.pop()
-        try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        directories.append(Path(entry.path))
-                    elif entry.name.endswith(".lock"):
-                        locks.append(Path(entry.path))
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            logger.warning("Could not list {path}: {err!r}", path=directory, err=e)
-            complete = False
-    return locks, complete
-
-
-def _is_fetch_keep(keep: Path) -> bool:
-    """Return whether ``keep`` is the ``.keep`` of a fetch.
-
-    Whether ``keep`` is the ``.keep`` of a fetch; not one that cannot be
-    read, nor one a person wrote to keep a pack.
-    """
-    try:
-        with keep.open(encoding="utf-8", errors="replace") as f:
-            text = f.read(4096).strip()
-    except OSError:
-        return False
-    return _FETCH_KEEP_RE.match(text) is not None
 
 
 @dataclass
@@ -4275,90 +4009,6 @@ def _write_key(key_dir: str, private_key: str) -> str:
 # --- git's process group ------------------------------------------------------
 
 
-# kill() of a process group whose members have all exited but are not reaped
-# yet (zombies) fails with EPERM on macOS, where Linux signals them without
-# error. An op's group holds git's processes only, all of this user, so on
-# macOS EPERM says that no member of it is alive. (macOS is for development
-# and CI; elsewhere EPERM is a member this process may not signal.)
-EPERM_MEANS_NO_LIVE_MEMBER = sys.platform == "darwin"
-
-
-def live_members(pgid: int) -> bool:
-    """Whether process group ``pgid`` has a member that is not a zombie.
-
-    A zombie is dead, and whether it is ever reaped is up to its parent
-    (pid 1, once git that started it is gone), not to this op. Without
-    /proc, or when it cannot be listed or a process in it cannot be read
-    for another reason than being gone (EMFILE, say), any member counts,
-    but on macOS kill() tells zombies apart.
-    """
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return not EPERM_MEANS_NO_LIVE_MEMBER
-    if not _proc_mounted():
-        return True
-    return _live_member_in_proc(pgid)
-
-
-def _proc_mounted() -> bool:
-    """Whether /proc lists this system's processes, as on Linux."""
-    return Path("/proc/self").is_dir()
-
-
-def _proc_names() -> list[str]:
-    """The names /proc lists: a pid each for the processes, and its own files.
-
-    Raises:
-        OSError: /proc cannot be listed.
-    """
-    return [entry.name for entry in Path("/proc").iterdir()]
-
-
-def _read_proc_stat(name: str) -> str:
-    """The text of /proc/<name>/stat.
-
-    Raises:
-        OSError: it cannot be read; FileNotFoundError or ProcessLookupError
-            once the process is gone.
-    """
-    with Path(f"/proc/{name}/stat").open(encoding="utf-8", errors="replace") as f:
-        return f.read()
-
-
-# Where a process's group is among the fields of /proc/<pid>/stat after its
-# command: state, ppid, pgrp, ...
-_STAT_PGRP = 2
-
-
-def _live_member_in_proc(pgid: int) -> bool:
-    """Whether /proc lists a member of ``pgid`` that is not a zombie (live_members).
-
-    True when /proc cannot be listed, or a process in it cannot be read
-    for another reason than being gone.
-    """
-    try:
-        names = _proc_names()
-    except OSError:
-        return True
-    for name in names:
-        if not name.isdigit():
-            continue
-        try:
-            fields = _read_proc_stat(name).rpartition(")")[2].split()
-        except FileNotFoundError, ProcessLookupError:
-            continue  # gone meanwhile
-        except PermissionError:
-            continue  # another user's (/proc's hidepid=1); git's are this one's
-        except OSError:
-            return True  # it may be the group's
-        if len(fields) > _STAT_PGRP and fields[_STAT_PGRP] == str(pgid) and fields[0] not in "ZX":
-            return True
-    return False
-
-
 class _PipeReader:
     """Reads one of sh's pipes to its end on the event loop.
 
@@ -4701,7 +4351,7 @@ async def _start_group(
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(  # noqa: ASYNC220, S603  # on purpose, see above; no shell
-            [_SH, "-c", _STATUS_SCRIPT, "sh", *command],
+            [SH, "-c", _STATUS_SCRIPT, "sh", *command],
             stdin=watched,
             stdout=status_write,
             stderr=stderr_write,

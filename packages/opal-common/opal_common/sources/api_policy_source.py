@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 from collections.abc import Callable  # noqa: TC003  # module_annotations_test evaluates annotations
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import IO, Literal, override
 from urllib.parse import urlparse
@@ -10,7 +11,7 @@ import aiohttp
 from fastapi import status
 from fastapi.exceptions import HTTPException
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
-from opal_common.async_utils import run_sync
+from opal_common.async_utils import run_sync, run_to_its_end
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
@@ -60,24 +61,6 @@ def _retry_unless_refused(error: BaseException) -> bool:
     # cancellation and interpreter exits end the retries, and a bundle over
     # the size limit would be refused again
     return isinstance(error, Exception) and not isinstance(error, PolicyBundleTooLargeError)
-
-
-async def _run_sync_to_its_end[**P, R](
-    func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> R:
-    """``run_sync``, but a cancelled caller ends only once ``func`` has returned.
-
-    Cancelling does not stop the thread: the caller keeps its lock until the
-    thread is done with the files the lock guards.
-    """
-    work = asyncio.ensure_future(run_sync(func, *args, **kwargs))
-    try:
-        return await asyncio.shield(work)
-    except asyncio.CancelledError:
-        while not work.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({work})
-        raise
 
 
 class ApiPolicySource(BasePolicySource):
@@ -151,7 +134,6 @@ class ApiPolicySource(BasePolicySource):
             max_unpacked_bytes=max_unpacked_bytes,
             max_files=max_files,
         )
-        self._update_lock = asyncio.Lock()
 
     @override
     async def get_initial_policy_state_from_remote(self) -> None:
@@ -259,7 +241,7 @@ class ApiPolicySource(BasePolicySource):
                 or holds more than ``max_files``; nothing of it was written.
         """
         try:
-            return await _run_sync_to_its_end(commit, commit_msg)
+            return await run_to_its_end(partial(commit, commit_msg))
         except BundleOverLimitError as error:
             raise self._too_large(str(error)) from error
 
@@ -475,17 +457,12 @@ class ApiPolicySource(BasePolicySource):
         )
 
     @override
-    async def check_for_changes(self) -> None:
-        """Calling this method will trigger an api check to the remote.
+    async def _check_for_changes(self) -> None:
+        """Send an api check to the remote.
 
         If after the request the watcher detects new bundle, it will
-        call the callbacks registered with _on_new_policy(). It waits
-        for the check under way, if any, to finish first.
+        call the callbacks registered with _on_new_policy().
         """
-        async with self._update_lock:
-            await self._check_for_changes()
-
-    async def _check_for_changes(self) -> None:
         logger.info(
             "Fetching changes from remote: '{remote}'",
             remote=redact_url(str(self.remote_source_url)),

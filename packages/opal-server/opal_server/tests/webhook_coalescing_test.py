@@ -11,8 +11,7 @@ burst of webhooks costs at most two checks, not one each.
 """
 
 import asyncio
-from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
@@ -23,25 +22,22 @@ from opal_server.scopes import task as scopes_task_module
 from opal_server.scopes.service import ScopesService
 
 
-class _BlockingSource:
+class _BlockingSource(BasePolicySource):
     """A policy source whose check for changes blocks until released."""
 
     def __init__(self) -> None:
+        super().__init__(remote_source_url=None, local_clone_path="unused")
         self.checks = 0
         self.release = asyncio.Event()
 
-    async def check_for_changes(self) -> None:
+    @override
+    async def get_initial_policy_state_from_remote(self) -> None:
+        pass
+
+    @override
+    async def _check_for_changes(self) -> None:
         self.checks += 1
         await self.release.wait()
-
-    def add_on_failure_callback(self, callback: Callable[..., object]) -> None:
-        pass
-
-    async def run(self) -> None:
-        pass
-
-    async def stop(self) -> None:
-        pass
 
 
 async def _settle() -> None:
@@ -56,7 +52,7 @@ async def _drain(tasks: list[asyncio.Task[None]]) -> None:
 @pytest.mark.asyncio
 async def test_a_burst_of_webhooks_costs_at_most_two_pulls() -> None:
     source = _BlockingSource()
-    watcher = PolicyWatcherTask(cast(BasePolicySource, source), pubsub_endpoint=None)
+    watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
     await watcher._on_webhook(topic, None)
@@ -79,7 +75,7 @@ async def test_a_webhook_after_the_queued_pull_started_gets_one_of_its_own() -> 
     push) queues one more.
     """
     source = _BlockingSource()
-    watcher = PolicyWatcherTask(cast(BasePolicySource, source), pubsub_endpoint=None)
+    watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 
     await watcher._on_webhook(topic, None)

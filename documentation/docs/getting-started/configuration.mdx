@@ -1248,11 +1248,19 @@ Path of the directory holding the '.manifest' file (updated way), or of the mani
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
+#### OPAL_POLICY_REPO_FETCH_TIMEOUT
+
+Default: `120.0`
+
+Outside scopes mode: seconds a git fetch of the policy repository gets. git is stopped once they are over, with every process it started; the server logs an ERROR that names this setting, and fetches again at the next poll or webhook. `0` sets no limit. A scope's fetch has [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](#opal_scopes_git_fetch_timeout).
+
+For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
+
 #### OPAL_POLICY_REPO_CLONE_TIMEOUT
 
-Default: `0`
+Default: `None`
 
-Timeout for Git clone operations in seconds. If set to 0, waits indefinitely until successful clone.
+Outside scopes mode: seconds the first clone of the policy repository gets, its retries included. git is stopped once they are over, and the server shuts down, as it does when the clone fails for good. When unset (the default), each try gets 5 times [`OPAL_POLICY_REPO_FETCH_TIMEOUT`](#opal_policy_repo_fetch_timeout) (10 minutes by default), and the clone is tried again until it succeeds. `0` sets no limit, on a try either. A scope's clone has [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](#opal_scopes_git_clone_timeout).
 
 #### OPAL_REPO_WATCHER_ENABLED
 

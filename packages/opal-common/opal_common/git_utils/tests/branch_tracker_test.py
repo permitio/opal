@@ -13,6 +13,7 @@ from opal_common.git_utils.branch_tracker import (
     BranchTracker,
     last_fetch_time,
 )
+from opal_common.git_utils.clone_git import CloneGit
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
 from opal_common.monitoring import metrics
@@ -295,19 +296,15 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     tracker = BranchTracker(repo=local_repo_clone, ssh_key="fake key a")
     local_repo_clone.remotes.origin.set_url("git@git.example.test:org/policy.git")
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
-    fetched: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        type(local_repo_clone.remotes.origin),
-        "fetch",
-        lambda *a, **_k: fetched.append(a),
-    )
+    run: list[tuple[object, ...]] = []
+    monkeypatch.setattr(CloneGit, "run", lambda *a, **_k: run.append(a))
 
     with capture_records() as captured, pytest.raises(GitFailedError):
         tracker.pull()
 
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in errors), errors
-    assert fetched == []
+    assert run == []
 
 
 @pytest.mark.parametrize("given", [True, False], ids=["url-given", "url-of-the-clone"])
@@ -330,8 +327,7 @@ def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
     clone = Repo.clone_from(url, tmp_path / "earlier")
     git_dir = Path(clone.git_dir)
     assert helpers.files_holding(git_dir, server.password) == ["config"]
-    given_url = {"repo_url": url} if given else {}
-    tracker = BranchTracker(clone, retry_config=_NO_RETRY, **given_url)
+    tracker = BranchTracker(clone, retry_config=_NO_RETRY, repo_url=url if given else None)
 
     for name in ("2.txt", "3.txt"):
         helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / name)
@@ -393,12 +389,8 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
     local_repo_clone.remotes.origin.set_url(url)
     tracker = BranchTracker(local_repo_clone, repo_url=url, retry_config=_NO_RETRY)
     remote_url = local_repo_clone.remotes.origin.url
-    fetched: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        type(local_repo_clone.remotes.origin),
-        "fetch",
-        lambda *a, **_k: fetched.append(a),
-    )
+    run: list[tuple[object, ...]] = []
+    monkeypatch.setattr(CloneGit, "run", lambda *a, **_k: run.append(a))
 
     with capture_records() as captured, pytest.raises(GitFailedError):
         tracker.pull()
@@ -406,7 +398,7 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
     assert len(errors) == 1, errors
     assert "newline" in errors[0], errors
-    assert fetched == []
+    assert run == []
     assert local_repo_clone.remotes.origin.url == remote_url
 
 
@@ -430,3 +422,47 @@ def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
     assert len(warnings) == 1, warnings
     assert "Could not record" in warnings[0], warnings
     assert last_fetch_time(local_repo_clone.git_dir) is None
+
+
+def test_a_repack_that_fails_is_a_warning_and_is_not_run_again(
+    local_repo_clone: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would fail again after every update; the clone serves without it."""
+    tracker = BranchTracker(local_repo_clone, retry_config=_NO_RETRY)
+    commands: list[str] = []
+
+    def _fails(_git: CloneGit, command: str, *_args: str, **_kwargs: object) -> None:
+        commands.append(command)
+        raise GitCommandError(["git", command], 128, "No space left on device")
+
+    monkeypatch.setattr(CloneGit, "run", _fails)
+
+    with capture_records() as captured:
+        tracker.collect_garbage()
+        tracker.collect_garbage()
+
+    assert commands == ["gc"]
+    warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert "No space left on device" in warnings[0], warnings
+
+
+def test_the_clone_is_repacked_once_it_holds_many_packs(
+    local_repo: Repo, local_repo_clone: Repo, helpers: Helpers
+) -> None:
+    """The pulls start no repack of their own: it would go on in the background after a stop."""
+    with local_repo_clone.config_writer() as config:
+        config.set_value("gc", "autoPackLimit", "1")
+        config.set_value("fetch", "unpackLimit", "1")
+    tracker = BranchTracker(local_repo_clone, retry_config=_NO_RETRY)
+    for number in range(3):
+        helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / f"{number}.txt")
+        tracker.pull()
+    packs = Path(local_repo_clone.git_dir) / "objects" / "pack"
+    packs_after_the_pulls = len(list(packs.glob("*.pack")))
+
+    tracker.collect_garbage()
+
+    assert packs_after_the_pulls == 3
+    assert len(list(packs.glob("*.pack"))) < 3
+    assert tracker.latest_commit == local_repo.head.commit
