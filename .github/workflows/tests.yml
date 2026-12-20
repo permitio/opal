@@ -74,15 +74,10 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.14'
-    - name: Read the pinned uv version
-      id: uv-version
-      run: |
-        version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-        echo "version=$version" >>"$GITHUB_OUTPUT"
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
-        version: ${{ steps.uv-version.outputs.version }}
+        version: latest-known
         require-checksums: true
         enable-cache: false
     # The workspace installs from uv.lock: the three packages editable, with the dev group's tools.
@@ -319,17 +314,11 @@ jobs:
           docker buildx build --builder default --load -t opal-client:derived "$dir"
           docker run --rm --entrypoint python opal-client:derived -c 'import opal_fetcher_ci'
 
-      - name: Read the pinned uv version
-        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
 
@@ -437,15 +426,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Read the pinned uv version
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
 
@@ -597,15 +581,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Read the pinned uv version
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
       - name: Install prek

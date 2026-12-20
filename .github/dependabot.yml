@@ -24,16 +24,6 @@ updates:
       # OPAL's own packages, which the lock takes from this workspace. Dependabot finds their
       # releases on PyPI and fails, as uv cannot put one of those in the lock.
       - dependency-name: "opal-*"
-      # The uv that CI runs, pinned in the root pyproject.toml. setup-uv installs only a uv whose
-      # checksum its own release holds (require-checksums), so an update of uv alone always fails.
-      # Update it by hand: once the actions entry below has moved setup-uv, set the pin to the
-      # newest uv in that release's notes ("update known checksums for ..."), and run `uv lock`.
-      # A security update of uv still arrives here, and needs the newer setup-uv too.
-      - dependency-name: uv
-        update-types:
-          - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
@@ -163,6 +153,9 @@ updates:
   # each major update arrives as its own pull request. Check one that touches on_release.yml
   # before a release: its dry run on the pull request skips the publish and verify jobs, which
   # run only on a release. The cooldown has no per-level days here.
+  #
+  # An update of setup-uv moves the uv that CI runs too: the workflows ask it for latest-known, the
+  # newest uv whose checksum its own release holds, and with require-checksums it takes no other.
   - package-ecosystem: github-actions
     directory: /
     schedule:

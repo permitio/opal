@@ -109,7 +109,7 @@ class Floors:
             scripts = f"{project} = {name}.cli:cli" if f"{name}/cli.py" in files else ""
             write_wheel(self.wheels, project, "0.0.0", files, scripts)
         uv = shutil.which("uv")
-        assert uv is not None, "the dev group of pyproject.toml installs uv"
+        assert uv is not None, "uv is not on PATH"
         return self.repo.run(
             SCRIPT, *args, env={"REAL_UV": uv, "FAKE_WHEELS": str(self.wheels), **env}
         )
