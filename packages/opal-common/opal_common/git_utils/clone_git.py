@@ -16,13 +16,18 @@ from pathlib import Path
 
 from git import Git, GitCommandError, GitError
 from opal_common.async_utils import run_to_its_end
-from opal_common.git_utils.kill_leftovers import killed_by_signal, remove_kill_leftovers
+from opal_common.git_utils.kill_leftovers import (
+    killed_by_signal,
+    partial_downloads,
+    remove_kill_leftovers,
+)
 from opal_common.git_utils.process_group import (
     live_members,
     stop_group,
     wait_for_end,
     watched_argv,
 )
+from opal_common.logger import logger
 
 # A stop has to end within gunicorn's graceful timeout (20 seconds by default):
 # the SIGTERM grace, then the wait for the group after SIGKILL.
@@ -118,7 +123,6 @@ class CloneGit:
             raise GitStoppedError(msg)
         settings = [part for setting in config for part in ("-c", setting)]
         argv = [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *settings, command, *args]
-        started = time.time()
         # The watchdog's: it ends git when this process, the only one that
         # holds the write end, is gone.
         watched, watching = os.pipe()
@@ -138,7 +142,7 @@ class CloneGit:
             stderr = self._wait(proc, timeout)
             if stderr is None:
                 stopping = self.stopping.is_set()
-                self._stop(proc, command, started)
+                self._stop(proc, command)
                 if stopping:
                     msg = f"git {command} was stopped: the server is stopping"
                     raise GitStoppedError(msg)
@@ -152,7 +156,9 @@ class CloneGit:
         if proc.returncode == 0:
             return
         if killed_by_signal(proc.returncode):  # an OOM kill, say
-            remove_kill_leftovers(self.path, made_since=started)
+            remove_kill_leftovers(self.path)
+        else:
+            self._remove_partial_downloads()
         raise GitCommandError(argv, proc.returncode, stderr)
 
     def _wait(self, proc: subprocess.Popen[bytes], timeout: float) -> bytes | None:
@@ -164,12 +170,24 @@ class CloneGit:
                 return None
         return bytes(stderr)
 
-    def _stop(self, proc: subprocess.Popen[bytes], command: str, started: float) -> None:
+    def _stop(self, proc: subprocess.Popen[bytes], command: str) -> None:
         what = f"git {command} of the policy repository"
         if stop_group(proc, _TERM_GRACE_SECONDS, kill_wait=_KILL_WAIT_SECONDS, what=what):
-            remove_kill_leftovers(self.path, made_since=started)
+            remove_kill_leftovers(self.path)
         else:
             self._outlived = proc.pid
+
+    def _remove_partial_downloads(self) -> None:
+        """Remove what a git that failed had not finished: it removes its locks alone."""
+        for path in partial_downloads(self.path / ".git" / "objects")[0]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(
+                    "Could not remove {path}, left by a git that failed: {err!r}",
+                    path=str(path),
+                    err=e,
+                )
 
     def _refuse_beside_outlived(self) -> None:
         """Clean up after a git that outlived its stop, once it has ended.

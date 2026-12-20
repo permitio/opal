@@ -83,7 +83,8 @@ def _locks(clone: Path) -> list[Path]:
 
 
 def _makes(locks: list[Path]) -> str:
-    return "\n".join(f': > "{lock}"' for lock in locks)
+    """Their dates are long past, as on a volume whose clock is behind."""
+    return "\n".join(f'touch -t 200001010000 "{lock}"' for lock in locks)
 
 
 def _fetch(git: CloneGit, timeout: float = 0) -> Callable[[], None]:
@@ -163,6 +164,25 @@ async def test_the_locks_of_a_git_that_something_else_killed_are_removed(
         await git.in_thread(_fetch(git))
 
     assert [lock for lock in locks if lock.exists()] == []
+
+
+@pytest.mark.asyncio
+async def test_a_git_that_fails_leaves_no_partial_pack_and_the_lock_it_found(
+    fake_git: _FakeGit, clone: Path
+) -> None:
+    """A cut connection, say: each try would leave one more. The lock is not this git's."""
+    pack = clone / ".git" / "objects" / "pack" / "tmp_pack_Ab12Cd"
+    pack.parent.mkdir(parents=True)
+    lock = clone / ".git" / "index.lock"
+    lock.touch()
+    fake_git.runs(f": > '{pack}'\nexit 128")
+    git = CloneGit(clone)
+
+    with pytest.raises(GitCommandError):
+        await git.in_thread(_fetch(git))
+
+    assert not pack.exists()
+    assert lock.exists()
 
 
 @pytest.mark.asyncio

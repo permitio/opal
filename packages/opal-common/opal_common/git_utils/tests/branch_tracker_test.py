@@ -470,6 +470,43 @@ def test_the_clone_is_repacked_once_it_holds_many_packs(
     assert tracker.latest_commit == local_repo.head.commit
 
 
+def test_a_server_that_starts_after_its_repack_was_killed_repacks_the_clone(
+    local_repo: Repo, local_repo_clone: Repo, helpers: Helpers
+) -> None:
+    """Git removes none of what that leaves; the pid file is of a container that is gone."""
+    with local_repo_clone.config_writer() as config:
+        config.set_value("gc", "autoPackLimit", "1")
+        config.set_value("fetch", "unpackLimit", "1")
+    git = CloneGit(local_repo_clone.working_dir)
+    tracker = BranchTracker(local_repo_clone, retry_config=_NO_RETRY, git=git)
+    for number in range(3):
+        helpers.create_new_file_commit(local_repo, Path(local_repo.working_dir) / f"{number}.txt")
+        tracker.pull()
+    git_dir = Path(local_repo_clone.git_dir)
+    left = [
+        git_dir / name
+        for name in (
+            "gc.pid",
+            "logs/HEAD.lock",
+            "logs/refs/remotes/origin/master.lock",
+            "objects/info/commit-graph.lock",
+            "objects/pack/.tmp-41-pack-0123456789012345678901234567890123456789.pack",
+        )
+    ]
+    for path in left:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("41 another-container")
+
+    git.remove_leftovers()
+    left_after = [path for path in left if path.exists()]
+    with capture_records() as captured:
+        tracker.collect_garbage()
+
+    assert left_after == []
+    assert [r["message"] for r in captured.deployed if r["level"].name == "WARNING"] == []
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 1
+
+
 @pytest.fixture
 def fetch_limits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The time limit of each git fetch the test runs; git itself runs with none."""

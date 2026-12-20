@@ -607,6 +607,7 @@ opal_common.git_utils.exceptions module
 opal_common.git_utils.exceptions:GitFailedError class (Exception)
 opal_common.git_utils.exceptions:GitFailedError.__init__ function (exc)
 opal_common.git_utils.kill_leftovers module
+opal_common.git_utils.kill_leftovers:PACK_TEMP_PREFIXES attribute
 opal_common.git_utils.kill_leftovers:file_names function (directory)
 opal_common.git_utils.kill_leftovers:killed_by_signal function (status)
 opal_common.git_utils.kill_leftovers:partial_downloads function (objects_dir)

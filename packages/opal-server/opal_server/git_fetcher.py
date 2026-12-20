@@ -40,7 +40,11 @@ from git import Repo
 from git.exc import GitCommandError
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
-from opal_common.git_utils.kill_leftovers import killed_by_signal, remove_kill_leftovers
+from opal_common.git_utils.kill_leftovers import (
+    PACK_TEMP_PREFIXES,
+    killed_by_signal,
+    remove_kill_leftovers,
+)
 from opal_common.git_utils.process_group import stop_group, watched_argv
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
@@ -2306,12 +2310,6 @@ _ORPHAN_INDEX_MIN_AGE_SECONDS = 60.0
 # outlives the process that recorded it: a new leader, a restarted worker, or a
 # container OOM-killed mid-repack. git ignores files it does not know in .git.
 _REPACK_FAILED_MARKER = "opal-repack-failed"
-# Git's temporary names in objects/pack. Measured on git 2.39 (the image's)
-# and 2.54: a signalled or failed pack-objects leaves its in-progress
-# ``tmp_pack_XXXXXX`` (also tmp_idx_/tmp_rev_/...) behind; git never removes
-# it. Repack stages the finished pack as ``.tmp-<pid>-pack-<hash>.*`` before
-# renaming it into place.
-_GIT_TEMP_PACK_PREFIXES = ("tmp_", ".tmp-")
 # Reflogs are off in every scope clone: nothing in OPAL reads one, and git keeps
 # a file per ref for them. Set in a clone's own config when it is made
 # (git_cli's clone), and by every repack for clones made before.
@@ -2577,7 +2575,7 @@ def _remove_repack_leftovers(pack_dir: Path, why: str) -> None:
     names = _pack_dir_names(pack_dir)
     if names is None:
         return
-    doomed = {n for n in names if n.startswith(_GIT_TEMP_PACK_PREFIXES)}
+    doomed = {n for n in names if n.startswith(PACK_TEMP_PREFIXES)}
     for pack in _unindexed_packs(names):
         if not _index_may_exist(pack_dir, pack):
             doomed.add(pack)

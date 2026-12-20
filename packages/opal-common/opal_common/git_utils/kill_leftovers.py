@@ -8,12 +8,14 @@ from pathlib import Path
 from opal_common.logger import logger
 
 # Left in a clone's .git by a git killed while it updated refs, the index or the
-# clone's config (a repack's git config), or while gc --auto took its pid file.
-# git removes its own on SIGTERM, not on SIGKILL. Refs locks are found under
-# refs/.
+# clone's config (a repack's git config), or while gc --auto ran. git removes its
+# own on SIGTERM, not on SIGKILL. The locks of refs and of their reflogs are found
+# under refs/ and logs/.
 # packed-refs.new is the packed-refs git writes (O_EXCL) while it holds
 # packed-refs.lock: left behind, it fails every later rewrite of packed-refs,
 # the ref deletions of a pruning fetch included.
+# commit-graph.lock fails every later gc. gc.pid keeps each from starting for 12
+# hours when it names another host, as that of a container that is gone.
 _GIT_DIR_LOCKS = (
     "HEAD.lock",
     "ORIG_HEAD.lock",
@@ -23,10 +25,16 @@ _GIT_DIR_LOCKS = (
     "shallow.lock",
     "index.lock",
     "config.lock",
+    "gc.pid",
     "gc.pid.lock",
+    "objects/info/commit-graph.lock",
 )
-# fetch's in-progress pack, renamed into place only once it is complete.
-_PACK_TEMP_PREFIX = "tmp_"
+# git's temporary names in objects/pack. A fetch or a pack-objects that a signal
+# ended, or that failed, leaves its in-progress tmp_pack_XXXXXX (also
+# tmp_idx_/tmp_rev_/...; measured on git 2.39, the image's, and 2.54). A repack,
+# gc's included, stages the finished pack as .tmp-<pid>-pack-<hash>.* before it
+# renames it into place, and no later git removes one that stays.
+PACK_TEMP_PREFIXES = ("tmp_", ".tmp-")
 # What git's dumb HTTP transport downloads into: a loose object's directory
 # (objects/00 to ff), where each object is written to <name>.temp (resumed,
 # by a later download, from <name>.prev), a pack's <name>.temp in
@@ -63,9 +71,9 @@ def killed_by_signal(status: int | None) -> bool:
 def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> bool:
     """Remove what a git op killed by a signal can leave in a clone.
 
-    Remove what a git fetch, or a repack's git config or git pack-refs,
-    killed by a signal can leave in a clone; whether all of it is gone (False:
-    some of it could not be listed or removed, each logged).
+    Remove what a git fetch, a git gc, or a repack's git config or git
+    pack-refs, killed by a signal can leave in a clone; whether all of it is
+    gone (False: some of it could not be listed or removed, each logged).
 
     With ``made_since`` (a ``time.time()``: when the killed git's step
     started), a lock file or packed-refs.new is removed only when it was last
@@ -75,14 +83,14 @@ def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> b
 
     Run only by the holder of the clone's lock, with no other op's process
     left, and only inside this clone's git dir: the lock files of the refs
-    it was updating, of packed-refs, FETCH_HEAD, shallow, the index and the
-    config, the packed-refs.new it was writing under packed-refs.lock, and
-    what a fetch had not finished downloading (partial_downloads; a repack,
-    which also holds the clone's lock, cannot be writing any of it). A stale
-    lock or packed-refs.new fails every later fetch that has to write them,
-    a pack with a ``.keep`` is never merged by a repack, and a partial
-    download takes the disk until a later one of the same object resumes
-    it, if one ever does. Never raises.
+    it was updating and of their reflogs, of packed-refs, FETCH_HEAD, shallow,
+    the index, the config and the commit graph, the packed-refs.new it was
+    writing under packed-refs.lock, gc's pid file, and what a fetch had not
+    finished downloading, or a repack writing (partial_downloads; another
+    repack, which also holds the clone's lock, cannot be writing any of it).
+    A stale lock or packed-refs.new fails every later fetch that has to write
+    them, a pack with a ``.keep`` is never merged by a repack, and a partial
+    pack takes the disk for good. Never raises.
 
     Such a ``.keep`` names the pid and host of its fetch, and is removed
     whatever they are: only a git command-line fetch writes one, and that
@@ -93,7 +101,7 @@ def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> b
     new one), so neither says whether the fetch is alive; the lock does.
     """
     git_dir = repo_path / ".git"
-    ref_locks, complete = _ref_locks(git_dir / "refs")
+    ref_locks, complete = _lock_files(git_dir / "refs", git_dir / "logs")
     doomed = [git_dir / name for name in _GIT_DIR_LOCKS] + ref_locks
     if made_since is not None:
         doomed = [lock for lock in doomed if _made_since(lock, made_since)]
@@ -160,8 +168,9 @@ def partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
     What a killed fetch had not finished downloading into ``objects_dir``,
     and whether every directory there could be listed.
 
-    A smart fetch's partial pack (``pack/tmp_*``) and the ``.keep``
-    index-pack writes beside a pack until fetch has updated the refs; and
+    A smart fetch's or a repack's partial pack (``pack/tmp_*`` and
+    ``pack/.tmp-*``) and the ``.keep`` index-pack writes beside a pack
+    until fetch has updated the refs; and
     what git's dumb HTTP transport was downloading: a pack
     (``pack/pack-*.temp``), its index (``tmp_*`` in ``objects_dir``), and a
     loose object (``.temp`` or ``.prev`` in 00 to ff). The loose objects the
@@ -179,7 +188,7 @@ def partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
         pack_dir / name
         for name in names
         if (
-            name.startswith(_PACK_TEMP_PREFIX)
+            name.startswith(PACK_TEMP_PREFIXES)
             or name.endswith(_DOWNLOAD_TEMP_SUFFIXES)
             or (
                 name.startswith("pack-")
@@ -191,7 +200,7 @@ def partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
     names = file_names(objects_dir)
     if names is None:
         names, complete = [], False
-    doomed += [objects_dir / n for n in names if n.startswith(_PACK_TEMP_PREFIX)]
+    doomed += [objects_dir / n for n in names if n.startswith(PACK_TEMP_PREFIXES)]
     loose_dirs = _loose_object_dirs(objects_dir)
     if loose_dirs is None:
         loose_dirs, complete = [], False
@@ -227,11 +236,11 @@ def _made_since(lock: Path, since: float) -> bool:
     return False
 
 
-def _ref_locks(refs_dir: Path) -> tuple[list[Path], bool]:
-    """The lock files under ``refs_dir``, and whether every directory there could be listed."""
+def _lock_files(*directories_to_search: Path) -> tuple[list[Path], bool]:
+    """The lock files under these directories, and whether every one there could be listed."""
     locks = []
     complete = True
-    directories = [refs_dir]
+    directories = [*directories_to_search]
     while directories:
         directory = directories.pop()
         try:
