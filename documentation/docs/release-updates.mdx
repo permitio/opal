@@ -1065,6 +1065,9 @@ names that are gone are under [Removed](#removed).
   again with the same bundle. That work now runs in a thread.
 - **The server stops while it downloads an API policy bundle.** The stop was taken for a failed
   download, which was tried again, and the shutdown waited until something killed the process.
+- **An API policy bundle made by `opa build` is taken.** OPA names the files of its bundles from
+  `/` (`/data.json`), and the server refused such a bundle with `Attempted directory traversal for
+  member`. It now takes the leading slashes off, as `tar` does.
 - **An API policy bundle that changes as another worker takes over the policy source reaches the
   clients.** That worker loaded the bundle at its start, but neither served it nor told the
   clients, which kept the old policy until the next bundle.

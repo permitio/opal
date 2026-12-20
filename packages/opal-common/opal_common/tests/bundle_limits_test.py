@@ -85,7 +85,7 @@ UNPACKS_TO_TOO_MUCH = {
     "hard links to one file": [
         _file("data.json", bytes(40 * KIB)),
         _entry("copy1.json", tarfile.LNKTYPE, "data.json"),
-        _entry("copy2.json", tarfile.LNKTYPE, "./data.json"),
+        _entry("/copy2.json", tarfile.LNKTYPE, "/data.json"),
     ],
     "a sparse file larger than its content": [_sparse(MIB, (0, 1))],
     "a sparse file whose pieces add up to more than its size": [

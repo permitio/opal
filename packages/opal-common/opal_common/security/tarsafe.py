@@ -16,6 +16,20 @@ class TarSafe(tarfile.TarFile):
     """A safe subclass of the TarFile class for interacting with tar files."""
 
     @override
+    def next(self) -> tarfile.TarInfo | None:
+        """The next member, its name and a hard link's target without their leading slashes.
+
+        So each name is the one that is written, below the folder extracted into, for every
+        check: ``opa build`` names the files of its bundles from ``/``. GNU tar does the same.
+        """
+        member = super().next()
+        if member is not None:
+            member.name = member.name.lstrip("/")
+            if member.islnk():
+                member.linkname = member.linkname.lstrip("/")
+        return member
+
+    @override
     def extract(
         self,
         member: str | tarfile.TarInfo,

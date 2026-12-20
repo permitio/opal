@@ -146,7 +146,7 @@ def _leftovers(clone: Path) -> list[str]:
     return sorted(path.name for path in clone.parent.iterdir() if path.name != clone.name)
 
 
-GIT_FOLDERS = [".git", "./.git", "sub/.git", "a/b/.git", ".GIT", "sub/.Git"]
+GIT_FOLDERS = [".git", "./.git", "/.git", "sub/.git", "a/b/.git", ".GIT", "sub/.Git"]
 
 
 @pytest.mark.parametrize("folder", GIT_FOLDERS)
@@ -551,9 +551,31 @@ def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path: Path, c
     assert _committed_files(clone) == set(V1) | {"sub/copy.rego"}
 
 
+def test_a_bundle_made_by_opa_build_is_committed(tmp_path: Path, clone: Path) -> None:
+    """OPA 1.23.3 writes these members, in this order, each from ``/`` and with no folder."""
+    members = _policy(
+        {
+            "/data.json": '{"users": {"admins": ["alice"]}}\n',
+            "/rbac/policy.rego": "package rbac\n",
+            "/policy.wasm": "wasm",
+            "/.manifest": '{"revision":"r1","roots":["rbac","users"]}\n',
+        }
+    )
+
+    _extractor(clone, _write_bundle(tmp_path / "bundle.tar.gz", members)).create_local_git()
+
+    files = {"data.json", "rbac/policy.rego", "policy.wasm", ".manifest"}
+    assert _committed_files(clone) == files
+    assert _files_on_disk(clone) == files
+
+
 REFUSED_BUNDLES = {
     "traversal": (
         [*_policy(V2), _file("../outside.rego", "package outside\n")],
+        TarSafeError,
+    ),
+    "traversal-after-a-leading-slash": (
+        [*_policy(V2), _file("/../outside.rego", "package outside\n")],
         TarSafeError,
     ),
     "absolute-link": (

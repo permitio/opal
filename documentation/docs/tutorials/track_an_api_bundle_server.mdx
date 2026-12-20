@@ -21,7 +21,7 @@ Going into greater technical detail - the OPAL Server will:
 
 - Check what the bundle unpacks to, before anything of it is written: at most `OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES` (4 GiB by default) and `OPAL_POLICY_BUNDLE_MAX_FILES` files, folders and links (100,000 by default). A bundle over either is refused, and the last policy stays served.
 
-- Extract it to the configured local path. Files of the bundle in a `.git` folder, at any depth, and links into one, are left out.
+- Extract it to the configured local path. Files of the bundle in a `.git` folder, at any depth, and links into one, are left out. The slashes a file's name starts with are taken off, so a bundle that `opa build` made works as it is. Build it for OPA's default target, `rego`: with `-t wasm`, OPA moves the rules of the entrypoints out of the `.rego` files into `policy.wasm`, which OPAL does not serve.
 
 - Make a git repo from it's content to be able to track changes. The server runs no git hook when it commits a bundle. When the server starts again and finds that repo, it commits the bundle it downloads if the bundle's files differ from the last commit's, tells the connected clients what changed since the commit they were last told of (the ref `refs/opal/announced` of that repo), and removes any `.<checkout folder>.<random>` folder that an update left next to the checkout (or in the system temp folder, see below) when the server stopped during it.
 

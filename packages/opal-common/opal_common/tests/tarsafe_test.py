@@ -116,13 +116,15 @@ def test_extract_applies_the_data_filter(tmp_path: Path) -> None:
         lambda _work: "../dropped.rego",
         lambda _work: "sub/../../dropped.rego",
         lambda work: _climb_to(work / "dropped.rego"),
-        lambda work: str(work / "dropped.rego"),
+        lambda _work: "/../dropped.rego",
+        lambda _work: "//sub/../../dropped.rego",
     ],
     ids=[
         "../",
         "sub/../../",
         "climb to the working directory",
-        "absolute, in the working directory",
+        "/../",
+        "//sub/../../",
     ],
 )
 def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
@@ -135,6 +137,62 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
 
     assert not target.exists()
     assert list(tmp_path.rglob("dropped.rego")) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("/policy.rego", "policy.rego"),
+        ("//etc/policy.rego", "etc/policy.rego"),
+        ("/./sub/../policy.rego", "policy.rego"),
+    ],
+)
+def test_a_members_name_loses_its_leading_slashes(
+    tmp_path: Path, target: Path, name: str, written: str
+) -> None:
+    """As GNU tar does it. ``opa build`` names each file of its bundle from ``/``."""
+    with TarSafe.open(_archive(tmp_path, _folder("/"), _file(name))) as tar:
+        assert tar.getnames() == ["", name.lstrip("/")]
+        tar.extractall(path=target)  # noqa: S202  # TarSafe's own extractall, under test
+
+    files = [path.relative_to(target) for path in target.rglob("*") if path.is_file()]
+    assert files == [Path(written)]
+
+
+def test_an_absolute_name_is_written_below_the_target_folder_only(
+    tmp_path: Path, work: Path, target: Path
+) -> None:
+    secret = work / "secret.txt"
+
+    _extractall(_archive(tmp_path, _file(str(secret))), target)
+
+    assert secret.read_text() == "secret\n"
+    assert (target / str(secret).lstrip("/")).read_bytes() == POLICY
+
+
+@pytest.mark.parametrize(
+    ("file", "link"), [("/policy.rego", "/policy.rego"), ("policy.rego", "//policy.rego")]
+)
+def test_a_hard_links_target_loses_its_leading_slashes(
+    tmp_path: Path, target: Path, file: str, link: str
+) -> None:
+    _extractall(
+        _archive(tmp_path, _file(file), _link("/sub/copy.rego", link, tarfile.LNKTYPE)), target
+    )
+
+    assert (target / "sub" / "copy.rego").read_bytes() == POLICY
+
+
+@pytest.mark.parametrize(("symlink", "name"), [("/link", "link/x"), ("link", "/link/x")])
+def test_a_path_through_a_symlink_is_refused_with_leading_slashes_too(
+    tmp_path: Path, target: Path, symlink: str, name: str
+) -> None:
+    archive = _archive(tmp_path, _folder("sub"), _link(symlink, "sub"), _file(name))
+
+    with pytest.raises(TarSafeError, match="through a symlink"):
+        _extractall(archive, target)
+
+    assert not target.exists()
 
 
 @pytest.mark.parametrize(
@@ -191,9 +249,9 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     [
         lambda _secret: "../../secret.txt",
         _climb_to,
-        str,
+        lambda _secret: "/../../secret.txt",
     ],
-    ids=["../../", "climb to the working directory", "absolute"],
+    ids=["../../", "climb to the working directory", "/../../"],
 )
 def test_a_hard_link_out_of_the_target_folder_is_refused_when_it_is_left_out(
     tmp_path: Path, work: Path, target: Path, linkname: Callable[[Path], str]
