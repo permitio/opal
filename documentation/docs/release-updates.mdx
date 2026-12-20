@@ -721,7 +721,8 @@ names that are gone are under [Removed](#removed).
   credential in a scope source's URL parameters, in [Before you upgrade](#before-you-upgrade),
   lists them). `GET /pubsub_client_info` used to report `client_secret`, `refresh_token` or
   `X-Amz-Signature` as given. Log lines also mask the password of an scp-like URL that holds
-  `/`.
+  `/`, the password in a percent-encoded URL, and the cookies, tokens and keys of request headers
+  that a server repeats in its error (`X-Api-Key: ***`).
 - **A scope source git is not given is a WARNING, counted as `source_refused`.** A scope source
   the server does not give to git (a host name that has no address, a redirect to a refused
   host, a URL or credentials git cannot take safely) is logged at WARNING and counted in

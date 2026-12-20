@@ -65,7 +65,10 @@ def test_free_text_masks_private_token_and_scp_passwords(text: str) -> None:
     assert redact_sensitive_text(out) == out
 
 
-def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time() -> None:
+@pytest.mark.parametrize("repeated", ["=a:", "a-", "a-token ", "cookie:a", "%3A%2F%2F"])
+def test_free_text_that_almost_holds_a_credential_is_redacted_in_linear_time(
+    repeated: str,
+) -> None:
     """Every log record goes through this.
 
     48 KB of ``=a:`` took two seconds when an scp password could run to the end
@@ -74,7 +77,7 @@ def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time() -> No
     """
 
     def cpu_seconds(repeats: int) -> float:
-        text = "=a:" * repeats
+        text = repeated * repeats
         started = time.thread_time()
         assert redact_sensitive_text(text) == text
         return time.thread_time() - started
@@ -166,6 +169,43 @@ MASKED_CASES = [
         "fatal: https://user:FAKE-KEY-123@h/r.git?access_token=FAKE-KEY-123",
         "fatal: https://***@h/r.git?access_token=***",
     ),
+    ("fatal: //user:FAKE-KEY-123@h/r.git", "fatal: //***@h/r.git"),
+    # a percent-encoded URL, such as another URL's parameter
+    (
+        "GET https://p/get?url=https%3A%2F%2Fuser%3AFAKE-KEY-123%40h%2Fr.git&x=1 failed",
+        "GET https://p/get?url=https%3A%2F%2F***%40h%2Fr.git&x=1 failed",
+    ),
+    ("https%3a%2f%2fFAKE-KEY-123%40h failed", "https%3a%2f%2f***%40h failed"),
+    (
+        "https%3A%2F%2Fh%2Fr%3Fa%3D1%26token%3DFAKE-KEY-123",
+        "https%3A%2F%2Fh%2Fr%3Fa%3D1%26token%3D***",
+    ),
+    # request headers, as a server may echo them in an error
+    ("PRIVATE-TOKEN: FAKE-KEY-123\nHost: h", "PRIVATE-TOKEN: ***\nHost: h"),
+    ("X-Api-Key : FAKE-KEY-123; Host: h", "X-Api-Key : ***; Host: h"),
+    ("x-amz-security-token:FAKE-KEY-123", "x-amz-security-token:***"),
+    ("X-Auth-Token: Bearer FAKE-KEY-123, Host: h", "X-Auth-Token: ***, Host: h"),
+    ("X-Api-Key: ***: rejected", "X-Api-Key: ***: rejected"),
+    ("X-Api-Key:\nHost: h", "X-Api-Key:\nHost: h"),
+    (
+        "{'sent': 'GET /\\nX-Api-Key: FAKE-KEY-123\\nAuthorization: FAKE-KEY-123\\nHost: h'}",
+        "{'sent': 'GET /\\nX-Api-Key: ***\\nAuthorization: ***\\nHost: h'}",
+    ),
+    ("Cookie: a=1; session=FAKE-KEY-123\nHost: h", "Cookie: ***\nHost: h"),
+    (
+        "{'Set-Cookie': 'session=FAKE-KEY-123; Path=/', 'Server': 's'}",
+        "{'Set-Cookie': '***', 'Server': 's'}",
+    ),
+    (
+        (
+            "Authorization: AWS4-HMAC-SHA256 Credential=FAKE-KEY-123/2026/s3/aws4_request, "
+            "SignedHeaders=host;x-amz-date, Signature=FAKE-KEY-123\nHost: h"
+        ),
+        "Authorization: ***\nHost: h",
+    ),
+    ("Authorization: ApiKey FAKE-KEY-123 rejected", "Authorization: *** rejected"),
+    ("Authorization: FAKE-KEY-123 Host: h", "Authorization: *** Host: h"),
+    ("Authorization: FAKE-KEY-123, status=403", "Authorization: ***, status=403"),
 ]
 
 
@@ -194,6 +234,14 @@ def test_redact_sensitive_text_masks_real_aiohttp_error_repr() -> None:
         "Bearer abcdefghijklmno is fifteen letters",
         "opa run --authorization=basic --authentication=token",
         "Authorization header is required!",
+        "invalid token: Expected a string",
+        "password: Too short",
+        "X-Api-Key: missing",
+        "Content-Type: application/json",
+        "Set-Cookie: not allowed",
+        "GET https://p/get?url=https%3A%2F%2Fh%3A8080%2Fr%2Fa%2540b",
+        "https%3A%2F%2Fregistry.example%2F%40scope%2Fpkg",
+        "//h/r and //user@h/r",
     ],
 )
 def test_redact_sensitive_text_keeps_prose_and_flags(text: str) -> None:

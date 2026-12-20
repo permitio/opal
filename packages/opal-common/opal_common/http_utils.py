@@ -3,7 +3,7 @@ import json
 import re
 import ssl
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
@@ -94,11 +94,17 @@ _SCP_USERINFO = (
 )
 
 #: ``_SCP_USERINFO`` in free text, where it starts the text or follows
-#: whitespace, a quote, ``=`` or ``(``.
-_SCP_USERINFO_RE = re.compile(rf"(?P<prefix>^|[\s'\"=(]){_SCP_USERINFO}")
+#: whitespace, a quote, ``=`` or ``(``, with or without a ``//`` between.
+_SCP_USERINFO_RE = re.compile(rf"(?P<prefix>(?:^|[\s'\"=(])(?://)?){_SCP_USERINFO}")
 
 #: ``_SCP_USERINFO`` at the start of a URL.
 _SCP_URL_USERINFO_RE = re.compile(_SCP_USERINFO)
+
+#: A percent-encoded URL from its ``://`` on, such as the value of another
+#: URL's parameter.
+_ENCODED_URL_RE = re.compile(
+    r"(?P<slashes>%3A%2F%2F)(?P<rest>[A-Za-z0-9_.~%+!*()\-]+)", re.IGNORECASE
+)
 
 #: A ``;name=`` parameter, as a URL's path or a query parameter holds it.
 _SEMICOLON_PARAM_RE = re.compile(r";(?P<name>[^/;=]*)=")
@@ -127,11 +133,45 @@ _QUOTED_AUTH_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: An Authorization header in ``name: value`` form; the value is an optional auth
-#: scheme plus one token (or an already-masked ``***``, as above).
+#: A credential in a header's value: an optional auth scheme plus one token.
+_HEADER_VALUE = r"(?:(?:bearer|basic|token|digest)\s+)?[^\s'\",;\\]+"
+
+#: The value of an Authorization header with another auth scheme: the scheme, one
+#: token and any ``, name=value`` after it (``AWS4-HMAC-SHA256 Credential=...,
+#: SignedHeaders=..., Signature=...``). A short lowercase word or a ``name:``
+#: after the first word is the text that follows a value of one token.
+_HEADER_OTHER_SCHEME = (
+    r"[a-z][\w\-]{0,31}[ \t]+(?=[a-z0-9+/_])"
+    r"(?!(?-i:[a-z]{1,15})(?![\w+/=.\-])|[\w\-]+:(?:\s|$))"
+    r"[^\s'\",;\\]+(?:,\s*[\w\-]{1,64}=[^\s'\",\\]*)*"
+)
+
+#: An Authorization header in ``name: value`` form, also after a line break that
+#: a repr wrote as ``\n`` or ``\r`` (or with an already-masked ``***``, as above).
 _HEADER_AUTH_RE = re.compile(
-    r"(?P<prefix>\b(?:proxy-)?authorization\s*:\s*)"
-    r"(?:\*\*\*|(?:(?:bearer|basic|token|digest)\s+)?[^\s'\",;\\]+)",
+    r"(?P<prefix>(?:\b|(?<=\\[nr]))(?:proxy-)?authorization\s*:\s*)"
+    rf"(?:\*\*\*|{_HEADER_OTHER_SCHEME}|{_HEADER_VALUE})",
+    re.IGNORECASE,
+)
+
+#: Another header that carries a credential, in ``name: value`` form: its name
+#: holds a ``-`` and ends with one of ``SENSITIVE_NAME_SUFFIXES``
+#: (``PRIVATE-TOKEN``, ``X-Api-Key``). A name with no ``-`` is left, since prose
+#: has it too (``invalid token: expected a string``).
+_HEADER_CREDENTIAL_RE = re.compile(
+    r"(?P<prefix>(?<![\w\-])(?=[a-z0-9]+-)[a-z0-9\-]{0,64}"
+    rf"(?:{'|'.join(SENSITIVE_NAME_SUFFIXES).replace('_', '-')})[ \t]*:[ \t]*)"
+    rf"(?P<token>\*\*\*|{_HEADER_VALUE})",
+    re.IGNORECASE,
+)
+
+#: The headers that carry cookies, which are masked whole.
+_COOKIE_HEADERS = frozenset({"cookie", "set-cookie"})
+
+#: A header of ``_COOKIE_HEADERS`` in ``name: value`` form; its value starts with
+#: a ``name=`` and runs to the end of the line or to a quote.
+_HEADER_COOKIE_RE = re.compile(
+    r"(?P<prefix>(?:set-)?cookie[ \t]*:[ \t]*)[^\s=;,'\"\\]{1,256}=[^\r\n'\"\\]*",
     re.IGNORECASE,
 )
 
@@ -154,14 +194,16 @@ def _mask_sensitive_param(match: re.Match[str]) -> str:
 
 
 def _mask_sensitive_pair(match: re.Match[str]) -> str:
-    if is_sensitive_name(match.group("name")):
+    name = match.group("name")
+    if is_sensitive_name(name) or name.lower() in _COOKIE_HEADERS:
         return f"{match.group('prefix')}***{match.group('vq')}"
     return match.group(0)
 
 
 def _mask_auth_scheme_token(match: re.Match[str]) -> str:
     token = match.group("token")
-    # A short lowercase word is prose ("Bearer token is not valid"), not a credential.
+    # A short lowercase word is prose ("Bearer token is not valid", "X-Api-Key:
+    # missing"), not a credential.
     is_word = token.isalpha() and token.islower()
     if is_word and len(token) < _CREDENTIAL_WORD_MIN_LEN:
         return match.group(0)
@@ -297,6 +339,14 @@ def redact_url(url: str) -> str:
     return urlunsplit((parts.scheme, netloc, path, query, fragment))
 
 
+def _mask_encoded_url(match: re.Match[str]) -> str:
+    url = f"https://{unquote(match.group('rest'))}"
+    masked = redact_url(url)
+    if masked == url:
+        return match.group(0)
+    return f"{match.group('slashes')}{quote(masked.removeprefix('https://'), safe='*')}"
+
+
 def redact_url_in_text(text: str, url: str = "") -> str:
     """Redact embedded credentials from free text such as a git error message.
 
@@ -306,7 +356,8 @@ def redact_url_in_text(text: str, url: str = "") -> str:
     with no scheme (``user:password@host/path``), and the values of
     credential-named parameters (``?token=...``, ``&key=...``,
     ``;token=...``) found anywhere in the text - regexes, so they are robust
-    to the exact URL form git or aiohttp happens to print.
+    to the exact URL form git or aiohttp happens to print. A percent-encoded
+    URL in the text is masked as ``redact_url`` masks the URL it encodes.
 
     The known-URL replacement runs *first*: the regex rewrites
     ``user:pw@`` -> ``***@``, which would otherwise destroy the verbatim ``url``
@@ -319,6 +370,7 @@ def redact_url_in_text(text: str, url: str = "") -> str:
         scrubbed = scrubbed.replace(url, redact_url(url))
     scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
     scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
+    scrubbed = _ENCODED_URL_RE.sub(_mask_encoded_url, scrubbed)
     return _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
 
 
@@ -328,10 +380,11 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     On top of ``redact_url_in_text`` this masks Authorization /
     Proxy-Authorization header values - as rendered in dict and multidict
     reprs (``'Authorization': '...'``), JSON (``"Authorization": "..."``) and
-    header form (``Authorization: ...``) - and ``Bearer``/``Basic`` credentials
-    wherever they appear. Matching is case-insensitive and the result is
-    idempotent. A known ``url`` is redacted as a whole first, as in
-    ``redact_url_in_text``.
+    header form (``Authorization: ...``) - the values of the other headers that
+    carry a credential (``X-Api-Key``, ``Cookie``) in the same forms, and
+    ``Bearer``/``Basic`` credentials wherever they appear. Matching is
+    case-insensitive and the result is idempotent. A known ``url`` is redacted
+    as a whole first, as in ``redact_url_in_text``.
 
     Never raises: this runs on every log record, so a non-string input is
     returned unchanged rather than breaking logging.
@@ -345,6 +398,8 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     )
     scrubbed = _QUOTED_PAIR_RE.sub(_mask_sensitive_pair, scrubbed)
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _HEADER_COOKIE_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _HEADER_CREDENTIAL_RE.sub(_mask_auth_scheme_token, scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 
 
