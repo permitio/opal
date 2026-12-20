@@ -33,7 +33,7 @@ def setup_watcher_task(
     policy_bundle_aws_region: str | None = None,
     extensions: list[str] | None = None,
     bundle_ignore: list[str] | None = None,
-) -> BasePolicyWatcherTask:
+) -> BasePolicyWatcherTask | None:
     """Create a PolicyWatcherTask with Git / API policy source defined by env vars.
 
     Load all the defaults from config if called without params.
@@ -66,7 +66,8 @@ def setup_watcher_task(
             files from bundle default is OPA_BUNDLE_IGNORE
 
     Returns:
-        The scopes watcher task in scopes mode, else a PolicyWatcherTask.
+        The scopes watcher task in scopes mode, else a PolicyWatcherTask; None, after a
+        WARNING, when the policy source has no address: there is nothing to watch.
 
     Raises:
         ValueError: OPAL_POLICY_SOURCE_TYPE is neither GIT nor API.
@@ -108,6 +109,7 @@ def setup_watcher_task(
             logger.warning(
                 "POLICY_REPO_URL is unset but repo watcher is enabled! disabling watcher."
             )
+            return None
         watcher = GitPolicySource(
             remote_source_url=remote_source_url,
             local_clone_path=clone_path,
@@ -121,10 +123,11 @@ def setup_watcher_task(
         remote_source_url = load_conf_if_none(
             remote_source_url, opal_server_config.POLICY_BUNDLE_URL
         )
-        if remote_source_url is None:
+        if remote_source_url in (None, ""):
             logger.warning(
                 "POLICY_BUNDLE_URL is unset but policy watcher is enabled! disabling watcher."
             )
+            return None
         policy_bundle_token_id = load_conf_if_none(
             policy_bundle_token_id, opal_server_config.POLICY_BUNDLE_SERVER_TOKEN_ID
         )

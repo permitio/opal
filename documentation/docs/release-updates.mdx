@@ -986,6 +986,9 @@ names that are gone are under [Removed](#removed).
   again and again, and in scopes mode it stored a default scope that could never sync. It now runs
   as with the variable unset. A default scope that an earlier start stored stays until
   `DELETE /scopes/default`.
+- **An API policy source without `OPAL_POLICY_BUNDLE_URL` is not tried.** The server logged a WARNING
+  that it watches nothing, and then asked for the bundle every 5 seconds, with an ERROR each time. It
+  now logs the WARNING alone, and runs without policy, as with no `OPAL_POLICY_REPO_URL`.
 - **A policy check that fails after a webhook is logged when it fails.** The ERROR appeared only
   when the next webhook came, which could be hours later or never.
 - **With `OPAL_BROADCAST_RECONNECT_ENABLED=false`, a worker whose first client came while the

@@ -674,19 +674,8 @@ class OpalServer:
 
                     if self.broadcast_keepalive is not None:
                         self.broadcast_keepalive.start()
-                        if not self._init_policy_watcher:
-                            # Wait on keepalive instead to keep leadership lock acquired
-                            await self.broadcast_keepalive.wait_until_done()
 
-                    if self._init_policy_watcher:
-                        self.watcher = setup_watcher_task(self.publisher, self.pubsub.endpoint)
-                        # running the watcher, and waiting until it stops (until
-                        # self.watcher.signal_stop() is called)
-                        async with self.watcher:
-                            await self.watcher.wait_until_should_stop()
-
-                            # Worker should restart when watcher stops
-                            self._graceful_shutdown()
+                    await self._run_policy_watcher(self.publisher)
 
                 if self.broadcast_listening_context is not None:
                     # __aexit__(exc_type, exc, tb): the real
@@ -698,6 +687,26 @@ class OpalServer:
         else:
             # Nothing else starts on a worker with no publisher.
             self.health.started_at = time.time()
+
+    async def _run_policy_watcher(self, publisher: TopicPublisher) -> None:
+        """Run the leader's policy watcher until it stops, or wait if there is none to run.
+
+        Args:
+            publisher: What the watcher tells the clients of an update with.
+        """
+        if self._init_policy_watcher:
+            self.watcher = setup_watcher_task(publisher, self.pubsub.endpoint)
+        if self.watcher is not None:
+            # running the watcher, and waiting until it stops (until
+            # self.watcher.signal_stop() is called)
+            async with self.watcher:
+                await self.watcher.wait_until_should_stop()
+
+                # Worker should restart when watcher stops
+                self._graceful_shutdown()
+        elif self.broadcast_keepalive is not None:
+            # Wait on keepalive instead to keep leadership lock acquired
+            await self.broadcast_keepalive.wait_until_done()
 
     async def stop_server_background_tasks(self) -> None:
         """Stop this worker's background tasks, and wait for them to end."""

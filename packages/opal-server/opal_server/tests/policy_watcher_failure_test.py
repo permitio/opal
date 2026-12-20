@@ -9,6 +9,8 @@ use stops the server at start, and ``opal-server run`` before it starts an
 engine; one that goes bad later fails the clone as any other git failure
 does. So does a tracked branch that cannot be checked out, and anything else
 the watcher's run raises.
+
+A server with no policy repository to watch is no failure: it has no watcher.
 """
 
 import asyncio
@@ -186,6 +188,67 @@ async def test_a_clone_that_gives_up_fails_the_watcher_with_git_s_error(
     assert not any("RetryError" in e or "Future" in e for e in errors), errors
     assert not any("s3cret" in e for e in errors), errors
     assert all(r["exception"] is None for r in logs.emitted)
+
+
+@pytest.mark.parametrize("unset", [None, ""])
+@pytest.mark.parametrize(
+    ("source_type", "setting"),
+    [(PolicySourceTypes.Git, "POLICY_REPO_URL"), (PolicySourceTypes.Api, "POLICY_BUNDLE_URL")],
+)
+@pytest.mark.asyncio
+async def test_a_server_without_a_policy_repository_keeps_its_leader(
+    source_type: str,
+    setting: str,
+    unset: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One WARNING, and the leader holds its lock on the keepalive, as with the watcher off.
+
+    Another worker that led after it would send a keepalive of its own.
+    """
+
+    class _Keepalive:
+        def __init__(self) -> None:
+            self.waited_for, self.done = asyncio.Event(), asyncio.Event()
+
+        def start(self) -> None:
+            pass
+
+        async def wait_until_done(self) -> None:
+            self.waited_for.set()
+            await self.done.wait()
+
+    monkeypatch.setattr(server_module, "configure_logs", lambda: None)
+    for name, value in {
+        "SCOPES": False,
+        "POLICY_SOURCE_TYPE": source_type,
+        setting: unset,
+        "POLICY_REPO_CLONE_PATH": str(tmp_path / "regoclone"),
+        "LEADER_LOCK_FILE_PATH": str(tmp_path / "leader.lock"),
+    }.items():
+        monkeypatch.setattr(opal_server_config, name, value)
+    server = server_module.OpalServer(
+        init_policy_watcher=True, broadcaster_uri=None, enable_jwks_endpoint=False
+    )
+    keepalive = _Keepalive()
+    monkeypatch.setattr(server, "broadcast_keepalive", keepalive)
+    stopped: list[str] = []
+    monkeypatch.setattr(server, "_graceful_shutdown", lambda: stopped.append("the worker"))
+
+    with capture_records() as logs:
+        leading = asyncio.create_task(server.start_server_background_tasks())
+        waiting = asyncio.create_task(keepalive.waited_for.wait())
+        await asyncio.wait({leading, waiting}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        waiting.cancel()
+        led = not leading.done()
+        keepalive.done.set()
+        await asyncio.wait_for(leading, timeout=10)
+
+    assert led
+    assert stopped == []
+    warnings = [r["message"] for r in logs.deployed if r["level"].name == "WARNING"]
+    assert [f"{setting} is unset" in line for line in warnings].count(True) == 1, warnings
 
 
 class _Broken(BasePolicySource):
