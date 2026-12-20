@@ -176,11 +176,12 @@ docker run --rm -v "$PWD:/policy" openpolicyagent/opa:1.23.3-static check --v0-c
 
 A policy that fails here would fail to load in the new client image. Fix it first, or stay on the previous image until you have.
 
-**Not caught by `opa check`.** Three changes reject nothing at compile time, so check them by hand:
+**Not caught by `opa check`.** Four changes reject nothing at compile time, so check them by hand:
 
 - **OPA 1.21.0 parses YAML with the YAML 1.2 core schema.** Unquoted `y`, `n`, `yes`, `no`, `on` and `off` used to be booleans and are now strings (`true` and `false` are unaffected). Policies still compile, but a rule such as `deny if data.flags.block == true` stops matching when the YAML says `block: yes`, so a decision can change without any error. Search the policy repository for `yaml.unmarshal`, and for those unquoted words in YAML that OPA reads (data files, bundles, config), then quote them or use `true`/`false`.
 - **OPA 1.21.3 changes bundle signing.** If you pass OPA a config file (`OPAL_INLINE_OPA_CONFIG`, `config_file`) with a `signing` block: signatures are now required whenever the block is present, even without `keyid`, and a `signing` block with no entries under the top-level `keys` is now a startup error.
 - **OPA 1.22.0 finds bundle signatures by exact name.** If OPA itself loads signed bundles (a `bundles` entry with `signing` in your OPA config), a bundle holding a file whose name ends in `signatures.json` other than `.signatures.json` must be signed again with OPA 1.22 or later. Policies OPAL pushes to OPA are not bundles and are unaffected.
+- **OPA 1.23.3 protects the `system` packages.** OPA refuses a module whose package is `system` or one below it (`system.authz`, `system.log`) from its API, which is how OPAL loads the policy repository, so a repository with one stops taking updates. Search it for `package system`, and see [Policy modules in a `system` package](/getting-started/running-opal/run-opal-client/opa-runner-parameters#policy-modules-in-a-system-package).
 
 For the full list, read OPA's [changelog](https://github.com/open-policy-agent/opa/blob/v1.23.3/CHANGELOG.md) from 1.10.0 to 1.23.3.
 

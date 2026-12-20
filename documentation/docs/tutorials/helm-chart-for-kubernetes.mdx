@@ -186,6 +186,10 @@ kubectl rollout restart -n opal-ns deployment/opal-client
 
 The chart's `helm test` queries OPA without a token, so it fails while the token check is on.
 
+Load any other policy module in a `system` package, such as a `system.log` that masks decision
+logs, the same way: by default, OPA refuses it from the policy repository. See
+[Policy modules in a `system` package](/getting-started/running-opal/run-opal-client/opa-runner-parameters#policy-modules-in-a-system-package).
+
 ### Important Configuration
 
 This is not a comprehensive list, but includes the main variables you have to think about

@@ -57,6 +57,20 @@ OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED=True
 
 You can check out a complete docker-compose configuration that uses this feature [here](https://github.com/permitio/opal/blob/master/docker/docker-compose-with-callbacks.yml).
 
+OPA 1.23.3 and later refuse a policy in a `system` package unless their configuration allows it. OPAL client allows `system.opal` in the OPA it starts itself. In two cases you allow it in OPA's configuration file, and restart OPA:
+
+- you run OPA yourself (`OPAL_INLINE_OPA_ENABLED=false`);
+- OPAL client starts OPA, and your configuration of OPA already has an `allowed_packages` list, which the client does not change.
+
+```yaml
+server:
+  apis:
+    policy:
+      allowed_packages: ["system.opal"]
+```
+
+While OPA refuses the policy, `data.system.opal` is undefined, and OPAL client logs one ERROR that names this setting.
+
 #### How to query the healthcheck policy?
 
 The healthcheck policy defines two main OPA rules:

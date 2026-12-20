@@ -70,8 +70,8 @@ services:
       # - OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","headers":{"content-type":"application/json","X-My-Token":"token"},"process_data":false}]]}
       # OPAL can load a special policy into OPA that acts as a healthcheck policy (Not directly related to the callback feature).
       # This policy defines two opa rules you can query:
-      # ready rule (POST http://localhost:8181/data/system/opal/ready): signals that OPA is ready to accept authorization queries.
-      # healthy rule (POST http://localhost:8181/data/system/opal/ready): signals that the last policy and data updates succeeded.
+      # ready rule (POST http://localhost:8181/v1/data/system/opal/ready): signals that OPA is ready to accept authorization queries.
+      # healthy rule (POST http://localhost:8181/v1/data/system/opal/healthy): signals that the last policy and data updates succeeded.
       - OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED=True
       # end of update callbacks config ---------------------------
     ports:

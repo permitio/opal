@@ -1780,7 +1780,7 @@ How the OPA client's health (`GET /healthy`, and the `healthy` rule of the healt
 
 Default: `False`
 
-Should we load a special healthcheck policy into OPA that checks that OPA was synced correctly and is ready to answer authorization queries.
+Should we load a special healthcheck policy into OPA that checks that OPA was synced correctly and is ready to answer authorization queries. An OPA that the client does not start must allow the policy's package, `system.opal`: see [OPA healthcheck policy](/tutorials/healthcheck_policy_and_update_callbacks#healthcheck).
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
