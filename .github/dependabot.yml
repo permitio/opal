@@ -5,15 +5,15 @@ updates:
   # uv.lock reaches them with no other change.
   #
   # The libraries' ranges are in pyproject.toml, and they are floors that every downstream install
-  # resolves, so a floor must not rise just because a newer release exists. That is what
-  # increase-if-necessary asks for, but Dependabot does not apply it to uv yet
-  # (dependabot/dependabot-core#14908): it raises the floor of each package it updates. Close a
-  # pull request that only raises floors. In any other, undo the changes to
-  # packages/*/pyproject.toml and run `uv lock`, which keeps the new versions in the lock. Raising
-  # a floor, for a security fix say, stays a manual change.
+  # resolves, so a floor must not rise just because a newer release exists. Dependabot raises the
+  # floor of each package it updates all the same. `versioning-strategy: increase-if-necessary`
+  # would stop that, but GitHub does not pass it to the uv updater
+  # (dependabot/dependabot-core#14908); set it here once that is fixed. Until then, close a pull
+  # request that only raises floors. In any other, undo the changes to packages/*/pyproject.toml
+  # and run `uv lock`, which keeps the new versions in the lock. Raising a floor, for a security
+  # fix say, stays a manual change.
   - package-ecosystem: uv
     directory: /
-    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
       day: monday
@@ -82,8 +82,8 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # The test-only image of app-tests/git-leak, on the same uv image and wolfi-base digest, to which
-  # the cooldown does not apply either.
+  # The test-only image of app-tests/git-leak, on the same uv image and wolfi-base digest. The
+  # cooldown holds back neither of them; it is set because zizmor asks for one in every entry.
   - package-ecosystem: docker
     directory: /app-tests/git-leak/seed
     schedule:

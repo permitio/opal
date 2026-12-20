@@ -1318,17 +1318,6 @@ class TestUvLock:
         assert owners == [("uv", ["."])]
         assert strs_of(workspace, "members") == [f"packages/{name}" for name in PACKAGE_NAMES]
 
-    def test_asks_for_ranges_that_move_only_when_a_release_needs_it(self) -> None:
-        """The packages' pyproject.toml ranges are floors that every install of a package resolves.
-
-        increase raises them whenever a newer release exists; increase-if-necessary moves a range
-        only when the new release is outside it. Dependabot does not apply the setting to uv yet
-        (dependabot/dependabot-core#14908), so dependabot.yml says what to do with a raised floor.
-        """
-        (entry,) = ecosystem_entries("uv")
-
-        assert entry["versioning-strategy"] in {"increase-if-necessary", "lockfile-only"}
-
     def test_a_hook_checks_the_lock_against_every_pyproject(self) -> None:
         (hook,) = [hook for hook in precommit_hooks() if hook["id"] == "uv-lock"]
         checked = ["uv.lock", "pyproject.toml"]
