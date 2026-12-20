@@ -142,6 +142,8 @@ class PolicyUpdater:
         self._on_disconnect_callbacks = on_disconnect or []
         # Whether the store needs a full bundle, whatever version it says it has
         self._needs_full_update = False
+        # How often one was required, which tells whether it was while a bundle was stored
+        self._full_updates_required = 0
         # The fetch to make again, until the policy is stored
         self._missed_fetch: _MissedFetch | None = None
         # Kept when the updater stops: the store keeps what they left in it
@@ -214,9 +216,15 @@ class PolicyUpdater:
         """Makes every update a full one, until a full bundle is in the store.
 
         For a store that lost its policies: a diff from the version it had
-        would leave it without them.
+        would leave it without them. A bundle that is being stored was cut in two by
+        that, so it counts as not stored.
+
+        The server cannot tell which commit the client has from a request for a full
+        bundle. One that has not fetched the newest commit yet then gives an older one,
+        until it has.
         """
         self._needs_full_update = True
+        self._full_updates_required += 1
 
     @property
     def needs_full_update(self) -> bool:
@@ -535,7 +543,11 @@ class PolicyUpdater:
                 error=error,
             )
             if bundle:
+                required_before = self._full_updates_required
                 await store_transaction.set_policies(bundle)
+                if self._full_updates_required != required_before:
+                    msg = "the policy engine restarted while the policy was written to it"
+                    raise ConnectionError(msg)
                 # if we got here, we did not throw during the transaction
                 if bundle.old_hash is None:
                     self._needs_full_update = False
