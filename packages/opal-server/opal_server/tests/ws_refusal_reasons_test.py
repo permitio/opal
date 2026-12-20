@@ -71,7 +71,9 @@ class Refused:
 
 REFUSED = {
     "publish on a topic of no scope": Refused("publish", ["policy_data"], CLIENT, "datasource"),
-    "publish on another scope's topic": Refused("publish", [B_DATA], SCOPED_CLIENT, "datasource"),
+    "publish on another scope's topic": Refused(
+        "publish", [B_DATA], SCOPED_CLIENT, "OPAL_SCOPE_ID"
+    ),
     "publish on its own scope's topic": Refused(
         "publish",
         [A_DATA],
@@ -155,6 +157,15 @@ REFUSED = {
         "OPAL_PUBSUB_CLIENT_MAX_TOPICS ",
         settings={"PUBSUB_CLIENT_MAX_TOPICS": 1},
     ),
+}
+REFUSED |= {
+    f"a permitted_topics claim of {claim!r}": Refused(
+        "subscribe",
+        ["policy_data"],
+        {"permitted_topics": claim},
+        "permitted_topics claim is not a list",
+    )
+    for claim in (None, 5, "policy_data", [["policy_data"]])
 }
 REFUSED |= {
     f"{name}, without waiting": replace(refused, sync=False)

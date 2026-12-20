@@ -361,8 +361,9 @@ def _refuse_publishes_outside_peer_topics(topics: object, claims: JWTClaims) -> 
             "outside a token's own scopes' topics"
         ),
         reason=(
-            "the token may not publish on these topics: use a datasource token "
-            "without an allowed_scopes claim"
+            _SCOPE_TOPIC_REFUSED
+            if "allowed_scopes" in claims
+            else "the token may not publish on these topics: use a datasource token"
         ),
     )
 
@@ -1875,7 +1876,18 @@ class PubSub:
         claims = channel.context.get("claims", {})
         if "permitted_topics" not in claims:
             return
-        permitted = set(claims["permitted_topics"])
+        claim = claims["permitted_topics"]
+        if not isinstance(claim, list) or not all(isinstance(topic, str) for topic in claim):
+            log_refusal(
+                "a permitted_topics claim that is not a list",
+                "Refused a pub/sub call of client {client_id!r}: the token's permitted_topics "
+                "claim is not a list of topics: {claim!r}",
+                client_id=_client_id_for_log(),
+                claim=topic_for_log(claim),
+            )
+            not_a_list = "the token's permitted_topics claim is not a list of topics"
+            raise _Refused(not_a_list, reason=not_a_list)
+        permitted = set(claim)
         topic_list = [topics] if isinstance(topics, str) else topics
         refused_topics = [topic for topic in topic_list if topic not in permitted]
         if refused_topics:

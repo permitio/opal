@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import TopicList
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
 from opal_common.schemas.data import ServerDataSourceConfig
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
@@ -49,11 +50,13 @@ def publish_within_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
 
 
-async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int, list[Any]]:
+async def _post_to_a_subscriber(
+    topics: list[str], subscribed: str, claims: JWTClaims = PERMITTED
+) -> tuple[int, list[Any]]:
     """POST /data/config an update with one entry on ``topics``.
 
-    The token is permitted only ``policy_data/users``, and the server has one
-    subscriber, listening on ``subscribed``.
+    The token is permitted only ``policy_data/users``, unless ``claims`` says
+    else, and the server has one subscriber, listening on ``subscribed``.
 
     Returns the status and what the subscriber got.
     """
@@ -69,7 +72,7 @@ async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int
         init_data_updates_router(
             DataUpdatePublisher(ServerSideTopicPublisher(pubsub.endpoint)),
             ServerDataSourceConfig(config={"entries": []}),
-            cast(JWTAuthenticator, _Authenticator(PERMITTED)),
+            cast(JWTAuthenticator, _Authenticator(claims)),
         )
     )
     entry = {"url": "https://data.example.test/users", "dst_path": "/users"}
@@ -104,6 +107,19 @@ async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscriber
 )
 async def test_a_topic_the_claim_does_not_list_is_refused(topics: list[str]) -> None:
     status, received = await asyncio.wait_for(_post_to_a_subscriber(topics, "policy_data"), TIMEOUT)
+
+    assert status == 401
+    assert received == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", [None, 5, "policy_data", [["policy_data"]]], ids=repr)
+async def test_a_claim_that_is_not_a_list_of_topics_permits_none(claim: object) -> None:
+    posted = _post_to_a_subscriber(
+        ["policy_data"], "policy_data", _datasource(permitted_topics=claim)
+    )
+
+    status, received = await asyncio.wait_for(posted, TIMEOUT)
 
     assert status == 401
     assert received == []
