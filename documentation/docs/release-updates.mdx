@@ -888,6 +888,9 @@ names that are gone are under [Removed](#removed).
   logs the agent's reply as an ERROR, applies the rest of the bundle and reports the update as
   failed, as it does with OPA. A client that starts on a bundle with such a policy is not ready until
   the policy is fixed.
+- **A periodic data fetch that fails to start waits before the next try.** A data source entry with a
+  `periodic_update_interval` was tried again at once, without a pause, which could hold up
+  everything else in opal-client. The interval now follows a failed try too.
 - **A first scope clone always has its time limit.** When the check of the source's URL used up
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
   git was started with no limit at all. The clone now fails with an error that names the setting,

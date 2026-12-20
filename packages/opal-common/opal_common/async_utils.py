@@ -91,7 +91,7 @@ async def repeated_call(
 
     Args:
         func: The coroutine function to call.
-        seconds: The sleep after each call that returns.
+        seconds: The sleep after each call, one that raised included.
         *args: The arguments to call ``func`` with.
         logger: The logger of the errors; loguru's own when None.
     """
@@ -99,12 +99,10 @@ async def repeated_call(
     while True:
         try:
             await func(*args)
-            await asyncio.sleep(seconds)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             log.exception(
                 "Error during repeated call to {func}: {exc}",
                 func=func,
                 exc=exc,
             )
+        await asyncio.sleep(seconds)
