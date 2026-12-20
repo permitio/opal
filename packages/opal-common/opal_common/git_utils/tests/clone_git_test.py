@@ -6,7 +6,9 @@ Its process group, its limit, its stop, and what is left in the clone after one.
 import asyncio
 import os
 import time
-from collections.abc import Callable
+import tracemalloc
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -88,6 +90,22 @@ def _fetch(git: CloneGit, timeout: float = 0) -> Callable[[], None]:
     return partial(git.run, "fetch", timeout=timeout, timeout_setting=_SETTING)
 
 
+#: 20 MB of what a remote has git write to stderr, with --quiet too.
+_THE_REMOTE_TALKS = "yes 'remote: welcome to this git server' | head -c 20000000 >&2"
+
+
+@contextmanager
+def _little_memory() -> Generator[None]:
+    """Fail when the test's process takes more than a small part of those 20 MB."""
+    tracemalloc.start()
+    try:
+        yield
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 5_000_000
+
+
 @pytest.mark.asyncio
 async def test_a_git_past_its_limit_is_stopped_with_the_processes_it_started(
     fake_git: _FakeGit, clone: Path
@@ -156,6 +174,75 @@ async def test_a_failed_git_raises_what_it_said(fake_git: _FakeGit, clone: Path)
         await git.in_thread(_fetch(git, timeout=30))
 
     assert failed.value.status == 128
+
+
+@pytest.mark.asyncio
+async def test_however_much_the_remote_writes_the_error_holds_the_end_of_it(
+    fake_git: _FakeGit, clone: Path
+) -> None:
+    """Git's own error is there."""
+    fake_git.runs(f"{_THE_REMOTE_TALKS}\necho >&2\necho 'fatal: no such branch' >&2\nexit 128")
+    git = CloneGit(clone)
+
+    with _little_memory(), pytest.raises(GitCommandError, match="no such branch") as failed:
+        await git.in_thread(_fetch(git))
+
+    assert len(str(failed.value)) < 20_000
+
+
+@pytest.mark.asyncio
+async def test_the_error_holds_no_part_of_a_line_that_is_cut(
+    fake_git: _FakeGit, clone: Path
+) -> None:
+    """Redaction finds a URL's credentials by the whole URL."""
+    fake_git.runs(
+        "head -c 20000 /dev/zero | tr '\\0' 'x' >&2\n/bin/sleep 0.2\n"
+        "echo 'the-end-of-the-line' >&2\necho 'fatal: no such branch' >&2\nexit 128"
+    )
+    git = CloneGit(clone)
+
+    with pytest.raises(GitCommandError, match="no such branch") as failed:
+        await git.in_thread(_fetch(git))
+
+    assert "the-end-of-the-line" not in str(failed.value)
+
+
+@pytest.mark.asyncio
+async def test_a_git_that_is_stopped_while_the_remote_writes_takes_no_memory(
+    fake_git: _FakeGit, clone: Path, tmp_path: Path
+) -> None:
+    ready = tmp_path / "ready"
+    fake_git.runs(
+        f'trap "{_THE_REMOTE_TALKS}; exit 1" TERM\n: > "{ready}"\nwhile :; do /bin/sleep 0.05; done'
+    )
+    git = CloneGit(clone)
+    fetch = asyncio.create_task(git.in_thread(_fetch(git)))
+    await _until(ready.exists)
+
+    with _little_memory():
+        fetch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fetch
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_outlives_the_git_that_started_it_is_killed(
+    fake_git: _FakeGit, clone: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Git ends on the SIGTERM, which the helper it started ignores, with its stderr elsewhere."""
+    monkeypatch.setattr(clone_git, "_TERM_GRACE_SECONDS", 0.5)
+    ready = tmp_path / "ready"
+    fake_git.runs(f"(trap '' TERM; : > \"{ready}\"; exec /bin/sleep 300) 2>/dev/null &\nwait")
+    git = CloneGit(clone)
+    fetch = asyncio.create_task(git.in_thread(_fetch(git)))
+    group = await fake_git.starts()
+    await _until(ready.exists)
+
+    fetch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await fetch
+
+    assert not live_members(group)
 
 
 @pytest.mark.asyncio

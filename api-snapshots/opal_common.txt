@@ -617,6 +617,7 @@ opal_common.git_utils.process_group:SH attribute
 opal_common.git_utils.process_group:WATCHDOG_SCRIPT attribute
 opal_common.git_utils.process_group:live_members function (pgid)
 opal_common.git_utils.process_group:stop_group function (proc, grace, *, kill_wait, what)
+opal_common.git_utils.process_group:wait_for_end function (proc, timeout, stderr)
 opal_common.git_utils.process_group:watched_argv function (argv, *, prelude=...)
 opal_common.git_utils.ref_clash module
 opal_common.git_utils.ref_clash:REFS_NOT_WRITTEN attribute

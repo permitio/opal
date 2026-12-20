@@ -7,6 +7,7 @@ once the process that started it is gone.
 """
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -42,6 +43,9 @@ WATCHDOG_SCRIPT = (
     "exec 3<&-; trap : TERM; "
 )
 _GROUP_POLL_SECONDS = 0.01
+# What is kept of git's stderr: its end, where git's own error is. git passes on
+# there what the remote writes, however much that is.
+_STDERR_TAIL_BYTES = 8000
 
 
 def watched_argv(argv: list[str], *, prelude: str = "") -> list[str]:
@@ -147,11 +151,64 @@ def _live_member_in_proc(pgid: int) -> bool:
     return False
 
 
+def wait_for_end(proc: subprocess.Popen[bytes], timeout: float, stderr: bytearray) -> bool:
+    """Wait up to ``timeout`` seconds for git's end, and read its stderr; whether it has ended.
+
+    It has once every process that holds its stderr has closed it, git's
+    children included, and sh is reaped. Blocking. Call it again after a
+    False, with the same ``stderr``, to wait on.
+
+    Args:
+        proc: The sh of watched_argv, with its stderr a pipe.
+        timeout: The seconds to wait.
+        stderr: Gets the last _STDERR_TAIL_BYTES of what git writes, and
+            once it has ended the whole lines of them alone.
+    """
+    deadline = time.monotonic() + timeout
+    pipe = proc.stderr
+    if pipe is not None and not pipe.closed:
+        poller = select.poll()
+        poller.register(pipe, select.POLLIN)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not poller.poll(left * 1000):
+                return False
+            chunk = os.read(pipe.fileno(), 65536)
+            if not chunk:
+                pipe.close()
+                if len(stderr) == _STDERR_TAIL_BYTES:
+                    # From the start of a line: a part of one can hold a part of a
+                    # secret, which no redaction finds.
+                    stderr[:] = stderr.partition(b"\n")[2]
+                break
+            stderr += chunk
+            del stderr[:-_STDERR_TAIL_BYTES]
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def _group_ended(proc: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Wait up to ``timeout`` seconds for git's whole group to be gone; whether it is.
+
+    git can end before a process it started, which need not hold git's stderr.
+    """
+    deadline = time.monotonic() + timeout
+    if not wait_for_end(proc, timeout, bytearray()):
+        return False
+    while live_members(proc.pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_GROUP_POLL_SECONDS)
+    return True
+
+
 def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
-    # The group id is sh's pid (start_new_session made it a session leader).
-    # Signalled only while that pid is unreaped (returncode None): a reaped
-    # leader's pid, and so its group id, could have been reused.
-    if proc.returncode is not None:
+    # The group id is sh's pid (start_new_session made it a session leader). Once
+    # sh is reaped that id is given out again, but not while the group has a member.
+    if proc.returncode is not None and not live_members(proc.pid):
         return
     try:
         os.killpg(proc.pid, sig)
@@ -174,19 +231,18 @@ def stop_group(proc: subprocess.Popen[bytes], grace: float, *, kill_wait: float,
 
     Blocking; run it off the event loop.
 
-    Waits with communicate(), not wait(): it drains stderr (a child
-    blocked writing to a full pipe could not exit) and returns only once
-    every process holding the pipe has exited, git's children included.
-    After a SIGKILL it also waits for the watchdog, which holds no stderr:
-    the SIGKILL ends sh before sh can reap it, and until it is gone it
-    holds sh's copies of any lock git was given (on macOS, whose kill()
-    answers for a member still exiting as for a zombie, the wait can end a
-    moment before it has closed them).
+    Each wait drains stderr (a child blocked writing to a full pipe could
+    not exit), and is for every member of the group: a process that git
+    started can ignore the SIGTERM that ended git. After a SIGKILL that is
+    the watchdog too, which the SIGKILL keeps sh from reaping, and which
+    holds sh's copies of any lock git was given until it is gone (on macOS,
+    whose kill() answers for a member still exiting as for a zombie, the
+    wait can end a moment before it has closed them).
 
     Args:
         proc: The sh of watched_argv, the leader of a session of its own, with
             its stderr a pipe.
-        grace: Seconds git gets to end on SIGTERM; 0 or less kills at once.
+        grace: Seconds the group gets to end on SIGTERM; 0 or less kills at once.
         kill_wait: Seconds to wait for the group after the SIGKILL.
         what: The git command, for the log lines.
 
@@ -196,32 +252,22 @@ def stop_group(proc: subprocess.Popen[bytes], grace: float, *, kill_wait: float,
     """
     if grace > 0:
         _signal_group(proc, signal.SIGTERM)
-        try:
-            proc.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "{what} (pid {pid}) still running {grace}s after SIGTERM; sending SIGKILL",
-                what=what,
-                pid=proc.pid,
-                grace=grace,
-            )
-        else:
+        if _group_ended(proc, grace):
             logger.info(
                 "Stopped {what} (pid {pid}): SIGTERM was enough",
                 what=what,
                 pid=proc.pid,
             )
             return True
+        logger.warning(
+            "{what} (pid {pid}) still running {grace}s after SIGTERM; sending SIGKILL",
+            what=what,
+            pid=proc.pid,
+            grace=grace,
+        )
     _signal_group(proc, signal.SIGKILL)
-    deadline = time.monotonic() + kill_wait
-    try:
-        proc.communicate(timeout=kill_wait)
-    except subprocess.TimeoutExpired:
+    if not _group_ended(proc, kill_wait):
         return _outlived_sigkill(proc, kill_wait, what)
-    while live_members(proc.pid):
-        if time.monotonic() >= deadline:
-            return _outlived_sigkill(proc, kill_wait, what)
-        time.sleep(_GROUP_POLL_SECONDS)
     logger.info("Stopped {what} (pid {pid}) with SIGKILL", what=what, pid=proc.pid)
     return True
 

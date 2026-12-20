@@ -17,7 +17,12 @@ from pathlib import Path
 from git import Git, GitCommandError, GitError
 from opal_common.async_utils import run_to_its_end
 from opal_common.git_utils.kill_leftovers import killed_by_signal, remove_kill_leftovers
-from opal_common.git_utils.process_group import live_members, stop_group, watched_argv
+from opal_common.git_utils.process_group import (
+    live_members,
+    stop_group,
+    wait_for_end,
+    watched_argv,
+)
 
 # A stop has to end within gunicorn's graceful timeout (20 seconds by default):
 # the SIGTERM grace, then the wait for the group after SIGKILL.
@@ -151,14 +156,13 @@ class CloneGit:
         raise GitCommandError(argv, proc.returncode, stderr)
 
     def _wait(self, proc: subprocess.Popen[bytes], timeout: float) -> bytes | None:
-        """Git's stderr once it has ended; None once it is to be stopped."""
+        """The end of git's stderr once it has ended; None once it is to be stopped."""
         deadline = time.monotonic() + (timeout if timeout > 0 else math.inf)
-        while True:
-            try:
-                return proc.communicate(timeout=_POLL_SECONDS)[1]
-            except subprocess.TimeoutExpired:
-                if self.stopping.is_set() or time.monotonic() >= deadline:
-                    return None
+        stderr = bytearray()
+        while not wait_for_end(proc, _POLL_SECONDS, stderr):
+            if self.stopping.is_set() or time.monotonic() >= deadline:
+                return None
+        return bytes(stderr)
 
     def _stop(self, proc: subprocess.Popen[bytes], command: str, started: float) -> None:
         what = f"git {command} of the policy repository"
