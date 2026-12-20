@@ -12,10 +12,10 @@ again, before git runs:
 - with SCOPES_GIT_ALLOWED_HOSTS set, a remote source whose host is not in
   that list is refused, and so is one whose host the URL parsers involved
   (git's, curl's, Python's) could read differently;
-- with that list empty, a remote source on a private network address, or on
-  another address of this server's own, is refused unless
-  SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on, when OpalServer logs a WARNING at
-  start that says any host is taken;
+- with that list empty, a remote source on a private network address or
+  another that the internet does not route, or on another address of this
+  server's own, is refused unless SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on,
+  when OpalServer logs a WARNING at start that says any host is taken;
 - a URL git would not fetch as a remote (a remote helper's
   ``transport::address``, a scheme other than http, https, ssh and git, no
   host) is refused whatever the settings, and so is one whose host or user
@@ -636,7 +636,8 @@ _RESOLVES_LOCAL = (
 )
 _PRIVATE_ADDRESSES = (
     "a private network (such as 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "
-    "100.64.0.0/10 or fc00::/7) or another of the server's own, which a scope's "
+    "100.64.0.0/10 or fc00::/7), another that the internet does not route, or "
+    "another of the server's own, which a scope's "
     f"source may be only with {ALLOW_PRIVATE_ADDRESSES_SETTING}=true on the server, "
     f"or with its host in the server's {ALLOWED_HOSTS_SETTING}"
 )

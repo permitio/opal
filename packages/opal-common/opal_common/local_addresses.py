@@ -4,8 +4,9 @@ OPAL refuses to fetch from the first two on behalf of whoever names the URL,
 unless the operator allows it: opal-server for a scope's policy source
 (OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES), opal-client for a data source entry
 (OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES). Private ranges (10.0.0.0/8 and the
-like) are not local. opal-server refuses a scope's policy source on one
-(is_private_address), or on one of the machine's own addresses
+like) are not local. opal-server refuses a scope's policy source on one, or on
+another address the internet does not route (is_private_address), or on one of
+the machine's own addresses
 (is_own_address), unless OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on;
 opal-client refuses the machine's own only on its policy store's port.
 """
@@ -22,9 +23,13 @@ _LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 # IPv6 prefixes whose last 32 bits are an IPv4 address that the packets may
 # reach: NAT64's well-known prefix (RFC 6052), which a DNS64 resolver answers
-# with, and the deprecated IPv4-compatible addresses (::a.b.c.d).
-_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
-_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+# with, IPv4-translated addresses (::ffff:0:a.b.c.d, RFC 2765), and the
+# deprecated IPv4-compatible ones (::a.b.c.d).
+_IPV4_IN_LAST_32_BITS = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),
+    ipaddress.IPv6Network("::/96"),
+)
 # The cloud metadata and platform addresses that are not link-local. The IPv6
 # ones are in fd00::/8, among private addresses; Azure's is a public address.
 _METADATA_ADDRESSES = frozenset(
@@ -43,24 +48,20 @@ _METADATA_ADDRESSES = frozenset(
         ipaddress.IPv4Address("168.63.129.16"),
     }
 )
-# The addresses networks use inside, and the internet does not route.
-_PRIVATE_NETWORKS = (
-    # Private use (RFC 1918)
-    ipaddress.IPv4Network("10.0.0.0/8"),
-    ipaddress.IPv4Network("172.16.0.0/12"),
-    ipaddress.IPv4Network("192.168.0.0/16"),
-    # Shared by carrier-grade NATs (RFC 6598); cloud and overlay networks
-    # give it to pods and machines.
-    ipaddress.IPv4Network("100.64.0.0/10"),
-    # Reserved (RFC 1112, section 4); cloud networks give it to pods.
-    ipaddress.IPv4Network("240.0.0.0/4"),
-    # Unique local (RFC 4193)
-    ipaddress.IPv6Network("fc00::/7"),
-    # Site-local, deprecated (RFC 3879)
-    ipaddress.IPv6Network("fec0::/10"),
-    # A network's own NAT64 prefix (RFC 8215), which can lead to any IPv4
-    # address the network reaches
-    ipaddress.IPv6Network("64:ff9b:1::/48"),
+# The block that the addresses of the internet's machines are given from, for
+# IPv6. The standard library takes some outside it for global: site-local ones
+# (fec0::/10), segment routing's (5f00::/16), and those of no use yet.
+_IPV6_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
+# Ranges held for protocols, where the standard library takes some addresses for
+# global that no git server has: the nearest machine that speaks the protocol
+# answers them, which can be one of the server's own network.
+_PROTOCOL_NETWORKS = (
+    # IETF protocol assignments (RFC 6890), 192.0.0.9 and 192.0.0.10 included
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    # 6to4's relays, deprecated (RFC 7526)
+    ipaddress.IPv4Network("192.88.99.0/24"),
+    # IETF protocol assignments (RFC 2928), such as Teredo's 2001::/32
+    ipaddress.IPv6Network("2001::/23"),
 )
 # What a resolver may read as an IPv4 address in one of inet_aton's forms
 # (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
@@ -79,8 +80,8 @@ def is_local_host(host: str) -> bool:
         the system gives the loopback address (_LOCAL_NAMES), or a loopback,
         link-local, unspecified (0.0.0.0/8) or cloud metadata or platform
         address (_METADATA_ADDRESSES), in any form a resolver reads as one
-        (inet_aton's 127.1) or an IPv6 address that carries one (IPv4-mapped,
-        NAT64's well-known prefix, 6to4, IPv4-compatible).
+        (inet_aton's 127.1) or an IPv6 address that carries one
+        (_carried_ipv4).
     """
     if host in _LOCAL_NAMES or host.endswith(".localhost"):
         return True
@@ -102,8 +103,8 @@ def host_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | N
 
     Returns:
         The address, read in any form a resolver reads as one (inet_aton's
-        127.1), or the IPv4 address an IPv6 one carries (IPv4-mapped, NAT64's
-        well-known prefix, 6to4, IPv4-compatible); None for a host name.
+        127.1), or the IPv4 address an IPv6 one carries (_carried_ipv4);
+        None for a host name.
     """
     try:
         address = ipaddress.ip_address(host)
@@ -122,32 +123,42 @@ def host_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | N
 
 
 def is_private_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Whether ``address`` is one that only a private network uses (_PRIVATE_NETWORKS).
+    """Whether ``address`` is one that the internet does not route to a machine.
 
-    A cloud metadata address can be one, and is local too (is_local_host).
+    A connection to it stays in the networks the server is on: they can give it
+    to their own machines, as cloud networks give pods addresses in 100.64.0.0/10,
+    198.18.0.0/15 or 240.0.0.0/4. That is each address that is not globally
+    reachable for IANA, as the standard library has it (the documentation ranges
+    included), or that is multicast, or outside _IPV6_GLOBAL_UNICAST, or in
+    _PROTOCOL_NETWORKS. Most local addresses are among them: is_local_host tells
+    those apart.
 
     Args:
         address: An address as host_address gives it.
 
     Returns:
-        Whether it is in a private range.
+        Whether the internet does not route it.
     """
-    return any(address in network for network in _PRIVATE_NETWORKS)
+    if isinstance(address, ipaddress.IPv6Address) and address not in _IPV6_GLOBAL_UNICAST:
+        return True
+    if address.is_multicast or not address.is_global:
+        return True
+    return any(address in network for network in _PROTOCOL_NETWORKS)
 
 
 def _carried_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     """The IPv4 address ``address`` carries, or None.
 
     It is an IPv4-mapped one's, a 6to4 one's (2002::/16), or the last 32 bits
-    of one in NAT64's well-known prefix or among the IPv4-compatible addresses
-    (which turns ::1 into 0.0.0.1, and :: into 0.0.0.0, both still local);
-    None for any other.
+    of one in NAT64's well-known prefix, or among the IPv4-translated or the
+    IPv4-compatible addresses (which turns ::1 into 0.0.0.1, and :: into
+    0.0.0.0, both still local); None for any other.
     """
     if address.ipv4_mapped is not None:
         return address.ipv4_mapped
     if address.sixtofour is not None:
         return address.sixtofour
-    if address in _NAT64_WELL_KNOWN or address in _IPV4_COMPATIBLE:
+    if any(address in network for network in _IPV4_IN_LAST_32_BITS):
         return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
     return None
 

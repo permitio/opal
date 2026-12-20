@@ -306,14 +306,20 @@ address outside those (`100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254`,
 `fd00:c1::a9fe:a9fe`), Azure's platform address (`168.63.129.16`), or the
 name `localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
-`0x7f000001`).
+`0x7f000001`), and in an IPv6 address that carries it (IPv4-mapped, NAT64's
+`64:ff9b::/96`, 6to4).
 
 A remote source on a private network address is refused the same way, unless the
 server sets
 [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses)`=true`
-or lists its host in the list below: `10.0.0.0/8`, `172.16.0.0/12`,
-`192.168.0.0/16`, `fc00::/7`, `100.64.0.0/10`, `240.0.0.0/4`, `fec0::/10` and
-`64:ff9b:1::/48`, and any other address of the server's own. Docker and
+or lists its host in the list below: one in `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16` or `100.64.0.0/10`. So is any other address that the internet
+does not route (`192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`,
+`198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, the multicast
+`224.0.0.0/4`, the reserved `240.0.0.0/4`, and of IPv6 `2001::/23`,
+`2001:db8::/32`, `3fff::/20` and every address outside `2000::/3`, such as those
+in `fc00::/7`, `fec0::/10` and `64:ff9b:1::/48`), and any other address of the
+server's own. Docker and
 Kubernetes networks mostly give containers and services such addresses, so a git
 server in the same Compose project or cluster needs one of the two settings.
 The first sync pass of a start logs one ERROR with how many stored scopes are

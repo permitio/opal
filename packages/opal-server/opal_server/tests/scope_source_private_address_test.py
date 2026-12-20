@@ -1,10 +1,11 @@
 """A scope's source on a private network, or another address of this server: refused by default.
 
 A source whose host is on a private network address (10.0.0.0/8,
-172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7 and the others of
-opal_common.local_addresses.is_private_address), or on an address of this
-server's own, is refused unless SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on or
-SCOPES_GIT_ALLOWED_HOSTS lists its host. PUT /scopes answers 422 for a URL
+172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7) or on another that the
+internet does not route (opal_common.local_addresses.is_private_address), or on
+an address of this server's own, is refused unless
+SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on or SCOPES_GIT_ALLOWED_HOSTS lists its
+host. PUT /scopes answers 422 for a URL
 that names such an address and looks no name up; a host name is looked up
 before each clone and fetch, and refused when any of its addresses is one.
 POLICY_REPO_URL is not checked at clone and fetch time. A refused redirect is
@@ -21,11 +22,14 @@ here turn it off.
 """
 
 import errno
+import ipaddress
+import re
 import socket
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Never, cast
 
+import opal_server
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -50,7 +54,7 @@ from opal_server.scopes.source_url import (
     pinned_http_addresses,
     source_url_refusal,
 )
-from opal_server.tests.conftest import GitHttpServer, GitOrigin
+from opal_server.tests.conftest import GitHttpServer, GitOrigin, require_in_checkout
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
@@ -59,8 +63,9 @@ from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES"
 _HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
 _LOCAL_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-# A public address, which the tests that need one make this server's own.
-_PUBLIC = "198.51.100.7"
+# A public address, which the tests that need one make this server's own. Nothing
+# connects to it, or to the others here: a documentation address would be refused.
+_PUBLIC = "8.8.8.8"
 _NAME = "repo.example.test"
 _real_getaddrinfo = socket.getaddrinfo
 
@@ -77,6 +82,19 @@ _PRIVATE = [
     "https://[fc00::1]:8443/r.git",
     "https://[fec0::1]/r.git",
     "https://[64:ff9b:1::a00:5]/r.git",
+    # Others that the internet does not route.
+    "https://192.0.0.192/r.git",
+    "https://192.0.2.10/r.git",
+    "https://192.88.99.1/r.git",
+    "https://198.18.0.5/r.git",
+    "https://198.51.100.7/r.git",
+    "https://203.0.113.5/r.git",
+    "https://[2001:db8::1]/r.git",
+    "https://[3fff::1]/r.git",
+    "https://[5f00::1]/r.git",
+    # Multicast.
+    "https://224.0.0.1/r.git",
+    "https://[ff02::1]/r.git",
     # An IPv4 address in another of its forms.
     "http://10.5/r.git",
     "http://167772165/r.git",
@@ -85,6 +103,7 @@ _PRIVATE = [
     # A private IPv4 address in an IPv6 one that carries it.
     "http://[::ffff:10.0.0.5]/r.git",
     "http://[::ffff:c0a8:102]/r.git",
+    "http://[::ffff:0:10.0.0.5]/r.git",
     "http://[64:ff9b::a00:5]/r.git",
     "http://[2002:a00:5::]/r.git",
     "ssh://git@10.0.0.5/r.git",
@@ -107,7 +126,7 @@ _TAKEN = [
     "https://192.169.0.1/r.git",
     "https://100.63.255.255/r.git",
     "https://100.128.0.1/r.git",
-    "https://[2001:db8::1]/r.git",
+    "https://[2001:4860:4860::8888]/r.git",
     "https://[::ffff:8.8.8.8]/r.git",
     "ssh://git@8.8.8.8/r.git",
     # Names, not addresses.
@@ -159,7 +178,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
                 "",
                 (address, port or 0),
             )
-            for address in answers.get(host, ["192.0.2.10"])
+            for address in answers.get(host, ["8.8.4.4"])
         ]
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
@@ -203,6 +222,70 @@ def test_a_private_address_is_taken_with_the_setting_on(
 
     assert source_url_refusal(url) is None
     check_stored_source(url)
+
+
+# The ranges refused, of IPv4 and of IPv6's 2000::/3, outside which every one is.
+_RANGES = {
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "192.0.0.0/24",
+    "192.0.2.0/24",
+    "192.88.99.0/24",
+    "198.18.0.0/15",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "2001::/23",
+    "2001:db8::/32",
+    "3fff::/20",
+}
+_RANGES_OUTSIDE = {"fc00::/7", "fec0::/10", "64:ff9b:1::/48"}
+_DOCS = Path(opal_server.__file__).parents[3] / "documentation" / "docs"
+
+
+@pytest.mark.parametrize("network", sorted(_RANGES | _RANGES_OUTSIDE))
+def test_the_first_and_last_address_of_each_range_are_refused(network: str) -> None:
+    addresses = ipaddress.ip_network(network)
+
+    for address in (addresses[0], addresses[-1]):
+        host = f"[{address}]" if address.version == 6 else str(address)
+        assert source_url_refusal(f"https://{host}/r.git") is not None
+
+
+@pytest.mark.parametrize(
+    ("page", "start"),
+    [
+        (
+            "getting-started/configuration.mdx",
+            "Whether a scope's policy source may be on a private",
+        ),
+        ("overview/scopes.md", "A remote source on a private network address is refused"),
+        ("release-updates.mdx", "| `scope-private-source-refused` |"),
+    ],
+)
+def test_the_documentation_names_the_ranges_refused(page: str, start: str) -> None:
+    """In the paragraph or the table row that starts with ``start``."""
+    path = _DOCS / page
+    require_in_checkout(path)
+    _, found, rest = path.read_text(encoding="utf-8").partition(f"\n{start}")
+
+    assert found, f"{page} has no text that starts with {start!r}"
+    paragraph = rest.partition("\n\n")[0].partition("\n|")[0]
+    assert _ranges_named(paragraph) == _RANGES | _RANGES_OUTSIDE | {"2000::/3"}
+
+
+def test_the_setting_s_description_names_the_ranges_refused() -> None:
+    description = opal_server_config.entries["SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES"].description
+
+    assert description is not None
+    assert _ranges_named(description) == _RANGES | _RANGES_OUTSIDE | {"2000::/3"}
+
+
+def _ranges_named(text: str) -> set[str]:
+    return set(re.findall(r"[0-9a-f]+[.:][0-9a-f.:]*/[0-9]+", text))
 
 
 def test_a_private_address_in_the_allowed_hosts_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -265,7 +348,7 @@ def test_a_public_address_of_this_server_s_own_is_refused(
     assert f"{_SETTING}=true" in refused
     with pytest.raises(PrivateAddressRefusedError, match=_SETTING):
         check_stored_source(f"https://{_NAME}/r.git")
-    assert source_url_refusal("https://198.51.100.8/r.git") is None
+    assert source_url_refusal("https://8.8.4.4/r.git") is None
 
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", True)
     assert source_url_refusal(f"https://{_PUBLIC}/r.git") is None
@@ -278,8 +361,26 @@ def test_where_a_socket_binds_to_any_address_none_counts_as_the_server_s_own(
     monkeypatch.setattr(source_url, "is_own_address", lambda _address: True)
 
     assert source_url_refusal(f"https://{_PUBLIC}/r.git") is None
-    assert source_url_refusal("https://[2001:db8:1::7]/r.git") is None
+    assert source_url_refusal("https://[2001:4860:4860::8844]/r.git") is None
     assert source_url_refusal("https://10.0.0.5/r.git") is not None
+
+
+@pytest.mark.parametrize("address", ["224.0.0.1", "ff02::1"])
+def test_a_multicast_address_is_refused_before_a_socket_is_bound_to_it(
+    address: str, names: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: it goes on to the bind, which fails with EINVAL for ff02::1 on Linux (a 500)."""
+
+    def _invalid(_address: str) -> Never:
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(source_url, "is_own_address", _invalid)
+    names[_NAME] = [address]
+    host = f"[{address}]" if ":" in address else address
+
+    assert source_url_refusal(f"https://{host}/r.git") is not None
+    with pytest.raises(PrivateAddressRefusedError, match=_SETTING):
+        check_stored_source(f"https://{_NAME}/r.git")
 
 
 def test_an_address_that_cannot_be_told_from_the_server_s_own_is_not_fetched(
@@ -305,8 +406,9 @@ def test_an_address_that_cannot_be_told_from_the_server_s_own_is_not_fetched(
         ["fd00::1"],
         ["::ffff:192.168.1.2"],
         # One private address among public ones, wherever it is.
-        ["172.16.0.1", "192.0.2.10"],
-        ["192.0.2.10", "2001:db8::1", "192.168.1.2"],
+        ["172.16.0.1", "8.8.8.8"],
+        ["8.8.8.8", "2001:4860:4860::8888", "192.168.1.2"],
+        ["ff02::1"],
     ],
 )
 @pytest.mark.parametrize("url", _ON_A_NAME)

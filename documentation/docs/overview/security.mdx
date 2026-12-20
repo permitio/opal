@@ -129,7 +129,7 @@ only where something else covers the same risk, such as a network that keeps oth
 | **A data update's callbacks are held to the same rules**: the client sends no callback that a data update message names to a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or to `localhost`; nor, whatever the setting, to its policy store's own address. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, those registered through its `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
 | **The inline engines get no credentials from the environment**: the inline OPA and the Cedar agent get no `OPAL_*` variables and no variables named like credentials from the client's environment. | [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough) lists the variables to pass. |
 | **Scope sources on the server's disk or its own host are refused**: the server fetches no scope source that is a `file://` URL or a path, or that is on a loopback, link-local, unspecified or cloud metadata address or on `localhost`. | [`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources) or [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses) set to `true` |
-| **Scope sources on a private network are refused**: the server fetches no scope source that is on a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7` and a few more) or on another address of its own, by its URL, its host name's DNS or a redirect. | [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses) set to `true`, or [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts) listing the hosts scopes may use |
+| **Scope sources on a private network are refused**: the server fetches no scope source that is on a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`), on [another that the internet does not route](/overview/scopes#a-scopes-source-url), or on another address of its own, by its URL, its host name's DNS or a redirect. | [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses) set to `true`, or [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts) listing the hosts scopes may use |
 | **The client's API hides the policy store's secrets**: `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in its URL; `/callbacks` masks header values. | [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets) set to `false` |
 | **The server fetches external data configs** itself, with the client's token in a header, not in a URL. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) set to `false` |
 | **Data updates are capped** at 983040 bytes: a larger one is refused. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) |
@@ -274,8 +274,9 @@ and each fetch to the sources it is meant for.
   from the server, are refused whatever the settings. See
   [A scope's source URL](/overview/scopes#a-scopes-source-url).
 - **A scope's source may not be on a private network address** (`10.0.0.0/8`, `172.16.0.0/12`,
-  `192.168.0.0/16`, `fc00::/7`, `100.64.0.0/10` and a few more), or on another of the server's own,
-  unless
+  `192.168.0.0/16`, `fc00::/7`, `100.64.0.0/10`), on
+  [another that the internet does not route](/overview/scopes#a-scopes-source-url), or on another of
+  the server's own, unless
   [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses)
   is on or
   [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
