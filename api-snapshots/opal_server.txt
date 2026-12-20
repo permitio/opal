@@ -349,7 +349,7 @@ opal_server.git_fetcher:SourceBackoff.next_attempt_at attribute
 opal_server.git_fetcher:SourceLookupTimeoutError class (TimeoutError)
 opal_server.git_fetcher:base_hash_not_reached function (repo, base_hash, head)
 opal_server.git_fetcher:carry_over_libgit2_host_keys function (clones_dir, host, port)
-opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=...)
+opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=..., redirected=...)
 opal_server.git_fetcher:clear_hung_markers function (markers)
 opal_server.git_fetcher:cli_op_bound function (timeout)
 opal_server.git_fetcher:cli_ops_past_bound function (now=...)
@@ -729,7 +729,7 @@ opal_server.scopes.source_url:SourceUrl.host attribute
 opal_server.scopes.source_url:SourceUrl.kind attribute
 opal_server.scopes.source_url:SourceUrl.problem attribute
 opal_server.scopes.source_url:allowed_hosts function ()
-opal_server.scopes.source_url:check_stored_source function (url)
+opal_server.scopes.source_url:check_stored_source function (url, *, redirected=...)
 opal_server.scopes.source_url:checks_addresses function ()
 opal_server.scopes.source_url:checks_redirects function (url)
 opal_server.scopes.source_url:classify_source_url function (url)
