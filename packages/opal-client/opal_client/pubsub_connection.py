@@ -52,7 +52,62 @@ def _retry_on_errors_only(error: BaseException) -> bool:
     return isinstance(error, Exception)
 
 
-def pubsub_retry_config(server_url: str) -> dict[str, Any]:
+class _Refusals:
+    """The server's refusals of one pub/sub client, whose every connection is a handler of its own.
+
+    The library connects again at once when a connection closes. After a
+    refusal the client waits first, up to a second and then twice as long each
+    time. Each refusal is logged with the wait that follows it: here, or in
+    place of the attempt to connect that it fails.
+    """
+
+    def __init__(self, server_url: str) -> None:
+        self._server_url = server_url
+        self._longest_wait = 1
+        # the reason and the wait of a refusal that the client has not waited for yet
+        self._last: tuple[str, float] | None = None
+
+    def add(self, reason: str) -> None:
+        """Sets the wait that follows a refusal."""
+        longest = self._longest_wait
+        wait = random.uniform(longest / 2, longest)  # noqa: S311  # jitter, not cryptography
+        self._last = (reason, wait)
+        self._longest_wait = min(longest * 2, _MAX_REFUSAL_WAIT_SECONDS)
+
+    def forget(self) -> None:
+        """Has the next refusal be a first one."""
+        self._longest_wait = 1
+
+    def shortest_wait(self) -> float:
+        """The wait after the last refusal, 0 when the client has waited for it."""
+        return 0 if self._last is None else self._last[1]
+
+    def log_last(self, wait: float) -> bool:
+        """Logs the last refusal, which the client now waits ``wait`` seconds for.
+
+        Returns:
+            False when the client has waited for it, and nothing is logged.
+        """
+        if self._last is None:
+            return False
+        reason, _ = self._last
+        self._last = None
+        logger.warning(
+            "The server closed the pub/sub connection to {url}: {reason}; retrying in {wait:.1f}s.",
+            url=redact_url(self._server_url),
+            reason=reason,
+            wait=wait,
+        )
+        return True
+
+    async def wait(self) -> None:
+        """Waits until the client may connect again."""
+        wait = self.shortest_wait()
+        if self.log_last(wait):
+            await asyncio.sleep(wait)
+
+
+def _retry_config(server_url: str, refusals: _Refusals) -> dict[str, Any]:
     """Tenacity arguments for the connection attempts of a pub/sub client.
 
     Every failed attempt, a refused handshake (401/403) included, is retried
@@ -61,14 +116,13 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
     default for other failures. Its default does not retry a refused
     handshake, and the pub/sub client then reconnects at once, in a loop.
     Each failed attempt is logged once, at WARNING, with the next wait: the
-    library logs at INFO, which hides a server the client never reaches.
-
-    Args:
-        server_url: the pub/sub URL, named in the log (credentials masked).
-
-    Returns:
-        The ``retry_config`` to give ``PubSubClient``.
+    library logs at INFO, which hides a server the client never reaches. An
+    attempt that the server ended by refusing the client waits for that too.
     """
+    backoff = wait_random_exponential(min=0.1, max=120)
+
+    def wait(retry_state: RetryCallState) -> float:
+        return max(backoff(retry_state), refusals.shortest_wait())
 
     def log_failed_attempt(retry_state: RetryCallState) -> None:
         # tenacity sets both before it calls before_sleep
@@ -76,7 +130,7 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
         if outcome is None or next_action is None:
             return
         error = outcome.exception()
-        if error is None:
+        if error is None or refusals.log_last(next_action.sleep):
             return
         status = handshake_refused_status(error)
         if status is None:
@@ -99,56 +153,18 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
         )
 
     return {
-        "wait": wait_random_exponential(min=0.1, max=120),
+        "wait": wait,
         "retry": retry_if_exception(_retry_on_errors_only),
         "before_sleep": log_failed_attempt,
         "reraise": True,
     }
 
 
-class _Refusals:
-    """The server's refusals of one pub/sub client, whose every connection is a handler of its own.
-
-    The library connects again at once when a connection closes. After a
-    refusal the client waits first, up to a second and then twice as long each
-    time, and logs a reason the server repeats at DEBUG.
-    """
-
-    def __init__(self) -> None:
-        self._reason: str | None = None
-        self._longest_wait = 1
-        self._connect_at = 0.0
-
-    async def wait(self) -> None:
-        """Waits until the client may connect again."""
-        await asyncio.sleep(max(self._connect_at - asyncio.get_running_loop().time(), 0))
-
-    def forget(self) -> None:
-        """Has the next refusal be a first one."""
-        self._reason = None
-        self._longest_wait = 1
-
-    def add(self, reason: str) -> None:
-        """Logs a refusal, and sets the wait that follows it."""
-        longest = self._longest_wait
-        wait = random.uniform(longest / 2, longest)  # noqa: S311  # jitter, not cryptography
-        logger.log(
-            "DEBUG" if reason == self._reason else "WARNING",
-            "The server closed the pub/sub connection: {reason}. The client waits at least "
-            "{wait:.1f}s to connect again; the same reason logs at DEBUG until a connection lasts.",
-            reason=reason,
-            wait=wait,
-        )
-        self._reason = reason
-        self._longest_wait = min(longest * 2, _MAX_REFUSAL_WAIT_SECONDS)
-        self._connect_at = asyncio.get_running_loop().time() + wait
-
-
 class _PubSubWebSocketHandler(WebSocketsClientHandler):
-    """The RPC library's websocket handler, logging why a connection was closed.
+    """The RPC library's websocket handler, which minds why a connection was closed.
 
-    It logs a message the client drops for its size, and the reason the server
-    gives when it refuses the client, which then waits before it connects again.
+    It logs a message the client drops for its size, and has the client wait
+    before it connects again to a server that refused it.
     """
 
     def __init__(self, refusals: _Refusals) -> None:
@@ -198,20 +214,25 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
             return None
 
 
-def pubsub_connect_kwargs() -> dict[str, Any]:
+def pubsub_connect_kwargs(server_url: str) -> dict[str, Any]:
     """Websocket arguments for a pub/sub client's connections to the server.
 
     Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
-    0 for none) and a handler that logs a message dropped for its size, and the
-    reason the server gives for refusing the client, and waits after a refusal.
+    0 for none), how it retries an attempt to connect that failed, and a
+    handler that logs a message dropped for its size, and waits after a refusal.
+
+    Args:
+        server_url: the pub/sub URL, named in the log (credentials masked).
 
     Returns:
         Keyword arguments to give one ``PubSubClient``, which its connections share.
     """
     limit = opal_client_config.PUBSUB_MAX_MESSAGE_BYTES
+    refusals = _Refusals(server_url)
     return {
         "max_size": limit if limit > 0 else None,
-        "websocket_client_handler_cls": partial(_PubSubWebSocketHandler, _Refusals()),
+        "retry_config": _retry_config(server_url, refusals),
+        "websocket_client_handler_cls": partial(_PubSubWebSocketHandler, refusals),
     }
 
 
@@ -266,11 +287,31 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChan
 
 
 class OpalPubSubClient(PubSubClient):
-    """The pub/sub library's client, stopped by cancelling its task.
+    """The pub/sub library's client, which stops at once.
 
     The library's ``run`` catches the CancelledError of a connection attempt
-    and tries again, so cancelling the task that runs it did not stop it.
+    and tries again, so cancelling the task that runs it did not stop it. Its
+    ``disconnect`` waits for an attempt to connect, and the waits between them.
     """
+
+    _library_run: asyncio.Task[None] | None = None
+
+    @override
+    async def disconnect(self) -> None:
+        """Ends the connection, or the attempts to connect, and waits for the end.
+
+        Also when the client was cancelled or failed. The library's raises what the client's task
+        ended with: for a client that was cancelled, a CancelledError in the task that disconnects
+        it.
+        """
+        self._init_event_objects()
+        self._disconnect_signal.set()
+        channel: RpcChannel | None = self._rpc_channel
+        if self._library_run is not None and (channel is None or channel.isClosed()):
+            self._library_run.cancel()
+        if self._run_task is not None:  # ty: ignore[redundant-condition-strict]  # None before the start, which the library does not annotate
+            await asyncio.gather(self._run_task, return_exceptions=True)
+        self._run_task = None  # ty: ignore[invalid-assignment]  # as the library's disconnect
 
     @override
     async def run(self, uri: str, wait_on_reader: bool = True) -> None:
@@ -282,23 +323,14 @@ class OpalPubSubClient(PubSubClient):
         """
         self._init_event_objects()
         library_run = asyncio.ensure_future(super().run(uri, wait_on_reader))
+        self._library_run = library_run
         try:
-            return await asyncio.shield(library_run)
+            await asyncio.wait({library_run})
         except asyncio.CancelledError:
             self._disconnect_signal.set()
             library_run.cancel()
             await asyncio.gather(library_run, return_exceptions=True)
             raise
-
-    @override
-    async def disconnect(self) -> None:
-        """Ends the connection and waits for it, also when the client was cancelled or failed.
-
-        The library's raises what the client's task ended with: for a client that was cancelled, a
-        CancelledError in the task that disconnects it.
-        """
-        self._init_event_objects()
-        self._disconnect_signal.set()
-        if self._run_task is not None:  # ty: ignore[redundant-condition-strict]  # None before the start, which the library does not annotate
-            await asyncio.gather(self._run_task, return_exceptions=True)
-        self._run_task = None  # ty: ignore[invalid-assignment]  # as the library's disconnect
+        # disconnect cancels a run that has not started: it ends as any other
+        if not library_run.cancelled():
+            library_run.result()

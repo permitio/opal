@@ -1,7 +1,6 @@
 """A connection the client loses to opal-server, or cannot make, is a WARNING.
 
-One that the client ends itself is not. The reason the server gives for
-refusing the client is a WARNING too.
+One that the client ends itself is not.
 """
 
 import asyncio
@@ -16,10 +15,8 @@ from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_client.pubsub_connection import pubsub_connect_kwargs
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
-from websockets.asyncio.server import ServerConnection, serve
 
 URL = "ws://127.0.0.1:1/ws"
 
@@ -124,24 +121,3 @@ async def test_the_client_warns_when_the_server_does_not_answer_the_load_limit_r
     [line] = [line for line in logs.text if "server connection error" in line]
     assert "WARNING" in line
     assert "server connection error: TimeoutError" in line
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("code", "warned"), [(1008, True), (1000, False)])
-async def test_the_client_warns_of_the_reason_the_server_refuses_it_with(
-    code: int, *, warned: bool
-) -> None:
-    async def close(peer: ServerConnection) -> None:
-        await peer.close(code, "turn on OPAL_A_SETTING")
-
-    async with serve(close, "127.0.0.1", 0) as server:
-        port = server.sockets[0].getsockname()[1]
-        connection = pubsub_connect_kwargs()["websocket_client_handler_cls"]()
-        await connection.connect(f"ws://127.0.0.1:{port}")
-        with capture_logs() as logs:
-            message = await asyncio.wait_for(connection.recv(), 30)
-        await connection.close()
-
-    assert message is None
-    lines = [line for line in logs.text if "turn on OPAL_A_SETTING" in line]
-    assert [line.split("|")[1].strip() for line in lines] == (["WARNING"] if warned else [])

@@ -577,8 +577,7 @@ opal_client.pubsub_connection:OpalPubSubClient.run async function (uri, wait_on_
 opal_client.pubsub_connection:PubSubConnectCallback attribute
 opal_client.pubsub_connection:PubSubDisconnectCallback attribute
 opal_client.pubsub_connection:handshake_refused_status function (error)
-opal_client.pubsub_connection:pubsub_connect_kwargs function ()
-opal_client.pubsub_connection:pubsub_retry_config function (server_url)
+opal_client.pubsub_connection:pubsub_connect_kwargs function (server_url)
 opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopping, channel)
 opal_client.update_retry module
 opal_client.update_retry:retry_may_help function (error)

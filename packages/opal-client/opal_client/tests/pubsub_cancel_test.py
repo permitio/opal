@@ -14,7 +14,7 @@ from typing import Never
 
 import pytest
 import pytest_asyncio
-from opal_client.pubsub_connection import OpalPubSubClient, pubsub_retry_config
+from opal_client.pubsub_connection import OpalPubSubClient, pubsub_connect_kwargs
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
@@ -41,7 +41,7 @@ async def test_cancelling_the_connection_task_stops_it(
     refusing_server: tuple[str, asyncio.Event],
 ) -> None:
     url, attempted = refusing_server
-    client = OpalPubSubClient(["policy_data"], retry_config=pubsub_retry_config(url))
+    client = OpalPubSubClient(["policy_data"], **pubsub_connect_kwargs(url))
     before = asyncio.all_tasks()
     task = asyncio.create_task(client.run(url))
     try:

@@ -1051,9 +1051,12 @@ names that are gone are under [Removed](#removed).
   not a pub/sub RPC message, for which it logged an ERROR and went on. A 0.9 client connects again as
   before.
 - **opal-client waits before it connects again to a server that refused it.** It connected again at
-  once, many times a second, and logged the reason each time. It now waits a random time of up to a
-  second, twice as long after each refusal that follows, 30 seconds at most, and logs a reason that
-  repeats at DEBUG. A connection that lasted over a minute starts both again.
+  once, many times a second. It now waits a random time of up to a second, twice as long after each
+  refusal that follows: 30 seconds at most, or 120 when the server refuses what it subscribes to as
+  it connects. A connection that lasted over a minute starts that again. Each refusal is one WARNING
+  with the reason and the wait.
+- **opal-client stops at once while it waits to connect to the server.** It went on for 3 seconds
+  first.
 - **opal-server logs a WARNING when it refuses a topic on `/ws` that the token's `permitted_topics`
   claim does not list**, or the topic it purges scopes on. It logged no line that named the topic.
   The WARNING names the topics, the reason and the client.

@@ -675,6 +675,7 @@ async def test_a_refused_opal_client_logs_the_setting(monkeypatch: pytest.Monkey
     pubsub = _pubsub()
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
+    refused = "The server closed the pub/sub connection"
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
             data_updater = DataUpdater(
@@ -692,9 +693,10 @@ async def test_a_refused_opal_client_logs_the_setting(monkeypatch: pytest.Monkey
                 await asyncio.wait_for(client.wait_until_ready(), TIMEOUT)
                 with pytest.raises(RpcChannelClosedException):
                     await client.publish(topics=[A_DATA], data={}, notifier_id=uuid4().hex)
+                await _wait_for(lambda: bool(starting_with(logs.deployed, refused)))
             finally:
                 await data_updater.stop()
-    [line] = starting_with(logs.deployed, "The server closed the pub/sub connection")
+    [line] = starting_with(logs.deployed, refused)
     assert line["level"].name == "WARNING"
     assert SETTING in line["message"]
 

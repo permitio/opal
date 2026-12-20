@@ -18,7 +18,6 @@ from opal_client.pubsub_connection import (
     PubSubConnectCallback,
     PubSubDisconnectCallback,
     pubsub_connect_kwargs,
-    pubsub_retry_config,
     wait_before_reconnect_reload,
 )
 from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
@@ -352,9 +351,8 @@ class PolicyUpdater:
             on_disconnect=[self._on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
-            retry_config=pubsub_retry_config(self._server_url),
             server_uri=self._server_url,
-            **pubsub_connect_kwargs(),
+            **pubsub_connect_kwargs(self._server_url),
             **self._ssl_context_kwargs,
         )
         async with self._client:
