@@ -66,7 +66,7 @@ from opal_server.pubsub_resilience import (
     topics_for_log,
 )
 from opal_server.ws_refusals import PeerRefusals, current_refusals, is_new_to, log_refusal
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 if TYPE_CHECKING:
@@ -117,7 +117,7 @@ class _Refused(Unauthorized):
 
 async def _keep_refusals(channel: RpcChannel) -> None:
     """Have ``channel`` keep why a call was refused, for the close of its connection."""
-    channel.register_error_handler([_keep_refusal])
+    channel.register_error_handler([_keep_refusal, _refuse_unreadable])
 
 
 async def _keep_refusal(channel: RpcChannel, error: Exception) -> None:
@@ -133,6 +133,28 @@ async def _keep_refusal(channel: RpcChannel, error: Exception) -> None:
             channel.context["peer_websocket"].state.pubsub_refusal = reason
             return
         cause = cause.__context__
+
+
+async def _refuse_unreadable(channel: RpcChannel, error: Exception) -> None:
+    """Refuse a message that is JSON but no RPC message, which ``error`` says.
+
+    The library logs an ERROR for each and goes on, so a peer could fill the log.
+
+    Raises:
+        Unauthorized: ``error`` is that of such a message.
+    """
+    if not isinstance(error, ValidationError):
+        return
+    log_refusal(
+        "a message that is no RPC message",
+        "Refused a message of pub/sub client {client_id!r}: it is not a pub/sub RPC message; "
+        "closing the peer's connection",
+        client_id=_client_id_for_log(),
+    )
+    reason = "a message is not a pub/sub RPC message"
+    refusal = _Refused(reason, reason=reason)
+    await _keep_refusal(channel, refusal)
+    raise refusal from error
 
 
 class ClientInfo(BaseModel):

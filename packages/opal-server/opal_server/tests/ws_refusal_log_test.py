@@ -237,6 +237,23 @@ async def test_long_topics_and_a_long_client_id_are_cut() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["[]", '"text"', '{"request": {"arguments": 5}}'])
+async def test_a_message_that_is_no_rpc_message_ends_the_connection(message: str) -> None:
+    """The pub/sub library logs an ERROR for each and goes on, so one peer could fill the log."""
+    token = _token(**DATASOURCE)
+
+    with capture_records() as logs:
+        async with _serving(_app(_pubsub())) as host:
+            for _ in range(2):
+                async with _connected(host, token) as peer:
+                    await peer.send(message)
+                    await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+
+    assert (peer.close_code, peer.close_reason) == (1008, "a message is not a pub/sub RPC message")
+    assert _levels(logs) == ["WARNING", "DEBUG"]
+
+
+@pytest.mark.asyncio
 async def test_a_permitted_topic_is_not_logged() -> None:
     with capture_records() as logs:
         async with _serving(_app(_pubsub())) as host, _connected(host, _token(**PERMITTED)) as peer:

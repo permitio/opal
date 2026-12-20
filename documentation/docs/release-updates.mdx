@@ -1046,8 +1046,9 @@ names that are gone are under [Removed](#removed).
   a publish, it closed the connection with code 1000 and no reason, as in a normal close. It now
   uses code 1008 and a reason that names the setting or the token claim to change, which opal-client
   logs as a WARNING. So it does for a publish that the client does not wait for (`sync=False`) on a
-  topic outside the token's `permitted_topics`, which it answered as published. A 0.9 client connects
-  again as before.
+  topic outside the token's `permitted_topics`, which it answered as published, and for JSON that is
+  not a pub/sub RPC message, for which it logged an ERROR and went on. A 0.9 client connects again as
+  before.
 - **opal-client waits before it connects again to a server that refused it.** It connected again at
   once, many times a second, and logged the reason each time. It now waits a random time of up to a
   second, twice as long after each refusal that follows, 30 seconds at most, and logs a reason that
