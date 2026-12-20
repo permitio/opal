@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.logger import log_engine_output_opa
 from opal_client.engine.options import (
@@ -19,6 +21,7 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.engine.runner import CedarRunner, OpaRunner, PolicyEngineRunner
+from opal_common.tests.keyless_start import free_port
 from opal_common.tests.log_capture import (
     CapturedRecords,
     capture_records,
@@ -151,6 +154,46 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
 
     [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
     assert late["message"].startswith("The policy engine is not healthy after 30 checks")
+
+
+@pytest.mark.parametrize("runner_class", [OpaRunner, CedarRunner])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(503, "answered 503"), (None, "ClientConnectorError: Cannot connect to host 127.0.0.1")],
+)
+@pytest.mark.asyncio
+async def test_the_error_for_an_engine_that_is_not_healthy_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runner_class: type[OpaRunner | CedarRunner],
+    status: int | None,
+    reason: str,
+) -> None:
+    _engine(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_CEDAR_EXEC_PATH", opal_client_config.INLINE_OPA_EXEC_PATH
+    )
+    monkeypatch.setattr("opal_client.engine.runner._HEALTH_CHECKS_BEFORE_ERROR", 1)
+
+    async def answer(_request: web.Request) -> web.Response:
+        return web.Response(status=200 if status is None else status)
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", answer)
+    async with TestServer(app) as server:
+        port = free_port() if status is None else server.port
+        monkeypatch.setattr(
+            opal_client_config, "POLICY_STORE_URL", f"http://user:a-password@127.0.0.1:{port}"
+        )
+        with capture_records() as records:
+            [(level, message), *_] = await _run_until(
+                runner_class(), records, "The policy engine is not healthy", count=1
+            )
+
+    assert level == "ERROR"
+    assert reason in message
+    assert f"127.0.0.1:{port}/" in message
+    assert "a-password" not in message
 
 
 def _never_healthy(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:

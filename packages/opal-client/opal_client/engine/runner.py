@@ -360,6 +360,8 @@ class PolicyEngineRunner(ABC):
         # Set when the runner is stopped, also before its engine was ready.
         self._engine_stopped: asyncio.Event = asyncio.Event()
         self._engine_errors = _EngineErrors()
+        # Why the last health check that failed did
+        self._last_check_failure = ""
 
     @abstractmethod
     def get_executable_path(self) -> str:
@@ -721,8 +723,11 @@ class PolicyEngineRunner(ABC):
             if failed_checks == _HEALTH_CHECKS_BEFORE_ERROR:
                 logger.error(
                     "The policy engine is not healthy after {checks} checks, and gets no policy "
-                    "or data until it is. Checking on, for as long as it runs.",
+                    "or data until it is. Checking on, for as long as it runs.{failure}",
                     checks=failed_checks,
+                    failure=f" The last check: {self._last_check_failure}"
+                    if self._last_check_failure
+                    else "",
                 )
             await asyncio.sleep(wait)
             wait = min(wait * 2, _LONGEST_HEALTH_CHECK_WAIT_SECONDS)
@@ -800,18 +805,22 @@ class OpaRunner(PolicyEngineRunner):
     @override
     async def health_check(self) -> bool:
         """Performs a health check on the OPA server by calling its health endpoint."""
+        health_url = f"{opal_client_config.POLICY_STORE_URL}/health"
         try:
-            health_url = f"{opal_client_config.POLICY_STORE_URL}/health"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
             async with (
                 aiohttp.ClientSession(trust_env=True, timeout=timeout) as session,
                 session.get(health_url, **_policy_store_ssl_kwargs()) as response,
             ):
-                return response.status == HTTPStatus.OK
+                if response.status == HTTPStatus.OK:
+                    return True
+                failure = f"answered {response.status}"
         except Exception as e:  # noqa: BLE001  # any failure means not healthy
-            logger.debug("OPA health check failed: {}", e)
-            return False
+            failure = describe_error(e)
+        self._last_check_failure = f"{redact_url(health_url)}: {failure}"
+        logger.debug("OPA health check failed: {}", self._last_check_failure)
+        return False
 
     @override
     def get_executable_path(self) -> str:
@@ -976,18 +985,22 @@ class CedarRunner(PolicyEngineRunner):
     @override
     async def health_check(self) -> bool:
         """Performs a health check on the Cedar agent by calling its health endpoint."""
+        health_url = f"{opal_client_config.POLICY_STORE_URL}/v1/"
         try:
-            health_url = f"{opal_client_config.POLICY_STORE_URL}/v1/"
             timeout_seconds = opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
             timeout = aiohttp.ClientTimeout(total=timeout_seconds)
             async with (
                 aiohttp.ClientSession(trust_env=True, timeout=timeout) as session,
                 session.get(health_url) as response,
             ):
-                return response.status in [200, 204]
+                if response.status in [200, 204]:
+                    return True
+                failure = f"answered {response.status}"
         except Exception as e:  # noqa: BLE001  # any failure means not healthy
-            logger.debug("Cedar health check failed: {}", e)
-            return False
+            failure = describe_error(e)
+        self._last_check_failure = f"{redact_url(health_url)}: {failure}"
+        logger.debug("Cedar health check failed: {}", self._last_check_failure)
+        return False
 
     @staticmethod
     def setup_cedar_runner(

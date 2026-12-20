@@ -944,7 +944,8 @@ names that are gone are under [Removed](#removed).
   check ignored `OPAL_POLICY_STORE_TLS_CA` and the client certificate settings, so the client never
   became ready.
 - **An inline engine that is slow to start is waited for.** The client gave up for good after 30
-  checks, about a minute. It now checks as long as the engine runs, and logs one ERROR after 30.
+  checks, about a minute. It now checks as long as the engine runs, and logs one ERROR after 30,
+  which says why the last check failed.
 - **A JSON patch of the whole data document reaches OPA.** A data update with `save_method: PATCH`
   and an empty `dst_path` was sent in a form OPA refuses, so it always failed.
 - **A JSON patch is applied once in offline mode.** With `OPAL_OFFLINE_MODE_ENABLED`, a patch fetched
