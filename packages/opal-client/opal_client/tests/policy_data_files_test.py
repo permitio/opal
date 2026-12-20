@@ -406,6 +406,68 @@ async def test_a_full_bundle_leaves_what_the_client_did_not_write(
     assert opa.data == {"old": {"k": 1}, "x": {"k": 1}}
 
 
+@pytest.mark.parametrize("failures", [[], ["down"] * 4, ["lost"] * 4, [None, "lost"] * 4])
+@pytest.mark.asyncio
+async def test_the_first_bundle_leaves_only_files_and_data_updates_in_the_folder_of_a_file(
+    opa: FakeOpaData, client: _Client, failures: list[Literal["down", "lost"] | None]
+) -> None:
+    """OPA has data of before the client started: of an earlier run, or of a backup.
+
+    Only the client's own data updates are known not to be of an older version of the file.
+    """
+    opa.data = {
+        "x": {"admins": ["bob"], "k": 1, "deep": {"old": 1, "more": {"old": 1}}, "roles": {"a": 1}},
+        "z": {"old": 1},
+    }
+    opa.rules = {("x", "allow"), ("x", "deep", "allow")}
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+    await client.store.set_policy_data({"bob": 1}, path="/x/deep/users")
+    await client.store.set_policy_data({"b": 1}, path="/x/roles")
+    files = {"x/data.json": {"k": 2, "deep": {"a": 1}}}
+    opa.faults = [*failures]
+    with suppress(RetryError):
+        await client.load(files)
+    opa.faults.clear()
+
+    await client.load(files)
+
+    expected = {"k": 2, "deep": {"a": 1, "users": {"bob": 1}}, "users": {"bob": 1}}
+    assert opa.data == {"x": {**expected, "roles": {"b": 1}}, "z": {"old": 1}}
+    assert client.copy() == {"x": opa.data["x"]}
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_added_replaces_what_an_older_one_left_in_its_folder(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """The file was deleted while the client was down, and is there again later."""
+    opa.data = {"x": {"admins": ["bob"]}}
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+    await client.load({})
+    assert opa.data == {"x": {"admins": ["bob"], "users": {"bob": 1}}}
+
+    await client.update({"x/data.json": {"k": 1}})
+
+    assert opa.data == {"x": {"k": 1, "users": {"bob": 1}}}
+
+
+@pytest.mark.asyncio
+async def test_the_first_bundle_is_stored_when_opa_cannot_tell_what_it_has(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """OPA evaluates the rules of the folder to answer, and one of them may fail."""
+    opa.data = {"x": {"old": 1}}
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+    opa.query_failures = [503, 500]
+
+    with capture_logs() as logs:
+        await client.load({"x/data.json": {"k": 1}})
+
+    assert opa.data == {"x": {"old": 1, "k": 1, "users": {"bob": 1}}}
+    assert not opa.query_failures
+    assert "may still have older data at /x" in logs.combined
+
+
 @pytest.mark.parametrize(
     ("update", "path", "writes"),
     [
@@ -483,6 +545,23 @@ async def test_a_new_file_whose_write_got_no_answer_leaves_no_key_when_it_is_gon
     await client.load({"z/data.json": {"k": 1}})
 
     assert _without_empty(opa.data) == {"users": {"bob": 1}, "z": {"k": 1}}
+
+
+@pytest.mark.asyncio
+async def test_older_data_goes_although_a_data_update_came_after_a_bundle_that_failed(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    opa.data = {"x": {"users": {"mallory": 1}}}
+    files = {"x/data.json": {"k": 1}}
+    opa.faults = ["down"] * 100
+    with pytest.raises(RetryError):
+        await client.load(files)
+    opa.faults.clear()
+    await client.store.set_policy_data(1, path="/x/users/bob")
+
+    await client.load(files)
+
+    assert opa.data == {"x": {"k": 1, "users": {"bob": 1}}}
 
 
 @pytest.mark.asyncio
@@ -979,10 +1058,12 @@ class _History:
 async def test_opa_has_the_newest_files_and_all_data_updates_after_any_history(
     opa: FakeOpaData, policies: FakeOpaPolicies, opa_url: str, seed: int
 ) -> None:
-    """Commits, full bundles, data updates and failed writes, in any order."""
+    """Commits, full bundles, data updates, client restarts and failed writes, in any order."""
     rng = random.Random(seed)  # noqa: S311  # a repeatable history, not a secret
     history = _History(opa_url, opa, policies, rng)
     for _ in range(40):
+        if rng.random() < 0.1:
+            history.restart_client()
         for _ in range(rng.randrange(3)):
             await history.update_data()
         opa.faults = [rng.choice([None, None, None, "down", "lost"]) for _ in range(6)]

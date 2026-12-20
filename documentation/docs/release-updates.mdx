@@ -1206,10 +1206,12 @@ names that are gone are under [Removed](#removed).
   changed or deleted `x/data.json` also removed the data of an unchanged `x/y/data.json`, and what
   data updates had written under `x`. Now the client writes only what the commit changes. A full
   policy bundle also removes the data of files that are gone from the repo, which it used to leave.
-  Where data updates wrote under the same folder, the client sends OPA a `PATCH` of `/v1/data`, so
-  a `system.authz` policy of your own must allow it. A commit that changes more than 1,000 values
-  there is written in several requests, and a decision between two of them sees a part of it. See
-  [Track a Git repository](/tutorials/track_a_git_repo).
+  The first bundle after a restart of the client still replaces all other data under the folders of
+  the files, but for what data updates have written since the restart. Where data updates wrote
+  under the same folder, the client sends OPA a `PATCH` of `/v1/data` and asks for the folder's keys
+  with a `POST` to `/v1/query`, so a `system.authz` policy of your own must allow both. A commit that
+  changes more than 1,000 values there is written in several requests, and a decision between two of
+  them sees a part of it. See [Track a Git repository](/tutorials/track_a_git_repo).
 - **An update is tried again after an error of the OAuth server.** With
   `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, when the OAuth server answered a 5xx status with a JSON body,
   the client failed with a `KeyError` and did not store the policy or data until the next update.

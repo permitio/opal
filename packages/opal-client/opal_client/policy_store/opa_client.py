@@ -110,6 +110,9 @@ _ERROR_REPLY_EXCERPT_LENGTH = 200
 #: How many changes of the data files go into one request.
 _CHANGES_PER_PATCH = 1000
 
+#: How long OPA may take to list the keys of a folder, for which it evaluates the rules in it.
+_KEYS_TIMEOUT_SECONDS = 30
+
 #: How long an OAuth token is used when the server leaves out ``expires_in``, which is optional.
 #: Short, so that the token is seldom sent after it expired, and long enough for the writes of an
 #: update to share one. If it expires sooner, OPA's 401 makes the client ask for a new one.
@@ -1106,7 +1109,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 update, path, folders
             ):
                 return
-            changes = await asyncio.to_thread(self._data_files.changes, update)
+            keys = await self._read_unknown_keys(path) if update.is_new else {}
+            changes = await asyncio.to_thread(self._data_files.changes, update, keys)
             if changes != [DataChange(path, update.document)]:
                 await self._store_changes(update, changes, folders)
                 return
@@ -1115,6 +1119,46 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     await self._delete_data(data_url_path(path))
                 else:
                     await self._put_data(data_url_path(path), update.document)
+
+    async def _read_unknown_keys(self, path: DataPath) -> dict[str, Any]:
+        """The keys that OPA has at ``path``, each with those under it, where not all are known."""
+        if not self._data_files.has_unknown_keys(path):
+            return {}
+        return {
+            key: await self._read_unknown_keys((*path, key)) for key in await self._get_keys(path)
+        }
+
+    async def _get_keys(self, path: DataPath) -> list[str]:
+        """The keys that OPA has at ``path``, those of rules too, and none when it cannot tell."""
+        folder = "".join(f"[{json.dumps(key)}]" for key in path)
+        async with self._opa_session() as session:
+            try:
+                headers = await self._get_auth_headers()
+                async with session.post(
+                    f"{self._opa_url}/query",
+                    json={"query": f"_ = data{folder}[key]"},
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=_KEYS_TIMEOUT_SECONDS),
+                    **self._ssl_context_kwargs,
+                ) as opa_response:
+                    await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
+                    result = (await opa_response.json()).get("result", [])
+            except (TimeoutError, UnexpectedStatusError) as e:
+                # 500 is the answer when a rule at the path fails, so trying again would not help
+                if getattr(e, "status", 0) > status.HTTP_500_INTERNAL_SERVER_ERROR:
+                    raise
+                logger.warning(
+                    "OPA may still have older data at {path}, next to the data files' and that of "
+                    "data updates: it did not tell which keys it has there: {err}",
+                    path=data_url_path(path) or "/",
+                    err=describe_error(e),
+                )
+                return []
+            except aiohttp.ClientError as e:
+                logger.warning("Opa connection error: {err}", err=describe_error(e))
+                raise
+        # those of a list are numbers
+        return [row["key"] for row in result if isinstance(row["key"], str)]
 
     @contextlib.contextmanager
     def _files_write(self, paths: Sequence[DataPath]) -> Generator[None]:

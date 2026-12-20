@@ -205,10 +205,24 @@ class StoredDataFiles:
         )
         return _updates(outermost, self._versions)
 
-    def changes(self, update: DataFilesUpdate) -> list[DataChange]:
-        """What to write for an update, where others may have written under its path."""
-        data = self._data.at(update.path)
-        return list(_changes(update.path, update.olds, update.document, data))
+    def changes(self, update: DataFilesUpdate, keys: dict[str, Any]) -> list[DataChange]:
+        """What to write for an update, where others may have written under its path.
+
+        Args:
+            update: The update.
+            keys: For a new one, the keys that OPA has at its path, and under each key those that
+                it has there, as far as ``has_unknown_keys`` asks for them.
+        """
+        olds = [*update.olds, keys] if keys else update.olds
+        return list(_changes(update.path, olds, update.document, self._data.at(update.path)))
+
+    def has_unknown_keys(self, path: DataPath) -> bool:
+        """Whether data of before the client started may be at ``path``, next to that of others.
+
+        Where no others wrote, the files' data is written whole, and replaces it.
+        """
+        data = self._data.at(path)
+        return data.by_files and bool(data.parts)
 
     def may_be_absent(self, update: DataFilesUpdate) -> bool:
         """Whether OPA may have nothing at an update's path, as others wrote there or above it."""
