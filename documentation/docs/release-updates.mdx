@@ -1366,6 +1366,8 @@ names that are gone are under [Removed](#removed).
   for entry url` covers them. See
   [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry)
   and [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry).
+- **opal-client keeps the data keys that start with `_sa`**, such as `_salary`. It left them out
+  of every data update and data file, at any depth, before it wrote the data to OPA.
 - **opal-client keeps trying to store a policy that the policy engine could not take.** When the
   engine could not be reached, timed out or answered a 5xx status, the client stayed on the old
   policy until the next update or reconnect. Now it fetches the policy again, with the waits of a

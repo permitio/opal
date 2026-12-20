@@ -154,6 +154,12 @@ async def _until(condition: Callable[[], bool]) -> None:
             id="changed-above-an-unchanged-one",
         ),
         pytest.param(
+            {"x/data.json": {"k": 1}},
+            {"x/data.json": {"_salary": 1, "y": {"_sales": 2}}},
+            {"x": {"_salary": 1, "y": {"_sales": 2}}},
+            id="keys-that-the-json-encoder-leaves-out-by-default",
+        ),
+        pytest.param(
             {"x/data.json": {"k": 1}, "x/y/data.json": {"n": 1}},
             {"x/y/data.json": {"n": 1}},
             {"x": {"y": {"n": 1}}},

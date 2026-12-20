@@ -109,6 +109,27 @@ async def test_patch_writes_the_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep", [False, True])
+async def test_a_key_reaches_opa_whatever_its_name(
+    opa: OpaStandIn, monkeypatch: pytest.MonkeyPatch, *, keep: bool
+) -> None:
+    """The encoder leaves out keys that start with _sa, unless it is told not to."""
+    _keep_nulls(monkeypatch, value=keep)
+    document = {"_salary": 1, "teams": [{"_sales": {"_sa_key": 2}}]}
+    client = _client(opa)
+
+    await client.set_policy_data(document, path="/users")
+    await client.patch_policy_data(
+        [JSONPatchAction(op="add", path="/alice", value=document)], path="/users"
+    )
+
+    assert opa.bodies == [
+        ("PUT", document),
+        ("PATCH", [{"op": "add", "path": "/alice", "value": document}]),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_the_client_does_other_work_while_data_is_prepared_for_opa(
     opa: OpaStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
