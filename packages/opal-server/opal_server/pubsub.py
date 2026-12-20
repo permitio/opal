@@ -743,6 +743,15 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         # and unsubscribe, so counting costs nothing per topic held.
         self._channel_topics: dict[str, dict[str, int]] = {}
 
+    async def restrict(self, topics: TopicList, channel: RpcChannel) -> None:
+        """Run the channel restrictions on ``topics``, as a subscribe and a publish do.
+
+        Raises:
+            Unauthorized: ``channel``'s peer may not use one of the topics.
+        """
+        for restriction in self._channel_restrictions:
+            await restriction(topics, channel)
+
     @override
     async def subscribe(
         self,
@@ -1068,11 +1077,13 @@ class _PeerRpcMethods(RpcEventServerMethods):
     alike, and are given only the topics and the channel, so a rule for
     subscribes or publishes alone runs here, before the notifier and its
     restrictions: which topics a token may publish on, and how much data
-    (``max_publish_bytes``, None for no limit). A refused call raises
-    ``Unauthorized`` out of the call, and the server closes the peer's
-    connection, whether or not the peer waits for a publish (``sync``). With
-    authentication off nothing is checked here, as ``require_peer_type``
-    checks nothing.
+    (``max_publish_bytes``, None for no limit). With authentication off these
+    rules check nothing, as ``require_peer_type`` checks nothing.
+
+    A refused call raises ``Unauthorized`` out of the call, and the server
+    closes the peer's connection. The library publishes in a task of its own
+    when the peer does not wait for the publish (``sync``), so the
+    restrictions run here first: in that task a refusal would end nothing.
     """
 
     def __init__(
@@ -1296,6 +1307,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         refuse_too_big_for_the_backbone(
             [topic for topic in topics if topic != statistics_channel], data
         )
+        await self._notifier.restrict(topics, self.channel)
         if statistics_channel in topics:
             topics = [topic for topic in topics if topic != statistics_channel]
             published = await super().publish(

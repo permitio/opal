@@ -66,11 +66,12 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _subscribed,
     _token,
     _wait_for,
-    refusals_are_answered,
 )
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 SETTING = "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE"
+# A publish the peer waits for, and one the server makes in a task of its own.
+WAITS = pytest.mark.parametrize("sync", [True, False], ids=["waits", "does not wait"])
 
 NOT_DATASOURCE_CLAIMS = [
     {"peer_type": "client"},
@@ -290,15 +291,22 @@ async def test_a_client_token_may_publish_statistics_and_subscribe_to_policy_dat
 
 
 @pytest.mark.asyncio
-async def test_a_publish_with_one_refused_topic_is_refused_whole() -> None:
+@WAITS
+@pytest.mark.parametrize(
+    "claims",
+    [{"peer_type": "client"}, {"peer_type": "datasource", "permitted_topics": [STATS]}],
+    ids=["client", "permitted_topics"],
+)
+async def test_a_publish_with_one_refused_topic_is_refused_whole(
+    claims: JWTClaims, *, sync: bool
+) -> None:
     pubsub = _pubsub()
-    token = _token(peer_type="client")
     sentinel = "sentinel"
-    async with _connected_peers(pubsub, token, [STATS, "policy_data", sentinel]) as (
+    async with _connected_peers(pubsub, _token(**claims), [STATS, "policy_data", sentinel]) as (
         listener,
         publisher,
     ):
-        await _refused(publisher, [STATS, "policy_data"])
+        await _refused(publisher, [STATS, "policy_data"], sync=sync)
         await _publish(pubsub, sentinel)
         assert await listener.topics_up_to(sentinel) == [sentinel]
 
@@ -353,8 +361,8 @@ async def test_a_datasource_token_may_publish_on_any_topic_over_ws() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures(refusals_are_answered.__name__)
-async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
+@WAITS
+async def test_the_purge_channel_stays_refused_to_a_datasource_token(*, sync: bool) -> None:
     """The notifier's own restrictions still apply to a datasource token.
 
     The check above lets a datasource token through; the notifier's own
@@ -370,8 +378,7 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
 
     await pubsub.endpoint.subscribe([purge_channel], record_purge)
     async with _connected_peers(pubsub, token, ["sentinel"]) as (listener, publisher):
-        refused = await publisher.client.publish([purge_channel], {})
-        assert _response(refused).result is False
+        await _refused(publisher, [purge_channel], sync=sync)
         await _publish(pubsub, "sentinel")
         assert await listener.topics_up_to("sentinel") == ["sentinel"]
     assert purges == []
@@ -538,7 +545,7 @@ def _publisher(pubsub: PubSub, **claims: Any) -> RpcEventServerMethods:
 @pytest.mark.usefixtures("client_publishes_off")
 @SCOPED_CLIENTS
 @pytest.mark.parametrize("topics", [[A_DATA], [A_POLICY], [STATS, A_DATA]])
-@pytest.mark.parametrize("sync", [True, False], ids=["waits", "does not wait"])
+@WAITS
 async def test_a_scoped_client_token_may_not_publish_on_its_own_scope(
     claims: JWTClaims, topics: list[str], *, sync: bool
 ) -> None:

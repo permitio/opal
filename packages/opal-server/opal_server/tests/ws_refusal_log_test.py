@@ -1,9 +1,9 @@
 """The server logs each ``/ws`` call it refuses, and no peer can fill the log with them.
 
 A refusal is a WARNING (an ERROR for an update too big for the backbone) that says what was refused
-and what to change. It comes at most once for a connection and a reason, and once a minute for a
-token and a reason: a refused client may call again, or connect again, many times a second. The
-refusals between log at DEBUG.
+and what to change. It comes once a minute for a token and a reason: each refusal closes the
+connection, and a refused client may connect again many times a second. The refusals between log at
+DEBUG.
 """
 
 import asyncio
@@ -29,7 +29,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _pubsub,
     _serving,
     _token,
-    _wait_for,
 )
 from opal_server.tests.ws_refusal_reasons_test import REFUSED, Refused
 from websockets.asyncio.client import ClientConnection
@@ -99,7 +98,10 @@ async def _levels_of(pubsub: PubSub, calls: Sequence[tuple[str, Refused]]) -> li
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refused", REFUSED.values(), ids=REFUSED.keys())
 async def test_a_client_that_connects_again_at_once_logs_one_warning_a_minute(
-    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, refused: Refused
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clock: ManualClock,
+    refused: Refused,
 ) -> None:
     """As a 0.9 client does. Another token's refusal is a WARNING of its own."""
     pubsub = refused.server(monkeypatch)
@@ -117,6 +119,8 @@ async def test_a_client_that_connects_again_at_once_logs_one_warning_a_minute(
     assert within_the_minute == ["DEBUG"]
     assert after_it == [refused.level, "DEBUG"]
     assert of_another_token == [refused.level]
+    # nor do the pub/sub libraries log them
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 LONG_TOPIC = REFUSED["a long topic"]
@@ -230,23 +234,6 @@ async def test_long_topics_and_a_long_client_id_are_cut() -> None:
     [line] = starting_with(logs.emitted, "Refused a pub/sub call")
     assert "(the first 10 of 50)" in line["message"]
     assert len(line["message"]) < 2000
-
-
-@pytest.mark.asyncio
-async def test_a_connection_gets_one_warning_for_each_reason(clock: ManualClock) -> None:
-    """Even when each refusal comes over a minute after the one before.
-
-    A publish that does not wait is refused once the call has been answered, so the connection
-    stays open and the client can go on.
-    """
-    with capture_records() as logs:
-        async with _serving(_app(_pubsub())) as host, _connected(host, _token(**PERMITTED)) as peer:
-            for calls, topic in enumerate(["other", "another", PURGE_CHANNEL, PURGE_CHANNEL], 1):
-                clock.now += 61
-                await _call(peer, "publish", [topic], data={}, sync=False)
-                await _wait_for(lambda calls=calls: len(_levels(logs)) == calls)
-
-    assert _levels(logs) == ["WARNING", "DEBUG", "WARNING", "DEBUG"]
 
 
 @pytest.mark.asyncio

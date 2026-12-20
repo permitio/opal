@@ -2,7 +2,7 @@
 
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from opal_common.logger import logger
 
@@ -10,8 +10,7 @@ from opal_common.logger import logger
 # same reason log at DEBUG, as a client may connect again and retry at once.
 _TOKEN_MEMORY_SECONDS = 60.0
 _FURTHER_REFUSALS = (
-    ". Further such refusals on this connection, and of this token for "
-    f"{_TOKEN_MEMORY_SECONDS:.0f} seconds, log at DEBUG."
+    f". Further such refusals of this token for {_TOKEN_MEMORY_SECONDS:.0f} seconds log at DEBUG."
 )
 
 
@@ -35,29 +34,22 @@ def is_new_to[Key](memory: dict[Key, float], key: Key, now: float, seconds: floa
 
 @dataclass
 class PeerRefusals:
-    """The refusals of one ``/ws`` connection that were not logged at DEBUG."""
+    """The refusals of one ``/ws`` peer that were not logged at DEBUG."""
 
     #: What tells the peer's token from others.
     token: str
     #: The tokens refused on any of the worker's connections, each with the
     #: reason, and when that was logged, oldest first.
     of_tokens: dict[tuple[str, str], float]
-    #: The reasons logged on this connection.
-    logged: set[str] = field(default_factory=set)
 
     def is_new(self, reason: str) -> bool:
-        """Whether a refusal for ``reason`` is the first for the connection and its token.
+        """Whether a refusal for ``reason`` is the first for the peer's token.
 
         It is remembered, so the next one is not.
         """
-        if reason in self.logged:
-            return False
-        is_new = is_new_to(
+        return is_new_to(
             self.of_tokens, (self.token, reason), time.monotonic(), _TOKEN_MEMORY_SECONDS
         )
-        if is_new:
-            self.logged.add(reason)
-        return is_new
 
 
 # Set while a peer's connection is served, so in its calls too.
@@ -67,9 +59,10 @@ current_refusals: ContextVar[PeerRefusals] = ContextVar("current_refusals")
 def log_refusal(reason: str, message: str, *, level: str = "WARNING", **fields: object) -> None:
     """Log a refused call: at ``level`` once, then at DEBUG for a while.
 
-    A ``/ws`` peer's refusals for one ``reason`` log at ``level`` at most once
-    for its connection, and once a minute for its token. Outside a ``/ws``
-    connection, as on an HTTP route, every refusal logs at ``level``.
+    A ``/ws`` peer's refusals for one ``reason`` log at ``level`` once a
+    minute for its token: each ends the peer's connection, and the peer may
+    connect again at once. Outside a ``/ws`` connection, as on an HTTP route,
+    every refusal logs at ``level``.
 
     Args:
         reason: Which refusal this is. It is kept in memory, so it must be one

@@ -6,7 +6,7 @@ the peer sent.
 """
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -46,12 +46,14 @@ class Refused:
     settings: dict[str, Any] = field(default_factory=dict)
     #: The level the server logs it at, when it logs no such refusal at DEBUG.
     level: str = "WARNING"
+    #: Whether the peer waits for its publish.
+    sync: bool = True
 
     def message(self) -> str:
         """The call, as the peer sends it."""
         arguments = {"topics": self.topics}
         if self.method == "publish":
-            arguments["data"] = self.data
+            arguments |= {"data": self.data, "sync": self.sync}
         call = RpcRequest(method=self.method, arguments=arguments, call_id="1")
         return RpcMessage(request=call).model_dump_json()
 
@@ -102,6 +104,15 @@ REFUSED = {
         settings={"BROADCAST_URI": "postgres://db.example/opal"},
         level="ERROR",
     ),
+    "publish outside permitted_topics": Refused(
+        "publish",
+        ["policy_data"],
+        {"peer_type": "datasource", "permitted_topics": ["other"]},
+        "permitted_topics",
+    ),
+    "publish on the purge channel": Refused(
+        "publish", [opal_server_config.SCOPES_PURGE_CHANNEL], DATASOURCE, "opal-server's own"
+    ),
     "subscribe to a scope without the claim": Refused(
         "subscribe", [A_DATA], CLIENT, "allowed_scopes", settings={"SCOPES": True}
     ),
@@ -144,6 +155,11 @@ REFUSED = {
         "OPAL_PUBSUB_CLIENT_MAX_TOPICS ",
         settings={"PUBSUB_CLIENT_MAX_TOPICS": 1},
     ),
+}
+REFUSED |= {
+    f"{name}, without waiting": replace(refused, sync=False)
+    for name, refused in REFUSED.items()
+    if refused.method == "publish"
 }
 
 
