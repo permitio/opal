@@ -100,7 +100,7 @@ class PolicyFetcher:
         self,
         directories: list[str] = ["."],  # noqa: B006  # public default, never mutated
         base_hash: str | None = None,
-    ) -> PolicyBundle | None:
+    ) -> PolicyBundle:
         """Fetches the policy bundle, retrying as OPAL_POLICY_UPDATER_CONN_RETRY says.
 
         Args:
@@ -110,7 +110,7 @@ class PolicyFetcher:
         Returns:
             The bundle.
         """
-        attempter: Callable[..., Awaitable[PolicyBundle | None]] = retry(**self._retry_config)(
+        attempter: Callable[..., Awaitable[PolicyBundle]] = retry(**self._retry_config)(
             self._fetch_policy_bundle
         )
         try:
@@ -124,7 +124,7 @@ class PolicyFetcher:
 
     async def fetch_policy_bundle_once(
         self, directories: list[str], base_hash: str | None = None
-    ) -> PolicyBundle | None:
+    ) -> PolicyBundle:
         """Fetches the policy bundle with one request, and logs its failure at INFO.
 
         For a caller that makes the fetch again itself.
@@ -145,7 +145,7 @@ class PolicyFetcher:
         directories: list[str],
         base_hash: str | None = None,
         failure_level: str = "WARNING",
-    ) -> PolicyBundle | None:
+    ) -> PolicyBundle:
         """Fetches the bundle.
 
         May throw, in which case we retry again.

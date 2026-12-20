@@ -70,7 +70,7 @@ opal-client exposes 2 types of http health checks:
   With [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources) set to `true`, it returns `200 OK` only once every entry of the data sources configuration the client loaded has been fetched and saved, the first run of each periodic entry included. A pod stays out of rotation while one of its data sources fails or is refused, and the client logs a WARNING that names the entry's URL. It fetches an entry that failed again until it is saved. Once ready, the client stays ready through reconnects and failed updates.
 
 - **Liveness** - available on `/`, `/healthcheck` & `/healthy`. <br/>
-  Returns `200 OK` if the last attempts to load policy & data to OPA were successful, otherwise `503 Unavailable` is returned. The client makes a fetch that failed again until it succeeds (see [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry) and [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)), and then answers `200 OK` again
+  Returns `200 OK` if the last attempts to load policy & data to OPA were successful, otherwise `503 Unavailable` is returned. The client makes a fetch that failed, or whose policy or data the policy store could not take, again until it succeeds (see [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry) and [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)), and then answers `200 OK` again
 
 **Notice:** if you don't expect your opal-client to load any data into OPA, set `OPAL_DATA_UPDATER_ENABLED: False`, so opal-client could report being healthy.
 

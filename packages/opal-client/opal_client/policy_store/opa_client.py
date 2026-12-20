@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import functools
 import json
 import ssl
@@ -19,6 +20,7 @@ import jsonpatch
 from aiofiles.threadpool.text import (
     AsyncTextIOWrapper,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
+from dpath.exceptions import PathNotFound
 from fastapi import Response, status
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
@@ -443,7 +445,9 @@ class OpaStaticDataCache:
         if not path or path == "/":
             self._root_data = {}
         else:
-            dpath.delete(self._root_data, path)
+            # a bundle that is stored again deletes again what it deleted before it failed
+            with contextlib.suppress(PathNotFound):
+                dpath.delete(self._root_data, path)
 
     def get_data(self) -> dict[str, Any]:
         """Return the copy of OPA's static data."""

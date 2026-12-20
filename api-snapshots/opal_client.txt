@@ -337,6 +337,14 @@ opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (dir
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle_once async function (directories, base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
 opal_client.policy.fetcher:force_valid_bundle function (bundle, log_level=...)
+opal_client.policy.half_stored module
+opal_client.policy.half_stored:HalfStoredBundles class ()
+opal_client.policy.half_stored:HalfStoredBundles.__init__ function ()
+opal_client.policy.half_stored:HalfStoredBundles.add function (bundle, directories)
+opal_client.policy.half_stored:HalfStoredBundles.add_left_out function (diff, full)
+opal_client.policy.half_stored:HalfStoredBundles.clear function ()
+opal_client.policy.half_stored:HalfStoredBundles.covered_by function (diff)
+opal_client.policy.half_stored:HalfStoredBundles.directories attribute
 opal_client.policy.options module
 opal_client.policy.options:ConnRetryOptions class (pydantic.BaseModel)
 opal_client.policy.options:ConnRetryOptions.attempts attribute

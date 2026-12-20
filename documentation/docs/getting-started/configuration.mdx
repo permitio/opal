@@ -1958,7 +1958,9 @@ Default:
 
 Retry options when connecting to the policy source (e.g., the policy bundle server).
 
-These are the attempts of one fetch. When all of them fail, the client logs a WARNING and fetches the policy again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time, until a fetch succeeds. A newer policy update is fetched at once, and covers the one that failed. An answer that another request would not change (a 4xx status other than 408, 425 and 429, a response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or a certificate that does not verify) is not asked for again until the next update.
+These are the attempts of one fetch. When all of them fail, the client logs a WARNING and fetches the policy again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time (two after a policy that was stored in part), until the policy is stored. A newer policy update is fetched at once, and covers the one that failed. An answer that another request would not change (a 4xx status other than 408, 425 and 429, a response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or a certificate that does not verify) is not asked for again until the next update.
+
+The client also fetches the policy again, with the same waits, when the policy store could not take it: no connection, a timeout or a 5xx status, after the attempts of [`OPAL_POLICY_STORE_CONN_RETRY`](#opal_policy_store_conn_retry). A policy that the store refuses, such as Rego that does not compile, is not fetched again until the next update, and a WARNING names its commit. The store then keeps the files it refused as they were, next to those it took from that commit. The next update also brings back what that commit changed and the newest one does not.
 
 ### Data Updates Configuration
 

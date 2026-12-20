@@ -1085,6 +1085,18 @@ names that are gone are under [Removed](#removed).
   for entry url` covers them. See
   [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry)
   and [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry).
+- **opal-client keeps trying to store a policy that the policy engine could not take.** When the
+  engine could not be reached, timed out or answered a 5xx status, the client stayed on the old
+  policy until the next update or reconnect. Now it fetches the policy again, with the waits of a
+  failed fetch, until it is stored. A policy that the engine refuses, such as Rego that does not
+  compile, is not fetched again until the next update, and one WARNING names its commit
+  (`did not take the whole policy of commit`).
+- **A policy commit that was stored in part leaves nothing behind.** The engine takes a policy file
+  by file. After a commit that it refused in part, the client asked only for the changes since the
+  commit before it, so when the next commit was a revert, the files the engine had taken stayed in
+  force. The next update now brings those files back too, and leaves the data of data updates as it
+  is. With `OPAL_OFFLINE_MODE_ENABLED`, an update that deletes a data file the engine no longer has
+  does not fail any more.
 
 #### Dependencies and images
 

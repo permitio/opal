@@ -9,6 +9,7 @@ from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_client.policy.fetcher import PolicyFetcher
+from opal_client.policy.half_stored import HalfStoredBundles
 from opal_client.policy.topics import default_subscribed_policy_directories
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
@@ -21,7 +22,7 @@ from opal_client.pubsub_connection import (
     pubsub_retry_config,
     wait_before_reconnect_reload,
 )
-from opal_client.update_retry import retry_may_help, retry_wait
+from opal_client.update_retry import retry_may_help, retry_wait, store_may_recover
 from opal_common.async_utils import TasksPool
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
@@ -34,6 +35,7 @@ from opal_common.topics.utils import pubsub_topics_from_directories
 from opal_common.utils import get_authorization_header
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from types import TracebackType
 
     from fastapi_websocket_pubsub import PubSubClient
@@ -44,10 +46,18 @@ if TYPE_CHECKING:
 
 @dataclass
 class _MissedFetch:
-    """A policy fetch that failed, and is made again."""
+    """A policy fetch that failed, or whose bundle was not stored, and is made again."""
 
     directories: list[str]
     retries: int = 0
+
+
+def _describe_store_error(error: Exception) -> str:
+    """What a write to the policy store failed with.
+
+    The RetryError that ends the attempts of OPAL_POLICY_STORE_CONN_RETRY has it as its cause.
+    """
+    return describe_error(error.__cause__ or error)
 
 
 class PolicyUpdater:
@@ -140,8 +150,10 @@ class PolicyUpdater:
         self._on_disconnect_callbacks = on_disconnect or []
         # Whether the store needs a full bundle, whatever version it says it has
         self._needs_full_update = False
-        # The fetch that failed and that no fetch has made up for since
+        # The fetch to make again, until the policy is stored
         self._missed_fetch: _MissedFetch | None = None
+        # Kept when the updater stops: the store keeps what they left in it
+        self._half_stored = HalfStoredBundles()
         # Whether this run has been connected before (a connect is then a reconnect)
         self._has_connected = False
         # Set by stop(): ends a wait before a reconnect reload at once
@@ -351,22 +363,24 @@ class PolicyUpdater:
     ) -> None:
         """Fetches policy (code, e.g: rego) from backend and stores it in the policy store.
 
-        When the fetch fails, handle_policy_updates makes it again. Until then, each update
-        fetches the directories of the one that failed too: its bundle moves the store to a
-        newer commit, and the next diff starts there.
+        When the fetch fails, or the store cannot take the bundle for now, handle_policy_updates
+        makes the fetch again. Until then, each update fetches the directories of the one that
+        failed too: its bundle moves the store to a newer commit, and the next diff starts there.
 
         Args:
-            policy_store (BasePolicyStoreClient, optional): Policy store client to use to store
-                policy code.
-            directories (List[str], optional): specific source directories we want.
+            directories (List[str], optional): specific source directories we want. Defaults to
+                POLICY_SUBSCRIPTION_DIRS.
             force_full_update (bool, optional): if true, ignore stored hash and fetch full policy
                 bundle. When this fails, the next updates are full too.
+
+        Raises:
+            Exception: the policy store did not take the bundle. A failed fetch is not raised.
         """
         directories = (
             directories if directories is not None else default_subscribed_policy_directories()
         )
-        if self._missed_fetch is not None:
-            directories = list(dict.fromkeys([*self._missed_fetch.directories, *directories]))
+        missed = [] if self._missed_fetch is None else self._missed_fetch.directories
+        directories = list(dict.fromkeys([*missed, *self._half_stored.directories, *directories]))
         if force_full_update:
             self.require_full_update()
         if self._needs_full_update:
@@ -379,19 +393,18 @@ class PolicyUpdater:
                 "Refetching policy code (delta bundle), base hash: '{base_hash}'",
                 base_hash=base_hash,
             )
-        bundle = None
-        bundle_error = None
         try:
-            bundle = await self._policy_fetcher.fetch_policy_bundle(
-                directories, base_hash=base_hash
+            bundle = await self._fetch_bundle(
+                self._policy_fetcher.fetch_policy_bundle, directories, base_hash
             )
         except Exception as err:  # noqa: BLE001  # any failure is the transaction's remote status
             bundle_error = describe_error(err)
             if retry_may_help(err):
-                self._fetch_again_later(directories)
+                self._fetch_again_later(directories, "fetched")
         else:
-            self._end_retries()
-        await self._store_bundle(bundle, bundle_error)
+            await self._store_fetched_bundle(bundle, directories)
+            return
+        await self._store_bundle(None, bundle_error)
 
     async def _bundle_base_hash(self) -> str | None:
         """The commit to ask for the changes since, or None to ask for the full bundle."""
@@ -399,34 +412,58 @@ class PolicyUpdater:
             return None
         return await self._policy_store.get_policy_version()
 
-    def _fetch_again_later(self, directories: list[str]) -> None:
-        """Has handle_policy_updates make the failed fetch of the directories again."""
+    async def _fetch_bundle(
+        self,
+        fetch: Callable[..., Awaitable[PolicyBundle]],
+        directories: list[str],
+        base_hash: str | None,
+    ) -> PolicyBundle:
+        """Fetches what brings the policy store to the newest commit.
+
+        After a bundle that was not stored whole, the diff may leave some of its files out (see
+        HalfStoredBundles). Only those are taken from a full bundle: storing all of it would
+        write every data file, over the data updates under its path.
+        """
+        bundle = await fetch(directories, base_hash=base_hash)
+        if bundle.old_hash is None or self._half_stored.covered_by(bundle):
+            return bundle
+        full = await fetch(directories, base_hash=None)
+        if full.hash != bundle.hash:
+            msg = "the server moved to another commit between the two requests of a policy update"
+            raise RuntimeError(msg)
+        return self._half_stored.add_left_out(bundle, full)
+
+    def _fetch_again_later(self, directories: list[str], failed_step: str) -> None:
+        """Has handle_policy_updates fetch the policy of the directories again."""
         if self._missed_fetch is not None:
             self._missed_fetch.directories = directories
             return
         self._missed_fetch = _MissedFetch(directories)
-        logger.warning("The policy was not fetched: fetching it again until a fetch succeeds")
+        logger.warning(
+            "The policy was not {failed_step}: fetching it again until it is stored",
+            failed_step=failed_step,
+        )
 
     def _end_retries(self) -> None:
-        """Notes that the policy was fetched."""
+        """Notes that the policy was stored."""
         if self._missed_fetch is not None:
             logger.info(
-                "The policy was fetched at last, after {retries} retries",
+                "The policy was stored at last, after {retries} retries",
                 retries=self._missed_fetch.retries,
             )
             self._missed_fetch = None
 
     async def _retry_missed_fetch(self, missed: _MissedFetch) -> None:
-        """Makes a fetch that failed again, with one request.
+        """Makes a missed fetch again, without the attempts of OPAL_POLICY_UPDATER_CONN_RETRY.
 
-        A failure is no new transaction: the store's last one, and with it /healthy, still
-        says that the update failed.
+        A fetch that fails is no new transaction: the store's last one, and with it /healthy,
+        still says that the update failed.
         """
         missed.retries += 1
         base_hash = await self._bundle_base_hash()
         try:
-            bundle = await self._policy_fetcher.fetch_policy_bundle_once(
-                missed.directories, base_hash=base_hash
+            bundle = await self._fetch_bundle(
+                self._policy_fetcher.fetch_policy_bundle_once, missed.directories, base_hash
             )
         except Exception as err:  # noqa: BLE001  # whatever failed, the next retry may not
             if retry_may_help(err):
@@ -442,8 +479,46 @@ class PolicyUpdater:
                     err=describe_error(err),
                 )
             return
+        try:
+            await self._store_fetched_bundle(bundle, missed.directories)
+        except Exception as err:
+            if self._missed_fetch is None:
+                raise
+            logger.info(
+                "Retry {retries} of the policy update failed, the policy was not stored: {err}",
+                retries=missed.retries,
+                err=_describe_store_error(err),
+            )
+
+    async def _store_fetched_bundle(self, bundle: PolicyBundle, directories: list[str]) -> None:
+        """Stores the bundle fetched for the directories.
+
+        When the store cannot take it for now, it is fetched again rather than kept: a newer
+        commit may be there by then. One that the store refuses would be refused again, so the
+        next update is what brings another.
+        """
+        self._half_stored.add(bundle, directories)
+        if bundle.old_hash is None:
+            # it also deletes files that it does not name, which only a full one brings back
+            self.require_full_update()
+        try:
+            await self._store_bundle(bundle)
+        except Exception as err:
+            if store_may_recover(err):
+                self._fetch_again_later(directories, "stored")
+            else:
+                self._missed_fetch = None
+                logger.warning(
+                    "The policy store did not take the whole policy of commit {commit_hash}, and "
+                    "would refuse it again: {err}. It keeps the files it refused as they were, "
+                    "next to those it took. The policy is not fetched again until the next "
+                    "update, such as a commit that fixes it",
+                    commit_hash=bundle.hash,
+                    err=_describe_store_error(err),
+                )
+            raise
+        self._half_stored.clear()
         self._end_retries()
-        await self._store_bundle(bundle)
 
     async def _store_bundle(self, bundle: PolicyBundle | None, error: str | None = None) -> None:
         """Stores a fetched bundle, or records the error its fetch failed with."""
@@ -499,8 +574,8 @@ class PolicyUpdater:
     async def handle_policy_updates(self) -> None:
         """Runs the queued policy updates, one at a time, until cancelled.
 
-        While a fetch is missed, and no update is queued, it is made again, with a growing
-        wait between the attempts.
+        While a policy is not fetched or not stored, and no update is queued, it is fetched
+        again, with a growing wait between the attempts.
         """
         while True:
             try:
