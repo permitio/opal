@@ -484,7 +484,8 @@ def is_policy_repo_url(url: str) -> bool:
     source: its clones and fetches are not checked, git may read it from
     local disk, and it follows redirects as before.
 
-    PUT /scopes checks it as any other URL.
+    PUT /scopes checks it as any other URL. An empty POLICY_REPO_URL is an
+    unset one: no source is it.
 
     Args:
         url: A policy source URL.
@@ -492,7 +493,7 @@ def is_policy_repo_url(url: str) -> bool:
     Returns:
         Whether it is POLICY_REPO_URL.
     """
-    return url == opal_server_config.POLICY_REPO_URL
+    return url != "" and url == opal_server_config.POLICY_REPO_URL
 
 
 def local_source_allowed(url: str) -> bool:

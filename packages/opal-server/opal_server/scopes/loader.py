@@ -90,8 +90,8 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
 
 
 async def _load_env_scope(repo: ScopeRepository) -> None:
-    # backwards compatible opal scope
-    if opal_server_config.POLICY_REPO_URL is not None:
+    # backwards compatible opal scope; an empty URL is an unset one
+    if opal_server_config.POLICY_REPO_URL not in (None, ""):
         logger.info(
             "Adding default scope from env: {url}",
             url=redact_url(opal_server_config.POLICY_REPO_URL),
