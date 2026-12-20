@@ -14,7 +14,8 @@ import os
 import re
 import string
 from collections import OrderedDict
-from collections.abc import Callable, Sequence  # noqa: TC003  # see above
+from collections.abc import Callable, Mapping, Sequence  # noqa: TC003  # see above
+from copy import copy
 from enum import Enum
 from functools import cache, partial, wraps
 from pathlib import Path
@@ -718,38 +719,101 @@ class Confi:
         self._entries: dict[str, ConfiEntry] = OrderedDict()
         # entries with delayed defaults (in addition to being referenced by self._entries)
         self._delayed_defaults: dict[str, ConfiEntry] = OrderedDict()
+        # what each entry that depends on others was loaded as: a delayed default, or the value
+        # of an entry a delay made. An entry that holds another value by now was set since.
+        self._loaded_from_others: dict[str, object] = {}
 
         # get members by creation order
         members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
         # eval class entries into values (by order of definition - same order as in the config
         # class lines)
         for name, member in members:
-            # unwrap delayed entries
-            entry = member.eval(self) if isinstance(member, ConfiDelay) else member
+            self._load_entry(name, member)
+        self._load_delayed_defaults(set())
 
-            if isinstance(entry, ConfiEntry):
-                self._entries[name] = entry
-                # save delayed
-                if isinstance(entry.default, ConfiDelay):
-                    self._delayed_defaults[name] = entry
-                # eval, and save the value into the class instance
-                value = self._eval_and_save_entry(name, entry)
-                # save the value into the entry to be used as default for CLI
-                entry.value = value
+    def _load_entry(self, name: builtins.str, member: ConfiEntry | ConfiDelay) -> None:
+        """Read the entry's setting; one whose default is delayed gets it later."""
+        if isinstance(member, ConfiDelay):
+            entry = member.eval(self)
+            if not isinstance(entry, ConfiEntry):
+                return
+            entry.delay = member
+        else:
+            # The class's other instances have values of their own.
+            entry = copy(member)
+        self._entries[name] = entry
+        if isinstance(entry.default, ConfiDelay):
+            self._delayed_defaults[name] = entry
+        # eval, and save the value into the class instance
+        value = self._eval_and_save_entry(name, entry)
+        # save the value into the entry to be used as default for CLI
+        entry.value = value
+        if entry.delay is not None:
+            self._loaded_from_others[name] = value
 
-        # load (all calls inside should produce a real value)
+    def _load_delayed_defaults(self, changed: set[builtins.str]) -> None:
+        """Give each entry that nobody set its delayed default, then call ``on_load``.
+
+        An entry that has its default keeps it, unless it is computed from an
+        entry in ``changed``, or from one that this gives another default.
+        """
+        changed = set(changed)
+        is_model = self._is_model
+        # all calls inside should produce a real value
         self._is_model = False
-
-        # load delayed values:
         for name, entry in self._delayed_defaults.items():
             # Only entries whose default is a ConfiDelay are kept here.
             default = cast("ConfiDelay", entry.default)
-            # but only if no value is set yet
-            if entry.value in (default, undefined):
+            if entry.value in (default, undefined) or self._is_outdated(name, default, changed):
                 setattr(self, name, entry.cast(default.eval(self)))
-
+                self._loaded_from_others[name] = entry.value
+                changed.add(name)
         self.on_load()
         self._is_model = is_model
+
+    def _is_outdated(
+        self, name: builtins.str, delay: ConfiDelay, changed: set[builtins.str]
+    ) -> builtins.bool:
+        """Whether the entry still holds what ``delay`` gave before ``changed`` got new values."""
+        return (
+            name in self._loaded_from_others
+            and self._entries[name].value is self._loaded_from_others[name]
+            and not delay.reads.isdisjoint(changed)
+        )
+
+    def apply_options(self, options: Mapping[builtins.str, object]) -> None:
+        """Set the entries that the command line gives, as their environment variables would.
+
+        What depends on them is loaded again: the delayed defaults, the
+        entries a delay makes (a key, read in its format) and ``on_load``. An
+        entry that an option, the environment or code set itself keeps its
+        value.
+
+        Args:
+            options: The value of each option given, by entry name; the
+                names of other config sets' entries are left out.
+
+        Raises:
+            UnreadableSettingError: the environment's value of an entry is not one it can
+                read with these options, such as a key in another format.
+        """
+        given = {name: value for name, value in options.items() if name in self._entries}
+        if not given:
+            return
+        self._set_given(given)
+        changed = set(given)
+        for name, entry in list(self._entries.items()):
+            if entry.delay is not None and self._is_outdated(name, entry.delay, changed):
+                self._load_entry(name, entry.delay)
+                changed.add(name)
+        self._load_delayed_defaults(changed)
+        # on_load may set an entry from a deprecated one; the entry's own option wins.
+        self._set_given(given)
+
+    def _set_given(self, given: dict[builtins.str, object]) -> None:
+        for name, value in given.items():
+            setattr(self, name, value)
+            self._loaded_from_others.pop(name, None)
 
     def _is_entry(self, entry: object) -> builtins.bool:
         return isinstance(entry, (ConfiEntry, ConfiDelay))
@@ -942,7 +1006,8 @@ class Confi:
         """Callback called upon configuration load.
 
         Add dynamic values you want set here (i.e. values which are based on
-        other values).
+        other values). It is called again once command-line options are
+        applied, so that the values follow them.
         """
 
     @override

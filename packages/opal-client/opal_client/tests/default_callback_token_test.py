@@ -154,18 +154,56 @@ async def test_the_built_in_callback_gets_the_clients_token(
     assert opal_server.requests[0]["content-type"] == JSON_TYPE
 
 
+def _from_command_line(*args: str) -> OpalClientConfig:
+    """The settings of a client run with these options."""
+    settings = OpalClientConfig(prefix="OPAL_")
+    result = CliRunner().invoke(settings.get_cli_object(), list(args))
+    assert result.exit_code == 0, result.output
+    return settings
+
+
 @pytest.mark.asyncio
 async def test_the_token_is_sent_by_a_client_run_from_the_command_line(
     opal_server: _Receiver, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The command line saves every setting again, the ones nobody set included."""
-    settings = OpalClientConfig(prefix="OPAL_")
-    saved = CliRunner().invoke(settings.get_cli_object(), [])
-    assert saved.exit_code == 0, saved.output
-
-    await _report(_client(monkeypatch, settings))
+    await _report(_client(monkeypatch, _from_command_line()))
 
     assert opal_server.authorizations == [f"Bearer {TOKEN}"]
+
+
+@pytest.mark.asyncio
+async def test_the_built_in_callback_goes_to_the_server_of_the_command_line(
+    opal_server: _Receiver, other: _Receiver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the token of the command line too, and nothing to the server of the variable."""
+    monkeypatch.setenv("OPAL_SERVER_URL", other.url)
+    monkeypatch.delenv("OPAL_CLIENT_TOKEN")
+    options = ["--server-url", opal_server.url, "--client-token", TOKEN]
+
+    await _report(_client(monkeypatch, _from_command_line(*options)))
+
+    assert opal_server.authorizations == [f"Bearer {TOKEN}"]
+    assert other.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("set_by", ["option", "variable"])
+async def test_a_set_callback_gets_no_token_with_the_server_url_option(
+    opal_server: _Receiver, other: _Receiver, monkeypatch: pytest.MonkeyPatch, set_by: str
+) -> None:
+    """Not even the built-in callback's own url, which the server url option leaves as it is set."""
+    monkeypatch.setenv("OPAL_SERVER_URL", other.url)
+    callbacks = f'{{"callbacks": ["{opal_server.report_url}"]}}'
+    options = ["--server-url", opal_server.url]
+    if set_by == "option":
+        options += ["--default-update-callbacks", callbacks]
+    else:
+        monkeypatch.setenv("OPAL_DEFAULT_UPDATE_CALLBACKS", callbacks)
+
+    await _report(_client(monkeypatch, _from_command_line(*options)))
+
+    assert opal_server.authorizations == [None]
+    assert other.requests == []
 
 
 @pytest.mark.asyncio

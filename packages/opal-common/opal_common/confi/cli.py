@@ -30,8 +30,16 @@ def create_click_cli(
         The click group.
     """
     cli = callback
-    for entry in confi_entries.values():
+    # click reads eager options first: a key is read after its format, in any order of the two.
+    read_by_others = {
+        name
+        for entry in confi_entries.values()
+        if entry.delay is not None
+        for name in entry.delay.reads
+    }
+    for name, entry in confi_entries.items():
         option_kwargs = entry.get_cli_option_kwargs()
+        option_kwargs["is_eager"] = name in read_by_others
         # make the key fit cmd-style (i.e. kebab-case)
         adjusted_key = entry.key.lower().replace("_", "-")
         keys = [f"--{adjusted_key}", entry.key]
@@ -71,13 +79,15 @@ def get_cli_object_for_config_objects(
         if callable(on_start):
             on_start(ctx, **kwargs)
 
-        for key, value in kwargs.items():
-            # find the confi-object which the key belongs to and ...
-            for config_obj in config_objects:
-                if key in config_obj.entries:
-                    # ... update that object with the new value
-                    setattr(config_obj, key, value)
-                    config_obj.entries[key].value = value
+        # The value of an option that is not given is the setting's own: saved, it would count
+        # as set, and no longer follow the settings it is computed from.
+        given = {
+            name: value
+            for name, value in kwargs.items()
+            if ctx.get_parameter_source(name) is not click.core.ParameterSource.DEFAULT
+        }
+        for config_obj in config_objects:
+            config_obj.apply_options(given)
 
     if help is not None:
         callback.__doc__ = help

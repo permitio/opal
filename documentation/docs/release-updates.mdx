@@ -866,6 +866,14 @@ names that are gone are under [Removed](#removed).
   `http://` becomes `ws://` and `https://` becomes `wss://`. The client used to replace `http`
   anywhere in the URL, so a host name or path that held `http` was changed too
   (`opal-http.example.com` became `opal-ws.example.com`).
+- **A command-line option reaches the settings computed from it.** `opal-client --server-url`
+  changed only the server URL: the websocket URL, the data configuration URL and the built-in
+  update callback, which follow
+  [`OPAL_SERVER_URL`](/getting-started/configuration#opal_server_url), kept the old server. On
+  opal-client and opal-server, every setting computed from another one now follows that one's
+  option as it follows its variable, unless it is set itself, and a key option is read with the
+  format and passphrase options in any order. An option that takes a list, such as
+  `--data-topics a,b`, is read as its variable is; it was split into single characters.
 - **opal-client notices at once that a new connection to the server closed.** After a reconnect it
   waits up to
   [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)

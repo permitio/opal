@@ -97,3 +97,6 @@ on-top of envars you can also use command line
 # will trigger a command line interface
 MyModel().cli()
 ```
+
+An option does what its env-var does, in any order of the options: the delayed values that
+depend on it follow it, unless they are set themselves, and `on_load()` is called again.
