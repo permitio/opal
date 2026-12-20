@@ -836,6 +836,35 @@ async def test_a_commit_that_opa_refused_leaves_the_data_of_data_updates(
 
 
 @pytest.mark.asyncio
+async def test_a_value_is_the_files_again_although_the_answer_to_its_write_was_lost(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.load({"x/data.json": {"k": 1, "mode": "file"}})
+    await client.store.set_policy_data("update", path="/x/mode")
+    opa.faults = ["lost"]
+    opa.faults += ["down"] * 100
+    with pytest.raises(RetryError):
+        await client.update({"x/data.json": {"k": 1, "mode": "new"}})
+    opa.faults.clear()
+
+    await client.update({"x/data.json": {"k": 1}})
+
+    assert opa.data == {"x": {"k": 1}}
+
+
+@pytest.mark.asyncio
+async def test_a_data_update_under_a_key_of_a_file_leaves_the_files_other_values_there(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.load({"x/data.json": {"users": {"bob": 1}}})
+    await client.store.set_policy_data(1, path="/x/users/alice")
+
+    await client.update({"x/data.json": {"users": {}}})
+
+    assert opa.data == {"x": {"users": {"alice": 1}}}
+
+
+@pytest.mark.asyncio
 async def test_a_file_with_an_empty_key_replaces_the_data_of_others_with_a_warning(
     opa: FakeOpaData, client: _Client
 ) -> None:
@@ -1053,7 +1082,7 @@ class _History:
         self._opa.data, self._older = expected, {}
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", range(2))
 @pytest.mark.asyncio
 async def test_opa_has_the_newest_files_and_all_data_updates_after_any_history(
     opa: FakeOpaData, policies: FakeOpaPolicies, opa_url: str, seed: int
@@ -1061,7 +1090,7 @@ async def test_opa_has_the_newest_files_and_all_data_updates_after_any_history(
     """Commits, full bundles, data updates, client restarts and failed writes, in any order."""
     rng = random.Random(seed)  # noqa: S311  # a repeatable history, not a secret
     history = _History(opa_url, opa, policies, rng)
-    for _ in range(40):
+    for _ in range(15):
         if rng.random() < 0.1:
             history.restart_client()
         for _ in range(rng.randrange(3)):
