@@ -13,6 +13,7 @@ working directory (``regoclone/`` in the image's WORKDIR).
 
 import io
 import os
+import re
 import stat
 import tarfile
 from collections.abc import Callable
@@ -223,6 +224,30 @@ def test_a_device_is_refused(tmp_path: Path, target: Path, kind: bytes) -> None:
         _extractall(_archive(tmp_path, (info, b"")), target)
 
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [_file("../a\nb")],
+        [_link("link", "../a\nb")],
+        [_link("link", "../a\nb", tarfile.LNKTYPE)],
+        [_link("a\nb", "missing", tarfile.LNKTYPE)],
+        [_link("link", "sub"), _file("link/a\nb")],
+    ],
+    ids=["member", "symlink", "hard link", "hard link to no file", "path through a symlink"],
+)
+def test_the_error_names_a_refused_member_on_one_line(
+    tmp_path: Path, target: Path, members: list[_Member]
+) -> None:
+    """The log shows the error, and a name with a line break would write a line of its own."""
+    with TarSafe.open(_archive(tmp_path, *members)) as tar:
+        # All but the hard link out of the folder, which a check that comes first would refuse.
+        kept = [member for member in tar if member.linkname != "../a\nb" or member.issym()]
+        with pytest.raises(TarSafeError, match=re.escape(r"a\nb")) as error:
+            tar.extractall(path=target, members=kept)  # noqa: S202  # TarSafe's own, under test
+
+    assert "\n" not in str(error.value)
 
 
 def test_members_are_checked_against_the_target_folder_when_the_working_directory_is_the_root(
