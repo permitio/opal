@@ -444,6 +444,24 @@ async def test_a_restored_backup_does_not_bring_deleted_data_back(
     assert client.copy() == {}
 
 
+@pytest.mark.parametrize("change", ["patch", "delete"])
+@pytest.mark.asyncio
+async def test_a_first_write_of_any_kind_makes_the_copy_the_one_to_restore(
+    opa: FakeOpaData, client: _Client, tmp_path: Path, change: str
+) -> None:
+    opa.data = {"old": 1}
+    if change == "patch":
+        add = {"op": "add", "path": "/users", "value": {"alice": "viewer"}}
+        await client.store.patch_policy_data([add])
+    else:
+        await client.store.delete_policy_data("/old")
+    newest = client.copy()
+
+    await _restore(client, tmp_path / "backup.json", {"users": {"alice": "admin"}, "old": 1})
+
+    assert opa.data == newest == ({"users": {"alice": "viewer"}} if change == "patch" else {})
+
+
 @pytest.mark.asyncio
 async def test_data_written_while_the_policies_are_restored_is_kept(
     monkeypatch: pytest.MonkeyPatch, opa: FakeOpaData, client: _Client, tmp_path: Path
