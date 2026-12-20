@@ -50,6 +50,7 @@ from opal_client.engine.runner import (
     CedarRunner,
     OpaRunner,
     PolicyEngineRunner,
+    _EngineExitError,
 )
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
@@ -175,7 +176,9 @@ async def _run_engine_once(runner: PolicyEngineRunner) -> None:
     run_once = runner._run_process_until_terminated.retry_with(
         stop=stop_after_attempt(1), reraise=True
     )
-    assert await run_once(runner) == 0
+    with pytest.raises(_EngineExitError) as ended:
+        await run_once(runner)
+    assert ended.value.args == (0,)
     await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
 
 

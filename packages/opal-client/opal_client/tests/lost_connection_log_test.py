@@ -8,12 +8,15 @@ import socket
 from collections.abc import Callable
 from unittest.mock import AsyncMock
 
+import aiohttp.client
 import pytest
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase
 from opal_client.data.updater import DataUpdater
+from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.tests.redaction_fixtures import capture_logs
+from tenacity import stop_after_attempt
 
 URL = "ws://127.0.0.1:1/ws"
 
@@ -91,3 +94,30 @@ async def test_the_client_warns_when_it_cannot_reach_the_server(
 
 def _unreachable_warnings(lines: list[str]) -> list[str]:
     return [line for line in lines if "WARNING" in line and "pub/sub connection" in line]
+
+
+@pytest.mark.asyncio
+async def test_the_client_warns_when_the_server_does_not_answer_the_load_limit_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timeout = aiohttp.ClientTimeout(total=0.1)
+    monkeypatch.setattr(aiohttp.client, "DEFAULT_TIMEOUT", timeout)
+    asked = asyncio.Event()
+
+    async def never_answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        asked.set()
+        await reader.read()
+        writer.close()
+
+    async with await asyncio.start_server(never_answer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        limiter = StartupLoadLimiter(f"http://127.0.0.1:{port}", "client-token")
+        ask_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
+        with capture_logs() as logs, pytest.raises(TimeoutError):
+            await ask_once(limiter)
+
+    assert asked.is_set()
+    [line] = [line for line in logs.text if "server connection error" in line]
+    assert "WARNING" in line
+    assert "server connection error: TimeoutError" in line

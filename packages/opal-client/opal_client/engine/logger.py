@@ -25,25 +25,29 @@ def logging_level_from_string(level: str) -> int:
 async def log_engine_output_opa(
     line: bytes, logs_format: EngineLogFormat = EngineLogFormat.NONE
 ) -> None:
-    """Logs a line of OPA's output in the given format; a line that is not JSON as is."""
+    """Logs a line of OPA's output in the given format; one that is no log record as text."""
     if logs_format == EngineLogFormat.NONE:
         return
     try:
         log_line = json.loads(line)
-        level = logging.getLevelName(logging_level_from_string(log_line.pop("level", "info")))
-        msg = log_line.pop("msg", None)
+    except ValueError:  # not JSON, or not UTF-8
+        log_line = None
+    if not isinstance(log_line, dict):
+        await log_engine_output_simple(line)
+        return
 
-        logged = False
-        if logs_format == EngineLogFormat.MINIMAL:
-            logged = log_event_name(level, msg)
-        elif logs_format == EngineLogFormat.HTTP:
-            logged = log_formatted_http_details(level, msg, log_line)
+    level = logging.getLevelName(logging_level_from_string(log_line.pop("level", "info")))
+    msg = log_line.pop("msg", None)
 
-        # always fall back to log the entire line
-        if not logged or logs_format == EngineLogFormat.FULL:
-            log_entire_dict(level, msg, log_line)
-    except json.JSONDecodeError:
-        logger.info(line)
+    logged = False
+    if logs_format == EngineLogFormat.MINIMAL:
+        logged = log_event_name(level, msg)
+    elif logs_format == EngineLogFormat.HTTP:
+        logged = log_formatted_http_details(level, msg, log_line)
+
+    # always fall back to log the entire line
+    if not logged or logs_format == EngineLogFormat.FULL:
+        log_entire_dict(level, msg, log_line)
 
 
 def log_event_name(level: str, msg: str | None) -> bool:
@@ -93,9 +97,5 @@ def log_entire_dict(level: str, msg: str | None, log_line: dict[str, object]) ->
 
 
 async def log_engine_output_simple(line: bytes) -> None:
-    """Logs a line of the engine's output, decoded when it is UTF-8."""
-    text: bytes | str = line
-    with contextlib.suppress(UnicodeDecodeError):
-        text = line.decode().strip()
-
-    logger.info(text)
+    """Logs a line of the engine's output as text."""
+    logger.info(line.decode(errors="replace").strip())

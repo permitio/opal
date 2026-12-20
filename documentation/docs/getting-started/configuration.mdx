@@ -1782,6 +1782,8 @@ Default: `none`
 
 The log format for inline OPA. Options: `none`, `minimal`, `http`, `full`.
 
+With every format, an OPA that exits by itself is logged as a WARNING with its return code and, for an error code, the last errors it printed. With `none` nothing else of its output is logged, so OPA runs with `--log-level=error`, whatever `log_level` is in `OPAL_INLINE_OPA_CONFIG`.
+
 #### OPAL_INLINE_CEDAR_ENABLED
 
 Default: `True`
@@ -1833,6 +1835,8 @@ For more information, see [Cedar and OPAL](/tutorials/cedar).
 Default: `none`
 
 The log format for inline Cedar. Options: `none`, `minimal`, `http`, `full`.
+
+With every format, an agent that exits by itself is logged as a WARNING with its return code and, for an error code, the last errors it printed. With `none` nothing else of its output is logged.
 
 _Added in OPAL v0.7.0_
 

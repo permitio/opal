@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 # How long a failed webhook authentication counts toward the limits.
 AUTH_FAILURE_WINDOW_SECONDS = 60
+# How many addresses' failures are logged in one such time, each address's once.
+_MAX_LOGGED_ADDRESSES = 10
 
 # How long a server worker remembers a signed webhook body it accepted, and how
 # many such bodies at most: the signature covers the body only, so anyone who
@@ -52,6 +54,8 @@ class _AuthFailures:
         # (when, address), oldest first; and each address's times, oldest first.
         self._all: deque[tuple[float, str]] = deque()
         self._by_address: dict[str, deque[float]] = {}
+        # When each address's failure was logged, oldest first.
+        self._logged: dict[str, float] = {}
 
     def _forget_old(self, now: float) -> None:
         while self._all and self._all[0][0] <= now - AUTH_FAILURE_WINDOW_SECONDS:
@@ -73,9 +77,32 @@ class _AuthFailures:
             return max(1, math.ceil(oldest + AUTH_FAILURE_WINDOW_SECONDS - now))
         return None
 
-    def failed(self, address: str) -> None:
-        """Count a failed authentication from ``address``; log a WARNING when it reaches a limit."""
+    def _log(self, now: float, address: str, reason: str) -> None:
+        """Log a failed authentication, unless too many are logged already."""
+        while self._logged:
+            oldest = next(iter(self._logged))
+            if self._logged[oldest] > now - AUTH_FAILURE_WINDOW_SECONDS:
+                break
+            del self._logged[oldest]
+        if address in self._logged or len(self._logged) >= _MAX_LOGGED_ADDRESSES:
+            return
+        self._logged[address] = now
+        logger.warning(
+            "Refused a webhook from {address} with 401: {reason} Its secret must be the one in "
+            "OPAL_POLICY_REPO_WEBHOOK_SECRET. The address is logged at most once a minute.",
+            address=address,
+            reason=reason,
+        )
+
+    def failed(self, address: str, reason: str) -> None:
+        """Count a failed authentication, and log a WARNING of it and of a limit it reaches.
+
+        Args:
+            address: Where the webhook came from.
+            reason: Why it failed, as the sender was told.
+        """
         now = self._clock()
+        self._log(now, address, reason)
         self._all.append((now, address))
         times = self._by_address.setdefault(address, deque())
         times.append(now)
@@ -263,7 +290,7 @@ def validate_git_secret_or_throw_factory(
             return await _check_secret(request, webhook_secret, webhook_params, accepted)
         except HTTPException as error:
             if error.status_code == status.HTTP_401_UNAUTHORIZED:
-                failures.failed(address)
+                failures.failed(address, error.detail)
             raise
 
     return validate_git_secret_or_throw

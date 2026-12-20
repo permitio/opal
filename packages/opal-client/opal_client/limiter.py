@@ -49,7 +49,7 @@ class StartupLoadLimiter:
                     if response.status != status.HTTP_200_OK:
                         logger.warning("loadlimit endpoint returned status {}", response.status)
                         raise HTTPException(response.status)
-            except aiohttp.ClientError as e:
+            except (aiohttp.ClientError, TimeoutError) as e:
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise
 

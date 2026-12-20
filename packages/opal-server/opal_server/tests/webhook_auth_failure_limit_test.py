@@ -10,6 +10,9 @@ from that address (or from every address) get 429 with Retry-After, the
 secret unchecked, until the oldest failure is a minute old. A WARNING says
 when a limit is reached. Requests with the right secret do not count, and a
 server without a secret takes every webhook as before. 0 turns a limit off.
+
+Each 401 is a WARNING too, at most one a minute for an address and ten a
+minute for all.
 """
 
 import hashlib
@@ -20,7 +23,7 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server.config import OpalServerConfig, PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import (
@@ -83,15 +86,16 @@ class _Server:
         )
         self.app = app
 
-    def post(self, address: str, secret: str) -> int:
+    def post(self, address: str, secret: str | None) -> int:
         client = TestClient(self.app, client=(address, 4000))
+        signature = {} if secret is None else {"x-hub-signature-256": _signature(secret)}
         response = client.post(
             "/webhook",
             content=BODY,
             headers={
                 "Content-Type": "application/json",
                 "X-GitHub-Event": "push",
-                "x-hub-signature-256": _signature(secret),
+                **signature,
             },
         )
         self.last = response
@@ -170,3 +174,60 @@ def test_the_limits_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     config = OpalServerConfig(prefix="OPAL_")
     assert config.POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS == 10
     assert config.POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL == 100
+
+
+def _refusals(logs: CapturedRecords) -> list[str]:
+    """The line of each refused webhook in OPAL's default log."""
+    refusals = starting_with(logs.deployed, "Refused a webhook")
+    assert {line["level"].name for line in refusals} <= {"WARNING"}
+    return [line["message"] for line in refusals]
+
+
+@pytest.mark.parametrize(
+    ("secret", "reason"),
+    [("guess", "signatures didn't match!"), (None, "No secret was provided!")],
+)
+def test_a_refused_webhook_is_a_warning_with_its_address_and_the_reason(
+    monkeypatch: pytest.MonkeyPatch, secret: str | None, reason: str
+) -> None:
+    server = _Server(monkeypatch)
+    with capture_records() as logs:
+        assert server.post("10.0.0.1", secret) == 401
+
+    [line] = _refusals(logs)
+    assert line.startswith(f"Refused a webhook from 10.0.0.1 with 401: {reason}")
+    assert "OPAL_POLICY_REPO_WEBHOOK_SECRET" in line
+    for private in (SECRET, _signature(SECRET), _signature("guess")):
+        assert private.removeprefix("sha256=") not in str(logs.emitted)
+
+
+def test_the_refusals_of_an_address_are_logged_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server(monkeypatch, per_address=0)
+    with capture_records() as logs:
+        for _ in range(12):  # one each ten seconds
+            server.post("10.0.0.1", "guess")
+            server.clock.now += 10
+    assert len(_refusals(logs)) == 2
+
+
+def test_the_refusals_of_many_addresses_do_not_fill_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server(monkeypatch, per_address=0, total=0)
+    with capture_records() as logs:
+        for number in range(40):
+            assert server.post(f"10.0.1.{number}", "guess") == 401
+        server.clock.now += 60
+        assert server.post("10.0.2.1", "guess") == 401
+    refusals = _refusals(logs)
+    assert len(refusals) == 11
+    assert "10.0.2.1" in refusals[-1]
+
+
+def test_a_webhook_with_the_right_secret_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _Server(monkeypatch)
+    with capture_records() as logs:
+        assert server.post("10.0.0.1", SECRET) == 200
+    assert _refusals(logs) == []

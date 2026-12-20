@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.engine.options import CedarServerOptions
-from opal_client.engine.runner import CedarRunner
+from opal_client.engine.runner import CedarRunner, _EngineExitError
 from tenacity import stop_after_attempt
 
 TOKEN = "cedar-token-for-tests"
@@ -44,7 +44,9 @@ async def _run_once(runner: CedarRunner) -> None:
     run_once = runner._run_process_until_terminated.retry_with(
         stop=stop_after_attempt(1), reraise=True
     )
-    assert await run_once(runner) == 0
+    with pytest.raises(_EngineExitError) as ended:
+        await run_once(runner)
+    assert ended.value.args == (0,)
     await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
 
 

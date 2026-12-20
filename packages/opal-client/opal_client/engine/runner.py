@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
 import ipaddress
+import json
 import os
 import re
 import shutil
 import signal
 import ssl
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine
 from http import HTTPStatus
@@ -19,9 +21,10 @@ from opal_client.engine.options import (
     AuthenticationScheme,
     AuthorizationScheme,
     CedarServerOptions,
+    LogLevel,
     OpaServerOptions,
 )
-from opal_common.http_utils import redact_url, redact_url_in_text
+from opal_common.http_utils import redact_sensitive_text, redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from tenacity import retry, wait_exponential
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from opal_client.utils import SslContextKwargs
+    from tenacity import RetryCallState
 
 AsyncCallback = Callable[[], Awaitable[object]]
 
@@ -38,6 +42,19 @@ AsyncCallback = Callable[[], Awaitable[object]]
 _FIRST_HEALTH_CHECK_WAIT_SECONDS = 0.5
 _LONGEST_HEALTH_CHECK_WAIT_SECONDS = 2
 _HEALTH_CHECKS_BEFORE_ERROR = 30
+
+# An engine that ends by itself is started again after a wait, which doubles up to the
+# longest one. An engine that ran for longer than that is started again at once.
+_LONGEST_RESTART_WAIT_SECONDS = 10
+
+# How much of an engine's error output the WARNING of its exit shows.
+_MAX_ERROR_LINES = 10
+_MAX_ERROR_LINE_LENGTH = 1000
+
+# The Cedar agent's log lines are "<time> <level> <module> - <message>".
+_CEDAR_LINE_BELOW_ERROR_RE = re.compile(r"\S+ +(TRACE|DEBUG|INFO|WARN) ")
+# The first line of an error that OPA, the Cedar agent or their runtimes print.
+_ERROR_START_RE = re.compile(r"(?i:error|fatal error|panic): |thread .* panicked at |\S+ +ERROR ")
 
 # cedar-agent takes its auth token as the argument after ``-a``/``--authentication``.
 _CREDENTIAL_VALUE_FLAGS = frozenset({"-a", "--authentication"})
@@ -231,6 +248,57 @@ class EngineStartRefusedError(Exception):
     """A healthy engine is not safe to use (see check_started_engine)."""
 
 
+class _EngineExitError(Exception):
+    """The engine ended by itself, with this return code. The exit is logged already."""
+
+
+def _is_log_line_below_error(line: str) -> bool:
+    if line.startswith("{"):
+        try:
+            return json.loads(line).get("level") not in ("error", "fatal", "panic")
+        except json.JSONDecodeError:
+            return False
+    return _CEDAR_LINE_BELOW_ERROR_RE.match(line) is not None
+
+
+class _EngineErrors:
+    """What one run of the engine printed that may say why it ended, for one log line.
+
+    It leaves out the engine's log below the level error, and each indented
+    line: the source line a Rego error quotes, which may hold a token, a flag
+    in the usage text, a stack frame.
+    """
+
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+
+    def add(self, output: bytes) -> None:
+        line = output.decode(errors="replace").rstrip()
+        if not line or line[0].isspace() or _is_log_line_below_error(line):
+            return
+        if len(self._lines) == _MAX_ERROR_LINES:
+            if not line.startswith("{") and _ERROR_START_RE.match(line) is None:
+                return  # the rest of an error shown already, such as a stack trace
+            self._lines.clear()
+        self._lines.append(line[:_MAX_ERROR_LINE_LENGTH])
+
+    @override
+    def __str__(self) -> str:
+        return redact_sensitive_text(" | ".join(self._lines))
+
+
+def _log_failed_run(retry_state: RetryCallState) -> None:
+    """Logs why the engine could not be run, unless its exit is logged already."""
+    error = retry_state.outcome.exception() if retry_state.outcome is not None else None
+    if error is None or isinstance(error, _EngineExitError):
+        return
+    logger.error(
+        "Could not run the policy engine: {err}. Trying again in {wait:.1f} seconds",
+        err=describe_error(error),
+        wait=retry_state.upcoming_sleep,
+    )
+
+
 class PolicyEngineRunner(ABC):
     """Runs the policy engine in a supervised subprocess.
 
@@ -263,6 +331,7 @@ class PolicyEngineRunner(ABC):
         self._engine_ready: asyncio.Event = asyncio.Event()
         # Set when the runner is stopped, also before its engine was ready.
         self._engine_stopped: asyncio.Event = asyncio.Event()
+        self._engine_errors = _EngineErrors()
 
     @abstractmethod
     def get_executable_path(self) -> str:
@@ -380,7 +449,11 @@ class PolicyEngineRunner(ABC):
                 run.cancel()  # it waits to start the engine again
 
     async def pipe_logs(self) -> None:
-        """Gets a stream of logs from the opa process, and logs it into the main opal log."""
+        """Reads the engine's output until it ends.
+
+        Each line is logged in the runner's format (none logs nothing), and the
+        errors are kept for the log line of the engine's exit.
+        """
         process = self._process
         if process is None or process.stdout is None or process.stderr is None:
             msg = "The logs of a policy engine started with piped output only can be piped"
@@ -402,7 +475,12 @@ class PolicyEngineRunner(ABC):
                 if not line:
                     break  # EOF, process terminated
 
-                panic_detected = await self.handle_log_line(line)
+                self._engine_errors.add(line)
+                # a panic restarts the engine only in the formats that log its output
+                panic_detected = (
+                    self._piped_logs_format != EngineLogFormat.NONE
+                    and await self.handle_log_line(line)
+                )
                 if not self._engine_panicked and panic_detected:
                     self._engine_panicked = True
                     # Terminate to prevent Engine from hanging,
@@ -427,18 +505,16 @@ class PolicyEngineRunner(ABC):
         """
         raise NotImplementedError
 
-    @retry(wait=wait_exponential(multiplier=0.5, max=10))
-    async def _run_process_until_terminated(self) -> int:
+    @retry(
+        wait=wait_exponential(multiplier=0.5, max=_LONGEST_RESTART_WAIT_SECONDS),
+        before_sleep=_log_failed_run,
+    )
+    async def _run_process_until_terminated(self) -> None:
         """This function runs the policy engine as a subprocess.
 
-        it returns only when the process terminates.
+        it returns only when the process terminates, and runs it again after a
+        wait when it could not be started or soon ended by itself.
         """
-        logs_sink = (
-            asyncio.subprocess.DEVNULL
-            if self._piped_logs_format == EngineLogFormat.NONE
-            else asyncio.subprocess.PIPE
-        )
-
         executable_path = self.get_executable_path()
         arguments = self.get_arguments()
         environment = self.get_environment()
@@ -451,12 +527,14 @@ class PolicyEngineRunner(ABC):
         process = await asyncio.create_subprocess_exec(
             executable_path,
             *arguments,
-            stdout=logs_sink,
-            stderr=logs_sink,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
             env=environment,
         )
         self._process = process
+        self._engine_errors = _EngineErrors()
+        started_at = time.monotonic()
 
         # After the process is up, we also want to make sure the
         # engine reports as healthy before we continue. We run the health
@@ -484,19 +562,19 @@ class PolicyEngineRunner(ABC):
         self._health_checks.add(health_check)
         health_check.add_done_callback(self._health_checks.discard)
 
-        if self._piped_logs_format != EngineLogFormat.NONE:
-            # A panic is not detected when the logs are not piped
-            await self.pipe_logs()
-
+        await self.pipe_logs()
         return_code = await process.wait()
-        logger.info(
-            "Policy engine exited with return code: {}",
-            return_code,
+        if self._init_events().is_set():
+            logger.info("Policy engine exited with return code: {}", return_code)
+            return
+        errors = str(self._engine_errors) if return_code > 0 else ""
+        logger.warning(
+            "Policy engine exited with return code: {code}{errors}",
+            code=return_code,
+            errors=f". Its errors: {errors}" if errors else "",
         )
-        if return_code > 0 and not self._init_events().is_set():  # exception in running process
-            msg = f"Policy engine exited with return code: {return_code}"
-            raise RuntimeError(msg)
-        return return_code
+        if time.monotonic() - started_at < _LONGEST_RESTART_WAIT_SECONDS:
+            raise _EngineExitError(return_code)
 
     def register_process_initial_start_callbacks(self, callbacks: list[AsyncCallback]) -> None:
         """Register a callback to run when OPA is started the first time."""
@@ -671,6 +749,10 @@ class OpaRunner(PolicyEngineRunner):
         # If v0 compatibility is enabled, add the --v0-compatible flag
         if v0_compatible_enabled:
             args.append("--v0-compatible")
+
+        if self._piped_logs_format == EngineLogFormat.NONE:
+            # Below this level OPA writes lines for each request, which nobody would see.
+            opts["--log-level"] = LogLevel.error.value
 
         args.extend(f"{k}={v}" for k, v in opts.items())
         if self._options.files is not None:

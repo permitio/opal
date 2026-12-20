@@ -42,7 +42,7 @@ def _websocket_url(server_url: str) -> str:
 class EngineLogFormat(str, Enum):  # noqa: UP042  # print-config shows members with str()
     """What the client logs of the inline engine's (OPA's or Cedar's) output."""
 
-    NONE = "none"  # no opa logs are piped
+    NONE = "none"  # nothing, but for the errors shown with the engine's exit
     MINIMAL = "minimal"  # only the event name is logged
     HTTP = "http"  # tries to extract http method, path and response status code
     FULL = "full"  # logs the entire data dict returned
@@ -314,7 +314,8 @@ class OpalClientConfig(Confi):
         "INLINE_OPA_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
-        description="The log format to use for inline OPA logs",
+        description="The log format to use for inline OPA logs. With none, OPA runs with "
+        "--log-level=error, and its errors are logged only when it exits with an error code",
     )
 
     # Cedar runner configuration (Cedar-engine can optionally be run by OPAL) ----------------
@@ -348,7 +349,8 @@ class OpalClientConfig(Confi):
         "INLINE_CEDAR_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
-        description="The log format to use for inline Cedar logs",
+        description="The log format to use for inline Cedar logs. With none, the agent's errors "
+        "are logged only when it exits with an error code",
     )
 
     # configuration for fastapi routes

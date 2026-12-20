@@ -941,7 +941,19 @@ names that are gone are under [Removed](#removed).
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
-  and the wait before the next one. A connection that the client ends itself stays at INFO.
+  and the wait before the next one. A connection that the client ends itself stays at INFO. These
+  were at INFO or not logged at all, and show at WARNING or above now:
+  - an inline OPA or Cedar agent that exits by itself, with its return code and, for an error code,
+    the last errors it printed, such as a policy file that does not parse. This works with the
+    default log format, `none`, too, with which OPA now runs with `--log-level=error`;
+  - an inline engine that cannot be started, such as a missing executable, with the error;
+  - a server that does not answer the client's load limit request in time;
+  - a webhook that the server refuses with 401, with its address and the reason. Each server worker
+    logs an address at most once a minute, and at most ten addresses a minute.
+- **An inline engine that ends right after its start is not started again at once.** One that ended
+  with return code 0 or by a signal was, without end. The client now waits half a second, and longer
+  each time, up to 10 seconds, as it did for an engine that ended with an error code. An engine that
+  ran for 10 seconds or more is started again at once, however it ended.
 - **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
   stop failed with a `ProcessLookupError`, or the client started the engine once more.
 - **The example compose file shows callbacks that the client reads**
