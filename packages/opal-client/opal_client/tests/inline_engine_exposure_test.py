@@ -556,6 +556,7 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
 
 
 EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
+_TLS_FILES = {"tls_cert_file": "/tls/opa.crt", "tls_private_key_file": "/tls/opa.key"}
 
 
 @pytest.mark.parametrize(
@@ -568,6 +569,10 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         {"addr": "opa.internal:8181"},
         {"addr": "https://0.0.0.0:8181"},
         {"addr": "0.0.0.0:8181", "authentication": "token"},
+        {"addr": "0.0.0.0:8181", "authentication": "tls"},
+        {"addr": "http://0.0.0.0:8181", "authentication": "tls", **_TLS_FILES},
+        {"addr": "127.0.0.1:9181,0.0.0.0:8181"},
+        {"addr": "https://0.0.0.0:443,http://:8181", "authentication": "tls", **_TLS_FILES},
     ],
     ids=[
         "port-only",
@@ -577,6 +582,10 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         "host-name",
         "https-all",
         "token-without-authorization",
+        "client-certificates-without-tls",
+        "client-certificates-on-plain-http",
+        "one-of-several",
+        "plain-http-besides-client-certificates",
     ],
 )
 def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
@@ -604,7 +613,8 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
         {"addr": "unix:///var/run/opa.sock"},
         {"addr": "0.0.0.0:8181", "authentication": "token", "authorization": "basic"},
         {"addr": "0.0.0.0:8181", "authorization": "basic"},
-        {"addr": "0.0.0.0:8181", "authentication": "tls"},
+        {"addr": "0.0.0.0:8181", "authentication": "tls", **_TLS_FILES},
+        {"addr": "127.0.0.1:8181,unix:///var/run/opa.sock"},
     ],
     ids=[
         "default",
@@ -616,6 +626,7 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
         "token-with-authorization",
         "authorization",
         "client-certificates",
+        "several-local",
     ],
 )
 def test_opa_on_loopback_or_with_a_check_logs_no_warning(options: dict[str, str]) -> None:

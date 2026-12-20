@@ -758,15 +758,26 @@ class OpaRunner(PolicyEngineRunner):
         """Logs a WARNING when OPA will serve anyone who can reach it.
 
         OPA checks callers only with ``authorization=basic`` (a
-        ``system.authz`` policy) or ``authentication=tls`` (client
-        certificates); ``authentication=token`` alone checks nothing.
+        ``system.authz`` policy) or, where it serves TLS, with
+        ``authentication=tls`` (client certificates). It serves plain HTTP
+        without a certificate and its key, and on an ``http://`` address.
+        ``authentication=token`` alone checks nothing.
         """
         options = self._options
-        checks_callers = (
-            options.authorization == AuthorizationScheme.basic
-            or options.authentication == AuthenticationScheme.tls
+        if options.authorization == AuthorizationScheme.basic:
+            return
+        checks_certificates = (
+            options.authentication == AuthenticationScheme.tls
+            and bool(options.tls_cert_file)
+            and bool(options.tls_private_key_file)
         )
-        if checks_callers or not listens_beyond_loopback(options.addr):
+        open_addresses = [
+            addr
+            for addr in options.addr.split(",")
+            if listens_beyond_loopback(addr)
+            and (not checks_certificates or addr.lower().startswith("http://"))
+        ]
+        if not open_addresses:
             return
         logger.warning(
             "Inline OPA listens on {addr} with authorization off, so it accepts "
@@ -777,8 +788,8 @@ class OpaRunner(PolicyEngineRunner):
             'and a system.authz policy in "files" in OPAL_INLINE_OPA_CONFIG, and the '
             "same token in OPAL_POLICY_STORE_AUTH_TOKEN with "
             "OPAL_POLICY_STORE_AUTH_TYPE=token (see the OPA runner parameters docs).",
-            addr=options.addr,
-            port=_listening_port(options.addr, 8181),
+            addr=", ".join(open_addresses),
+            port=_listening_port(open_addresses[0], 8181),
         )
 
     @override
