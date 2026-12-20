@@ -378,6 +378,15 @@ def _opa_log_line(level: str, message: str) -> str:
     return json.dumps({"level": level, "msg": message, "time": "2026-12-20T03:47:49Z"})
 
 
+def _decision_log_line(value: str) -> str:
+    """OPA's log of a query whose input holds ``value``, which is JSON."""
+    return f'{{"input":{{"value":{value}}},"level":"info","msg":"Decision Log"}}'
+
+
+# An integer that int() refuses, and a nesting that overflows the stack of json.loads.
+_LONG_INTEGER = _decision_log_line("1" * 5000)
+_DEEP_LIST = _decision_log_line("[" * 200_000 + "]" * 200_000)
+
 # What OPA 1.x and cedar-agent 0.2 print when they end with an error code.
 _OPA_POLICY_ERROR = (
     "error: load error: 1 error occurred during loading: /in/authz.rego:5: rego_parse_error: "
@@ -416,6 +425,20 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
             ],
             [_OPA_LISTEN_ERROR],
         ),
+        # the same error in OPA's log, where the source line follows it in the message
+        (
+            ">&2",
+            [_opa_log_line("error", f'{_OPA_POLICY_ERROR}\n\tinput.identity == "a-token"\n\t ^')],
+            [_opa_log_line("error", _OPA_POLICY_ERROR)],
+        ),
+        # a backslash and an n that are no new line
+        (
+            ">&2",
+            [_opa_log_line("error", "no such file: C:\\new\nnext")],
+            [_opa_log_line("error", "no such file: C:\\new")],
+        ),
+        (">&2", [_LONG_INTEGER, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
+        (">&2", [_DEEP_LIST, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
         (">&2", [_CEDAR_INFO, _CEDAR_LISTEN_ERROR], [_CEDAR_LISTEN_ERROR]),
         # a crash after many errors that did not end the engine
         (
@@ -433,7 +456,20 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
         ("", ["error: " + "x" * 200_000], ["error: " + "x" * 993]),
         ("", ["{not json"], ["{not json"]),
     ],
-    ids=["policy", "flag", "listen", "cedar", "crash", "trace", "long", "braces"],
+    ids=[
+        "policy",
+        "flag",
+        "listen",
+        "bundle",
+        "backslash",
+        "long-integer",
+        "deep-list",
+        "cedar",
+        "crash",
+        "trace",
+        "long",
+        "braces",
+    ],
 )
 async def test_the_warning_of_an_exit_with_an_error_code_shows_the_engines_errors(
     monkeypatch: pytest.MonkeyPatch,
@@ -474,6 +510,64 @@ async def test_a_logged_output_stays_at_info_beside_the_warning_of_the_exit(
     assert exited[1].endswith(f"Its errors: reading /in | {_OPA_POLICY_ERROR}")
     assert _lines(records, "reading /in")[0] == ("INFO", "reading /in")
     assert _lines(records, "error: ")[0] == ("INFO", _OPA_POLICY_ERROR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "line",
+    [_LONG_INTEGER, _DEEP_LIST, '{"level": 30, "msg": "from a wrapper"}'],
+    ids=["long-integer", "deep-list", "numeric-level"],
+)
+async def test_an_engine_runs_on_whatever_line_it_prints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str
+) -> None:
+    (tmp_path / "output").write_text(f"{line}\nthe next line\n")
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"echo >> {tmp_path}/starts\ncat {tmp_path}/output\nexec sleep 60",
+        EngineLogFormat.FULL,
+    )
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        await _run_until(runner, records, "the next line")
+
+    assert _starts(tmp_path) == 1
+    assert [level for level, _ in _lines(records, "") if level == "ERROR"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_cannot_be_handled_is_an_error_and_the_next_one_is_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"echo >> {tmp_path}/starts\necho odd\necho even\nexec sleep 60",
+        EngineLogFormat.FULL,
+    )
+    _never_healthy(runner, monkeypatch)
+    handle = runner.handle_log_line
+
+    async def fail_on_odd(line: bytes) -> bool:
+        if line == b"odd\n":
+            msg = "cannot handle it"
+            raise RuntimeError(msg)
+        return await handle(line)
+
+    monkeypatch.setattr(runner, "handle_log_line", fail_on_odd)
+
+    with capture_records() as records:
+        await _run_until(runner, records, "even")
+
+    assert _lines(records, "Could not") == [
+        (
+            "ERROR",
+            "Could not handle a line of the policy engine's output: RuntimeError: cannot handle it",
+        )
+    ]
+    assert _starts(tmp_path) == 1
 
 
 def test_opa_writes_only_its_errors_when_its_log_is_not_shown() -> None:

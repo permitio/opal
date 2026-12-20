@@ -55,6 +55,8 @@ _MAX_ERROR_LINE_LENGTH = 1000
 _CEDAR_LINE_BELOW_ERROR_RE = re.compile(r"\S+ +(TRACE|DEBUG|INFO|WARN) ")
 # The first line of an error that OPA, the Cedar agent or their runtimes print.
 _ERROR_START_RE = re.compile(r"(?i:error|fatal error|panic): |thread .* panicked at |\S+ +ERROR ")
+# In a line of JSON: an escape to keep, or a new line in a string with the rest of that string.
+_JSON_ESCAPE_OR_NEXT_LINES_RE = re.compile(r'(\\[^n])|\\n(?:[^"\\]|\\.)*')
 
 # cedar-agent takes its auth token as the argument after ``-a``/``--authentication``.
 _CREDENTIAL_VALUE_FLAGS = frozenset({"-a", "--authentication"})
@@ -255,9 +257,13 @@ class _EngineExitError(Exception):
 def _is_log_line_below_error(line: str) -> bool:
     if line.startswith("{"):
         try:
-            return json.loads(line).get("level") not in ("error", "fatal", "panic")
-        except json.JSONDecodeError:
+            # the input of a query, which OPA can log, may hold a longer integer than int() takes
+            level = json.loads(line, parse_int=str).get("level")
+        except RecursionError:
+            return True  # only the input or the result of a query nests so deep
+        except ValueError:
             return False
+        return level not in ("error", "fatal", "panic")
     return _CEDAR_LINE_BELOW_ERROR_RE.match(line) is not None
 
 
@@ -266,7 +272,9 @@ class _EngineErrors:
 
     It leaves out the engine's log below the level error, and each indented
     line: the source line a Rego error quotes, which may hold a token, a flag
-    in the usage text, a stack frame.
+    in the usage text, a stack frame. In a log line, which is JSON, that source
+    line follows the error in the message, so only the first line of a string
+    is kept.
     """
 
     def __init__(self) -> None:
@@ -280,6 +288,8 @@ class _EngineErrors:
             if not line.startswith("{") and _ERROR_START_RE.match(line) is None:
                 return  # the rest of an error shown already, such as a stack trace
             self._lines.clear()
+        if line.startswith("{"):
+            line = _JSON_ESCAPE_OR_NEXT_LINES_RE.sub(r"\1", line)
         self._lines.append(line[:_MAX_ERROR_LINE_LENGTH])
 
     @override
@@ -477,12 +487,7 @@ class PolicyEngineRunner(ABC):
                 if not line:
                     break  # EOF, process terminated
 
-                self._engine_errors.add(line)
-                # a panic restarts the engine only in the formats that log its output
-                panic_detected = (
-                    self._piped_logs_format != EngineLogFormat.NONE
-                    and await self.handle_log_line(line)
-                )
+                panic_detected = await self._take_log_line(line)
                 if not self._engine_panicked and panic_detected:
                     self._engine_panicked = True
                     # Terminate to prevent Engine from hanging,
@@ -499,6 +504,27 @@ class PolicyEngineRunner(ABC):
         )
         if self._engine_panicked:
             logger.error("restart policy engine due to a detected panic")
+
+    async def _take_log_line(self, line: bytes) -> bool:
+        """Keeps the errors in a line of the engine's output, and logs it in the runner's format.
+
+        No line may end the reading, since the engine stops answering once its output is full.
+
+        Returns:
+            True if the engine panicked.
+        """
+        try:
+            self._engine_errors.add(line)
+            # a panic restarts the engine only in the formats that log its output
+            return self._piped_logs_format != EngineLogFormat.NONE and await self.handle_log_line(
+                line
+            )
+        except Exception as e:  # noqa: BLE001  # whatever it is, the next line is read
+            logger.error(  # noqa: TRY400  # one line for each line of the engine
+                "Could not handle a line of the policy engine's output: {err}",
+                err=describe_error(e),
+            )
+            return False
 
     async def handle_log_line(self, line: bytes) -> bool:
         """Handles a single line of log from the engine process.

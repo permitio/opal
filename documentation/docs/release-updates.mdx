@@ -1011,6 +1011,10 @@ names that are gone are under [Removed](#removed).
   with return code 0 or by a signal was, without end. The client now waits half a second, and longer
   each time, up to 10 seconds, as it did for an engine that ended with an error code. An engine that
   ran for 10 seconds or more is started again at once, however it ended.
+- **The inline OPA stays up whatever it logs.** With an `OPAL_INLINE_OPA_LOG_FORMAT` other than
+  `none` and OPA's decision logs on its console, a query whose input held a number of more than 4300
+  digits made the client lose OPA: the client read no more of its output, so OPA stopped answering,
+  and the next OPA that the client started found the port taken.
 - **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
   stop failed with a `ProcessLookupError`, or the client started the engine once more.
 - **The example compose file shows callbacks that the client reads**
