@@ -940,7 +940,8 @@ names that are gone are under [Removed](#removed).
   masked. A log filter that matches the old `Type('message')` form needs a change.
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
-  level of WARNING hid them. A connection that the client ends itself stays at INFO.
+  level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
+  and the wait before the next one. A connection that the client ends itself stays at INFO.
 - **The example compose file shows callbacks that the client reads**
   ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
   JSON, so a client that copied it did not start.
@@ -1103,9 +1104,12 @@ Thanks to the people whose reports and pull requests led to changes in 0.10.0:
 - `@tyndra` ([#584](https://github.com/permitio/opal/issues/584),
   [#596](https://github.com/permitio/opal/issues/596)): the startup warnings about a `%` in the
   broadcaster URI's password, and credentials masked in logs, error messages and callback reports.
+- `@Manoj7ar` ([#1036](https://github.com/permitio/opal/pull/1036)): `GET /statistics` no longer
+  brings back clients that disconnected.
 
 And the people whose reports led to these changes: `@hongbo-miao`
-([#99](https://github.com/permitio/opal/issues/99)), `@NBCUDmytroKoka`
+([#99](https://github.com/permitio/opal/issues/99),
+[#166](https://github.com/permitio/opal/issues/166)), `@NBCUDmytroKoka`
 ([#506](https://github.com/permitio/opal/issues/506)), `@WellyHong`
 ([#516](https://github.com/permitio/opal/issues/516)), `@ojecborec`
 ([#685](https://github.com/permitio/opal/issues/685)), `@kreyyser`
@@ -1113,7 +1117,8 @@ And the people whose reports led to these changes: `@hongbo-miao`
 ([#773](https://github.com/permitio/opal/issues/773)), `@dadrus`
 ([#779](https://github.com/permitio/opal/issues/779)), `@drennalls`
 ([#883](https://github.com/permitio/opal/issues/883)), `@emily-zall`
-([#578](https://github.com/permitio/opal/issues/578)), `@jsbloo`
+([#578](https://github.com/permitio/opal/issues/578),
+[#711](https://github.com/permitio/opal/issues/711)), `@jsbloo`
 ([#687](https://github.com/permitio/opal/issues/687)) and `@goncalo-silva-prt`
 ([#844](https://github.com/permitio/opal/issues/844)).
 

@@ -1,5 +1,11 @@
-"""A connection the client loses to opal-server is a WARNING; one it ends itself is not."""
+"""A connection the client loses to opal-server, or cannot make, is a WARNING.
 
+One that the client ends itself is not.
+"""
+
+import asyncio
+import socket
+from collections.abc import Callable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -50,3 +56,38 @@ async def test_the_data_updater_warns_of_a_lost_connection_but_not_of_its_own_st
 
 def _levels(lines: list[str]) -> list[str]:
     return [line.split("|")[1].strip() for line in lines if "Disconnected from server" in line]
+
+
+def _unused_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_updater", [DataUpdater, PolicyUpdater], ids=["data", "policy"])
+async def test_the_client_warns_when_it_cannot_reach_the_server(
+    make_updater: Callable[..., DataUpdater | PolicyUpdater],
+) -> None:
+    port = _unused_port()
+    updater = make_updater(
+        token="client-token",
+        pubsub_url=f"ws://client:url-password@127.0.0.1:{port}/ws",
+        policy_store=MockPolicyStoreClient(),
+    )
+
+    with capture_logs() as logs:
+        await updater.start()
+        async with asyncio.timeout(30):
+            while not (warnings := _unreachable_warnings(logs.text)):  # noqa: ASYNC110  # a captured log sets no event
+                await asyncio.sleep(0.01)
+        await updater.stop()
+
+    assert f"127.0.0.1:{port}/ws" in warnings[0]
+    assert "ConnectionRefusedError" in warnings[0]
+    assert "retrying in" in warnings[0]
+    assert "url-password" not in "".join(logs.text)
+
+
+def _unreachable_warnings(lines: list[str]) -> list[str]:
+    return [line for line in lines if "WARNING" in line and "pub/sub connection" in line]

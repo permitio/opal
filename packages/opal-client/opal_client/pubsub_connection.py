@@ -10,7 +10,7 @@ from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
 from opal_client.config import opal_client_config
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from tenacity import RetryCallState, retry_if_exception, wait_random_exponential
 
@@ -51,7 +51,8 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
     of up to 2**(n-1) seconds, 120 at most), as the RPC library does by
     default for other failures. Its default does not retry a refused
     handshake, and the pub/sub client then reconnects at once, in a loop.
-    Each refusal is logged once, at WARNING, with the next wait.
+    Each failed attempt is logged once, at WARNING, with the next wait: the
+    library logs at INFO, which hides a server the client never reaches.
 
     Args:
         server_url: the pub/sub URL, named in the log (credentials masked).
@@ -60,14 +61,24 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
         The ``retry_config`` to give ``PubSubClient``.
     """
 
-    def log_refusal(retry_state: RetryCallState) -> None:
+    def log_failed_attempt(retry_state: RetryCallState) -> None:
         # tenacity sets both before it calls before_sleep
         outcome, next_action = retry_state.outcome, retry_state.next_action
         if outcome is None or next_action is None:
             return
         error = outcome.exception()
-        status = None if error is None else handshake_refused_status(error)
+        if error is None:
+            return
+        status = handshake_refused_status(error)
         if status is None:
+            logger.warning(
+                "The pub/sub connection to {url} failed ({error_type}: {error}); "
+                "retrying in {wait:.1f}s.",
+                url=redact_url(server_url),
+                error_type=type(error).__name__,
+                error=redact_url_in_text(str(error), server_url),
+                wait=next_action.sleep,
+            )
             return
         logger.warning(
             "The server refused the pub/sub connection to {url} (HTTP {status}); "
@@ -81,7 +92,7 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
     return {
         "wait": wait_random_exponential(min=0.1, max=120),
         "retry": retry_if_exception(_retry_on_errors_only),
-        "before_sleep": log_refusal,
+        "before_sleep": log_failed_attempt,
         "reraise": True,
     }
 
