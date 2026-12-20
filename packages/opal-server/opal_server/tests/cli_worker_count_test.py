@@ -6,7 +6,10 @@ worker (or WEB_CONCURRENCY), as the configuration guide says.
 run_uvicorn and run_gunicorn are replaced: they would start the server.
 """
 
+from pathlib import Path
+
 import pytest
+from opal_common.tests.keyless_start import keyless_env, run
 from opal_server import cli
 from opal_server.config import opal_server_config
 from typer.testing import CliRunner, Result
@@ -65,6 +68,29 @@ def test_set_worker_count_starts_that_many_workers(
     _run_server()
 
     assert uvicorn_workers == [count]
+
+
+_PRINT_TOKEN = """
+import os
+from opal_server import cli
+
+cli.run_uvicorn = lambda *_args, **_kwargs: print(os.environ.get("OPAL_AUTH_MASTER_TOKEN"))
+cli.cli()
+"""
+
+
+@pytest.mark.parametrize(("count", "token"), [("1", "None"), ("2", "master-token-option")])
+def test_the_options_are_in_the_environment_only_for_workers_that_read_them_there(
+    tmp_path: Path, count: str, token: str
+) -> None:
+    """Uvicorn runs one worker in the command's process, which has the options."""
+    options = ["--auth-master-token", "master-token-option", "--server-worker-count", count]
+    env = keyless_env(OPAL_AUTH_DISABLED="true", OPAL_REPO_WATCHER_ENABLED="false")
+
+    result = run(["-c", _PRINT_TOKEN, *options, "run"], env, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == token
 
 
 @pytest.mark.parametrize(("web_concurrency", "count"), [(None, 1), ("3", 3)])

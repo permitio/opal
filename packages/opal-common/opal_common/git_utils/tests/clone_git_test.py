@@ -91,6 +91,27 @@ def _fetch(git: CloneGit, timeout: float = 0) -> Callable[[], None]:
     return partial(git.run, "fetch", timeout=timeout, timeout_setting=_SETTING)
 
 
+def test_git_gets_no_opal_setting_from_the_environment(
+    fake_git: _FakeGit, clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPAL's settings hold its secrets; git, and what it runs, needs none of them.
+
+    It gets the rest of the environment, and what the caller gives it.
+    """
+    monkeypatch.setenv("OPAL_AUTH_MASTER_TOKEN", "master")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com")
+    seen = tmp_path / "seen"
+    fake_git.runs(f'env > "{seen}"')
+
+    CloneGit(clone).run("fetch", env={"OPAL_GIT_CREDENTIAL_HOST": "git.example.com"})
+
+    variables = seen.read_text().splitlines()
+    assert "HTTPS_PROXY=http://proxy.example.com" in variables
+    assert [v for v in variables if v.startswith("OPAL_")] == [
+        "OPAL_GIT_CREDENTIAL_HOST=git.example.com"
+    ]
+
+
 #: 20 MB of what a remote has git write to stderr, with --quiet too.
 _THE_REMOTE_TALKS = "yes 'remote: welcome to this git server' | head -c 20000000 >&2"
 

@@ -336,6 +336,10 @@ must install it itself: the packages no longer do.
   an Azure DevOps URL) is sent with an empty password, where 0.9 let git ask a helper or
   `GIT_ASKPASS` for one, and the clone or fetch fails if the server wants a password: put the
   password or token in the URL (`https://user:token@host/repo.git`).
+- **The policy repository's git gets no `OPAL_*` variable.** Outside scopes mode, git, and the
+  ssh, credential helpers and proxy commands it runs, used to get the server's whole environment,
+  with its keys and tokens. A command of yours that reads an `OPAL_*` variable there needs it
+  under another name.
 - **Scope clones are kept per source credentials** (an SSH key compared as the key it parses to, however it is written), and each clone holds `.git/opal-clone-id.json`: on a persistent `OPAL_BASE_DIR`, every clone is made again once at the upgrade, and an earlier release's clone is not served (503) until its next sync clones it again. A probe that finds a clone by `sha256(url)` must find a source with credentials by its URL instead (or set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false`). See [Git credentials](/overview/scopes#git-credentials).
 - **Stored scopes can be encrypted.** With
   [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key) set, the

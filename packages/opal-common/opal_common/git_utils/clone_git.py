@@ -107,7 +107,9 @@ class CloneGit:
             command: The git command, such as ``fetch``.
             args: Its arguments.
             config: The settings of git's config it runs with, each ``key=value``.
-            env: Variables to add to the environment of this process.
+            env: Variables to add to the environment of this process, of which
+                git gets all but OPAL's settings (``OPAL_*``): they hold its
+                secrets, and git, and the helpers and ssh it runs, need none.
             cwd: Where git runs; by default, in the clone.
             timeout: Seconds after which git is stopped; 0 or less sets no limit.
             timeout_setting: The setting that gives ``timeout``, for the error.
@@ -124,6 +126,7 @@ class CloneGit:
             raise GitStoppedError(msg)
         settings = [part for setting in config for part in ("-c", setting)]
         argv = [Git.GIT_PYTHON_GIT_EXECUTABLE or "git", *settings, command, *args]
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("OPAL_")}
         # The watchdog's: it ends git when this process, the only one that
         # holds the write end, is gone.
         watched, watching = os.pipe()
@@ -135,7 +138,7 @@ class CloneGit:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     cwd=self.path if cwd is None else cwd,
-                    env={**os.environ, **_GIT_ENV, **(env or {})},
+                    env={**inherited, **_GIT_ENV, **(env or {})},
                     start_new_session=True,
                 )
             finally:

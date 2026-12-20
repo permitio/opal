@@ -58,13 +58,15 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
             port=opal_client_config.CLIENT_API_SERVER_PORT,
         )
     else:
-        # uvicorn starts each of several workers as a new process, which reads its settings from
-        # the environment: without the options there, it would run without them.
-        opal_client_config.export_options()
-        opal_common_config.export_options()
+        workers = uvicorn_worker_count(opal_client_config.CLIENT_API_SERVER_WORKER_COUNT)
+        if workers > 1:
+            # uvicorn starts each of them as a new process, which reads its settings from the
+            # environment: without the options there, it would run without them.
+            opal_client_config.export_options()
+            opal_common_config.export_options()
         run_uvicorn(
             "opal_client.main:app",
-            uvicorn_worker_count(opal_client_config.CLIENT_API_SERVER_WORKER_COUNT),
+            workers,
             host=opal_client_config.CLIENT_API_SERVER_HOST,
             port=opal_client_config.CLIENT_API_SERVER_PORT,
         )
