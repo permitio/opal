@@ -990,6 +990,10 @@ names that are gone are under [Removed](#removed).
   once, many times a second, and logged the reason each time. It now waits a random time of up to a
   second, twice as long after each refusal that follows, 30 seconds at most, and logs a reason that
   repeats at DEBUG. A connection that lasted over a minute starts both again.
+- **opal-server logs a WARNING when it refuses a topic on `/ws` that the token's `permitted_topics`
+  claim does not list**, or the topic it purges scopes on. It logged no line that named the topic.
+  The WARNING names the topics, the reason and the client, and comes at most once for a connection
+  and a reason, and once a minute for a token and a reason; the other refusals log at DEBUG.
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error

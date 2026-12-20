@@ -94,10 +94,11 @@ NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 # further unacknowledged messages log at DEBUG; after it, the next one logs a
 # WARNING again.
 _CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
-# How long a token refused a publish on its own scopes' topics is remembered:
-# within it, its further such refusals log at DEBUG, so that a client that
-# connects again and retries does not fill the log.
-_REFUSED_PUBLISHER_MEMORY_SECONDS = 60.0
+# How long a token refused a publish on its own scopes' topics, or a topic its
+# permitted_topics claim does not list, is remembered: within it, its further
+# such refusals log at DEBUG, so that a client that connects again and retries
+# does not fill the log.
+_REFUSED_TOKEN_MEMORY_SECONDS = 60.0
 
 # Reasons that more than one check gives (see _Refused).
 _SERVER_TOPIC_REFUSED = "the token may not use opal-server's own topics"
@@ -1350,7 +1351,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         shown_topics = topics_for_log(refused_topics)
         token = repr((claims.get("sub"), claims.get("allowed_scopes")))
         is_new = _is_new_to(
-            self._refused_publishers, token, time.monotonic(), _REFUSED_PUBLISHER_MEMORY_SECONDS
+            self._refused_publishers, token, time.monotonic(), _REFUSED_TOKEN_MEMORY_SECONDS
         )
         logger.log(
             "WARNING" if is_new else "DEBUG",
@@ -1364,7 +1365,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
             peer_type=claims.get("peer_type"),
             allowed_scopes=claims.get("allowed_scopes"),
             statistics_channel=statistics_channel,
-            seconds=_REFUSED_PUBLISHER_MEMORY_SECONDS,
+            seconds=_REFUSED_TOKEN_MEMORY_SECONDS,
         )
         raise _Refused(
             description=(
@@ -1527,6 +1528,9 @@ class PubSub:
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
+        # Token and reason -> when the WARNING for a topic refused to it was
+        # logged, oldest first.
+        self._refused_tokens: dict[str, float] = {}
         # Pub/Sub Internals
         authenticator = WebsocketJWTAuthenticator(signer)
         self.notifier = _PeerNotifier(
@@ -1866,19 +1870,62 @@ class PubSub:
 
         broadcaster.set_reconnect_callback(_on_broadcaster_reconnect)
 
-    @staticmethod
-    async def _verify_permitted_topics(topics: TopicList | str, channel: RpcChannel) -> None:
-        if "permitted_topics" not in channel.context.get("claims", {}):
+    def _log_refused_topics(self, topics: list[str], channel: RpcChannel, why: str) -> None:
+        """Log a call of ``channel``'s peer that is refused for ``topics``.
+
+        The notifier's own log line for it fails to format.
+
+        It is a WARNING at most once for a connection and a reason, as the
+        connection stays open after a publish that does not wait, and once a
+        minute for a token and a reason, as a client may connect again at
+        once. Any other is at DEBUG.
+
+        Args:
+            topics: The topics refused.
+            channel: The peer's channel.
+            why: The reason, and what to change.
+        """
+        logged = channel.context.setdefault("refusals_logged", set())
+        token = repr((channel.context.get("claims", {}).get("sub"), why))
+        is_new = why not in logged and _is_new_to(
+            self._refused_tokens, token, time.monotonic(), _REFUSED_TOKEN_MEMORY_SECONDS
+        )
+        if is_new:
+            logged.add(why)
+        client = current_client.get(None)
+        logger.log(
+            "WARNING" if is_new else "DEBUG",
+            "Refused a pub/sub call of client {client_id!r} on topics {topics}: {why}. Further "
+            "such refusals log at DEBUG, on this connection and, for {seconds:.0f} seconds, of "
+            "this token.",
+            client_id=None if client is None else topic_for_log(client.client_id),
+            topics=topics_for_log(topics),
+            why=why,
+            seconds=_REFUSED_TOKEN_MEMORY_SECONDS,
+        )
+
+    async def _verify_permitted_topics(self, topics: TopicList | str, channel: RpcChannel) -> None:
+        claims = channel.context.get("claims", {})
+        if "permitted_topics" not in claims:
             return
-        unauthorized_topics = set(topics).difference(channel.context["claims"]["permitted_topics"])
-        if unauthorized_topics:
+        permitted = set(claims["permitted_topics"])
+        topic_list = [topics] if isinstance(topics, str) else topics
+        refused_topics = [topic for topic in topic_list if topic not in permitted]
+        if refused_topics:
+            self._log_refused_topics(
+                refused_topics,
+                channel,
+                "the token's permitted_topics claim does not list them; give the client a token "
+                "that does",
+            )
             raise _Refused(
-                description=f"Invalid 'topics' to subscribe {unauthorized_topics}",
+                description=f"Invalid 'topics' to subscribe {topics_for_log(refused_topics)}",
                 reason="the token's permitted_topics claim does not name every topic",
             )
 
-    @staticmethod
-    async def _reject_external_purge_channel(topics: TopicList | str, _channel: object) -> None:
+    async def _reject_external_purge_channel(
+        self, topics: TopicList | str, channel: RpcChannel
+    ) -> None:
         """Forbid external RPC peers from touching the scope-purge channel.
 
         ``SCOPES_PURGE_CHANNEL`` is a server-internal control channel: a purge
@@ -1913,7 +1960,12 @@ class PubSub:
         # the ALL_TOPICS sentinel (also a str). An external peer may name
         # neither the purge channel nor ALL_TOPICS.
         topic_list = [topics] if isinstance(topics, str) else list(topics)
-        if ALL_TOPICS in topic_list or opal_server_config.SCOPES_PURGE_CHANNEL in topic_list:
+        server_topics = (ALL_TOPICS, opal_server_config.SCOPES_PURGE_CHANNEL)
+        refused_topics = [topic for topic in topic_list if topic in server_topics]
+        if refused_topics:
+            self._log_refused_topics(
+                refused_topics, channel, "only opal-server itself may use them, whatever the token"
+            )
             raise _Refused(
                 description=(
                     f"Topic '{opal_server_config.SCOPES_PURGE_CHANNEL}' (and "

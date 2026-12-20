@@ -3,6 +3,7 @@ import contextlib
 import datetime as dt
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Never, cast, override
 
 import pygit2
@@ -200,9 +201,12 @@ def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.Mo
 async def test_purge_channel_restriction_for_an_external_peer(
     topics: list[str], *, rejected: bool
 ) -> None:
+    # The signer is only stored, not called.
+    pubsub = PubSub(signer=cast(JWTSigner, object()), broadcaster_uri=None)
+    channel = cast(RpcChannel, SimpleNamespace(context={}))
     expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
     with expectation:
-        await PubSub._reject_external_purge_channel(topics, cast(RpcChannel, object()))
+        await pubsub._reject_external_purge_channel(topics, channel)
 
 
 class FakeScopeRepository:
