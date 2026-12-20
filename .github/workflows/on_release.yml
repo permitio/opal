@@ -462,8 +462,8 @@ jobs:
           done
 
       # Each wheel and sdist holds its package and its metadata only: no tests, test module or
-      # conftest.py, and no certificate, key or .env file. The dry run checks what a release
-      # would publish.
+      # conftest.py, and no certificate, key or .env file. Each has the py.typed marker. The dry
+      # run checks what a release would publish.
       - name: Check what the packages will publish
         run: .github/scripts/check_dist.py packages/opal-*/dist/*
 

@@ -37,7 +37,6 @@ from opal_common.confi.confi import (
     cast_public_key,
     cast_pydantic,
     confi,
-    config,
     describe_settings_source,
     describe_validation_error,
     get_cli_object_for_config_objects,
@@ -48,6 +47,7 @@ from opal_common.confi.confi import (
     log_exception,
     no_cast,
     redact_sensitive_text,
+    settings_reader,
     undefined,
 )
 
@@ -90,7 +90,6 @@ __all__ = [
     "cast_public_key",
     "cast_pydantic",
     "confi",
-    "config",
     "describe_settings_source",
     "describe_validation_error",
     "get_cli_object_for_config_objects",
@@ -101,5 +100,6 @@ __all__ = [
     "log_exception",
     "no_cast",
     "redact_sensitive_text",
+    "settings_reader",
     "undefined",
 ]

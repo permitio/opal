@@ -24,6 +24,8 @@ from opal_common.monitoring.apm import fix_ddtrace_logging
 if TYPE_CHECKING:
     from loguru import Logger, Record
 
+__all__ = ["configure_logs", "get_logger", "logger", "logs_configured"]
+
 
 def _scrub_record_message(record: Record) -> None:
     r"""Loguru patcher: mask credentials in every record before it reaches any sink.

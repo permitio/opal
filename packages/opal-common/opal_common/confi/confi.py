@@ -16,7 +16,7 @@ import string
 from collections import OrderedDict
 from collections.abc import Callable, Sequence  # noqa: TC003  # see above
 from enum import Enum
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast, overload, override
 
@@ -159,27 +159,26 @@ def build_config() -> _OneFolderConfig:
     the startup line a WARNING.
 
     Raises:
-        ValueError: OPAL_CONFIG_FILE_DIR names no folder, or a folder with
-            neither file in it.
+        UnreadableSettingError: OPAL_CONFIG_FILE_DIR names no folder, or a
+            folder with neither file in it.
     """
     folder = os.environ.get(CONFIG_FILE_DIR_VARIABLE, "")
     if not folder:
         return _OneFolderConfig(str(Path.cwd()), earlier_lookup=True)
     folder = _absolute(folder)
     if not Path(folder).is_dir():
-        msg = (
-            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, which is not a folder. Set "
-            "it to the folder that holds the .env or settings.ini file, or unset it "
-            "to read the file from the working directory."
+        raise _unreadable_config_file_dir(
+            folder,
+            "is not a folder",
+            "Set it to the folder that holds the .env or settings.ini file, or unset it "
+            "to read the file from the working directory.",
         )
-        raise ValueError(msg)
     if not _settings_file_in(folder):
-        msg = (
-            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, but there is no .env or "
-            "settings.ini in that folder. Put the file there, or unset "
-            f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
+        raise _unreadable_config_file_dir(
+            folder,
+            "is a folder with no .env or settings.ini in it",
+            "Put the file there, or unset the setting to read the file from the working directory.",
         )
-        raise ValueError(msg)
     working_directory = str(Path.cwd())
     unread_file = ""
     if os.path.normcase(working_directory) != os.path.normcase(folder):
@@ -187,12 +186,29 @@ def build_config() -> _OneFolderConfig:
     return _OneFolderConfig(folder, unread_file=unread_file)
 
 
-config = build_config()
+def _unreadable_config_file_dir(folder: str, problem: str, remedy: str) -> UnreadableSettingError:
+    error = UnreadableValueError(folder, problem, remedy)
+    return UnreadableSettingError(CONFIG_FILE_DIR_VARIABLE, error, sensitive=False)
+
+
+@cache
+def settings_reader() -> _OneFolderConfig:
+    """The decouple config of this process, built when the first setting is read.
+
+    It is not built when this module is imported: ``opal_server.main`` and
+    ``opal_client.main`` import the module first, to end the process with the
+    exit code that stops uvicorn and gunicorn on a setting OPAL cannot read,
+    and a wrong OPAL_CONFIG_FILE_DIR is one.
+
+    Raises:
+        UnreadableSettingError: see ``build_config``.
+    """
+    return build_config()
 
 
 def describe_settings_source() -> tuple[str, str]:
     """The level and text of the startup log line saying where this process's settings come from."""
-    return config.describe()
+    return settings_reader().describe()
 
 
 TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
@@ -823,7 +839,7 @@ class Confi:
         # instead pass undefined
         passed_default = default if isinstance(default, str) else undefined
         try:
-            res = config(key, default=passed_default, cast=safe_cast_func, **kwargs)
+            res = settings_reader()(key, default=passed_default, cast=safe_cast_func, **kwargs)
         except UndefinedValueError:
             # return actual default if provided, if we don't have one re-raise
             if not isinstance(default, undefined.__class__):

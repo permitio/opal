@@ -114,9 +114,10 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
     # The release builds the three packages and refuses a wheel or an sdist that carries a test
-    # module, a conftest.py, a key or a file outside the package (.github/scripts/check_dist.py).
-    # The same build, from the committed files as the release's checkout has them, runs on every
-    # pull request, so such a file fails the pull request that adds it, not the release.
+    # module, a conftest.py, a key or a file outside the package, or lacks the package's py.typed
+    # marker (.github/scripts/check_dist.py). The same build, from the committed files as the
+    # release's checkout has them, runs on every pull request, so a mistake fails the pull request
+    # that makes it, not the release.
     - name: Check what the packages would publish
       run: |
         build=$RUNNER_TEMP/release-build

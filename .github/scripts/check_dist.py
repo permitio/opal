@@ -5,12 +5,14 @@
 packages/*/pyproject.toml builds, and fails a dist that carries what must not be published: a file
 in a tests or test directory, a test module (test_*.py, *_test.py), a conftest.py, a certificate,
 key or environment file (.pem, .key, .p12, .pfx, .env*), or a file outside the dist's import
-package and its own metadata. The import package is the name the file name starts with, such as
-opal_common for opal_common-0.10.0-py3-none-any.whl and opal_common-0.10.0.tar.gz. A wheel holds
-the package and its .dist-info directory. An sdist holds, under its top directory, the package,
-its SDIST_ROOT_FILES. Exit codes: 0 when every dist passes; 1 when a dist carries a file it must
-not; 2 when the check did not run on a dist: no dist given, a file that is not a wheel or an
-sdist, is not named as one or cannot be read, or a dist that holds no module of its package.
+package and its own metadata. It also fails a dist whose import package lacks the py.typed marker,
+without which type checkers ignore the package's annotations. The import package is the name the
+file name starts with, such as opal_common for opal_common-0.10.0-py3-none-any.whl and
+opal_common-0.10.0.tar.gz. A wheel holds the package and its .dist-info directory. An sdist holds,
+under its top directory, the package, its SDIST_ROOT_FILES. Exit codes: 0 when every dist passes;
+1 when a dist carries a file it must not or lacks the marker; 2 when the check did not run on a
+dist: no dist given, a file that is not a wheel or an sdist, is not named as one or cannot be read,
+or a dist that holds no module of its package.
 """
 
 import argparse
@@ -37,6 +39,9 @@ SDIST_ROOT_FILES = {
     "README.md",
     "hatch_readme.py",
 }
+# The marker of PEP 561, at the top of the import package: type checkers read the annotations of
+# an installed package only when it holds one.
+TYPE_MARKER = "py.typed"
 
 
 SDIST_NAME_PARTS = 2
@@ -173,9 +178,10 @@ def _placement_problem(dist: Dist, parts: tuple[str, ...], *, is_directory: bool
 
 
 def check(dist: Dist) -> tuple[list[str], int]:
-    """The members a dist must not publish, with the reason, and its module count.
+    """The members a dist must not publish and the marker it lacks, and its module count.
 
-    The module count is how many modules of the dist's package it holds.
+    Each problem names its file and gives the reason. The module count is how many modules of the
+    dist's package it holds.
 
     Raises:
         NotRunError: The dist holds no module of its package, so there was nothing to check.
@@ -192,13 +198,17 @@ def check(dist: Dist) -> tuple[list[str], int]:
     if modules == 0:
         message = f"holds no module of {dist.package}, so nothing it ships was checked"
         raise NotRunError(message)
+    if (f"{prefix}{TYPE_MARKER}", False) not in dist.members:
+        problems.append(
+            f"{prefix}{TYPE_MARKER}: missing, so type checkers would ignore the package's types"
+        )
     return problems, modules
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """The command line: the wheels and sdists to check."""
     parser = argparse.ArgumentParser(
-        description="Check that wheels and sdists publish no tests and no credentials."
+        description="Check that wheels and sdists publish their types, no tests and no credentials."
     )
     parser.add_argument("dists", nargs="+", type=Path, help="the wheels and sdists to check")
     return parser.parse_args(argv)

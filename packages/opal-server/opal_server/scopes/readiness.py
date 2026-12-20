@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import pygit2
 from decouple import Csv
-from opal_common.confi.confi import config as settings_reader
+from opal_common.confi.confi import settings_reader
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_server.config import opal_server_config
@@ -96,7 +96,7 @@ def _entries_as_written(urls: list[str]) -> list[str]:
     That is when it was read from the environment or a settings file; else
     ``urls`` (a value given another way, such as a command-line option).
     """
-    raw = settings_reader(_SETTING, default=None)
+    raw = settings_reader()(_SETTING, default=None)
     if not isinstance(raw, str) or not raw.strip():
         return urls
     if Csv(strip=string.whitespace)(raw) != urls:

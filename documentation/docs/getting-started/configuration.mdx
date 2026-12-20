@@ -165,7 +165,7 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `False`
 
-Enable tracing with DataDog APM. With it on, opal-server traces its FastAPI routes and its Redis, asyncpg, aiohttp and loguru calls. OPAL client itself does not read it. In the OPAL images, the start script also runs the server or the client under `ddtrace-run` when the setting is on, read as every boolean setting is: `true`, `1`, `yes`, `on`, `t` or `y`, in any case. Empty or unset leaves it off, and a value that is not a boolean stops the container before gunicorn starts, with the error opal-server and opal-client give for it. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14 or later.
+Enable tracing with DataDog APM. With it on, opal-server traces its FastAPI routes and its Redis, asyncpg, aiohttp and loguru calls. OPAL client itself does not read it. In the OPAL images, the start script also runs the server or the client under `ddtrace-run` when the setting is on, read as every boolean setting is: `true`, `1`, `yes`, `on`, `t` or `y`, in any case. Empty or unset leaves it off, and a value that is not a boolean stops the container before gunicorn starts, with the error opal-server gives for it. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14 or later.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -2090,8 +2090,8 @@ OPAL server and client read their settings from the environment, and then from a
   to; one left there makes the startup line a WARNING that says where it goes. The images ship an
   empty `/etc/opal/.env`. Setting `OPAL_CONFIG_FILE_DIR` yourself points it elsewhere.
 - `OPAL_CONFIG_FILE_DIR` is read from the environment only. Default: unset (the working directory).
-  If it names a path that is not a folder, or a folder with neither file in it, OPAL fails at
-  startup with an error that names the path.
+  If it names a path that is not a folder, or a folder with neither file in it, OPAL does not
+  start, and prints one line that names the path.
 - If the folder holds both files, `settings.ini` is read and `.env` is not.
 - A setting in the environment wins over the same setting in the file.
 - At startup, the server and the client log at INFO the file they read (`Read settings from ...`),

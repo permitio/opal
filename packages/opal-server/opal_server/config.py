@@ -1697,9 +1697,6 @@ class OpalServerConfig(Confi):
         description="The polling interval for the policy repository",
     )
 
-    ALLOWED_ORIGINS = confi.list(
-        "ALLOWED_ORIGINS", ["*"], description="List of allowed origins for CORS"
-    )
     FILTER_FILE_EXTENSIONS = confi.list(
         "FILTER_FILE_EXTENSIONS",
         [".rego", ".json"],

@@ -79,8 +79,7 @@ from typing import (
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import pygit2
-from opal_common.confi.confi import FALSE_STRINGS
-from opal_common.confi.confi import config as settings_reader
+from opal_common.confi.confi import FALSE_STRINGS, settings_reader
 from opal_common.git_utils.kill_leftovers import (
     file_names,
     killed_by_signal,
@@ -1129,10 +1128,10 @@ def _warn_removed_settings() -> None:
     if os.getpid() in _removed_settings_warned_pids:
         return
     named = []
-    fetch_with_cli = settings_reader(_REMOVED_FETCH_WITH_CLI, default=None)
+    fetch_with_cli = settings_reader()(_REMOVED_FETCH_WITH_CLI, default=None)
     if isinstance(fetch_with_cli, str) and fetch_with_cli.strip().lower() in FALSE_STRINGS:
         named.append(f"{_REMOVED_FETCH_WITH_CLI}={fetch_with_cli.strip()}")
-    shards = settings_reader(_REMOVED_CLONES_SHARDS, default=None)
+    shards = settings_reader()(_REMOVED_CLONES_SHARDS, default=None)
     try:
         shard_count = int(shards) if isinstance(shards, str) else 0
     except ValueError:

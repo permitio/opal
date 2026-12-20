@@ -185,6 +185,35 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     assert secret.stat().st_nlink == 1
 
 
+@pytest.mark.parametrize(
+    "linkname",
+    [
+        lambda _secret: "../../secret.txt",
+        _climb_to,
+        str,
+    ],
+    ids=["../../", "climb to the working directory", "absolute"],
+)
+def test_a_hard_link_out_of_the_target_folder_is_refused_when_it_is_left_out(
+    tmp_path: Path, work: Path, target: Path, linkname: Callable[[Path], str]
+) -> None:
+    """The caller extracts only some members, as the API policy source does.
+
+    Mutation: without the check of each hard link's target against the folder,
+    the other member is extracted. The check of what an extracted hard link
+    links to does not see this one.
+    """
+    link = _link("copy.rego", linkname(work / "secret.txt"), tarfile.LNKTYPE)
+    archive = _archive(tmp_path, _file("policy.rego"), link)
+
+    with TarSafe.open(archive, mode="r:gz") as tar:
+        kept = [member for member in tar.getmembers() if not member.islnk()]
+        with pytest.raises(TarSafeError, match="directory traversal via link"):
+            tar.extractall(path=target, members=kept)  # noqa: S202  # TarSafe's own, under test
+
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"])
 def test_a_device_is_refused(tmp_path: Path, target: Path, kind: bytes) -> None:
     info = tarfile.TarInfo("device")

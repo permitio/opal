@@ -139,6 +139,9 @@ exceptions, parameters that must be passed by keyword, and more. See
 - **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
+- **`opal-client`'s `--enable-datadog-apm` option.** opal-client never read it. With it on the
+  command line, `opal-client` now does not start: remove it. `OPAL_ENABLE_DATADOG_APM` works as
+  before: opal-server and the images' start script read it.
 - **The `files` option of
   [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).** It was
   accepted and never used: no file was loaded. opal-client now does not start with it, or with any
@@ -152,10 +155,12 @@ exceptions, parameters that must be passed by keyword, and more. See
     `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue`, `T_result` and
     `P_args` in `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
     `ArrayAppendAction`; `BaseFetchingEngine.terminate_tasks`; `FetcherRegister.BASIC_CONFIG`;
-    confi's `Placeholder`; `commit_local_git` and `validate_tar_or_throw` of
+    confi's `Placeholder` and `config` (`settings_reader()` returns what reads the environment and
+    the settings file); `commit_local_git` and `validate_tar_or_throw` of
     `TarFileToLocalGitExtractor`; `Formatter.limit_len` in `opal_common.logging_utils.formatter`;
-    `OpalCommonConfig.PROCESS_NAME`; and the parameters `filterable_gen` of `CommitViewer.get_node`,
-    `ssh_key_file_path` of `RepoCloner` and `ignore` of
+    `OpalCommonConfig.PROCESS_NAME`; `OpalCommonConfig.ENABLE_DATADOG_APM` (opal-server reads
+    `OpalServerConfig.ENABLE_DATADOG_APM`); and the parameters `filterable_gen` of
+    `CommitViewer.get_node`, `ssh_key_file_path` of `RepoCloner` and `ignore` of
     `BundleUtils.sorted_policy_modules_to_load`.
   - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
     `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, `POLICY_ACTIONS` and
@@ -163,7 +168,10 @@ exceptions, parameters that must be passed by keyword, and more. See
     `creation_time` parameter of `PolicyStoreTransactionContextManager`. `fail_silently` in
     `opal_client.policy_store.opa_client` is gone too. It never caught anything: the store's
     methods it was on raise `tenacity.RetryError` when the store does not answer, as before.
-  - opal-server: `ServerRole` in `opal_server.config`, `root_dir` in `opal_server.cli`,
+    `OpalClientConfig.ALLOWED_ORIGINS` is gone as well: OPAL reads
+    `OpalCommonConfig.ALLOWED_ORIGINS`.
+  - opal-server: `ServerRole` in `opal_server.config`, `OpalServerConfig.ALLOWED_ORIGINS` (OPAL
+    reads `OpalCommonConfig.ALLOWED_ORIGINS`), `root_dir` in `opal_server.cli`,
     `GitCallback` and `PolicyFetcher.fetch` in `opal_server.git_fetcher`,
     `RedisDB.set_if_not_exists`, and the `excluded_scope_id` parameter of
     `find_scope_sharing_source` in `opal_server.scopes.purge`.
@@ -435,7 +443,8 @@ exceptions, parameters that must be passed by keyword, and more. See
   the setting. The line never shows a key or a JSON setting's value. An app started with uvicorn
   or gunicorn directly ends with status 3 for these too. For a setting of opal-common, such as
   `OPAL_AUTH_PUBLIC_KEY`, it ended with status 1, and uvicorn with several workers kept starting
-  them again without end.
+  them again without end. An `OPAL_CONFIG_FILE_DIR` that is not a folder, or that holds neither
+  settings file, ends the start the same way.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
   and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
@@ -529,6 +538,11 @@ names that are gone are under [Removed](#removed).
   that a `Confi` class cannot read raised `ValueError` or another exception when the config was
   built. `except Exception` does not catch the new one: catch `SystemExit`, or
   `UnreadableSettingError` from `opal_common.confi.confi`.
+- **The packages carry their type hints to type checkers.** Each has a `py.typed` marker, so mypy
+  checks your calls against OPAL's hints, where it skipped the packages. It may report new errors:
+  use its `pydantic.mypy` plugin, without which it asks for the optional fields of OPAL's models,
+  and put `# type: ignore[assignment]` on the `config` field of your own `FetchEvent`, which has
+  another type than `FetchEvent`'s.
 - **`CedarServerOptions` refuses options it does not have,** and no longer has `files`. Remove the
   argument: see [Removed](#removed).
 - **The method that ends a policy store's transaction is `end_transaction`,** not
@@ -1105,6 +1119,9 @@ names that are gone are under [Removed](#removed).
   pins an older click must move it. The images ship click 8.5.1.
 - **typer 0.16.0 or later.** All three packages require typer 0.16.0 or later, below 1, where 0.9
   took typer 0.4.1 or later: an older typer does not work with click 8.2 and later.
+- **setuptools is no longer installed with the packages.** OPAL does not use it when it runs. An
+  environment whose own code imports it must install it itself. The images still ship it, for
+  `pip install` of packages that build with it.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with

@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, override
 
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
@@ -368,9 +368,6 @@ class OpalClientConfig(Confi):
         description="The log format to use for inline Cedar logs. With none, the agent's errors "
         "are logged only when it exits with an error code",
     )
-
-    # configuration for fastapi routes
-    ALLOWED_ORIGINS: ClassVar[list[str]] = ["*"]
 
     # general configuration for pub/sub clients
     KEEP_ALIVE_INTERVAL = confi.int(

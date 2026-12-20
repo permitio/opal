@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from opal_common.confi.confi import build_config
+from opal_common.confi.confi import UnreadableSettingError, build_config
 
 # The module: the package's name "confi" is the entry factory.
 confi_module = importlib.import_module("opal_common.confi.confi")
@@ -195,7 +195,8 @@ def test_a_named_folder_that_does_not_exist_fails(
     monkeypatch.setenv(_FOLDER_SETTING, str(missing))
 
     with pytest.raises(
-        ValueError, match=f"{_FOLDER_SETTING}.*{re.escape(str(missing))}.*not a folder"
+        UnreadableSettingError,
+        match=f"{_FOLDER_SETTING}='{re.escape(str(missing))}' is not a folder",
     ):
         build_config()
 
@@ -206,7 +207,7 @@ def test_a_named_file_instead_of_a_folder_fails(
     _write_env_file(tmp_path, "from_file")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path / ".env"))
 
-    with pytest.raises(ValueError, match=f"{_FOLDER_SETTING}.*not a folder"):
+    with pytest.raises(UnreadableSettingError, match=f"{_FOLDER_SETTING}=.* is not a folder"):
         build_config()
 
 
@@ -216,8 +217,9 @@ def test_a_named_folder_without_a_settings_file_fails(
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
 
     with pytest.raises(
-        ValueError,
-        match=f"{_FOLDER_SETTING}.*{re.escape(str(tmp_path))}.*no .env or settings.ini",
+        UnreadableSettingError,
+        match=f"{_FOLDER_SETTING}='{re.escape(str(tmp_path))}' is a folder with no .env or "
+        "settings.ini",
     ):
         build_config()
 
@@ -331,7 +333,7 @@ def _run_python(
 ) -> subprocess.CompletedProcess[str]:
     """Runs script in a new interpreter, as OPAL starts.
 
-    The settings file is looked up when opal_common.confi is first imported.
+    The settings file is looked up when the first setting is read.
     """
     env = {
         name: value
@@ -417,7 +419,6 @@ def test_the_startup_log_warns_when_the_earlier_file_is_read(tmp_path: Path) -> 
 
         confi = importlib.import_module("opal_common.confi.confi")
         confi.PACKAGE_FOLDER = {str(site_packages / "opal_common")!r}
-        confi.config = confi.build_config()
 
         from opal_common.logger import configure_logs
 
