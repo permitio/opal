@@ -313,6 +313,8 @@ class PolicyEngineRunner(ABC):
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
     ) -> None:
         self._process: asyncio.subprocess.Process | None = None
+        # False from the start of an engine until its exit is logged
+        self._exit_logged = True
         self._should_stop: asyncio.Event | None = None
         self._run_task: asyncio.Task[None] | None = None
         # the tasks the runner starts and does not wait for, kept until done
@@ -445,7 +447,7 @@ class PolicyEngineRunner(ABC):
             await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
             if run.done():
                 await run
-            elif not self._engine_runs():
+            elif self._exit_logged:
                 run.cancel()  # it waits to start the engine again
 
     async def pipe_logs(self) -> None:
@@ -533,6 +535,7 @@ class PolicyEngineRunner(ABC):
             env=environment,
         )
         self._process = process
+        self._exit_logged = False
         self._engine_errors = _EngineErrors()
         started_at = time.monotonic()
 
@@ -564,6 +567,7 @@ class PolicyEngineRunner(ABC):
 
         await self.pipe_logs()
         return_code = await process.wait()
+        self._exit_logged = True
         if self._init_events().is_set():
             logger.info("Policy engine exited with return code: {}", return_code)
             return

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -301,10 +302,19 @@ async def test_an_engine_that_ran_for_long_is_started_again_without_a_wait(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ends_at_once", [False, True])
 async def test_the_exit_of_an_engine_that_the_client_stops_is_not_a_warning(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, ends_at_once: bool
 ) -> None:
     runner = _engine(tmp_path, monkeypatch, "echo 'error: told to stop'; exec sleep 60")
+    if ends_at_once:
+        send = os.killpg
+
+        def signal_and_let_it_end(group: int, number: int) -> None:
+            send(group, number)
+            time.sleep(0.5)  # the engine has ended before the runner sees that it is stopped
+
+        monkeypatch.setattr(os, "killpg", signal_and_let_it_end)
 
     async def healthy() -> bool:
         return True
