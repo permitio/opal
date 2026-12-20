@@ -71,28 +71,64 @@ def test_opa_cli_explicit_value_does_not_leak_other_defaults() -> None:
     ]
 
 
+def _engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str = "") -> OpaRunner:
+    """A runner whose engine is a shell script that runs ``command``."""
+    script = tmp_path / "engine.sh"
+    script.write_text(f"#!/bin/sh\n{command}\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(script))
+    return OpaRunner(options=OpaServerOptions())
+
+
 @pytest.mark.asyncio
-async def test_an_engine_that_does_not_get_healthy_logs_one_line(
+async def test_an_engine_that_ends_before_it_is_healthy_logs_one_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An engine that keeps failing is started again and again: no start logs a traceback."""
-    engine = tmp_path / "engine.sh"
-    engine.write_text("#!/bin/sh\n")
-    engine.chmod(0o700)
-    monkeypatch.setattr(opal_client_config, "INLINE_OPA_EXEC_PATH", str(engine))
+    runner = _engine(tmp_path, monkeypatch)
 
-    async def unhealthy() -> None:
-        msg = "Policy engine not healthy yet"
-        raise RuntimeError(msg)
+    async def unhealthy() -> bool:
+        return False
 
-    runner = OpaRunner(options=OpaServerOptions())
-    monkeypatch.setattr(runner, "_wait_for_engine_health", unhealthy)
+    monkeypatch.setattr(runner, "health_check", unhealthy)
     run_once = runner._run_process_until_terminated.retry_with(stop=stop_after_attempt(1))
 
     with capture_records() as records:
         await run_once(runner)
-        await asyncio.gather(*runner._background_tasks)
+        await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=10)
 
     [failure] = starting_with(records.deployed, "Engine failed health check")
-    assert failure["message"] == "Engine failed health check: Policy engine not healthy yet"
+    assert failure["message"] == "Engine failed health check: it ended before it was healthy"
     assert (failure["level"].name, failure["exception"]) == ("ERROR", None)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    started = asyncio.Event()
+    checks = 0
+    sleep = asyncio.sleep
+
+    async def healthy_after_a_hundred_checks() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 100
+
+    async def no_wait(_seconds: float) -> None:
+        await sleep(0)
+
+    async def dependent_tasks() -> None:
+        started.set()
+
+    monkeypatch.setattr(runner, "health_check", healthy_after_a_hundred_checks)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    runner.register_process_initial_start_callbacks([dependent_tasks])
+
+    with capture_records() as records:
+        async with asyncio.timeout(10), runner:
+            await started.wait()
+
+    [late] = [record for record in records.deployed if record["level"].name == "ERROR"]
+    assert late["message"].startswith("The policy engine is not healthy after 30 checks")

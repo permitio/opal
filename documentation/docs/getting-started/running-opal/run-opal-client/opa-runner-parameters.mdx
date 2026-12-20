@@ -39,7 +39,7 @@ By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: o
 
   OPAL keeps a module whose package is `system.*` when it loads a policy bundle, so this policy stays in place.
 
-`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
+`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA. When OPA serves TLS, OPAL client needs an `https://` address in `OPAL_POLICY_STORE_URL`, `OPAL_POLICY_STORE_TLS_CA` for a certificate from a private CA, and, for `"authentication": "tls"`, `OPAL_POLICY_STORE_TLS_CLIENT_CERT` and `OPAL_POLICY_STORE_TLS_CLIENT_KEY` too.
 
 OPAL client refuses a data source entry that would reach OPA on its port: by `OPAL_POLICY_STORE_URL`'s host, by an address that host resolves to, or, when OPA runs on the client's machine, by a local address or one of the machine's own, such as the container's; it cannot recognise an address that forwards to OPA from elsewhere, such as a Kubernetes Service, a load balancer or a port published on the host, so turn on the token check whenever OPA listens on more than `127.0.0.1`.
 
