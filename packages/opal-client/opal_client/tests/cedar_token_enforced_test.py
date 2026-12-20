@@ -7,10 +7,12 @@ parse) would serve anyone. Once the agent reports healthy, the client sends
 one request without the token; unless it is refused (401 or 403), the client
 logs an ERROR that names the cause, stops the agent and does not start
 anything that depends on it. An agent that refuses the request starts as
-before.
+before. When the request gets no answer, the client sends another one, and
+starts nothing until one is answered.
 
 The agent here is a fake: a small HTTP server that answers like cedar-agent,
-enforcing the token from its environment or ignoring it.
+enforcing the token from its environment or ignoring it. It can leave the first
+requests that need the token without an answer.
 """
 
 import asyncio
@@ -35,10 +37,16 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port = int(sys.argv[sys.argv.index("--port") + 1])
 token = None if {ignores_token} else os.environ.get("CEDAR_AGENT_AUTHENTICATION")
+unanswered = {unanswered}
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        global unanswered
+        if self.path != "/v1/" and unanswered:
+            unanswered -= 1
+            self.close_connection = True
+            return
         if self.path == "/v1/":
             status = 200
         elif token and self.headers.get("Authorization") != "Bearer " + token:
@@ -59,9 +67,13 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 @pytest.fixture
 def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., CedarRunner]:
-    def install(*, ignores_token: bool) -> CedarRunner:
+    def install(*, ignores_token: bool, unanswered: int = 0) -> CedarRunner:
         script = tmp_path / "cedar-agent"
-        script.write_text(FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token))
+        script.write_text(
+            FAKE_AGENT.format(
+                python=sys.executable, ignores_token=ignores_token, unanswered=unanswered
+            )
+        )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
@@ -107,11 +119,12 @@ async def _stops_answering(url: str) -> bool:
     return False
 
 
+@pytest.mark.parametrize("unanswered", [0, 2])
 @pytest.mark.asyncio
 async def test_an_agent_that_ignores_its_token_is_stopped(
-    fake_agent: Callable[..., CedarRunner],
+    fake_agent: Callable[..., CedarRunner], unanswered: int
 ) -> None:
-    runner = fake_agent(ignores_token=True)
+    runner = fake_agent(ignores_token=True, unanswered=unanswered)
 
     with capture_logs() as logs:
         started = await asyncio.wait_for(_run(runner), timeout=20)
@@ -125,11 +138,12 @@ async def test_an_agent_that_ignores_its_token_is_stopped(
     assert TOKEN not in logs.combined
 
 
+@pytest.mark.parametrize("unanswered", [0, 2])
 @pytest.mark.asyncio
 async def test_an_agent_that_enforces_its_token_starts(
-    fake_agent: Callable[..., CedarRunner],
+    fake_agent: Callable[..., CedarRunner], unanswered: int
 ) -> None:
-    runner = fake_agent(ignores_token=False)
+    runner = fake_agent(ignores_token=False, unanswered=unanswered)
 
     with capture_logs() as logs:
         started = await asyncio.wait_for(_run(runner), timeout=20)

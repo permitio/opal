@@ -380,6 +380,9 @@ class PolicyEngineRunner(ABC):
     async def check_started_engine(self) -> None:  # noqa: B027  # an optional hook, a no-op here
         """Checks that an engine that reports healthy is safe to use.
 
+        After any other error than the one below, the health of the engine is
+        checked again, and then this.
+
         Raises:
             EngineStartRefusedError: if it is not; the runner then logs an ERROR,
                 stops the engine and starts nothing that depends on it.
@@ -638,7 +641,6 @@ class PolicyEngineRunner(ABC):
         async def _set_ready_when_healthy() -> None:
             try:
                 await self._wait_for_engine_health(process)
-                await self.check_started_engine()
             except EngineStartRefusedError as e:
                 logger.error(  # noqa: TRY400  # a refusal, whose message says it all
                     "Stopping the policy engine: {reason}", reason=str(e)
@@ -710,15 +712,16 @@ class PolicyEngineRunner(ABC):
         return task
 
     async def _wait_for_engine_health(self, process: asyncio.subprocess.Process) -> None:
-        """Checks the engine that runs as ``process`` until it is healthy.
+        """Checks the engine that runs as ``process`` until it is healthy and safe to use.
 
         Raises:
             RuntimeError: if the engine ended first. Its next start is checked anew.
+            EngineStartRefusedError: if the engine is not safe to use.
         """
         wait = _FIRST_HEALTH_CHECK_WAIT_SECONDS
         failed_checks = 0
         logger.debug("Checking policy engine health...")
-        while not await self.health_check():
+        while not await self._is_healthy_and_safe():
             failed_checks += 1
             if failed_checks == _HEALTH_CHECKS_BEFORE_ERROR:
                 logger.error(
@@ -735,6 +738,18 @@ class PolicyEngineRunner(ABC):
                 msg = "it ended before it was healthy"
                 raise RuntimeError(msg)
         logger.info("Policy engine is healthy and ready")
+
+    async def _is_healthy_and_safe(self) -> bool:
+        if not await self.health_check():
+            return False
+        try:
+            await self.check_started_engine()
+        except EngineStartRefusedError:
+            raise
+        except Exception as e:  # noqa: BLE001  # it did not tell whether the engine is safe to use
+            self._last_check_failure = describe_error(e)
+            return False
+        return True
 
     async def _run_callbacks(self, callbacks: list[AsyncCallback]) -> list[object]:
         return await asyncio.gather(*(callback() for callback in callbacks))
@@ -964,7 +979,7 @@ class CedarRunner(PolicyEngineRunner):
                 f"could not check that cedar-agent requires its token at "
                 f"{redact_url(url)}: {describe_error(e)}"
             )
-            raise EngineStartRefusedError(msg) from e
+            raise RuntimeError(msg) from e
         if status in (401, 403):
             return
         other_settings = sorted(
