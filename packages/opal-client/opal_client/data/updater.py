@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import uuid
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from functools import partial
@@ -82,6 +83,17 @@ _RETRIES_OF_ONE_HOST = 2
 #: How long after it came later patches of the same data wait for a patch that cannot be fetched,
 #: or that the store refuses.
 _PATCH_WAIT_SECONDS = 600
+#: How many sources whose updates were given up are asked whether they answer again.
+_MOST_LOST_SOURCES = 100
+#: Stands for the policy store among them.
+_POLICY_STORE = ("", "")
+
+
+def _source(entry: DataSourceEntry) -> tuple[str, str]:
+    """The scheme, and the host and port, of the url of an entry, without credentials."""
+    scheme, _, rest = entry.url.partition("://")
+    authority = re.sub(r"[/?#].*", "", rest)
+    return scheme.lower(), authority.rpartition("@")[2].lower()
 
 
 class DataUpdater:
@@ -249,6 +261,9 @@ class DataUpdater:
         self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
         # by host and port, while a retry there runs or waits
         self._host_slots = WeakValueDictionary[str, asyncio.Semaphore]()
+        # What updates were given up for since the data sources configuration was loaded: the
+        # store, or a source, with the task that asks it. Once it is back, all is loaded again
+        self._lost: dict[tuple[str, str], asyncio.Task[object] | None] = {}
         # Loads all data sources again, while that is due: unless another load is made
         # after the one that was the last when this was asked for
         self._reload_task: asyncio.Task[None] | None = None
@@ -428,8 +443,9 @@ class DataUpdater:
 
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
-        # This load fetches every source anew
+        # This load fetches every source anew, and again until its data is saved
         config_load = self._pending.start_config_load()
+        self._forget_lost(*self._lost)
         if not self._config_entries_saved:
             self._wait_for_config_entries(sources_config.entries)
 
@@ -628,6 +644,7 @@ class DataUpdater:
         logger.info("Stopping data updater")
 
         self._pending.clear()
+        self._forget_lost(*self._lost)
         if self._reload_task is not None:
             self._reload_task.cancel()
             await asyncio.gather(self._reload_task, return_exceptions=True)
@@ -950,6 +967,7 @@ class DataUpdater:
 
         An entry that /ready waits for is fetched again whatever its source answered.
         """
+        item.failed_at_store = False
         refused_here = isinstance(error.__cause__, FetchTargetRefusedError)
         if retry_may_help(error) or (self._holds_back_ready(item.entry) and not refused_here):
             self._keep_late(item)
@@ -962,6 +980,7 @@ class DataUpdater:
         It may take later what it refused while an older entry is late: a patch may change
         data that is not there yet.
         """
+        item.failed_at_store = True
         item.refused = not store_may_recover(error)
         item.older_gone.clear()
         item.write.know(data)
@@ -1013,6 +1032,52 @@ class DataUpdater:
             ready=self._ready_waits(item.entry),
         )
 
+    def _lose(self, item: PendingEntry, reason: str) -> None:
+        """Gives up an update's entry that could be saved later, for the room or time it takes.
+
+        The data sources configuration may cover its data, so all is loaded again once what
+        the entry failed at is back: the policy store, or its source. The source is asked for
+        that, as the client may have nothing else to fetch there.
+        """
+        if item.is_fetched or item.failed_at_store:
+            source, is_back = _POLICY_STORE, "the policy store takes data"
+        else:
+            source, is_back = _source(item.entry), "its source answers"
+        self._give_up(item, f"{reason}. All data sources are loaded again once {is_back} again")
+        self._forget_lost(source)
+        asking = None
+        if source != _POLICY_STORE:
+            asking = self._tasks.add_task(self._ask_lost_source(item))
+        self._lost[source] = asking
+        if len(self._lost) > _MOST_LOST_SOURCES:
+            self._forget_lost(next(iter(self._lost)))
+
+    def _forget_lost(self, *sources: tuple[str, str]) -> None:
+        for source in sources:
+            task = self._lost.pop(source, None)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+
+    def _is_back(self, source: tuple[str, str]) -> None:
+        """Loads all data sources again, if updates were given up for a source that failed."""
+        if source in self._lost:
+            self._forget_lost(source)
+            self.schedule_reload("What data updates were given up for is back")
+
+    async def _ask_lost_source(self, item: PendingEntry) -> None:
+        """Fetches an entry that was given up until its source answers, be it with a refusal."""
+        while True:
+            await asyncio.sleep(retry_wait(item.retries))
+            async with self._retry_slot(item):
+                item.retries += 1
+                try:
+                    await self._fetch_data(item.entry, self._retry_fetcher)
+                except Exception as error:  # noqa: BLE001  # any failure is looked into
+                    if retry_may_help(error):
+                        continue
+            self._is_back(_source(item.entry))
+            return
+
     def _make_room(self) -> None:
         """Gives up late entries while more is kept than may be.
 
@@ -1022,7 +1087,7 @@ class DataUpdater:
         """
         while (item := self._pending.one_too_many()) is not None:
             if item.config_load is None:
-                self._give_up(item, "too many updates wait to be saved, or too much data")
+                self._lose(item, "too many updates wait to be saved, or too much data")
                 continue
             self._pending.make_newest(item)
             logger.warning(
@@ -1044,7 +1109,7 @@ class DataUpdater:
     def _end_wait_for(self, item: PendingEntry) -> None:
         """Lets later patches go on without a patch, at its deadline."""
         if self._is_given_up_in_time(item):
-            self._give_up(item, "it could not be fetched for ten minutes")
+            self._lose(item, "it could not be fetched for ten minutes")
             return
         item.passed.set()
         logger.warning(
@@ -1086,8 +1151,7 @@ class DataUpdater:
     @asynccontextmanager
     async def _retry_slot(self, item: PendingEntry) -> AsyncGenerator[None]:
         """Waits until a late entry may be fetched: few are at once, and fewer of one host."""
-        authority = item.entry.url.partition("://")[2].partition("/")[0]
-        host = authority.rpartition("@")[2].lower()
+        _scheme, host = _source(item.entry)
         of_host = self._host_slots.setdefault(host, asyncio.Semaphore(_RETRIES_OF_ONE_HOST))
         async with of_host, self._retry_slots:
             yield
@@ -1109,11 +1173,14 @@ class DataUpdater:
         if item.is_fetched:
             return item.data
         try:
-            return await self._fetch_data(item.entry, self._retry_fetcher)
+            data = await self._fetch_data(item.entry, self._retry_fetcher)
         except Exception as error:  # noqa: BLE001  # any failure is looked into
             self._log_failed_retry(item, error)
             self._after_failed_fetch(item, error)
             return None
+        if not item.failed_at_store:
+            self._is_back(_source(item.entry))
+        return data
 
     async def _save_late(self, item: PendingEntry, data: JsonableValue) -> DataEntryReport | None:
         """Saves the data of a late entry, as if it had been saved when the entry came.
@@ -1148,6 +1215,7 @@ class DataUpdater:
             self._after_save(item)
             if not is_written:
                 return None
+            self._is_back(_POLICY_STORE)
             async with store_transaction:
                 store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
                     url=redact_url(item.entry.url), status=True, error=""

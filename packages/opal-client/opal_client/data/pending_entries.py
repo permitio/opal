@@ -296,6 +296,8 @@ class PendingEntry:
     config_load: int | None = None
     # for a patch, until when later ones wait for it, on the event loop's clock
     deadline: float | None = None
+    # whether its last attempt failed at the store, and not at its source
+    failed_at_store: bool = False
     # whether the store refused it
     refused: bool = False
     # its order when its data was fetched: what is newer than that, the data may lack

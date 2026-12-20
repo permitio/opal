@@ -1358,8 +1358,10 @@ names that are gone are under [Removed](#removed).
   waits for is repeated after any answer. A data entry saved late does not overwrite a newer
   update: the client puts what is newer into it first, up to 32 MiB. A `PATCH` that an update names
   by `url` is fetched again for ten minutes only, and one that adds to a list or removes something is
-  not sent again when the policy engine's answer was lost. One WARNING says that the retries start (`fetching it again`), one
-  names each data entry that the client gives up (`is not tried again`), and an update with callbacks
+  not sent again when the policy engine's answer was lost. More than 1000 updates that wait cost
+  the oldest ones: the client loads all data sources again once what they waited for is back. One
+  WARNING says that the retries start (`fetching it again`), one names each data entry that the
+  client gives up (`is not tried again`), and an update with callbacks
   is reported once more when its entry is saved at last. After a restart of the policy engine, the
   client also asks for its data sources configuration until the server answers. The ERROR lines `Timeout while fetching url`, `Failed to
   process fetched data` and `Failed to decode response from url` are gone: `Failed to fetch data
