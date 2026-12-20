@@ -334,6 +334,7 @@ The variable is a model with the following members:
   - event_header_name: The HTTP header holding the event information (used instead of event_request_key)
   - event_request_key: The JSON object key holding the event information (used instead of event_header_name)
 - push_event_value : The event value indicating a Git push
+- match_sender_url : Whether to ignore a webhook that names another repository than `OPAL_POLICY_REPO_URL` (`true` by default)
 
 ##### Example configuration values for common services:
 

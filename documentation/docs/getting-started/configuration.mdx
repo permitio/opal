@@ -428,7 +428,7 @@ The minimum log level for file logging, with `OPAL_LOG_TO_FILE` on. It takes the
 
 Default: `ssh`
 
-Format of the public key. Options: `pem`, `ssh`, `der`.
+Format of the public key. Options: `pem`, `ssh`, `der`. For a key set as a variable or in the settings file, set the format there too: `--auth-public-key-format` is read only after such a key.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -1118,7 +1118,7 @@ In scopes mode (`OPAL_SCOPES=true`), the Redis server that stores the scopes. Ou
 
 Default: `pem`
 
-Format of the private key. Options: `pem`, `ssh`, `der`.
+Format of the private key. Options: `pem`, `ssh`, `der`. For a key set as a variable or in the settings file, set the format there too: `--auth-private-key-format` is read only after such a key.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -1126,7 +1126,7 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `None`
 
-Passphrase for the private key (if encrypted).
+Passphrase for the private key (if encrypted). For a key set as a variable or in the settings file, set the passphrase there too: `--auth-private-key-passphrase` is read only after such a key.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -1422,11 +1422,14 @@ Default:
   "secret_parsing_regex": "sha256=(.*)",
   "event_header_name": "X-GitHub-Event",
   "event_request_key": null,
-  "push_event_value": "push"
+  "push_event_value": "push",
+  "match_sender_url": true
 }
 ```
 
 Additional parameters for webhook processing.
+
+With `match_sender_url`, a webhook that names another repository than [`OPAL_POLICY_REPO_URL`](#opal_policy_repo_url) is ignored; `false` turns this check off.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
