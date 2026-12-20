@@ -221,7 +221,7 @@ async def test_another_tokens_synced_records_leave_a_clients_own_record_kept(
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=UNUSED_PUBSUB_ENDPOINT)
     response = SyncResponse(
-        requesting_worker_id="worker-1",
+        requesting_worker_id=stats._worker_id,
         clients={
             "client-a": [ChannelStats(**_reported(n, reporter="token-b")) for n in range(SLOTS)]
         },
