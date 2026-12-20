@@ -1003,6 +1003,14 @@ names that are gone are under [Removed](#removed).
   started again could miss the clients of the others in `GET /statistics`. Each worker now imports
   the app itself, as it does in the Docker image and with uvicorn, which did not have the problem,
   and takes about 50 MB more memory for it. `opal-client run --engine-type gunicorn` does the same.
+- **`GET /statistics` drops the clients of a server worker that was killed.** Each record now
+  names the worker its connection is on (`worker_id`), and every worker drops the records of a
+  worker it has not heard from within
+  [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout),
+  as it drops that worker from `servers`. Such a client was listed until the other workers
+  restarted, once more each time it connected again. A worker that starts also takes the other
+  workers' clients when a client connected to it first; it listed only its own. Records from
+  servers of an earlier release name no worker, and go only with their connection.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour

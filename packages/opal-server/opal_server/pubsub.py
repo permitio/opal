@@ -1135,6 +1135,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         max_topics_per_subscribe: int | None = None,
         max_topics: int | None = None,
         max_topic_length: int | None = None,
+        worker_id: str = "",
     ) -> None:
         """Serve a peer's calls on ``event_notifier``, with the limits given.
 
@@ -1149,6 +1150,8 @@ class _PeerRpcMethods(RpcEventServerMethods):
             max_topics: The most topics a peer may hold; None for no limit.
             max_topic_length: The most characters a topic may have; None for
                 no limit.
+            worker_id: This worker's id in the statistics, which the peer's
+                statistics record names.
         """
         super().__init__(event_notifier)
         self._notifier = event_notifier
@@ -1157,6 +1160,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._max_topics_per_subscribe = max_topics_per_subscribe
         self._max_topics = max_topics
         self._max_topic_length = max_topic_length
+        self._worker_id = worker_id
 
     @override
     async def subscribe(self, topics: TopicList | None = None) -> bool:
@@ -1415,12 +1419,14 @@ class _PeerRpcMethods(RpcEventServerMethods):
     def _own_statistics_record(self, data: object) -> object:
         """The peer's statistics record, filed under the id of the peer's own connection.
 
-        It names the peer's token as its ``reporter``, whatever ``rpc_id`` and
-        ``reporter`` it names.
+        It names the peer's token as its ``reporter``, and this worker as its
+        ``worker_id``, whatever ``rpc_id``, ``reporter`` and ``worker_id`` it
+        names.
 
         The server removes a record by that id when the connection goes,
         so a peer holds one record, which its next one replaces, and
-        cannot leave records behind under ids no connection has. The
+        cannot leave records behind under ids no connection has; the other
+        workers remove it when this worker's keepalives stop. The
         statistics count ``OPAL_MAX_CHANNELS_PER_CLIENT`` per reporter, so
         one token's connections cannot use up the records of a client id
         that another token reports.
@@ -1428,7 +1434,12 @@ class _PeerRpcMethods(RpcEventServerMethods):
         if not isinstance(data, dict):
             return data
         claims = self.channel.context.get("claims", {})
-        return {**data, "rpc_id": self.channel.id, "reporter": _reporter(claims)}
+        return {
+            **data,
+            "rpc_id": self.channel.id,
+            "reporter": _reporter(claims),
+            "worker_id": self._worker_id,
+        }
 
 
 def _reporter(claims: JWTClaims) -> str:
@@ -1562,6 +1573,9 @@ class PubSub:
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
+        # This worker's id in the statistics (OpalStatistics): the statistics record
+        # of each /ws peer's channel names it.
+        self.worker_id = uuid4().hex
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
         # Pub/Sub Internals
@@ -1607,6 +1621,7 @@ class PubSub:
                 max_topics_per_subscribe=self.client_max_topics_per_subscribe,
                 max_topics=self.client_max_topics,
                 max_topic_length=self.client_max_topic_length,
+                worker_id=self.worker_id,
             ),
             broadcaster=self.broadcaster,
             notifier=self.notifier,

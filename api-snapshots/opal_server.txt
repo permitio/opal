@@ -527,6 +527,7 @@ opal_server.pubsub:PubSub.client_tracker attribute
 opal_server.pubsub:PubSub.endpoint attribute
 opal_server.pubsub:PubSub.notifier attribute
 opal_server.pubsub:PubSub.pubsub_router attribute
+opal_server.pubsub:PubSub.worker_id attribute
 opal_server.pubsub:current_client attribute
 opal_server.pubsub:foreign_topics_for_log function (topics, allowed_scopes)
 opal_server.pubsub_resilience module
@@ -538,6 +539,7 @@ opal_server.pubsub_resilience:FreezablePubSubEndpoint.__init__ function (*args, 
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.notify attribute
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.publish async function (topics, data=...)
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.would_freeze function (topics)
+opal_server.pubsub_resilience:LISTEN_TIMEOUT_SECONDS attribute
 opal_server.pubsub_resilience:MIN_HELD_SUBSCRIPTION_SECONDS attribute
 opal_server.pubsub_resilience:NEW_BROADCAST attribute
 opal_server.pubsub_resilience:POSTGRES_NOTIFY_MAX_BYTES attribute
@@ -799,10 +801,11 @@ opal_server.statistics:ChannelStats.client_id attribute required
 opal_server.statistics:ChannelStats.reporter attribute
 opal_server.statistics:ChannelStats.rpc_id attribute required
 opal_server.statistics:ChannelStats.topics attribute required
+opal_server.statistics:ChannelStats.worker_id attribute
 opal_server.statistics:MAX_TIME_TO_WAIT attribute
 opal_server.statistics:MIN_TIME_TO_WAIT attribute
 opal_server.statistics:OpalStatistics class ()
-opal_server.statistics:OpalStatistics.__init__ function (endpoint)
+opal_server.statistics:OpalStatistics.__init__ function (endpoint, worker_id=...)
 opal_server.statistics:OpalStatistics.remove_client async function (rpc_id, _topics, *, publish=...)
 opal_server.statistics:OpalStatistics.run async function ()
 opal_server.statistics:OpalStatistics.state attribute

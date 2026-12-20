@@ -273,7 +273,9 @@ class OpalServer:
                 )
 
         self.opal_statistics: OpalStatistics | None = (
-            OpalStatistics(self.pubsub.endpoint) if opal_common_config.STATISTICS_ENABLED else None
+            OpalStatistics(self.pubsub.endpoint, self.pubsub.worker_id)
+            if opal_common_config.STATISTICS_ENABLED
+            else None
         )
 
         # A worker's backbone READER (EventBroadcaster listening context) is
