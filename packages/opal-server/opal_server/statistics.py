@@ -291,6 +291,11 @@ class OpalStatistics:
 
     async def run(self) -> None:
         """Subscribe to two channels to be able to sync add and delete of clients."""
+        # An id of this worker's own: gunicorn forks the workers of `opal-server run` from a
+        # process that has made the app, and these statistics with it.
+        self._worker_id = uuid4().hex
+        self._state.servers = {self._worker_id}
+
         await self._endpoint.subscribe(
             [opal_server_config.STATISTICS_WAKEUP_CHANNEL],
             self._receive_other_worker_wakeup_message,

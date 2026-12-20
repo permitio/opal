@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
+from opal_common.corn_utils import calc_default_number_of_workers
 from opal_common.tests.keyless_start import keyless_env, run
 from opal_server import cli
 from opal_server.config import opal_server_config
@@ -108,6 +109,67 @@ def test_the_options_are_in_the_environment_only_for_workers_that_read_them_ther
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == token
+
+
+_FORK_WORKERS = """
+import asyncio
+import os
+
+from opal_server import cli, statistics
+
+statistics.SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 0
+made = []
+
+class Statistics(statistics.OpalStatistics):
+    def __init__(self, endpoint):
+        super().__init__(endpoint)
+        made.append(self)
+
+statistics.OpalStatistics = Statistics
+
+async def start(stats):
+    await stats.run()
+    print(*stats.state.servers, stats._workers_count, flush=True)
+
+def fork_workers(_app, _workers, **_options):
+    for _ in range(2):
+        worker = os.fork()
+        if worker == 0:
+            asyncio.run(start(*made))
+            os._exit(0)
+        assert os.waitpid(worker, 0)[1] == 0
+
+cli.run_gunicorn = fork_workers
+cli.cli()
+"""
+
+
+@pytest.mark.parametrize(
+    ("options", "count"),
+    [(["--server-worker-count", "2"], 2), ([], calc_default_number_of_workers())],
+    ids=["set", "default"],
+)
+def test_each_gunicorn_worker_has_statistics_of_its_own(
+    tmp_path: Path, options: list[str], count: int
+) -> None:
+    """Gunicorn forks its workers from the command's process, which has made the app.
+
+    Mutation: with an id made with the app, the workers ignored each other's messages.
+    """
+    env = keyless_env(
+        OPAL_AUTH_DISABLED="true",
+        OPAL_REPO_WATCHER_ENABLED="false",
+        OPAL_STATISTICS_ENABLED="true",
+    )
+
+    result = run(["-c", _FORK_WORKERS, *options, "run", "--engine-type", "gunicorn"], env, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    (first, first_count), (second, second_count) = (
+        line.split() for line in result.stdout.splitlines()[-2:]
+    )
+    assert first != second
+    assert first_count == second_count == str(count)
 
 
 @pytest.mark.parametrize(("web_concurrency", "count"), [(None, 1), ("3", 3)])

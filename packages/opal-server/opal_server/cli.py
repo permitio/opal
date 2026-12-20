@@ -11,7 +11,12 @@ sys.path.append(str(Path(__file__).parent.parent.absolute()))
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import EngineType, get_typer_app
 from opal_common.config import opal_common_config
-from opal_common.corn_utils import run_gunicorn, run_uvicorn, uvicorn_worker_count
+from opal_common.corn_utils import (
+    calc_default_number_of_workers,
+    run_gunicorn,
+    run_uvicorn,
+    uvicorn_worker_count,
+)
 from opal_common.http_utils import redact_sensitive_text
 from opal_server.config import opal_server_config
 from opal_server.startup_checks import server_start_refusal
@@ -36,26 +41,30 @@ def run(
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL Server (with {engine_type}) --")
 
+    count = opal_server_config.SERVER_WORKER_COUNT
+    if engine_type == EngineType.GUNICORN:
+        workers = count or calc_default_number_of_workers()
+    else:
+        workers = uvicorn_worker_count(count)
+    # The statistics, made with the app, divide the workers they know by it to count the servers.
+    os.environ["UVICORN_NUM_WORKERS"] = str(workers)
+
     if engine_type == EngineType.GUNICORN:
         app: FastAPI
         from opal_server.main import app  # noqa: PLC0415  # the import creates the app
 
         run_gunicorn(
             app,
-            opal_server_config.SERVER_WORKER_COUNT,
+            workers,
             host=opal_server_config.SERVER_HOST,
             port=opal_server_config.SERVER_BIND_PORT,
         )
     else:
-        workers = uvicorn_worker_count(opal_server_config.SERVER_WORKER_COUNT)
         if workers > 1:
             # uvicorn starts each of them as a new process, which reads its settings from the
             # environment: without the options there, it would run without them.
             opal_server_config.export_options()
             opal_common_config.export_options()
-        # The statistics divide the workers they know by it to count the servers. gunicorn's
-        # workers share the app made above, and so count as one.
-        os.environ["UVICORN_NUM_WORKERS"] = str(workers)
         run_uvicorn(
             "opal_server.main:app",
             workers,

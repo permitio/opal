@@ -856,6 +856,10 @@ names that are gone are under [Removed](#removed).
 - **`GET /stats` counts servers when `opal-server run` starts several uvicorn workers.** Its
   `server_count` was the number of workers, and it was 0 while a server whose workers
   `UVICORN_NUM_WORKERS` gives was starting. It is now at least 1.
+- **Each worker of `opal-server run --engine-type gunicorn` has its own id in the statistics.**
+  The workers of a server shared one, so they ignored each other's requests for the clients they
+  know: a worker that gunicorn started again could miss the clients of the others in
+  `GET /statistics`.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour
