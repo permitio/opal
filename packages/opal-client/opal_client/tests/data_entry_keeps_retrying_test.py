@@ -18,7 +18,7 @@ import asyncio
 import logging
 import random
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from copy import deepcopy
 from typing import Any, override
 from unittest.mock import AsyncMock, Mock
@@ -1654,31 +1654,64 @@ async def _hold_an_update_that_is_being_saved(client: _Client) -> None:
         await client.store.holding.wait()
 
 
+async def _hold_a_late_entry_that_is_being_saved(client: _Client) -> None:
+    """It is written with one request for each key, and another entry waits for its source."""
+    client.sources.documents[USERS] = {"users": {"alice": {}}, "groups": {}}
+    client.sources.failing = {USERS: OSError("down"), LOG: OSError("down")}
+    await client.update(_entry(USERS, "/"))
+    await client.update(_entry(LOG, "/log"))
+    client.store.held_path = "/users"
+    del client.sources.failing[USERS]
+    async with asyncio.timeout(STUCK):
+        await client.store.holding.wait()
+
+
 @pytest.mark.asyncio
-async def test_stop_does_not_wait_for_a_store_that_does_not_answer(client: _Client) -> None:
-    """The update that is being written gets some seconds, and then is cancelled."""
-    clock = LoopClock()
-    await _hold_an_update_that_is_being_saved(client)
+@pytest.mark.usefixtures("quick_retries")
+async def test_stop_lets_a_late_entry_that_is_being_saved_end(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store may go on serving, with no half of a document. Nothing is tried again."""
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
+    await _hold_a_late_entry_that_is_being_saved(client)
 
     stopping = asyncio.create_task(client.updater.stop())
     await loop_turns()
+    asked = client.sources.asked.copy()
     assert not stopping.done()
-    clock.advance(5)
+    assert len(client.updater._tasks._tasks) == 1
+    client.store.release.set()
     async with asyncio.timeout(STUCK):
         await stopping
 
-    assert client.store.document == {}
+    assert client.store.document == {"users": {"alice": {}}, "groups": {}}
+    assert _saved(client.reports[-1]) == [True]
+    client.updater.forget_loaded_data()
+    client.updater.schedule_reload("the policy engine restarted")
+    await loop_turns()
+    assert client.has_no_retry_left()
+    assert client.sources.asked == asked
 
 
 @pytest.mark.asyncio
-async def test_a_stop_that_is_cancelled_cancels_what_is_being_saved(client: _Client) -> None:
-    await _hold_an_update_that_is_being_saved(client)
+@pytest.mark.usefixtures("quick_retries")
+@pytest.mark.parametrize(
+    "hold", [_hold_an_update_that_is_being_saved, _hold_a_late_entry_that_is_being_saved]
+)
+async def test_a_stop_that_is_cancelled_cancels_what_is_being_saved(
+    client: _Client,
+    monkeypatch: pytest.MonkeyPatch,
+    hold: Callable[[_Client], Awaitable[None]],
+) -> None:
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
+    await hold(client)
     subscriber = asyncio.create_task(asyncio.sleep(3600))
     client.updater._subscriber_task = subscriber
 
     stopping = asyncio.create_task(client.updater.stop())
     await loop_turns()
     assert subscriber.cancelled()  # the server's updates end before the wait for the write
+    assert not stopping.done()
     stopping.cancel()
     async with asyncio.timeout(STUCK):
         await asyncio.wait({stopping})

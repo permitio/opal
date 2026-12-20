@@ -82,8 +82,6 @@ _RETRIES_OF_ONE_HOST = 2
 #: How long after it came later patches of the same data wait for a patch that cannot be fetched,
 #: or that the store refuses.
 _PATCH_WAIT_SECONDS = 600
-#: How long ``stop`` waits for the updates that are being saved.
-_STOP_SECONDS = 3
 
 
 class DataUpdater:
@@ -622,8 +620,7 @@ class DataUpdater:
         - Stops polling tasks.
         - Cancels the subscriber background task.
         - Stops the data fetcher.
-        - Gives what is being saved and reported some seconds, and then cancels it, as it does
-          when this is cancelled.
+        - Waits for what is being saved and reported, and cancels it when this is cancelled.
         - Stops the callback reporter.
         """
         self._stopping = True
@@ -658,16 +655,10 @@ class DataUpdater:
             await fetcher.stop()
 
         try:
-            # The updates and the reports that run need the callbacks reporter. A cancelled
-            # shutdown of the pool cancels them, and waits until they have ended.
-            async with asyncio.timeout(_STOP_SECONDS):
-                await self._tasks.shutdown()
-        except TimeoutError:
-            logger.warning(
-                "Stopped data updates that were not saved within {seconds} seconds",
-                seconds=_STOP_SECONDS,
-            )
+            # Wait for the updates and the reports that run: these need the callbacks reporter
+            await self._tasks.shutdown()
         finally:
+            await self._tasks.shutdown(force=True)
             await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
@@ -1146,9 +1137,11 @@ class DataUpdater:
             store_transaction = self._policy_store.transaction_context(
                 item.update.id, transaction_type=TransactionType.data
             )
+            item.is_being_saved = True
             try:
                 is_written = await self._save_with_newer(item, data, store_transaction)
             except Exception as error:  # noqa: BLE001  # any failure is looked into
+                item.is_being_saved = False
                 self._log_failed_retry(item, error)
                 self._after_failed_save(item, data, error)
                 return None

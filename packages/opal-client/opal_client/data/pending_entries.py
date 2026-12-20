@@ -306,6 +306,8 @@ class PendingEntry:
     passed: asyncio.Event = field(default_factory=asyncio.Event)
     # set when an older entry of the same data is late no more
     older_gone: asyncio.Event = field(default_factory=asyncio.Event)
+    # whether it is being written to the store, once it is late: that is let end
+    is_being_saved: bool = False
     # whether the log says that it is fetched again
     announced: bool = False
     retries: int = 0
@@ -433,7 +435,11 @@ class PendingEntries:
         return replaced
 
     def drop(self, *items: PendingEntry) -> None:
-        """Forgets late entries, with the newer data that no other needs, and ends their tasks."""
+        """Forgets late entries, with the newer data that no other needs, and ends their tasks.
+
+        One that is being saved ends by itself: a document can take several requests, and the
+        store must not be left with a half of it.
+        """
         dropped = set(items).intersection(self._late)
         if not dropped:
             return
@@ -441,8 +447,9 @@ class PendingEntries:
         for item in dropped:
             item.gone.set()
             item.passed.set()
-            if item.task is not None and item.task is not asyncio.current_task():
-                item.task.cancel()
+            if item.task is None or item.is_being_saved or item.task is asyncio.current_task():
+                continue
+            item.task.cancel()
 
     def make_newest(self, item: PendingEntry) -> None:
         """Has a late entry count as if it came now: nothing waits for it, or is kept for it."""
