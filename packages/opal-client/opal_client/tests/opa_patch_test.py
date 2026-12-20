@@ -69,6 +69,24 @@ async def test_a_patch_of_the_data_root_reaches_opa_as_a_list(opa: _Opa) -> None
     assert _copy(client) == {"users": ["alice", "bob"]}
 
 
+@pytest.mark.parametrize("root", ["", "/"])
+@pytest.mark.parametrize("op", ["add", "replace"])
+@pytest.mark.asyncio
+async def test_a_patch_that_replaces_all_data_replaces_the_copy(
+    opa: _Opa, op: str, root: str
+) -> None:
+    client = await _client_with(opa, {"users": ["alice"]})
+
+    await client.patch_policy_data(
+        [
+            {"op": op, "path": root, "value": {"roles": {}}},
+            {"op": "add", "path": "/roles/admin", "value": ["bob"]},
+        ]
+    )
+
+    assert _copy(client) == {"roles": {"admin": ["bob"]}}
+
+
 @pytest.mark.parametrize(
     "actions",
     [

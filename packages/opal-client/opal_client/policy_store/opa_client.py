@@ -509,7 +509,8 @@ class OpaStaticDataCache:
             ]
         )
         try:
-            patch.apply(self._root_data, in_place=True)
+            # an action on the root makes a new document, also in place
+            self._root_data = patch.apply(self._root_data, in_place=True)
         except (jsonpatch.JsonPatchException, jsonpatch.JsonPointerException) as e:
             # OPA took the patch, so the copy differs from OPA's data already
             logger.warning(
