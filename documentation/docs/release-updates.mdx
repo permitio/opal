@@ -854,6 +854,9 @@ names that are gone are under [Removed](#removed).
   check that drops a worker not heard from within `OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`
   compared the UTC clock with local time, so on such a server other workers dropped out of the
   server count at once, or never expired. It now reads both times in UTC.
+- **`GET /stats` counts servers when `opal-server run` starts several uvicorn workers.** Its
+  `server_count` was the number of workers, and it was 0 while a server whose workers
+  `UVICORN_NUM_WORKERS` gives was starting. It is now at least 1.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour

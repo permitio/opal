@@ -227,6 +227,7 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The options of each run_uvicorn, which is replaced: it would start the server."""
     started: list[dict[str, Any]] = []
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "1")  # run sets it: put back after the test
     monkeypatch.setattr(
         cli, "run_uvicorn", lambda _app_path, _workers, **options: started.append(options)
     )

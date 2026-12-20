@@ -244,8 +244,10 @@ class OpalStatistics:
             # floor division: ``server_count`` is an int, and pydantic v2 - unlike
             # v1, which truncated - rejects a float carrying a fractional part.
             # ``_state.servers`` is the fleet-wide worker set, so the ratio is
-            # only integral once every worker has exchanged keepalives.
-            server_count=len(self._state.servers) // self._workers_count,
+            # only integral once every worker has exchanged keepalives. Before
+            # that, and without a broadcaster, where a server's workers never hear
+            # of each other, this server still counts.
+            server_count=max(1, len(self._state.servers) // self._workers_count),
         )
 
     async def _expire_old_servers(self) -> None:

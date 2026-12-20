@@ -419,6 +419,7 @@ def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ``run_gunicorn`` are replaced, since they would start the server.
     """
     started: list[str] = []
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "1")  # run sets it: put back after the test
     monkeypatch.setattr(cli, "run_uvicorn", lambda *_args, **_kwargs: started.append("uvicorn"))
     monkeypatch.setattr(cli, "run_gunicorn", lambda *_args, **_kwargs: started.append("gunicorn"))
     return started

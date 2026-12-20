@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,9 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
             # environment: without the options there, it would run without them.
             opal_server_config.export_options()
             opal_common_config.export_options()
+        # The statistics divide the workers they know by it to count the servers. gunicorn's
+        # workers share the app made above, and so count as one.
+        os.environ["UVICORN_NUM_WORKERS"] = str(workers)
         run_uvicorn(
             "opal_server.main:app",
             workers,

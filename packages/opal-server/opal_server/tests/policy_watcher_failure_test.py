@@ -340,6 +340,7 @@ def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
     Mutation: without the check in ``run``, the engine starts.
     """
     started: list[str] = []
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "1")  # run sets it: put back after the test
     monkeypatch.setattr(uvicorn, "run", lambda *_a, **_k: started.append("uvicorn"))
     monkeypatch.setattr(cli, "run_gunicorn", lambda *_a, **_k: started.append("gunicorn"))
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)

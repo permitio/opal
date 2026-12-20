@@ -6,6 +6,7 @@ worker (or WEB_CONCURRENCY), as the configuration guide says.
 run_uvicorn and run_gunicorn are replaced: they would start the server.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,8 @@ def uvicorn_workers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         started.append(workers)
 
     monkeypatch.setattr(cli, "run_uvicorn", _run)
+    # run sets it: put back after the test.
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "7")
     return started
 
 
@@ -63,11 +66,13 @@ def test_no_engine_type_starts_uvicorn(
 def test_set_worker_count_starts_that_many_workers(
     monkeypatch: pytest.MonkeyPatch, uvicorn_workers: list[int], count: int
 ) -> None:
+    """The statistics divide the workers they know by UVICORN_NUM_WORKERS to count the servers."""
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", count)
 
     _run_server()
 
     assert uvicorn_workers == [count]
+    assert os.environ["UVICORN_NUM_WORKERS"] == str(count)
 
 
 _PRINT_TOKEN = """
