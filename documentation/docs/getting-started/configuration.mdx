@@ -1224,6 +1224,8 @@ Default: `False`
 
 Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run. The server image sets it to `true`. A reused clone of a git policy repository that does not hold the branch of `OPAL_POLICY_REPO_MAIN_BRANCH` yet fetches it when the server starts.
 
+Outside scopes mode, give each server a clone path of its own (`OPAL_POLICY_REPO_CLONE_PATH`). A server that starts removes the lock files it finds in the clone, as those of a server that was killed: the git of another server that still uses the clone then fails, or both write to it at once. Where the path is on a volume that the old and the new server of an update share, stop the old one first (in Kubernetes, the `Recreate` strategy of a Deployment).
+
 #### OPAL_POLICY_REPO_MAIN_BRANCH
 
 Default: `master`
@@ -1252,7 +1254,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `120.0`
 
-Outside scopes mode: seconds a git fetch of the policy repository gets. git is stopped once they are over, with every process it started; the server logs an ERROR that names this setting, and fetches again at the next poll or webhook. `0` sets no limit. A scope's fetch has [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](#opal_scopes_git_fetch_timeout).
+Outside scopes mode: seconds a git fetch of the policy repository gets. git is stopped once they are over, with every process it started; the server logs an ERROR that names this setting, and fetches again at the next poll or webhook. `0` sets no limit. A repack of the clone (`git gc --auto`, after an update) has the same limit; one that runs past it is not tried again until the server restarts. A scope's fetch has [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](#opal_scopes_git_fetch_timeout).
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
