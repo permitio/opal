@@ -1445,6 +1445,25 @@ def group_of(update: Map, package: str, level: str) -> str | None:
     return None
 
 
+def ignored(update: Map, package: str, level: str) -> bool:
+    """Whether an entry makes no version update of a package at a semver level.
+
+    An ignore rule that names no update types takes every update, security updates too.
+
+    Args:
+        update: The entry of dependabot.yml.
+        package: The dependency's name.
+        level: major, minor or patch.
+    """
+    rules = [as_map(rule, "an ignore rule") for rule in list_of(update, "ignore")]
+    return any(
+        fnmatchcase(package, text_of(rule, "dependency-name"))
+        and f"version-update:semver-{level}"
+        in (strs_of(rule, "update-types") or [f"version-update:semver-{level}"])
+        for rule in rules
+    )
+
+
 def test_every_dependabot_entry_runs_weekly_with_a_cooldown_and_a_limit() -> None:
     """What the header of dependabot.yml says of every entry."""
     for update in dependabot_updates():
@@ -1515,6 +1534,53 @@ class TestDependabotUvGroups:
         self, entry: Map, package: str, level: str, group: str | None
     ) -> None:
         assert group_of(entry, package, level) == group
+
+
+class TestDependabotUvIgnores:
+    """What the uv entry leaves alone: OPAL's own packages, and the uv that CI runs."""
+
+    @pytest.fixture
+    def entry(self) -> Map:
+        (entry,) = ecosystem_entries("uv")
+        return entry
+
+    @pytest.mark.parametrize("level", UPDATE_LEVELS)
+    def test_opals_own_packages_are_not_looked_up_on_pypi(self, entry: Map, level: str) -> None:
+        """The lock takes them from the workspace, at version 0.0.0.
+
+        PyPI has their releases, and an update to one of those fails Dependabot's job: uv cannot
+        put it in the lock.
+        """
+        assert [name for name in PACKAGE_NAMES if not ignored(entry, name, level)] == []
+
+    @pytest.mark.parametrize("level", UPDATE_LEVELS)
+    def test_uv_is_updated_by_hand_with_setup_uv(self, entry: Map, level: str) -> None:
+        """Each setup-uv installs only a uv whose checksum its own release holds.
+
+        An update of uv alone, which is all this entry can propose, fails every job that runs uv.
+        A package whose name only starts with uv, such as uvicorn, is updated.
+        """
+        unchecked = [
+            (file_name, job_id)
+            for file_name, job_id, job in all_jobs()
+            for step in steps_of(job)
+            if uses_of(step).startswith("astral-sh/setup-uv@")
+            and map_of(step, "with").get("require-checksums") is not True
+        ]
+
+        assert unchecked == []
+        assert ignored(entry, "uv", level)
+        assert not ignored(entry, "uvicorn", level)
+
+    def test_a_security_update_of_uv_still_arrives(self, entry: Map) -> None:
+        """By GitHub's reference, a rule without update types takes security updates too."""
+        (rule,) = [
+            as_map(rule)
+            for rule in list_of(entry, "ignore")
+            if as_map(rule)["dependency-name"] == "uv"
+        ]
+
+        assert strs_of(rule, "update-types") != []
 
 
 class TestDependabotCompose:
