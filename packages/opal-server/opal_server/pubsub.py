@@ -263,14 +263,11 @@ class ClientTracker:
         topics: TopicList | str,
     ) -> None:
         """Add ``topics`` to the current client's subscribed topics."""
-        if not isinstance(topics, list):
-            topics = [topics]
-
         client_info = current_client.get(None)
 
         # on_subscribe is sometimes called for the broadcaster, when there is no "current client"
         if client_info is not None:
-            client_info.subscribed_topics.update(topics)
+            client_info.subscribed_topics.update(_client_topics(topics))
 
     async def on_unsubscribe(
         self,
@@ -278,14 +275,23 @@ class ClientTracker:
         topics: TopicList | str,
     ) -> None:
         """Take ``topics`` off the current client's subscribed topics."""
-        if not isinstance(topics, list):
-            topics = [topics]
-
         client_info = current_client.get(None)
 
         # on_subscribe is sometimes called for the broadcaster, when there is no "current client"
         if client_info is not None:
-            client_info.subscribed_topics.difference_update(topics)
+            client_info.subscribed_topics.difference_update(_client_topics(topics))
+
+
+def _client_topics(topics: TopicList | str) -> list[str]:
+    """The topics of a (un)subscribe that are a client's own.
+
+    The broadcaster subscribes to ``ALL_TOPICS`` when the first client of a
+    worker connects, in that client's task, so the call sees that client as
+    the current one. No client may subscribe to ``ALL_TOPICS`` itself (the
+    permission check refuses it), so it is never a client's topic.
+    """
+    listed = [topics] if isinstance(topics, str) else topics
+    return [topic for topic in listed if topic != ALL_TOPICS]
 
 
 def _is_topic_of_scopes(topic: object, allowed_scopes: Sequence[object]) -> bool:
