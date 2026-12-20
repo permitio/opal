@@ -132,14 +132,14 @@ def _assert_names(text: str, topics: list[str], shown: int, suffix: str) -> None
 
 
 def _token(**claims: Any) -> str:
-    """A token the server accepts, signed when the test runs."""
+    """A token the server accepts for an hour, longer than a run of all the tests."""
     now = int(time.time())
     payload = {
         "sub": uuid4().hex,
         "aud": AUDIENCE,
         "iss": ISSUER,
         "iat": now,
-        "exp": now + 300,
+        "exp": now + 3600,
         **claims,
     }
     return jwt.encode(payload, PRIVATE_KEY, algorithm="RS256")
