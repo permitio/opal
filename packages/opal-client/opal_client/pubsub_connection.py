@@ -3,6 +3,7 @@
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, override
 
 import websockets
@@ -23,8 +24,13 @@ HANDSHAKE_REFUSED_STATUSES = (401, 403)
 # the close code a websocket endpoint sends for a message over its size limit
 CLOSE_MESSAGE_TOO_BIG = 1009
 # the close code opal-server gives a reason with: the token expired, or the
-# server refused what the client published
+# server refused what the client subscribed to or published
 _CLOSE_POLICY_VIOLATION = 1008
+# the longest wait after a refusal: a client refused for what it publishes still
+# gets its updates in between
+_MAX_REFUSAL_WAIT_SECONDS = 30
+# a refusal that follows a connection that lasted longer is a first one again
+_SETTLED_CONNECTION_SECONDS = 60
 
 
 def handshake_refused_status(error: BaseException) -> int | None:
@@ -100,12 +106,62 @@ def pubsub_retry_config(server_url: str) -> dict[str, Any]:
     }
 
 
+class _Refusals:
+    """The server's refusals of one pub/sub client, whose every connection is a handler of its own.
+
+    The library connects again at once when a connection closes. After a
+    refusal the client waits first, up to a second and then twice as long each
+    time, and logs a reason the server repeats at DEBUG.
+    """
+
+    def __init__(self) -> None:
+        self._reason: str | None = None
+        self._longest_wait = 1
+        self._connect_at = 0.0
+
+    async def wait(self) -> None:
+        """Waits until the client may connect again."""
+        await asyncio.sleep(max(self._connect_at - asyncio.get_running_loop().time(), 0))
+
+    def forget(self) -> None:
+        """Has the next refusal be a first one."""
+        self._reason = None
+        self._longest_wait = 1
+
+    def add(self, reason: str) -> None:
+        """Logs a refusal, and sets the wait that follows it."""
+        longest = self._longest_wait
+        wait = random.uniform(longest / 2, longest)  # noqa: S311  # jitter, not cryptography
+        logger.log(
+            "DEBUG" if reason == self._reason else "WARNING",
+            "The server closed the pub/sub connection: {reason}. The client waits at least "
+            "{wait:.1f}s to connect again; the same reason logs at DEBUG until a connection lasts.",
+            reason=reason,
+            wait=wait,
+        )
+        self._reason = reason
+        self._longest_wait = min(longest * 2, _MAX_REFUSAL_WAIT_SECONDS)
+        self._connect_at = asyncio.get_running_loop().time() + wait
+
+
 class _PubSubWebSocketHandler(WebSocketsClientHandler):
     """The RPC library's websocket handler, logging why a connection was closed.
 
     It logs a message the client drops for its size, and the reason the server
-    gives when it closes the connection itself.
+    gives when it refuses the client, which then waits before it connects again.
     """
+
+    def __init__(self, refusals: _Refusals) -> None:
+        super().__init__()
+        self._refusals = refusals
+        self._connected_at = 0.0
+
+    @override
+    async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+        """Connects to ``uri``, after the wait that follows a refusal."""
+        await self._refusals.wait()
+        await super().connect(uri, **connect_kwargs)
+        self._connected_at = asyncio.get_running_loop().time()
 
     @override
     async def recv(self) -> str | bytes | None:
@@ -121,6 +177,9 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
         try:
             return await websocket.recv()
         except websockets.exceptions.ConnectionClosed as closed:
+            lasted = asyncio.get_running_loop().time() - self._connected_at
+            if lasted > _SETTLED_CONNECTION_SECONDS:
+                self._refusals.forget()
             if closed.sent is not None and closed.sent.code == CLOSE_MESSAGE_TOO_BIG:
                 logger.warning(
                     "Closed the pub/sub connection on a message from the server "
@@ -134,10 +193,7 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
                     reason=closed.sent.reason,
                 )
             if closed.rcvd is not None and closed.rcvd.code == _CLOSE_POLICY_VIOLATION:
-                logger.warning(
-                    "The server closed the pub/sub connection: {reason}",
-                    reason=closed.rcvd.reason,
-                )
+                self._refusals.add(closed.rcvd.reason)
             # as the library's handler: a closed connection ends the reader
             return None
 
@@ -147,15 +203,15 @@ def pubsub_connect_kwargs() -> dict[str, Any]:
 
     Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
     0 for none) and a handler that logs a message dropped for its size, and the
-    reason the server gives for refusing the client.
+    reason the server gives for refusing the client, and waits after a refusal.
 
     Returns:
-        Keyword arguments to give ``PubSubClient``.
+        Keyword arguments to give one ``PubSubClient``, which its connections share.
     """
     limit = opal_client_config.PUBSUB_MAX_MESSAGE_BYTES
     return {
         "max_size": limit if limit > 0 else None,
-        "websocket_client_handler_cls": _PubSubWebSocketHandler,
+        "websocket_client_handler_cls": partial(_PubSubWebSocketHandler, _Refusals()),
     }
 
 

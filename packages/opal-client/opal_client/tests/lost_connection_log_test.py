@@ -16,7 +16,7 @@ from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_client.pubsub_connection import _PubSubWebSocketHandler
+from opal_client.pubsub_connection import pubsub_connect_kwargs
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
 from websockets.asyncio.server import ServerConnection, serve
@@ -136,7 +136,7 @@ async def test_the_client_warns_of_the_reason_the_server_refuses_it_with(
 
     async with serve(close, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        connection = _PubSubWebSocketHandler()
+        connection = pubsub_connect_kwargs()["websocket_client_handler_cls"]()
         await connection.connect(f"ws://127.0.0.1:{port}")
         with capture_logs() as logs:
             message = await asyncio.wait_for(connection.recv(), 30)

@@ -986,6 +986,10 @@ names that are gone are under [Removed](#removed).
   a publish, it closed the connection with code 1000 and no reason, as in a normal close. It now
   uses code 1008 and a reason that names the setting or the token claim to change, which opal-client
   logs as a WARNING. A 0.9 client connects again as before.
+- **opal-client waits before it connects again to a server that refused it.** It connected again at
+  once, many times a second, and logged the reason each time. It now waits a random time of up to a
+  second, twice as long after each refusal that follows, 30 seconds at most, and logs a reason that
+  repeats at DEBUG. A connection that lasted over a minute starts both again.
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error
