@@ -55,7 +55,7 @@ import random
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -271,7 +271,53 @@ class BroadcasterDownError(ConnectionError):
     """The stock broadcaster could not connect to its backbone."""
 
 
-class StockBroadcaster(EventBroadcaster):
+#: How long the stock broadcaster's first listener waits for the backbone to take its
+#: subscription; past it the backbone counts as down.
+LISTEN_TIMEOUT_SECONDS = 10.0
+
+
+class _ForwardingBroadcaster(EventBroadcaster):
+    """A broadcaster that hands each incoming broadcast to the internal notifier."""
+
+    async def _handle_broadcast_event(self, event: Event) -> None:
+        """Forward one incoming broadcast to the internal notifier.
+
+        The library's own handling would log a malformed broadcast with its
+        payload, which can carry DataUpdate fetcher headers.
+        """
+        try:
+            notification = BroadcastNotification.model_validate_json(event.message)
+        except ValidationError as exc:
+            # The ValidationError text quotes the rejected input, i.e. the raw
+            # broadcast payload, which can carry DataUpdate fetcher headers.
+            # Log only where and why validation failed.
+            logger.error(  # noqa: TRY400  # the error, and so a traceback, quotes the payload
+                "Dropping malformed incoming broadcast: {count} validation error(s) at {errors}",
+                count=exc.error_count(),
+                errors=[(error["loc"], error["type"]) for error in exc.errors()],
+            )
+            return
+        try:
+            # Avoid re-publishing our own broadcasts
+            if notification.notifier_id != self._id:
+                logger.debug(
+                    "Handling incoming broadcast event: {}",
+                    {"topics": notification.topics, "src": notification.notifier_id},
+                )
+                task = asyncio.create_task(
+                    self._notifier.notify(
+                        notification.topics,
+                        notification.data,
+                        notifier_id=self._id,
+                    )
+                )
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+        except Exception:
+            logger.exception("Failed handling incoming broadcast")
+
+
+class StockBroadcaster(_ForwardingBroadcaster):
     """The library's broadcaster, for a server with BROADCAST_RECONNECT_ENABLED off.
 
     The library counts a listener before it starts the reader for the first
@@ -284,6 +330,11 @@ class StockBroadcaster(EventBroadcaster):
     leaves, and a reader that ends closes the broadcaster's channel, whoever
     uses it. So a reader started meanwhile would lose its channel: here it
     starts once the old one has ended.
+
+    The library subscribes to the backbone in the reader, after the listener
+    is let in. A pooled connection (Postgres) can look open and be dead, so
+    the listener was let in with a reader that never read. Here the first
+    listener waits until the backbone has taken the subscription.
     """
 
     # The reader task, which the library leaves unannotated.
@@ -301,30 +352,84 @@ class StockBroadcaster(EventBroadcaster):
         Raises:
             BroadcasterDownError: the backbone cannot be reached.
         """
-        if self._subscription_task is None:
-            try:
-                if self._last_reader is not None:
-                    await asyncio.wait({self._last_reader})
-                if self.listening_broadcast_channel is None:
-                    # Here rather than in the library, which logs each failure at ERROR.
-                    await self._connect_listening_channel()
-            except BaseException:
-                self._listen_count = 0
-                raise
-        await super().start_reader_task()
-        self._last_reader = self._subscription_task
-        return self._subscription_task
+        if self._subscription_task is not None:
+            return self._subscription_task
+        try:
+            if self._last_reader is not None:
+                await asyncio.wait({self._last_reader})
+            channel = self.listening_broadcast_channel
+            if channel is None:
+                # Here rather than in the library, which logs each failure at ERROR.
+                channel = await self._connect_listening_channel()
+            reader = await self._start_reader(channel)
+        except BaseException:
+            self._listen_count = 0
+            raise
+        self._subscription_task = reader
+        return reader
 
-    async def _connect_listening_channel(self) -> None:
-        channel = self._broadcast_type(self._broadcast_url)
+    async def _connect_listening_channel(self) -> Broadcast:
+        channel = cast("Broadcast", self._broadcast_type(self._broadcast_url))
         try:
             await channel.connect()
         except Exception as error:
             raise BroadcasterDownError(describe_error(error)) from error
         self.listening_broadcast_channel = channel
+        return channel
+
+    async def _start_reader(self, channel: Broadcast) -> asyncio.Task[None]:
+        """A reader on ``channel``, once the backbone has taken its subscription.
+
+        Raises:
+            BroadcasterDownError: the backbone refused the subscription, or did not
+                take it in time.
+        """
+        subscribed = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
+        reader = asyncio.create_task(self._read(channel, subscribed))
+        self._last_reader = reader
+        try:
+            await asyncio.wait({subscribed}, timeout=LISTEN_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            reader.cancel()
+            raise
+        if not subscribed.done():
+            reader.cancel()
+            message = f"the backbone took no subscription in {LISTEN_TIMEOUT_SECONDS:g} seconds"
+            raise BroadcasterDownError(message)
+        error = subscribed.exception()
+        if error is not None:
+            raise error
+        return reader
+
+    async def _read(self, channel: Broadcast, subscribed: asyncio.Future[None]) -> None:
+        """Subscribe, say so on ``subscribed``, and hand on each broadcast until the end.
+
+        Like the library's reader, it disconnects the channel as it ends.
+        """
+        try:
+            async with channel.subscribe(channel=self._channel) as subscriber:
+                subscribed.set_result(None)
+                # The library annotates Subscriber.__aiter__ as returning an Optional.
+                async for event in subscriber:  # ty: ignore[not-iterable]
+                    await self._handle_broadcast_event(event)
+                logger.info("No more events to read from subscriber (underlying connection closed)")
+        except Exception as error:
+            if subscribed.done():
+                raise
+            subscribed.set_exception(BroadcasterDownError(describe_error(error)))
+        finally:
+            if self.listening_broadcast_channel is channel:
+                self.listening_broadcast_channel = None
+            try:
+                await channel.disconnect()
+            except Exception as error:  # noqa: BLE001  # its connection may be dead already
+                logger.debug(
+                    "Disconnecting the broadcast listening channel failed: {error}",
+                    error=describe_error(error),
+                )
 
 
-class ReconnectingBroadcaster(EventBroadcaster):
+class ReconnectingBroadcaster(_ForwardingBroadcaster):
     """An ``EventBroadcaster`` whose listener reconnects instead of dying.
 
     It also buffers outbound broadcasts that failed for a transport reason,
@@ -1383,43 +1488,6 @@ class ReconnectingBroadcaster(EventBroadcaster):
             raise
         except Exception:
             logger.exception("Broadcaster on_give_up callback failed")
-
-    async def _handle_broadcast_event(self, event: Event) -> None:
-        """Forward one incoming broadcast to the internal notifier.
-
-        Mirrors the base class' per-event handling; kept here so the
-        reconnect loop above stays readable.
-        """
-        try:
-            notification = BroadcastNotification.model_validate_json(event.message)
-        except ValidationError as exc:
-            # The ValidationError text quotes the rejected input, i.e. the raw
-            # broadcast payload, which can carry DataUpdate fetcher headers.
-            # Log only where and why validation failed.
-            logger.error(  # noqa: TRY400  # the error, and so a traceback, quotes the payload
-                "Dropping malformed incoming broadcast: {count} validation error(s) at {errors}",
-                count=exc.error_count(),
-                errors=[(error["loc"], error["type"]) for error in exc.errors()],
-            )
-            return
-        try:
-            # Avoid re-publishing our own broadcasts
-            if notification.notifier_id != self._id:
-                logger.debug(
-                    "Handling incoming broadcast event: {}",
-                    {"topics": notification.topics, "src": notification.notifier_id},
-                )
-                task = asyncio.create_task(
-                    self._notifier.notify(
-                        notification.topics,
-                        notification.data,
-                        notifier_id=self._id,
-                    )
-                )
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
-        except Exception:
-            logger.exception("Failed handling incoming broadcast")
 
     async def _safe_disconnect_channel(self, channel: Broadcast | None) -> None:
         if channel is not None:
