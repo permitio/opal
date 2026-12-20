@@ -6,6 +6,7 @@ told until the callbacks have taken it, by this source or by the next one on the
 """
 
 import asyncio
+import re
 import resource
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import (
@@ -60,6 +61,7 @@ class _Source(BasePolicySource):
         super().__init__("https://policy.example", clone, polling_interval)
         self.pushed: list[str] = []
         self.down = False
+        self.why_down = "the remote is down"
         self.checks = 0
         #: What the callbacks were told, as (old head, new head).
         self.told: list[tuple[str, str]] = []
@@ -74,8 +76,7 @@ class _Source(BasePolicySource):
     async def _check_for_changes(self) -> None:
         self.checks += 1
         if self.down:
-            msg = "the remote is down"
-            raise ConnectionError(msg)
+            raise ConnectionError(self.why_down)
         while self.pushed:
             _commit(Path(self.local_clone_path), self.pushed.pop(0))
         await self._tell_of_new_policy()
@@ -189,6 +190,55 @@ async def test_a_failed_check_is_made_again_until_one_succeeds(
     assert "the remote is down" in error["message"]
     assert error["exception"] is None
     assert len(_lines(logs, "INFO", "works again")) == 1
+
+
+@pytest.mark.asyncio
+async def test_checks_that_keep_failing_say_so_again_every_ten_minutes(clone: Path) -> None:
+    """Who looks at the log hours after the first failure sees that they fail, and since when."""
+    source = _Source(clone, polling_interval=100)
+    with capture_records() as logs:
+        async with _running(source) as clock:
+            source.down = True
+            for checks in range(2, 21):  # half an hour
+                clock.advance(100)
+                await _checked(source, checks)
+            source.down = False
+            clock.advance(100)
+            await _checked(source, 21)
+
+    errors = _lines(logs, "ERROR", "the remote is down")
+    assert len(errors) == 4
+    (works_again,) = _lines(logs, "INFO", "works again")
+    times = {
+        re.findall(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\S*", line)[0] for line in [*errors, works_again]
+    }
+    assert len(times) == 1
+
+
+@pytest.mark.asyncio
+async def test_checks_that_fail_for_another_reason_say_so_at_once(clone: Path) -> None:
+    """How long git ran, or curl waited, is no other reason."""
+    source = _Source(clone)
+    reasons = [
+        "git fetch ran for 120 seconds and was stopped",
+        "git fetch ran for 119.5 seconds and was stopped",
+        "Failed to connect to git.example port 443 after 75003 ms: Timeout was reached",
+        "Failed to connect to git.example port 443 after 75121 ms: Timeout was reached",
+        "The requested URL returned error: 503",
+        "The requested URL returned error: 403",
+        "The requested URL returned error: 403",
+    ]
+    with capture_records() as logs:
+        async with _running(source):
+            source.down = True
+            for source.why_down in reasons:
+                with pytest.raises(ConnectionError):
+                    await source.check_for_changes()
+
+    errors = _lines(logs, "ERROR", "fail")
+    told = [reason for reason in reasons if any(reason in error for error in errors)]
+    assert told == [reasons[0], reasons[2], reasons[4], *reasons[5:]]
+    assert len(errors) == 4
 
 
 @pytest.mark.asyncio

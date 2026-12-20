@@ -1,7 +1,10 @@
 import asyncio
 import contextlib
 import os
+import re
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from git import GitCommandError, InvalidGitRepositoryError, NoSuchPathError, Reference, Repo
@@ -18,6 +21,22 @@ OnPolicyFailureCallback = Callable[[Exception], Awaitable[object]]
 # keeps as long as the ref is there. The next source on the clone, in another
 # worker or after a restart, reads it. It is no branch, and no fetch touches it.
 _ANNOUNCED_REF = "refs/opal/announced"
+
+# How long checks that fail for one reason go on before the log says so again.
+_STILL_FAILING_SECONDS = 600
+# The times and sizes in an error, which differ from one try to the next.
+_MEASURES = re.compile(r"\d+(\.\d+)?(?= *(ms|milliseconds|s|seconds|bytes)\b)")
+
+
+@dataclass
+class _FailingChecks:
+    """The checks that failed since the last one that worked."""
+
+    since: str
+    count: int = 0
+    #: What the log last said at ERROR, and when on the event loop's clock.
+    reason: str | None = None
+    logged_at: float = 0
 
 
 class BasePolicySource:
@@ -52,8 +71,7 @@ class BasePolicySource:
         # At most one check runs and one waits (check_for_changes).
         self._update_lock = asyncio.Lock()
         self._check_waiting = False
-        # The checks that failed since the last one that succeeded.
-        self._failed_checks = 0
+        self._failing: _FailingChecks | None = None
         self._check_ended = asyncio.Event()
         # The commit the callbacks were last told of, once it is read (_read_told).
         self._told: str | None = None
@@ -87,7 +105,8 @@ class BasePolicySource:
 
         A check that fails raises its error, and a source that runs makes it
         again (_keep_checking). The first that fails is logged at ERROR, and
-        the first that works again at INFO.
+        again every 10 minutes while they fail, and at once when the reason
+        changes. The first that works again is logged at INFO.
         """
         if self._check_waiting:
             logger.debug("A policy check is already waiting; this one joins it")
@@ -101,23 +120,40 @@ class BasePolicySource:
             await self._read_told()
             await self._check_for_changes()
         except Exception as error:
-            self._failed_checks += 1
-            log = logger.error if self._failed_checks == 1 else logger.debug
-            log(
-                "The check for a new policy failed, and is made again until it works: {error}",
-                error=describe_error(error),
-            )
+            self._log_failed_check(describe_error(error))
             raise
         else:
-            if self._failed_checks:
+            if self._failing is not None:
                 logger.info(
-                    "The check for a new policy works again, after {count} that failed",
-                    count=self._failed_checks,
+                    "The check for a new policy works again, after {count} that failed since "
+                    "{since}",
+                    count=self._failing.count,
+                    since=self._failing.since,
                 )
-            self._failed_checks = 0
+            self._failing = None
         finally:
             self._update_lock.release()
             self._check_ended.set()
+
+    def _log_failed_check(self, error: str) -> None:
+        now = asyncio.get_running_loop().time()
+        if self._failing is None:
+            since = datetime.now(UTC).astimezone().isoformat(sep=" ", timespec="seconds")
+            self._failing = _FailingChecks(since)
+        failing = self._failing
+        failing.count += 1
+        reason = _MEASURES.sub("", error)
+        log = logger.debug
+        if reason != failing.reason or now - failing.logged_at >= _STILL_FAILING_SECONDS:
+            failing.reason, failing.logged_at = reason, now
+            log = logger.error
+        log(
+            "The check for a new policy has failed since {since} (tries: {count}), and is made "
+            "again until it works: {error}",
+            since=failing.since,
+            count=failing.count,
+            error=error,
+        )
 
     async def _check_for_changes(self) -> None:
         """One check of the remote, under ``_update_lock``.
@@ -175,9 +211,9 @@ class BasePolicySource:
     def _seconds_to_the_next_check(self) -> float | None:
         """None when only a webhook asks for the next one."""
         polling = self._polling_interval if self._polling_interval > 0 else None
-        if not self._failed_checks:
+        if self._failing is None:
             return polling
-        retry = retry_wait(self._failed_checks - 1)
+        retry = retry_wait(self._failing.count - 1)
         return retry if polling is None else min(retry, polling)
 
     async def _read_told(self) -> None:

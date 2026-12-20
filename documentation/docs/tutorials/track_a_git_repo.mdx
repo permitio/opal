@@ -257,6 +257,7 @@ A fetch that takes longer than
 With polling on or off, the server checks the repository once when it starts. After a check that
 failed it checks again by itself, after a random wait that grows up to 2 minutes, until one
 succeeds: a push made while the server or the git service was down still reaches the clients.
+While the checks fail, the server logs an ERROR every 10 minutes, with the reason and since when.
 
 A server that only polls still takes webhooks on `POST /webhook`, so it needs
 `OPAL_POLICY_REPO_WEBHOOK_SECRET` too: set any random secret of at least 16 characters

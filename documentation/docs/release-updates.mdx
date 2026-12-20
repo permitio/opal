@@ -1079,9 +1079,10 @@ names that are gone are under [Removed](#removed).
   fetch that failed after a webhook, or a push while the server was down, left every client on the
   old policy until the next push. The server now checks the policy repository, or the API bundle
   source, once when it starts, and after a check that failed it checks again by itself until one
-  succeeds, after a random wait that grows up to 2 minutes. It logs one ERROR when the checks start
-  to fail, in place of `Error occurred during polling task` for each poll, and an INFO line when
-  they work again. An update that it could not tell the clients of, or was stopped before it did, is told by the next
+  succeeds, after a random wait that grows up to 2 minutes. It logs an ERROR when the checks start
+  to fail, again every 10 minutes while they do, and at once when the reason changes, in place of
+  `Error occurred during polling task` for each poll, and an INFO line when they work again. An
+  update that it could not tell the clients of, or was stopped before it did, is told by the next
   check, or when the server starts again on the same clone. With metrics on, the new gauge
   `opal_server.policy_repo.fetch_age_seconds` grows while a policy repository cannot be fetched
   ([Policy repository metrics](/tutorials/monitoring_opal#policy-repository-metrics)).
