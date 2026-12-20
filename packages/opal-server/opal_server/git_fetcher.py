@@ -4449,6 +4449,14 @@ def diff_base_commit(repo: Repo, base_hash: str | None, head: GitCommit) -> GitC
     return base_commit if in_history else None
 
 
+# How long a server worker counts a commit its clone has not reached as held since a request first
+# sent it as base_hash: a fetch since then that did not bring the commit shows that the branch does
+# not hold it. It is five times opal-client's longest wait between two retries, as a retry can
+# reach a worker that has not seen the commit yet, and starts that worker's count. Not for good: a
+# commit that a force push took off the branch can be pushed again.
+HELD_COMMIT_SECONDS = 600.0
+
+
 def base_hash_not_reached(repo: Repo, base_hash: str | None, head: GitCommit) -> bool:
     """Return whether the clone, at ``head``, has not reached a client's ``base_hash``.
 

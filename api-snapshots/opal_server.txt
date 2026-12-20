@@ -322,6 +322,7 @@ opal_server.git_fetcher:GitRepackIncompleteError class (RuntimeError)
 opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs)
 opal_server.git_fetcher:GitRepackIncompleteError.packs attribute
 opal_server.git_fetcher:GitScopeOpInFlightError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
+opal_server.git_fetcher:HELD_COMMIT_SECONDS attribute
 opal_server.git_fetcher:HostReserveSemaphore class ()
 opal_server.git_fetcher:HostReserveSemaphore.__init__ function (slots, *, several_hosts=..., per_host=...)
 opal_server.git_fetcher:HostReserveSemaphore.acquire async function (hosts=...)

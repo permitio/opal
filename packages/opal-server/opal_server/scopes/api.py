@@ -66,6 +66,7 @@ from opal_server.git_cli import (
     take_clone_lock,
 )
 from opal_server.git_fetcher import (
+    HELD_COMMIT_SECONDS,
     BranchHeadNotFoundError,
     BranchHeadObjectMissingError,
     CloneNotPopulatedError,
@@ -232,7 +233,7 @@ _FreshClaimKey = tuple[str, str, str]
 # other's out.
 _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # When a request on this worker first sent a base_hash the clone had not
-# reached, within the wait before (its _FreshClaimKey and the base_hash ->
+# reached, within HELD_COMMIT_SECONDS before (its _FreshClaimKey and the base_hash ->
 # epoch seconds), for _first_held: a fetch of the branch that started after it
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
@@ -881,12 +882,14 @@ async def _fresh_fetch_outcome(
             return "disconnected"
 
 
-def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: float) -> float:
+def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float) -> float:
     """When a request on this worker first sent ``base_hash`` for ``key``.
 
     When a request on this worker first sent ``base_hash`` for ``key``,
-    within ``wait`` seconds before ``asked_at`` (this request's time, epoch
-    seconds): a client held that commit then.
+    within HELD_COMMIT_SECONDS before ``asked_at`` (this request's time,
+    epoch seconds): a client held that commit then. Longer than a request
+    waits for a fetch, so that a fetch which outlasts that wait counts for
+    the client's retry.
 
     So a fetch of the branch that started after it, and did not bring the
     commit, shows that the branch does not hold it (a force push took it
@@ -898,7 +901,7 @@ def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: floa
     """
     entry = (key, base_hash)
     first = _ahead_first_held.get(entry)
-    if first is None or not (0 <= asked_at - first < wait):
+    if first is None or not (0 <= asked_at - first < HELD_COMMIT_SECONDS):
         first = asked_at
     _ahead_first_held[entry] = first
     _ahead_first_held.move_to_end(entry)
@@ -2296,7 +2299,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 (scope_id, fetcher.clone_source_id, fetcher.branch),
                 cast("str", base_hash),
                 asked_at,
-                _bounded_fresh_fetch_wait(),
             )
         if base_hash is None or base_hash == "" or ahead:
             fresh = await _fresh_fetch_wait(
@@ -2365,7 +2367,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                         (scope_id, fetcher.clone_source_id, fetcher.branch),
                         base_hash,
                         asked_at,
-                        _bounded_fresh_fetch_wait(),
                     ),
                 )
         except CloneNotPopulatedError as exc:

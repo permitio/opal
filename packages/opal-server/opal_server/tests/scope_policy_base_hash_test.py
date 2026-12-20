@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pygit2
 import pytest
+from opal_client.update_retry import MAX_RETRY_WAIT_SECONDS
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyBundle
 from opal_server import git_fetcher
@@ -386,6 +387,38 @@ async def test_a_branch_a_force_push_moved_back_gets_the_full_bundle_after_one_f
     _assert_full_at(r, first)
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["fetched"]
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_slower_than_the_wait_counts_for_opal_client_s_next_retry(
+    tmp_path: Path,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: Emitted,
+) -> None:
+    """A force push took the client's commit off the branch, and the fetch outlasts the wait.
+
+    The client is told to retry, and the fetch ends after that. The client's retry, the longest
+    wait of opal-client later, gets the full bundle, though the fetch it asks for outlasts its
+    wait as well.
+
+    Mutation: forgetting the first request once the wait is over answers every retry with a 503.
+    """
+    bed, origin, head = await _bed(tmp_path, git_http, make_origin)
+    gone = origin.commit("master")
+    origin.repo.references["refs/heads/master"].set_target(head)
+    r, _ = await _get_held(bed, base_hash=gone)
+    _assert_told_to_retry(r)
+    await bed.service.sync_scope(scope_id="live", force_fetch=True)
+    _age_claims(MAX_RETRY_WAIT_SECONDS)
+    for held in scopes_api._ahead_first_held:
+        scopes_api._ahead_first_held[held] -= MAX_RETRY_WAIT_SECONDS
+
+    r, _ = await _get_held(bed, base_hash=gone)
+
+    _assert_full_at(r, head)
+    assert _published(bed) == [_SYNC, _SYNC]
+    assert _outcomes(emitted) == ["timeout", "timeout"]
 
 
 @pytest.mark.asyncio

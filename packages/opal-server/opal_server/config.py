@@ -1241,7 +1241,7 @@ class OpalServerConfig(Confi):
         "has reached it; the full bundle when the head still has not reached it "
         "after a fetch of the branch that succeeded and started after this request, "
         "or after an earlier request with the same base_hash on the same server "
-        "worker within this many seconds (a force push took that commit off the "
+        "worker within the last 10 minutes (a force push took that commit off the "
         "branch, or it was never the repository's, as for every client of a scope "
         "that a PUT /scopes has moved to another repository); else (the fetch failed "
         "or did not end in time, the request was shed, or the fetch it took started "

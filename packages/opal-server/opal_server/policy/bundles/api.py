@@ -26,7 +26,11 @@ from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.security import PeerType
 from opal_server.config import PolicySourceTypes, opal_server_config
-from opal_server.git_fetcher import base_hash_not_reached, diff_base_commit
+from opal_server.git_fetcher import (
+    HELD_COMMIT_SECONDS,
+    base_hash_not_reached,
+    diff_base_commit,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -40,16 +44,10 @@ router = APIRouter()
 # reached its base_hash, and how long a worker waits before it asks for another
 # pull for such clients: the pull it asked for is on its way.
 _RETRY_AFTER_SECONDS = 5
-# How long a worker counts a base_hash the clone has not reached as held since a
-# request first sent it (_first_held): longer than opal-client's five tries of
-# a bundle take by default (random waits of at most 2, 4, 8 and 10 seconds), so
-# that the pull its first try was told to wait for counts for every later try.
-# Not for good: a commit a force push took off the branch can be pushed again.
-_FIRST_HELD_SECONDS = 60.0
 # How many base_hashes a worker keeps (_first_held): the oldest go first.
 _FIRST_HELD_MAX = 10_000
 # When a request on this worker first sent a base_hash the clone had not
-# reached, within _FIRST_HELD_SECONDS before (epoch seconds, as the clone's
+# reached, within HELD_COMMIT_SECONDS before (epoch seconds, as the clone's
 # fetch record is dated). Event-loop only.
 _first_held_at: OrderedDict[str, float] = OrderedDict()
 
@@ -282,9 +280,9 @@ async def get_input_paths_or_throw(
 
 
 def _first_held(base_hash: str, now: float) -> float:
-    """When a request on this worker first sent ``base_hash``, within _FIRST_HELD_SECONDS.
+    """When a request on this worker first sent ``base_hash``, within HELD_COMMIT_SECONDS.
 
-    That is within _FIRST_HELD_SECONDS before ``now`` (this request's time,
+    That is within HELD_COMMIT_SECONDS before ``now`` (this request's time,
     epoch seconds): a client held that commit then, so it was pushed before.
 
     So a fetch dated after it, which still did not bring the commit, shows
@@ -292,7 +290,7 @@ def _first_held(base_hash: str, now: float) -> float:
     the retries of the first one included.
     """
     first = _first_held_at.get(base_hash)
-    if first is None or not (0 <= now - first < _FIRST_HELD_SECONDS):
+    if first is None or not (0 <= now - first < HELD_COMMIT_SECONDS):
         first = now
     _first_held_at[base_hash] = first
     _first_held_at.move_to_end(base_hash)
