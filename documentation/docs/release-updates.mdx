@@ -951,8 +951,9 @@ names that are gone are under [Removed](#removed).
 - **A stop no longer cuts a commit in two.** Turning the server connection off
   (`POST /opal-server/connectivity/disable`), or stopping the client, while it wrote a commit to the
   policy store left the store with a part of it, and with the connection off it stayed so. The
-  client now writes the commit to its end first, for up to 10 seconds. It also waits for the
-  reports it is sending to the update callbacks, which were lost.
+  client now writes the commit to its end first, and only then exports the last backup of offline
+  mode and stops the inline engine. It also waits for the reports it is sending to the update
+  callbacks, which were lost. All this gets 10 seconds, also when the engine does not answer.
 - **The inline OPA can serve TLS with a private CA or client certificates.** The client's start
   check ignored `OPAL_POLICY_STORE_TLS_CA` and the client certificate settings, so the client never
   became ready.
@@ -1036,7 +1037,7 @@ names that are gone are under [Removed](#removed).
 - **The client stops cleanly while its inline engine is down.** When the engine had just ended, the
   stop failed with a `ProcessLookupError`, or the client started the engine once more.
 - **No inline engine outlives the client, or runs beside its successor.** On a stop, the client waits
-  for the engine to end, and kills it when it still runs 12 seconds later. A stop while the engine
+  for the engine to end, and kills it when it still runs 8 seconds later. A stop while the engine
   was being started left it running. When
   [`OPAL_INLINE_OPA_EXEC_PATH`](/getting-started/configuration#opal_inline_opa_exec_path) is a
   script, the end of the script ends what it started too, and the client starts the script again.

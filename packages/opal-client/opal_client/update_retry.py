@@ -113,19 +113,17 @@ def _http_status(error: BaseException) -> int | None:
     return None
 
 
-async def run_to_end(writes: Coroutine[Any, Any, None], longest_wait: float | None = None) -> None:
+async def run_to_end(writes: Coroutine[Any, Any, None]) -> None:
     """Awaits ``writes``, and when the caller is cancelled, still lets them end first.
 
-    Args:
-        writes: What to await.
-        longest_wait: How many seconds they get to end in then, before they are cancelled too.
-            None for as long as they take.
+    When the caller is cancelled once more, they are cancelled too.
     """
     task = asyncio.create_task(writes)
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:
-        await asyncio.wait({task}, timeout=longest_wait)
-        task.cancel()
-        await asyncio.wait({task})
+        try:
+            await asyncio.wait({task})
+        finally:
+            task.cancel()
         raise

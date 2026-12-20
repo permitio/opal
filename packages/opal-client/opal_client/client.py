@@ -72,6 +72,13 @@ def configure_rpc_library_logs() -> None:
         logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
 
 
+# How long a stop waits for the updates that are being written and the reports that are being sent,
+# and in offline mode for the last backup. The engine is stopped after that, for up to
+# _LONGEST_STOP_SECONDS of engine/runner.py: together they have to end before gunicorn kills the
+# client, GUNICORN_GRACEFUL_TIMEOUT seconds (20 by default) after its SIGTERM.
+_LONGEST_LAST_WRITES_SECONDS = 10
+
+
 class OpalClient:
     """The OPAL client: keeps a policy store up to date and serves the client's API."""
 
@@ -559,24 +566,19 @@ class OpalClient:
             self._stop_requested.clear()
             self._start_background_task(self.start_client_background_tasks())
 
-        async def shutdown_event() -> None:
-            if self.offline_mode_enabled:
-                await self.backup_store()
-
-            await self.stop_client_background_tasks()
-
         # Event handlers, not a lifespan: FastAPI skips event handlers once an app has a
         # lifespan, and the PDP adds its own to this app. add_event_handler is what the
         # deprecated on_event decorator calls.
         app.router.add_event_handler("startup", startup_event)
-        app.router.add_event_handler("shutdown", shutdown_event)
+        app.router.add_event_handler("shutdown", self.stop_client_background_tasks)
         return app
 
-    def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> None:
+    def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Runs the coroutine in a task the client keeps a reference to until it is done."""
         task = asyncio.create_task(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _run_or_delay_for_engine_runner(
         self, callback: Callable[[], Awaitable[None]]
@@ -611,7 +613,11 @@ class OpalClient:
         await self._run_or_delay_for_engine_runner(self.launch_policy_store_dependent_tasks)
 
     async def stop_client_background_tasks(self) -> None:
-        """Stops all background tasks (called on shutdown event)."""
+        """Stops all background tasks (called on shutdown event), in offline mode with a backup.
+
+        The engine is stopped last: it still takes the updates that are being written, and the
+        backup has them.
+        """
         logger.info("stopping background tasks...")
         self._stop_requested.set()
 
@@ -620,10 +626,6 @@ class OpalClient:
             await self.policy_store.stop_liveness_probe()
         except Exception:
             logger.exception("error while stopping policy store liveness probe")
-
-        # stopping opa runner
-        if self.engine_runner:
-            await self.engine_runner.stop()
 
         # cancel pending enable task if any
         if self._enable_task and not self._enable_task.done():
@@ -634,9 +636,14 @@ class OpalClient:
 
         # stopping updater tasks (each updater runs a pub/sub client)
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
-        await self._stop_updaters()
+        await self._finish_updates()
 
-        # what is left: the periodic backup, and a start that did not get to its end
+        # stopping opa runner
+        if self.engine_runner:
+            await self.engine_runner.stop()
+
+        # what is left: the periodic backup, and a start or last updates that did not get to
+        # their end
         for task in self._background_tasks:
             task.cancel()
         await asyncio.gather(*self._background_tasks, return_exceptions=True)
@@ -780,6 +787,30 @@ class OpalClient:
                     await task
         self._updater_tasks = []
 
+    async def _finish_updates(self) -> asyncio.Task[None]:
+        """Stops the updaters, and in offline mode backs up what they stored.
+
+        Returns:
+            The task that does it. It is cancelled, but may not have ended yet, when it took
+            longer than _LONGEST_LAST_WRITES_SECONDS, as with an engine that does not answer.
+        """
+
+        async def stop_and_back_up() -> None:
+            await self._stop_updaters()
+            if self.offline_mode_enabled:
+                await self.backup_store()
+
+        finishing = self._start_background_task(stop_and_back_up())
+        _, late = await asyncio.wait({finishing}, timeout=_LONGEST_LAST_WRITES_SECONDS)
+        if late:
+            logger.warning(
+                "The updates, reports and backup that were being written did not end within "
+                "{seconds} seconds: cancelling them",
+                seconds=_LONGEST_LAST_WRITES_SECONDS,
+            )
+            finishing.cancel()
+        return finishing
+
     async def disable_opal_server_connectivity(self) -> bool:
         """Runtime disable: stop updaters, enter isolated mode.
 
@@ -796,9 +827,7 @@ class OpalClient:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._enable_task
                 self._enable_task = None
-            await self._stop_updaters()
-            if self.offline_mode_enabled:
-                await self.backup_store()
+            await asyncio.wait({await self._finish_updates()})
             return True
 
     async def enable_opal_server_connectivity(self) -> bool:

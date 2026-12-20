@@ -6,6 +6,7 @@ not reachable, so the pub/sub clients keep trying to connect.
 """
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
@@ -15,9 +16,10 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.callbacks.register import CallbacksRegister
-from opal_client.client import OpalClient
+from opal_client.client import _LONGEST_LAST_WRITES_SECONDS, OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
+from opal_client.engine.runner import _LONGEST_STOP_SECONDS
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataUpdateReport
@@ -25,6 +27,7 @@ from opal_common.schemas.data import DataUpdateReport
 if TYPE_CHECKING:
     from aiofiles.threadpool.text import AsyncTextIOWrapper
 
+START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
 STUCK = 30
 NO_SERVER = "ws://127.0.0.1:1/ws"
 
@@ -91,6 +94,14 @@ def client(monkeypatch: pytest.MonkeyPatch) -> OpalClient:
     monkeypatch.setattr(opal_client_config, "SERVER_PUBSUB_URL", NO_SERVER)
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_ENABLED", False)
     return OpalClient(policy_store=_Store())
+
+
+def test_a_stop_ends_before_gunicorn_kills_the_client() -> None:
+    """The image's gunicorn kills a worker that takes longer, and the engine would run on."""
+    [graceful_timeout] = re.findall(r"GUNICORN_GRACEFUL_TIMEOUT:-(\d+)", START_SH.read_text())
+
+    longest_stop = _LONGEST_LAST_WRITES_SECONDS + _LONGEST_STOP_SECONDS
+    assert longest_stop <= int(graceful_timeout) - 2
 
 
 @pytest.mark.asyncio

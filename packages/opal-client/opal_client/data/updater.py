@@ -597,17 +597,17 @@ class DataUpdater:
     async def stop(self) -> None:
         """Cleanly shuts down the DataUpdater.
 
-        - Ends the retries of entries that were not saved.
         - Disconnects the Pub/Sub client.
         - Stops polling tasks.
         - Cancels the subscriber background task.
-        - Stops the data fetcher and callback reporter.
+        - Stops the data fetcher.
+        - Ends the retries of entries that were not saved.
+        - Waits for what is being saved and reported, and cancels it when this is cancelled.
+        - Stops the callback reporter.
         """
         self._stopping = True
         self._stop_requested.set()
         logger.info("Stopping data updater")
-
-        await self._stop_retries()
 
         if self._client is not None:
             try:
@@ -631,9 +631,13 @@ class DataUpdater:
         for fetcher in {self._data_fetcher, self._retry_fetcher}:
             await fetcher.stop()
 
-        # Wait for the updates and the reports that run: these need the callbacks reporter
-        await self._tasks.shutdown()
-        await self._callbacks_reporter.stop()
+        try:
+            await self._stop_retries()
+            # Wait for the updates and the reports that run: these need the callbacks reporter
+            await self._tasks.shutdown()
+        finally:
+            await self._tasks.shutdown(force=True)
+            await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
         """Blocks until the Pub/Sub subscriber task completes.
@@ -968,11 +972,13 @@ class DataUpdater:
 
     async def _stop_retries(self) -> None:
         """Ends the retry task, once the entry it is writing is written, and forgets the rest."""
-        if self._retries.task is not None:
-            self._retries.task.cancel()
-            await asyncio.gather(self._retries.task, return_exceptions=True)
-        self._pending.clear()
-        self._retries = _Retries()
+        try:
+            if self._retries.task is not None:
+                self._retries.task.cancel()
+                await asyncio.gather(self._retries.task, return_exceptions=True)
+        finally:
+            self._pending.clear()
+            self._retries = _Retries()
 
     async def _run_retries(self) -> None:
         """Fetches again what is pending, as it comes due, until nothing is."""

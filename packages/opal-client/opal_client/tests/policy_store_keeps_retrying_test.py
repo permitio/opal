@@ -27,7 +27,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client import update_retry
 from opal_client.config import opal_client_config
-from opal_client.policy import updater as updater_module
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.opa_client import OpaClient
@@ -446,14 +445,22 @@ async def test_a_stop_waits_for_the_commit_that_is_written(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_comes_due")
 async def test_a_client_that_was_stopped_while_it_stored_a_policy_undoes_it_too(
-    monkeypatch: pytest.MonkeyPatch, policy_server: _PolicyServer, opa: _Opa
+    policy_server: _PolicyServer, opa: _Opa
 ) -> None:
-    """The engine does not answer, so the stop does not wait until the whole policy is in it."""
-    monkeypatch.setattr(updater_module, "_LONGEST_STORE_ON_STOP_SECONDS", 0)
+    """The engine does not answer, and the client no longer waits for the stop."""
     client = _Client(opa)
     async with client.handling_updates():
         await client.update()
         await _hold_the_store_of_the_next_commit(client, policy_server, opa)
+        updates = client.updater._policy_update_task
+        assert updates is not None
+        stop = asyncio.create_task(client.updater.stop())
+        await _until(lambda: updates.cancelling() > 0)
+        stop.cancel()
+        async with asyncio.timeout(STUCK):
+            await asyncio.wait({stop})
+        assert stop.cancelled()
+        assert updates.done()
     assert opa.policies["rbac.rego"] == NEXT["rbac.rego"]
     assert client.updater.has_half_stored_bundle
 

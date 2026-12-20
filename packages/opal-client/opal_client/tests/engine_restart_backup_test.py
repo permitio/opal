@@ -242,6 +242,24 @@ async def test_after_a_restart_the_servers_policy_and_data_replace_the_backups(
     assert await engine.policies() == NEW_POLICIES
 
 
+@pytest.mark.asyncio
+async def test_a_stop_during_a_commit_backs_up_the_whole_commit(
+    client: OpalClient, backup: Path
+) -> None:
+    """The engine is stopped last, so that it takes the commit and is exported with it."""
+    policy_updater = client.policy_updater or None
+    assert policy_updater is not None
+    await policy_updater.trigger_update_policy(force_full_update=True)
+
+    async def is_written() -> bool:
+        return policy_updater.has_half_stored_bundle
+
+    await _until(is_written)
+    await client.stop_client_background_tasks()
+
+    assert json.loads(backup.read_text()) == {"policies": NEW_POLICIES, "data": OLD["data"]}  # noqa: ASYNC240  # a small local file
+
+
 @pytest.mark.usefixtures("client")
 @pytest.mark.asyncio
 async def test_a_backup_that_cannot_be_loaded_does_not_stop_the_refetch(

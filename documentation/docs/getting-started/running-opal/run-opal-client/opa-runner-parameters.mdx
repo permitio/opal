@@ -78,7 +78,7 @@ Opal client can be configured to maintain a local backup file, enabling to resto
 
 - Use `OPAL_OFFLINE_MODE_ENABLED=true` to enable storing and loading from backup file.
 - The backup file is stored to `OPAL_STORE_BACKUP_PATH` (default value is `/opal/backup/opa.json`) - make sure its directory is mapped to a meaningful mount point
-- The backup is exported on SIGTERM (on container graceful shutdown), and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s). Only a whole policy replaces it. The last backup is kept, with a WARNING, while OPA has no policy yet after it started or restarted, neither from the backup nor from the server, and while it has only a part of a commit: one that is being written, or one with a file that OPA refused, until it takes a newer commit whole.
+- The backup is exported on SIGTERM (on container graceful shutdown), after the update that is being written, and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s). Only a whole policy replaces it. The last backup is kept, with a WARNING, while OPA has no policy yet after it started or restarted, neither from the backup nor from the server, and while it has only a part of a commit: one that is being written, or one with a file that OPA refused, until it takes a newer commit whole.
 - When only OPA restarts, the client takes the policies from the backup file and the data from its own memory, which also has what was written since the last backup. When the client restarts, both come from the file.
 
 When the client successfully loads the backup, it would report being ready even if server connection isn't established (thus considered operating at "offline mode")

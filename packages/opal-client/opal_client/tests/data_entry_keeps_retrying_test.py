@@ -710,9 +710,7 @@ async def test_stop_ends_a_retry_that_waits_for_its_source(client: _Client) -> N
     assert client.store.document == {}
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("quick_retries")
-async def test_stop_lets_a_retry_write_the_newer_data_back(client: _Client) -> None:
+async def _hold_a_retry_that_writes_the_newer_data_back(client: _Client) -> None:
     """The older document is in the store, and the newer part of it is being written again."""
     client.sources.documents[USERS] = {"alice": {"role": "old"}, "bob": {}}
     client.sources.failing[USERS] = OSError("down")
@@ -723,6 +721,12 @@ async def test_stop_lets_a_retry_write_the_newer_data_back(client: _Client) -> N
     async with asyncio.timeout(STUCK):
         await client.store.holding.wait()
 
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_stop_lets_a_retry_write_the_newer_data_back(client: _Client) -> None:
+    await _hold_a_retry_that_writes_the_newer_data_back(client)
+
     stopping = asyncio.create_task(client.updater.stop())
     await loop_turns()
     assert not stopping.done()
@@ -731,6 +735,33 @@ async def test_stop_lets_a_retry_write_the_newer_data_back(client: _Client) -> N
         await stopping
 
     assert client.store.document == {"users": {"alice": {"role": "admin"}, "bob": {}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_a_stop_that_is_cancelled_cuts_the_write_of_a_retry(client: _Client) -> None:
+    await _hold_a_retry_that_writes_the_newer_data_back(client)
+    retries = client.updater._retries.task
+    assert retries is not None
+    subscriber = asyncio.create_task(asyncio.sleep(3600))
+    client.updater._subscriber_task = subscriber
+    report = asyncio.Event()
+    client.updater._tasks.add_task(report.wait())
+
+    stopping = asyncio.create_task(client.updater.stop())
+    await loop_turns()
+    assert subscriber.cancelled()  # the server's updates end before the wait for the write
+    stopping.cancel()
+    async with asyncio.timeout(STUCK):
+        await asyncio.wait({stopping})
+
+    assert stopping.cancelled()
+    assert retries.done()
+    assert client.updater._retries.task is None
+    assert not client.updater._tasks._tasks
+    client.store.release.set()
+    await loop_turns()
+    assert client.store.document == {"users": {"alice": {"role": "old"}, "bob": {}}}
 
 
 @pytest.mark.asyncio

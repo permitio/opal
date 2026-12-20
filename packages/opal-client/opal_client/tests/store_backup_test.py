@@ -28,6 +28,7 @@ from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.tests.redaction_fixtures import capture_logs
 
@@ -38,7 +39,7 @@ EMPTY = {"policies": {}, "data": {}}
 class _Store(MockPolicyStoreClient):
     """A store that exports ``content``, and refuses backups and bundles while ``refusing``.
 
-    It writes a bundle only once ``release`` is set.
+    It writes a bundle or a data entry, and exports, only once ``release`` is set.
     """
 
     def __init__(self, content: object = EXPORT) -> None:
@@ -49,9 +50,20 @@ class _Store(MockPolicyStoreClient):
         self.release = asyncio.Event()
         self.release.set()
 
+    async def _answer(self) -> None:
+        self.writing.set()
+        await self.release.wait()
+
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+        await self._answer()
         await writer.write(json.dumps(self.content))
+
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
+        await self._answer()
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
@@ -61,8 +73,7 @@ class _Store(MockPolicyStoreClient):
 
     @override
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
-        self.writing.set()
-        await self.release.wait()
+        await self._answer()
         if self.refusing:
             msg = "the store refused a policy"
             raise RuntimeError(msg)
@@ -379,6 +390,48 @@ async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_com
         await disabling
 
     assert _content(good_backup) == store.content
+
+
+@pytest.mark.parametrize("ending", ["stop", "disconnect"])
+@pytest.mark.parametrize("held", ["policy", "data", "export"])
+@pytest.mark.asyncio
+async def test_an_engine_that_does_not_answer_holds_no_stop_up(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path, held: str, ending: str
+) -> None:
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 0.1)
+    store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    policy_updater = _policy_updater(monkeypatch, store)
+    data_updater = DataUpdater(
+        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+    )
+    client = _client(store, good_backup, policy_updater=policy_updater, data_updater=data_updater)
+    tasks = asyncio.all_tasks()
+    store.release.clear()
+    if held == "policy":
+        policy_updater._policy_update_task = asyncio.create_task(
+            policy_updater.handle_policy_updates()
+        )
+        await policy_updater.trigger_update_policy()
+        policy_updater._tasks.add_task(asyncio.sleep(3600))  # a report that is being sent
+    elif held == "data":
+        await data_updater.callbacks_reporter.start()
+        entry = DataSourceEntry(url="", data={"bob": "viewer"}, dst_path="/users")
+        await data_updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
+
+    async with asyncio.timeout(10):
+        if held != "export":
+            await store.writing.wait()
+        with capture_logs() as logs:
+            if ending == "stop":
+                await client.stop_client_background_tasks()
+            else:
+                await client.disable_opal_server_connectivity()
+
+    assert store.writing.is_set()
+    assert [line for line in logs.text if "did not end within 0.1 seconds" in line]
+    assert asyncio.all_tasks() == tasks
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
 
 
 @pytest.mark.asyncio

@@ -47,9 +47,11 @@ _HEALTH_CHECKS_BEFORE_ERROR = 30
 # longest one. An engine that ran for longer than that is started again at once.
 _LONGEST_RESTART_WAIT_SECONDS = 10
 
-# An engine that is stopped has this long to end before it is killed: a little longer than the 10
-# seconds that OPA gives the requests it is answering.
-_LONGEST_STOP_SECONDS = 12
+# An engine that is stopped has this long to end before it is killed. OPA gives the requests it is
+# answering up to 10 seconds, but a client that is stopped has to end within gunicorn's graceful
+# timeout, and may have waited for the last updates first: see _LONGEST_LAST_WRITES_SECONDS in
+# client.py. An engine that outlives its client runs on with no one to stop it.
+_LONGEST_STOP_SECONDS = 8
 
 # How long the client reads on after the engine ended. A process that the engine started, and that
 # still runs, can hold the output open for good.

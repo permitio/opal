@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self
 
@@ -42,10 +41,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
     from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
     from opal_client.utils import SslContextKwargs
-
-#: How long a stop waits for a bundle that is being stored, which would else be left half stored.
-#: An engine that does not answer must not hold the stop up for longer.
-_LONGEST_STORE_ON_STOP_SECONDS = 10
 
 
 @dataclass
@@ -297,7 +292,8 @@ class PolicyUpdater:
     async def stop(self) -> None:
         """Stops the policy updater, once the bundle that is being stored is in the store.
 
-        It waits for that for _LONGEST_STORE_ON_STOP_SECONDS at most.
+        When this is cancelled while it waits for that, or for the reports that are being sent,
+        it cancels them too.
         """
         self._stopping = True
         self._stop_requested.set()
@@ -321,17 +317,18 @@ class PolicyUpdater:
 
         await self._data_fetcher.stop()
 
-        # stop queue handling
-        if self._policy_update_task is not None:
-            self._policy_update_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._policy_update_task
+        try:
+            # stop queue handling
+            if self._policy_update_task is not None:
+                self._policy_update_task.cancel()
+                await asyncio.gather(self._policy_update_task, return_exceptions=True)
+            # the reports that are sent need the callbacks reporter
+            await self._tasks.shutdown()
+        finally:
             self._policy_update_task = None
-        self._missed_fetch = None
-
-        # the reports that are sent need the callbacks reporter
-        await self._tasks.shutdown()
-        await self._callbacks_reporter.stop()
+            self._missed_fetch = None
+            await self._tasks.shutdown(force=True)
+            await self._callbacks_reporter.stop()
 
     async def wait_until_done(self) -> None:
         """Waits until the pub/sub subscriber task ends."""
@@ -408,9 +405,7 @@ class PolicyUpdater:
             if retry_may_help(err):
                 self._fetch_again_later(directories, "fetched")
         else:
-            await run_to_end(
-                self._store_fetched_bundle(bundle, directories), _LONGEST_STORE_ON_STOP_SECONDS
-            )
+            await run_to_end(self._store_fetched_bundle(bundle, directories))
             return
         await self._store_bundle(None, bundle_error)
 
@@ -488,10 +483,7 @@ class PolicyUpdater:
                 )
             return
         try:
-            await run_to_end(
-                self._store_fetched_bundle(bundle, missed.directories),
-                _LONGEST_STORE_ON_STOP_SECONDS,
-            )
+            await run_to_end(self._store_fetched_bundle(bundle, missed.directories))
         except Exception as err:
             if self._missed_fetch is None:
                 raise
