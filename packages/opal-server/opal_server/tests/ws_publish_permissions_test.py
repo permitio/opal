@@ -43,11 +43,9 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.utils import get_authorization_header
-from opal_server import pubsub as pubsub_module
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.pubsub import PubSub, _refuse_publishes_outside_peer_topics
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
-from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.pubsub_topic_limits_test import _fake_channel, _methods_for
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
@@ -717,41 +715,6 @@ async def test_a_refusal_on_the_tokens_own_scope_cuts_each_long_topic() -> None:
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
     _assert_cut(line["message"], topics)
     _assert_cut(_refusal_text(refusal), topics)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("client_publishes_off")
-async def test_a_client_that_retries_logs_one_warning_a_minute(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each retry is refused, on a connection of its own; another token has its own WARNING."""
-    clock = ManualClock()
-    monkeypatch.setattr(pubsub_module, "time", TimeWith(clock))
-    pubsub = _pubsub()
-    start = clock.now
-    levels: list[tuple[str, float, str]] = []
-    for sub, seconds in [
-        ("client-1", 0),
-        ("client-1", 1),
-        ("client-2", 30),
-        ("client-1", 59),
-        ("client-1", 60),
-        ("client-1", 61),
-    ]:
-        clock.now = start + seconds
-        publisher = _publisher(pubsub, sub=sub, peer_type="client", allowed_scopes=["tenant-a"])
-        with capture_records() as logs, pytest.raises(Unauthorized):
-            await publisher.publish([A_DATA], {})
-        [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
-        levels.append((sub, seconds, line["level"].name))
-    assert levels == [
-        ("client-1", 0, "WARNING"),
-        ("client-1", 1, "DEBUG"),
-        ("client-2", 30, "WARNING"),
-        ("client-1", 59, "DEBUG"),
-        ("client-1", 60, "WARNING"),
-        ("client-1", 61, "DEBUG"),
-    ]
 
 
 def test_client_tokens_may_not_publish_updates_by_default(

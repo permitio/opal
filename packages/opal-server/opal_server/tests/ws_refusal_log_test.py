@@ -1,14 +1,15 @@
-"""The server logs a WARNING when it refuses a ``/ws`` peer a topic its token may not name.
+"""The server logs each ``/ws`` call it refuses, and no peer can fill the log with them.
 
-That is a topic outside the token's ``permitted_topics`` claim, or the scope purge channel, which no
-peer may use. The WARNING names the topics, the reason and the client, and comes at most once for a
-connection and a reason, and once a minute for a token and a reason: a refused client may call
-again, or connect again, many times a second. The refusals between log at DEBUG.
+A refusal is a WARNING (an ERROR for an update too big for the backbone) that says what was refused
+and what to change. It comes at most once for a connection and a reason, and once a minute for a
+token and a reason: a refused client may call again, or connect again, many times a second. The
+refusals between log at DEBUG.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import pytest
 import websockets
@@ -17,8 +18,10 @@ from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_common.authentication.types import JWTClaims
 from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_common.utils import get_authorization_header
-from opal_server import pubsub as pubsub_module
+from opal_server import ws_refusals
 from opal_server.config import opal_server_config
+from opal_server.pubsub import PubSub
+from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.scoped_topic_subscriptions_test import (
     TIMEOUT,
     _app,
@@ -28,6 +31,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
+from opal_server.tests.ws_refusal_reasons_test import REFUSED, Refused
 from websockets.asyncio.client import ClientConnection
 
 PURGE_CHANNEL = opal_server_config.SCOPES_PURGE_CHANNEL
@@ -39,6 +43,14 @@ DATASOURCE = {"peer_type": "datasource"}
 def running_server_log(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refusals close the connection, as in a running server."""
     _log_as_a_running_server(monkeypatch)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The clock by which the server remembers the refusals it logged."""
+    clock = ManualClock()
+    monkeypatch.setattr(ws_refusals, "time", TimeWith(clock))
+    return clock
 
 
 @asynccontextmanager
@@ -64,8 +76,103 @@ async def _refused(peer: ClientConnection, method: str, topics: list[str]) -> No
 
 
 def _levels(logs: CapturedRecords) -> list[str]:
-    """The level of each refusal logged."""
-    return [line["level"].name for line in starting_with(logs.emitted, "Refused a pub/sub call")]
+    """The level of each refusal that the server's own modules logged."""
+    modules = ("opal_server.pubsub", "opal_server.data.data_update_publisher")
+    return [
+        line["level"].name
+        for line in logs.emitted
+        if line["name"] in modules and "refused" in line["message"].lower()
+    ]
+
+
+async def _levels_of(pubsub: PubSub, calls: Sequence[tuple[str, Refused]]) -> list[str]:
+    """The level of each of ``calls``, a token and its refused call, each on its own connection."""
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            for token, refused in calls:
+                async with _connected(host, token) as peer:
+                    await peer.send(refused.message())
+                    await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+    return _levels(logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", REFUSED.values(), ids=REFUSED.keys())
+async def test_a_client_that_connects_again_at_once_logs_one_warning_a_minute(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, refused: Refused
+) -> None:
+    """As a 0.9 client does. Another token's refusal is a WARNING of its own."""
+    pubsub = refused.server(monkeypatch)
+    token = _token(**refused.claims)
+    again = [(token, refused)]
+
+    at_once = await _levels_of(pubsub, again * 3)
+    clock.now += 59
+    within_the_minute = await _levels_of(pubsub, again)
+    clock.now += 1
+    after_it = await _levels_of(pubsub, again * 2)
+    of_another_token = await _levels_of(pubsub, [(_token(**refused.claims), refused)])
+
+    assert at_once == [refused.level, "DEBUG", "DEBUG"]
+    assert within_the_minute == ["DEBUG"]
+    assert after_it == [refused.level, "DEBUG"]
+    assert of_another_token == [refused.level]
+
+
+LONG_TOPIC = REFUSED["a long topic"]
+LARGE_PUBLISH = REFUSED["publish too large for a client"]
+LARGE_UPDATE = REFUSED["update too large"]
+TOO_BIG_FOR_THE_BACKBONE = REFUSED["update too large for the backbone"]
+MANY_TOPICS = REFUSED["too many topics in a call"]
+MANY_TOPICS_HELD = REFUSED["too many topics held"]
+NO_LIST = REFUSED["topics that are no list"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [replace(LONG_TOPIC, topics=["t" * length]) for length in (6, 7, 8)],
+        [replace(LARGE_PUBLISH, data="x" * size) for size in (101, 102, 103)],
+        [replace(LARGE_UPDATE, data="x" * size) for size in (101, 102, 103)],
+        [replace(TOO_BIG_FOR_THE_BACKBONE, data="x" * size) for size in (8001, 8002, 8003)],
+        [replace(MANY_TOPICS, topics=[f"t{n}" for n in range(count)]) for count in (2, 3, 4)],
+        [replace(MANY_TOPICS_HELD, topics=[f"t{n}" for n in range(count)]) for count in (2, 3, 4)],
+        [replace(NO_LIST, topics=topics) for topics in ({"t": 1}, 1, [1])],
+    ],
+    ids=[
+        "topic lengths",
+        "publish sizes",
+        "update sizes",
+        "broadcast sizes",
+        "topics in a call",
+        "topics held",
+        "kinds of topics",
+    ],
+)
+async def test_what_the_peer_sends_makes_no_new_reason(
+    monkeypatch: pytest.MonkeyPatch, calls: list[Refused]
+) -> None:
+    """Else a peer could fill the log, and the server's memory, with a new number in each call."""
+    token = _token(**calls[0].claims)
+
+    levels = await _levels_of(calls[0].server(monkeypatch), [(token, call) for call in calls])
+
+    assert levels == [calls[0].level, "DEBUG", "DEBUG"]
+
+
+@pytest.mark.asyncio
+async def test_each_reason_has_a_warning_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Such as the two limits of a peer's topics, whose lines read alike."""
+    in_a_call = replace(MANY_TOPICS, method="subscribe", topics=["a", "b", "c"])
+    held = replace(MANY_TOPICS_HELD, topics=["a", "b"])
+    monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE", 2)
+    pubsub = held.server(monkeypatch)
+    token = _token(**held.claims)
+
+    levels = await _levels_of(pubsub, [(token, in_a_call), (token, held), (token, in_a_call)])
+
+    assert levels == ["WARNING", "WARNING", "DEBUG"]
 
 
 @pytest.mark.asyncio
@@ -126,37 +233,20 @@ async def test_long_topics_and_a_long_client_id_are_cut() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_connection_gets_one_warning_for_each_reason(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_connection_gets_one_warning_for_each_reason(clock: ManualClock) -> None:
     """Even when each refusal comes over a minute after the one before.
 
     A publish that does not wait is refused once the call has been answered, so the connection
     stays open and the client can go on.
     """
-    monkeypatch.setattr(pubsub_module, "_REFUSED_TOKEN_MEMORY_SECONDS", 0)
-
     with capture_records() as logs:
         async with _serving(_app(_pubsub())) as host, _connected(host, _token(**PERMITTED)) as peer:
             for calls, topic in enumerate(["other", "another", PURGE_CHANNEL, PURGE_CHANNEL], 1):
+                clock.now += 61
                 await _call(peer, "publish", [topic], data={}, sync=False)
                 await _wait_for(lambda calls=calls: len(_levels(logs)) == calls)
 
     assert _levels(logs) == ["WARNING", "DEBUG", "WARNING", "DEBUG"]
-
-
-@pytest.mark.asyncio
-async def test_a_client_that_connects_again_at_once_gets_no_second_warning() -> None:
-    """As a 0.9 client does; another token's refusal is a WARNING of its own."""
-    token = _token(**PERMITTED)
-
-    with capture_records() as logs:
-        async with _serving(_app(_pubsub())) as host:
-            for used in [token, token, token, _token(**PERMITTED)]:
-                async with _connected(host, used) as peer:
-                    await _refused(peer, "subscribe", ["other"])
-
-    assert _levels(logs) == ["WARNING", "DEBUG", "DEBUG", "WARNING"]
 
 
 @pytest.mark.asyncio

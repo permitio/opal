@@ -14,6 +14,7 @@ from opal_server.pubsub_resilience import (
     backbone_is_postgres,
     topics_for_log,
 )
+from opal_server.ws_refusals import log_refusal
 
 if TYPE_CHECKING:
     from opal_common.schemas.data import DataUpdate
@@ -143,7 +144,8 @@ def check_data_update_size(topics: list[str], size: int) -> None:
     if max_bytes > 0:
         if size <= max_bytes:
             return
-        logger.warning(
+        log_refusal(
+            "OPAL_DATA_UPDATE_MAX_BYTES",
             "Refused a data update on topics {topics}: it is {size} bytes as JSON, "
             "more than OPAL_DATA_UPDATE_MAX_BYTES ({max_bytes})",
             topics=topics_for_log(topics),
@@ -263,10 +265,12 @@ def refuse_too_big_for_the_backbone(topics: list[str], payload: object) -> None:
     size = max((_broadcast_bytes(topic, payload) for topic in topics), default=0)
     if size < POSTGRES_NOTIFY_MAX_BYTES:
         return
-    logger.error(
+    log_refusal(
+        "an update too big for the backbone",
         "A data update on topics {topics} is {size} bytes as a broadcast, too big "
         "for Postgres's NOTIFY (less than {limit} bytes), the broadcaster backbone: "
         "refused, nothing published",
+        level="ERROR",
         topics=topics_for_log(topics),
         size=size,
         limit=POSTGRES_NOTIFY_MAX_BYTES,

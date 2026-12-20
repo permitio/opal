@@ -11,11 +11,13 @@ from typing import Any
 
 import pytest
 import websockets
+from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_common.authentication.types import JWTClaims
 from opal_common.config import opal_common_config
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
+from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     B_DATA,
@@ -42,11 +44,39 @@ class Refused:
     told: str
     data: object = None
     settings: dict[str, Any] = field(default_factory=dict)
+    #: The level the server logs it at, when it logs no such refusal at DEBUG.
+    level: str = "WARNING"
+
+    def message(self) -> str:
+        """The call, as the peer sends it."""
+        arguments = {"topics": self.topics}
+        if self.method == "publish":
+            arguments["data"] = self.data
+        call = RpcRequest(method=self.method, arguments=arguments, call_id="1")
+        return RpcMessage(request=call).model_dump_json()
+
+    def server(self, monkeypatch: pytest.MonkeyPatch) -> PubSub:
+        """A server with the settings that have it refuse the call."""
+        for setting, value in self.settings.items():
+            if setting != "BROADCAST_URI":
+                monkeypatch.setattr(opal_server_config, setting, value)
+        pubsub = _pubsub()
+        # Read at each publish too; set once the server is made, which would connect to it.
+        if "BROADCAST_URI" in self.settings:
+            monkeypatch.setattr(opal_server_config, "BROADCAST_URI", self.settings["BROADCAST_URI"])
+        return pubsub
 
 
 REFUSED = {
     "publish on a topic of no scope": Refused("publish", ["policy_data"], CLIENT, "datasource"),
     "publish on another scope's topic": Refused("publish", [B_DATA], SCOPED_CLIENT, "datasource"),
+    "publish on its own scope's topic": Refused(
+        "publish",
+        [A_DATA],
+        SCOPED_CLIENT,
+        "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE",
+        settings={"WS_CLIENT_PUBLISH_IN_OWN_SCOPE": False},
+    ),
     "publish too large for a client": Refused(
         "publish",
         [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL],
@@ -70,6 +100,7 @@ REFUSED = {
         "Postgres",
         data="x" * 8000,
         settings={"BROADCAST_URI": "postgres://db.example/opal"},
+        level="ERROR",
     ),
     "subscribe to a scope without the claim": Refused(
         "subscribe", [A_DATA], CLIENT, "allowed_scopes", settings={"SCOPES": True}
@@ -90,6 +121,7 @@ REFUSED = {
     "subscribe to the purge channel": Refused(
         "subscribe", [opal_server_config.SCOPES_PURGE_CHANNEL], DATASOURCE, "opal-server's own"
     ),
+    "subscribe to every topic": Refused("subscribe", [ALL_TOPICS], DATASOURCE, "opal-server's own"),
     "topics that are no list": Refused("subscribe", {"policy_data": 1}, CLIENT, "list of strings"),
     "a long topic": Refused(
         "subscribe",
@@ -121,26 +153,15 @@ async def test_a_refused_peer_is_told_what_to_change(
     monkeypatch: pytest.MonkeyPatch, refused: Refused
 ) -> None:
     _log_as_a_running_server(monkeypatch)
-    limits = {name: value for name, value in refused.settings.items() if name != "BROADCAST_URI"}
-    for setting, value in limits.items():
-        monkeypatch.setattr(opal_server_config, setting, value)
-    pubsub = _pubsub()
-    # Read at each publish too; set once the server is made, which would connect to it.
-    if "BROADCAST_URI" in refused.settings:
-        monkeypatch.setattr(opal_server_config, "BROADCAST_URI", refused.settings["BROADCAST_URI"])
-    arguments = {"topics": refused.topics}
-    if refused.method == "publish":
-        arguments["data"] = refused.data
-    call = RpcRequest(method=refused.method, arguments=arguments, call_id="1")
     token = _token(**refused.claims)
 
     async with (
-        _serving(_app(pubsub)) as host,
+        _serving(_app(refused.server(monkeypatch))) as host,
         websockets.connect(
             f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
         ) as peer,
     ):
-        await peer.send(RpcMessage(request=call).model_dump_json())
+        await peer.send(refused.message())
         await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
 
     assert peer.close_code == 1008
