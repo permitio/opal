@@ -160,6 +160,10 @@ def _remove_stale_index_lock(clone_path: str) -> None:
         os.remove(lock)  # noqa: PTH107  # str paths: see above
 
 
+class EmptyBundleError(ValueError):
+    """A policy bundle with no file to commit."""
+
+
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local git.
 
@@ -242,7 +246,7 @@ class TarFileToLocalGitExtractor:
             TarSafeError: the bundle has a member, or a link target,
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
-            ValueError: the bundle has no member outside a .git folder, or the
+            EmptyBundleError: the bundle has no member outside a .git folder, or the
                 add pattern matches no file in it.
             Exception: the commit failed.
         """
@@ -297,7 +301,7 @@ class TarFileToLocalGitExtractor:
             and that of the new commit (None if none was made).
 
         Raises:
-            ValueError: the add pattern matches no file in ``work_tree``:
+            EmptyBundleError: the add pattern matches no file in ``work_tree``:
                 nothing, or only folders that hold no file.
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))  # noqa: PTH118, PTH211  # str paths: see above
@@ -318,7 +322,7 @@ class TarFileToLocalGitExtractor:
                     "policy bundle; set it to a glob pattern, relative to the "
                     "bundle's root, that matches the bundle's files"
                 )
-                raise ValueError(msg)
+                raise EmptyBundleError(msg)
             if prev_commit is not None and index.write_tree() == prev_commit.tree:
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
@@ -384,7 +388,7 @@ class TarFileToLocalGitExtractor:
             TarSafeError: a member, or a link target, is outside ``path``,
                 a member is a device, or a hard link's target is not a regular
                 file extracted before it; nothing is extracted.
-            ValueError: the bundle has no member outside a .git folder.
+            EmptyBundleError: the bundle has no member outside a .git folder.
         """
         with (
             LimitedBundle(self.tmp_bundle_path, self.max_unpacked_bytes, self.max_files) as bundle,
@@ -397,7 +401,7 @@ class TarFileToLocalGitExtractor:
                     "The policy bundle has no file outside a .git folder; "
                     "check what the bundle server serves"
                 )
-                raise ValueError(msg)
+                raise EmptyBundleError(msg)
             if len(kept) < len(members):
                 logger.warning(
                     "Leaving out {count} policy bundle member(s) in a .git folder "

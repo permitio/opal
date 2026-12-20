@@ -643,6 +643,7 @@ opal_common.git_utils.repo_cloner:RepoCloner.path attribute
 opal_common.git_utils.repo_cloner:RepoCloner.url attribute
 opal_common.git_utils.repo_cloner:TRY_TIMEOUT_FETCH_TIMEOUTS attribute
 opal_common.git_utils.tar_file_to_local_git_extractor module
+opal_common.git_utils.tar_file_to_local_git_extractor:EmptyBundleError class (ValueError)
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_COMMAND_CONFIG attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_FOLDER attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor class ()
@@ -988,7 +989,8 @@ opal_common.sources.api_policy_source:ApiPolicySource.token_id attribute
 opal_common.sources.api_policy_source:BundleHash attribute
 opal_common.sources.api_policy_source:DEFAULT_MAX_BUNDLE_BYTES attribute
 opal_common.sources.api_policy_source:FetchResult attribute
-opal_common.sources.api_policy_source:PolicyBundleTooLargeError class (ValueError)
+opal_common.sources.api_policy_source:PolicyBundleRefusedError class (ValueError)
+opal_common.sources.api_policy_source:PolicyBundleTooLargeError class (opal_common.sources.api_policy_source.PolicyBundleRefusedError)
 opal_common.sources.base_policy_source module
 opal_common.sources.base_policy_source:BasePolicySource class ()
 opal_common.sources.base_policy_source:BasePolicySource.__init__ function (remote_source_url, local_clone_path, polling_interval=...)

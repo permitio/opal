@@ -657,6 +657,8 @@ names that are gone are under [Removed](#removed).
   `_on_new_policy(old, new)`: the callbacks get the commit they were last told of, and the clone's
   head. `RepoCloner.clone` leaves the working tree empty for `BranchTracker` to check out, and
   `BranchTracker.checkout` returns nothing, where it returned git's output.
+  `ApiPolicySource.api_update_policy` makes one try and raises its error, where it tried until
+  the bundle server answered: `check_for_changes` sees to the next try.
 - **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on some functions of
   the three packages, mostly of opal-client and opal-server, for a type that is imported only for
   type checkers. `inspect.signature()` still reads every method of `Confi`, `BaseFetchProvider`,
@@ -1086,6 +1088,11 @@ names that are gone are under [Removed](#removed).
   check, or when the server starts again on the same clone. With metrics on, the new gauge
   `opal_server.policy_repo.fetch_age_seconds` grows while a policy repository cannot be fetched
   ([Policy repository metrics](/tutorials/monitoring_opal#policy-repository-metrics)).
+- **A bundle server that fails is asked less often, and fills the log no more.** An API policy
+  source asked it again every 5 seconds, each time with an ERROR and a traceback, `Failed to update
+  policy from remote API bundle server`. Its checks now wait and log as those of a policy repository
+  do, above. A bundle that was refused is not downloaded again while the bundle server answers with
+  its `ETag`.
 - **Webhooks and polls share one check of the policy repository.** Outside scopes mode, however many
   come during a fetch, one more fetch follows it. A webhook that comes during the first clone waits
   for it, where its check failed.

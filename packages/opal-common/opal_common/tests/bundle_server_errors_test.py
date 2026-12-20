@@ -223,12 +223,10 @@ async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path: Pat
     async with _server(_redirect_loop) as server:
         source = _bundle_source(server, tmp_path)
         with capture_logs() as logs, pytest.raises(aiohttp.TooManyRedirects) as exc_info:
-            await source.fetch_policy_bundle_from_api_source(
-                str(server.make_url("")).rstrip("/"), FAKE_KEY
-            )
+            await source.check_for_changes()
 
     assert FAKE_KEY in repr(exc_info.value)  # what the log line must not render
-    assert "server connection error: TooManyRedirects" in logs.combined
+    assert "is made again until it works: TooManyRedirects" in logs.combined
     assert FAKE_KEY not in logs.combined
 
 
@@ -245,11 +243,9 @@ async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
             capture_logs() as logs,
             pytest.raises(ValueError, match="unexpected response code"),
         ):
-            await source.fetch_policy_bundle_from_api_source(
-                str(server.make_url("")).rstrip("/"), FAKE_KEY
-            )
+            await source.check_for_changes()
 
-    assert "unexpected server connection error: UnexpectedStatusError" in logs.combined
+    assert "is made again until it works: UnexpectedStatusError" in logs.combined
     assert FAKE_KEY not in logs.combined
     warnings = [line for line in logs.text if "Unexpected response code 500" in line]
     assert len(warnings) == 1

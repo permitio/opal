@@ -2,33 +2,40 @@
 
 With ``POLICY_SOURCE_TYPE=API``, a bundle the server refuses, or fails to
 commit, leaves the last policy served by ``GET /policy``; the next check
-fetches the bundle again and applies it once it can be.
+asks for the bundle again and applies it once it can be.
 """
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import io
 import os
 import re
 import tarfile
+import zlib
 from collections.abc import Generator
 from contextlib import contextmanager
+from logging import WARNING
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientConnectionError, web
 from aiohttp.test_utils import BaseTestServer, TestServer
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import PubSubEndpoint
 from git import Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
-from opal_common.security.tarsafe import TarSafeError
-from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLargeError
+from opal_common.sources.api_policy_source import (
+    ApiPolicySource,
+    PolicyBundleRefusedError,
+    PolicyBundleTooLargeError,
+)
+from opal_common.tests.log_capture import capture_records
 from opal_common.topics.publisher import TopicPublisher
 from opal_server.config import PolicyBundleServerType, opal_server_config
 from opal_server.policy.bundles.api import router
@@ -70,12 +77,15 @@ class BundleServer:
         self.requests = 0
         # Send the bundle in chunks with no Content-Length.
         self.chunked = False
+        self.status = 200
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests += 1
         bundle = self.bundle
         if self.holds:
             await self.holds.pop(0).wait()
+        if self.status != 200:
+            return web.Response(status=self.status, text="<html>no bundle here</html>")
         etag = f'"{hashlib.sha256(bundle).hexdigest()}"'
         headers = {"ETag": etag} if self.with_etag else {}
         if self.with_etag and request.headers.get("If-None-Match") == etag:
@@ -200,10 +210,10 @@ async def test_a_refused_bundle_keeps_the_last_policy_served(
         assert v1[1] == {"policy.rego": V1["policy.rego"]}
 
         bundle_server.bundle = _bundle({**V2, "../outside.rego": "package out\n"})
-        with pytest.raises(TarSafeError):
+        with pytest.raises(PolicyBundleRefusedError, match="directory traversal"):
             await _check(source)
         assert _served(client) == v1
-        with pytest.raises(TarSafeError):
+        with pytest.raises(PolicyBundleRefusedError, match="directory traversal"):
             await _check(source)
         assert _served(client) == v1
         assert bundle_server.requests == 3, "a check retried a refused bundle"
@@ -494,8 +504,7 @@ async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
 ) -> None:
     """It is refused as a download over its limit is.
 
-    The log says why on one line, the last policy stays served, and the next
-    check fetches the bundle again.
+    The log says why once, on one line, and the last policy stays served.
     """
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path, **limits)
@@ -506,20 +515,17 @@ async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
         assert len(bundle) < LIMIT
         bundle_server.bundle = bundle
 
-        for _ in range(2):
-            requests = bundle_server.requests
-            with (
-                _error_records() as records,
-                pytest.raises(PolicyBundleTooLargeError, match=re.escape(reason)),
-            ):
-                await _check(source)
-            assert bundle_server.requests == requests + 1
-            assert _served(client) == v1
-            assert _names_in(clone_path) == files
-            assert records
-            for record in records:
-                assert reason in record["message"]
-                assert record["exception"] is None
+        with _error_records() as records:
+            for _ in range(2):
+                requests = bundle_server.requests
+                with pytest.raises(PolicyBundleTooLargeError, match=re.escape(reason)):
+                    await _check(source)
+                assert bundle_server.requests == requests + 1
+                assert _served(client) == v1
+                assert _names_in(clone_path) == files
+        (record,) = records
+        assert reason in record["message"]
+        assert record["exception"] is None
         assert updates == []
 
         bundle_server.bundle = _bundle(V2)
@@ -528,6 +534,87 @@ async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
     v2_hash, v2_modules = _served(client)
     assert v2_modules == {"policy.rego": V2["policy.rego"]}
     assert updates == [(v1[0], v2_hash)]
+
+
+def _damaged_bundle() -> bytes:
+    """A bundle that cannot be read past 150 KB, in a file's content.
+
+    That is past the 128 KiB that gzip reads ahead with the first header.
+    """
+    compress = zlib.compressobj(wbits=31)  # gzip
+    readable = compress.compress(gzip.decompress(_big_bundle())[:150_000])
+    return readable + compress.flush(zlib.Z_FULL_FLUSH) + b"\xff" * 100
+
+
+# Bundles that are refused for what they hold, and the options of the source that refuses them.
+REFUSED_BUNDLES: dict[str, tuple[bytes, dict[str, Any]]] = {
+    "over the size limit": (_big_bundle(), {"max_bundle_bytes": LIMIT}),
+    "over the files limit": (OVER_UNPACKED_LIMITS["files"][1], {"max_files": 3}),
+    "no gzip": (b"<html>a proxy's page</html>", {}),
+    "damaged gzip": (_bundle(V2)[:10] + b"\xff" * 100, {}),
+    "damaged in a file": (_damaged_bundle(), {}),
+    "cut short": (_big_bundle()[:LIMIT], {}),
+    "no tar": (gzip.compress(b"no tar archive" * 100), {}),
+    "unsafe path": (_bundle({**V2, "../outside.rego": "package out\n"}), {}),
+    "only a .git folder": (_bundle({".git/config": ""}), {}),
+    "nothing to add": (_bundle({"data.json": "{}"}), {"policy_bundle_git_add_pattern": "*.rego"}),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("refused", "options"), REFUSED_BUNDLES.values(), ids=REFUSED_BUNDLES)
+async def test_a_refused_bundle_is_not_downloaded_again_while_its_etag_is_the_same(
+    bundle_server: BundleServer, tmp_path: Path, *, refused: bytes, options: dict[str, Any]
+) -> None:
+    """Without an ETag, only the whole bundle tells a check whether it is another one."""
+    bundle_server.chunked = True
+    download = tmp_path / "bundle.tar.gz"
+    downloaded = []
+    async with bundle_server.test_server() as server:
+        source = _source(server, str(tmp_path / "clone"), tmp_path, **options)
+        updates = _record_updates(source)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
+        bundle_server.bundle = refused
+        with _error_records() as records:
+            for _ in range(3):
+                download.write_text("untouched")
+                with pytest.raises(PolicyBundleRefusedError):
+                    await _check(source)
+                downloaded.append(not download.exists() or download.read_bytes() != b"untouched")
+        bundle_server.bundle = _bundle(V2)
+        await _check(source)
+
+    each_time = not bundle_server.with_etag
+    assert downloaded == [True, each_time, each_time]
+    (record,) = records
+    assert "the last policy stays served" in record["message"]
+    assert record["exception"] is None
+    assert len(updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_check_asks_a_bundle_server_that_fails_once_and_logs_one_line(
+    tmp_path: Path,
+) -> None:
+    """One for each reason; the checks after it make up for what it missed."""
+    bundle_server = BundleServer(with_etag=True)
+    with capture_records() as logs:
+        async with bundle_server.test_server() as server:
+            source = _source(server, str(tmp_path / "clone"), tmp_path)
+            await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
+            for bundle_server.status in (503, 503, 404, 404):
+                requests = bundle_server.requests
+                with pytest.raises((ValueError, HTTPException)):
+                    await _check(source)
+                assert bundle_server.requests == requests + 1
+        for _ in range(2):
+            with pytest.raises(ClientConnectionError):
+                await _check(source)
+
+    lines = [record for record in logs.deployed if record["level"].no >= WARNING]
+    assert [record["exception"] for record in lines] == [None] * 3
+    for record, reason in zip(lines, ("503", "404", "Cannot connect"), strict=True):
+        assert reason in record["message"]
 
 
 @pytest.mark.asyncio
