@@ -48,6 +48,8 @@ from opal_server.broadcast_redis import (
 )
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
+    DataUpdateTooLarge,
+    TooBigForTheBackbone,
     check_data_update_size,
     json_size,
     refuse_too_big_for_the_backbone,
@@ -96,12 +98,44 @@ _CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
 # within it, its further such refusals log at DEBUG, so that a client that
 # connects again and retries does not fill the log.
 _REFUSED_PUBLISHER_MEMORY_SECONDS = 60.0
-# What such a peer is told as its connection closes. A websocket close reason
-# takes at most 123 bytes.
-_OWN_SCOPE_PUBLISH_REFUSED = (
-    "client tokens may not publish updates here unless the server sets "
-    "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true"
+
+# Reasons that more than one check gives (see _Refused).
+_SERVER_TOPIC_REFUSED = "the token may not use opal-server's own topics"
+_SCOPE_TOPIC_REFUSED = (
+    "the token may use only the topics of its allowed_scopes: check the client's OPAL_SCOPE_ID"
 )
+
+
+class _Refused(Unauthorized):
+    """A ``/ws`` call the server refuses, and the ``reason`` the peer's connection closes with.
+
+    A websocket close takes a reason of at most 123 bytes. It goes to the peer's log: it names
+    what to change, and nothing the peer sent.
+    """
+
+    def __init__(self, description: str, reason: str) -> None:
+        super().__init__(description=description)
+        self.reason = reason
+
+
+async def _keep_refusals(channel: RpcChannel) -> None:
+    """Have ``channel`` keep why a call was refused, for the close of its connection."""
+    channel.register_error_handler([_keep_refusal])
+
+
+async def _keep_refusal(channel: RpcChannel, error: Exception) -> None:
+    """Put the reason of the refusal behind ``error``, if there is one, on the peer's websocket.
+
+    The library drops the error of a call and ends the connection. A refusal by the notifier
+    is the error's context: the library's log line for it fails to format.
+    """
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, (_Refused, DataUpdateTooLarge, TooBigForTheBackbone)):
+            reason = cause.reason if isinstance(cause, _Refused) else cause.detail
+            channel.context["peer_websocket"].state.pubsub_refusal = reason
+            return
+        cause = cause.__context__
 
 
 class ClientInfo(BaseModel):
@@ -334,12 +368,16 @@ def _refuse_publishes_outside_peer_topics(topics: object, claims: JWTClaims) -> 
         allowed_scopes=claims.get("allowed_scopes"),
         statistics_channel=opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL,
     )
-    raise Unauthorized(
+    raise _Refused(
         description=(
             f"This token may not publish on topics {shown_topics}: only a "
             "datasource token without an 'allowed_scopes' claim may publish "
             "outside a token's own scopes' topics"
-        )
+        ),
+        reason=(
+            "the token may not publish on these topics: use a datasource token "
+            "without an allowed_scopes claim"
+        ),
     )
 
 
@@ -388,11 +426,15 @@ def _refuse_large_publishes(
         allowed_scopes=claims.get("allowed_scopes"),
         max_bytes=max_bytes,
     )
-    raise Unauthorized(
+    raise _Refused(
         description=(
             f"This token may publish at most {max_bytes} bytes of data; the publish "
             f"on topics {shown_topics} has {size}"
-        )
+        ),
+        reason=(
+            "the publish is larger than the server's "
+            f"OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES ({max_bytes})"
+        ),
     )
 
 
@@ -432,10 +474,11 @@ def _refuse_scope_topics_to_unscoped_tokens(
         topics=shown_topics,
         peer_type=peer_type,
     )
-    raise Unauthorized(
+    raise _Refused(
         description=(
             f"A token without an 'allowed_scopes' claim may not use scope topics {shown_topics}"
-        )
+        ),
+        reason="the token needs an allowed_scopes claim that names the scope",
     )
 
 
@@ -493,11 +536,12 @@ def _refuse_server_topic_subscribes(topics: object, claims: JWTClaims) -> None:
         peer_type=peer_type,
         allowed_scopes=claims.get("allowed_scopes"),
     )
-    raise Unauthorized(
+    raise _Refused(
         description=(
             f"Topics {shown_topics} are server-internal: only a datasource token "
             "without an 'allowed_scopes' claim may subscribe to them"
-        )
+        ),
+        reason=_SERVER_TOPIC_REFUSED,
     )
 
 
@@ -538,11 +582,12 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(topics: object, claims: JWTClai
         topics=shown_topics,
         allowed_scopes=claims.get("allowed_scopes"),
     )
-    raise Unauthorized(
+    raise _Refused(
         description=(
             f"Topics {shown_topics} belong to no scope: a token with an "
             "'allowed_scopes' claim may subscribe only to its scopes' topics"
-        )
+        ),
+        reason=_SCOPE_TOPIC_REFUSED,
     )
 
 
@@ -1014,7 +1059,8 @@ def _topics_argument(topics: object) -> list[str]:
         "Refused a pub/sub call whose topics are not a list of strings: {kind}",
         kind=type(topics).__name__,
     )
-    raise Unauthorized(description="'topics' must be a list of strings")
+    not_a_list = "'topics' must be a list of strings"
+    raise _Refused(not_a_list, reason=not_a_list)
 
 
 class _PeerRpcMethods(RpcEventServerMethods):
@@ -1158,7 +1204,13 @@ class _PeerRpcMethods(RpcEventServerMethods):
                 length=len(topic),
                 limit=limit,
             )
-            raise Unauthorized(description=f"A topic is {len(topic)} characters; at most {limit}")
+            raise _Refused(
+                description=f"A topic is {len(topic)} characters; at most {limit}",
+                reason=(
+                    "a topic is longer than the server's "
+                    f"OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH ({limit}) allows"
+                ),
+            )
 
     def _refuse_too_many_topics(self, topics: list[str], call: str = "subscribe") -> None:
         """Refuse a call that names more topics than one call may, or holds the peer to too many.
@@ -1206,7 +1258,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
             limit=limit,
             setting=setting,
         )
-        raise Unauthorized(description=f"{count} topics, and {what} at most {limit}")
+        raise _Refused(
+            description=f"{count} topics, and {what} at most {limit}",
+            reason=f"{count} topics are more than the server's {setting} ({limit}) allows",
+        )
 
     @override
     async def publish(
@@ -1311,14 +1366,15 @@ class _PeerRpcMethods(RpcEventServerMethods):
             statistics_channel=statistics_channel,
             seconds=_REFUSED_PUBLISHER_MEMORY_SECONDS,
         )
-        peer_websocket = self.channel.context.get("peer_websocket")
-        if peer_websocket is not None:
-            peer_websocket.state.pubsub_refusal = _OWN_SCOPE_PUBLISH_REFUSED
-        raise Unauthorized(
+        raise _Refused(
             description=(
                 f"This token may not publish on topics {shown_topics}: only a datasource "
                 "token may publish updates while OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE is off"
-            )
+            ),
+            reason=(
+                "client tokens may not publish updates here unless the server sets "
+                "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true"
+            ),
         )
 
     def _own_statistics_record(self, data: object) -> object:
@@ -1517,6 +1573,7 @@ class PubSub:
             ),
             broadcaster=self.broadcaster,
             notifier=self.notifier,
+            on_connect=[_keep_refusals],
             on_disconnect=[self.notifier.forget_channel],
             # The endpoint unsubscribes a peer that leaves by its connection's
             # own id, never by the channel id the peer reports, which could be
@@ -1687,9 +1744,7 @@ class PubSub:
             try:
                 await self._serve_peer(websocket, claims)
             finally:
-                # The library ends the connection of a peer whose call raised,
-                # and drops the error: a call that has a reason for the peer
-                # leaves it on the websocket.
+                # Left there by _keep_refusal when a refused call ended the connection.
                 refusal = getattr(websocket.state, "pubsub_refusal", None)
                 if refusal is None:
                     await _close_unless_gone(websocket)
@@ -1817,7 +1872,10 @@ class PubSub:
             return
         unauthorized_topics = set(topics).difference(channel.context["claims"]["permitted_topics"])
         if unauthorized_topics:
-            raise Unauthorized(description=f"Invalid 'topics' to subscribe {unauthorized_topics}")
+            raise _Refused(
+                description=f"Invalid 'topics' to subscribe {unauthorized_topics}",
+                reason="the token's permitted_topics claim does not name every topic",
+            )
 
     @staticmethod
     async def _reject_external_purge_channel(topics: TopicList | str, _channel: object) -> None:
@@ -1856,12 +1914,13 @@ class PubSub:
         # neither the purge channel nor ALL_TOPICS.
         topic_list = [topics] if isinstance(topics, str) else list(topics)
         if ALL_TOPICS in topic_list or opal_server_config.SCOPES_PURGE_CHANNEL in topic_list:
-            raise Unauthorized(
+            raise _Refused(
                 description=(
                     f"Topic '{opal_server_config.SCOPES_PURGE_CHANNEL}' (and "
                     "ALL_TOPICS, which would receive it) is server-internal and "
                     "may not be published or subscribed by external peers"
-                )
+                ),
+                reason=_SERVER_TOPIC_REFUSED,
             )
 
     @staticmethod
@@ -1889,8 +1948,7 @@ class PubSub:
         use no scope's topics at all (``_refuse_scope_topics_to_unscoped_tokens``).
 
         A refusal is logged here: the notifier's own log line for it fails to
-        format, and the server then closes the peer's connection without a
-        reason.
+        format.
         """
         claims = channel.context.get("claims", {})
         if "allowed_scopes" not in claims:
@@ -1902,7 +1960,10 @@ class PubSub:
                 "list: {allowed_scopes!r}",
                 allowed_scopes=allowed_scopes,
             )
-            raise Unauthorized(description="The token's 'allowed_scopes' claim is not a list")
+            raise _Refused(
+                description="The token's 'allowed_scopes' claim is not a list",
+                reason="the token's allowed_scopes claim is not a list",
+            )
         topic_list = [topics] if isinstance(topics, str) else list(topics)
         foreign_topics = [
             topic
@@ -1917,4 +1978,7 @@ class PubSub:
                 allowed_scopes=allowed_scopes,
                 topics=shown_topics,
             )
-            raise Unauthorized(description=f"Topics outside the token's scopes: {shown_topics}")
+            raise _Refused(
+                description=f"Topics outside the token's scopes: {shown_topics}",
+                reason=_SCOPE_TOPIC_REFUSED,
+            )

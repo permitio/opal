@@ -657,7 +657,10 @@ async def test_the_refused_connection_closes_with_a_reason_that_names_the_settin
         assert code == 1008
         assert reason is not None
         assert f"{SETTING}=true" in reason
-        assert await _close_of(host, token, [B_DATA]) == (1000, "")
+        code, reason = await _close_of(host, token, [B_DATA])
+        assert code == 1008
+        assert reason is not None
+        assert SETTING not in reason
 
 
 @pytest.mark.asyncio

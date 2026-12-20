@@ -1,0 +1,169 @@
+"""A ``/ws`` peer whose call the server refuses is told why as its connection closes.
+
+The server closes it with code 1008 and a reason of at most 123 bytes, the most a websocket close
+takes, which opal-client logs. The reason names the setting or the claim to change, and never what
+the peer sent.
+"""
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+import websockets
+from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
+from opal_common.authentication.types import JWTClaims
+from opal_common.config import opal_common_config
+from opal_common.utils import get_authorization_header
+from opal_server.config import opal_server_config
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    A_DATA,
+    B_DATA,
+    TIMEOUT,
+    _app,
+    _log_as_a_running_server,
+    _pubsub,
+    _serving,
+    _token,
+)
+
+CLIENT = {"peer_type": "client"}
+SCOPED_CLIENT = {"peer_type": "client", "allowed_scopes": ["tenant-a"]}
+DATASOURCE = {"peer_type": "datasource"}
+
+
+@dataclass
+class Refused:
+    """A call the server refuses, and what the peer must be told."""
+
+    method: str
+    topics: object
+    claims: JWTClaims
+    told: str
+    data: object = None
+    settings: dict[str, Any] = field(default_factory=dict)
+
+
+REFUSED = {
+    "publish on a topic of no scope": Refused("publish", ["policy_data"], CLIENT, "datasource"),
+    "publish on another scope's topic": Refused("publish", [B_DATA], SCOPED_CLIENT, "datasource"),
+    "publish too large for a client": Refused(
+        "publish",
+        [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL],
+        CLIENT,
+        "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
+        data="x" * 100,
+        settings={"PUBSUB_CLIENT_MAX_PUBLISH_BYTES": 100},
+    ),
+    "update too large": Refused(
+        "publish",
+        ["policy_data"],
+        DATASOURCE,
+        "OPAL_DATA_UPDATE_MAX_BYTES",
+        data="x" * 100,
+        settings={"DATA_UPDATE_MAX_BYTES": 100},
+    ),
+    "update too large for the backbone": Refused(
+        "publish",
+        ["policy_data"],
+        DATASOURCE,
+        "Postgres",
+        data="x" * 8000,
+        settings={"BROADCAST_URI": "postgres://db.example/opal"},
+    ),
+    "subscribe to a scope without the claim": Refused(
+        "subscribe", [A_DATA], CLIENT, "allowed_scopes", settings={"SCOPES": True}
+    ),
+    "subscribe to another scope": Refused("subscribe", [B_DATA], SCOPED_CLIENT, "OPAL_SCOPE_ID"),
+    "subscribe outside every scope": Refused(
+        "subscribe", ["policy_data"], SCOPED_CLIENT, "OPAL_SCOPE_ID"
+    ),
+    "a claim that is no list": Refused(
+        "subscribe", [A_DATA], {"allowed_scopes": "tenant-a"}, "allowed_scopes claim is not a list"
+    ),
+    "subscribe outside permitted_topics": Refused(
+        "subscribe", ["policy_data"], {"permitted_topics": ["other"]}, "permitted_topics"
+    ),
+    "subscribe to a server topic": Refused(
+        "subscribe", [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC], CLIENT, "opal-server's own"
+    ),
+    "subscribe to the purge channel": Refused(
+        "subscribe", [opal_server_config.SCOPES_PURGE_CHANNEL], DATASOURCE, "opal-server's own"
+    ),
+    "topics that are no list": Refused("subscribe", {"policy_data": 1}, CLIENT, "list of strings"),
+    "a long topic": Refused(
+        "subscribe",
+        ["policy_data"],
+        CLIENT,
+        "OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
+        settings={"PUBSUB_CLIENT_MAX_TOPIC_LENGTH": 5},
+    ),
+    "too many topics in a call": Refused(
+        "unsubscribe",
+        ["a", "b"],
+        CLIENT,
+        "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
+        settings={"PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE": 1},
+    ),
+    "too many topics held": Refused(
+        "subscribe",
+        ["a", "b"],
+        CLIENT,
+        "OPAL_PUBSUB_CLIENT_MAX_TOPICS ",
+        settings={"PUBSUB_CLIENT_MAX_TOPICS": 1},
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", REFUSED.values(), ids=REFUSED.keys())
+async def test_a_refused_peer_is_told_what_to_change(
+    monkeypatch: pytest.MonkeyPatch, refused: Refused
+) -> None:
+    _log_as_a_running_server(monkeypatch)
+    limits = {name: value for name, value in refused.settings.items() if name != "BROADCAST_URI"}
+    for setting, value in limits.items():
+        monkeypatch.setattr(opal_server_config, setting, value)
+    pubsub = _pubsub()
+    # Read at each publish too; set once the server is made, which would connect to it.
+    if "BROADCAST_URI" in refused.settings:
+        monkeypatch.setattr(opal_server_config, "BROADCAST_URI", refused.settings["BROADCAST_URI"])
+    arguments = {"topics": refused.topics}
+    if refused.method == "publish":
+        arguments["data"] = refused.data
+    call = RpcRequest(method=refused.method, arguments=arguments, call_id="1")
+    token = _token(**refused.claims)
+
+    async with (
+        _serving(_app(pubsub)) as host,
+        websockets.connect(
+            f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
+        ) as peer,
+    ):
+        await peer.send(RpcMessage(request=call).model_dump_json())
+        await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+
+    assert peer.close_code == 1008
+    reason = peer.close_reason
+    assert reason is not None
+    assert refused.told in reason
+    assert len(reason.encode()) <= 123
+    assert "tenant-" not in reason
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_fails_for_another_cause_gives_no_reason() -> None:
+    """Such as one of a method the server does not have: there is nothing to tell the operator."""
+    call = RpcRequest(method="no_such_method", arguments={}, call_id="1")
+    token = _token(**CLIENT)
+
+    async with (
+        _serving(_app(_pubsub())) as host,
+        websockets.connect(
+            f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
+        ) as peer,
+    ):
+        await peer.send(RpcMessage(request=call).model_dump_json())
+        await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+
+    assert (peer.close_code, peer.close_reason) == (1000, "")
