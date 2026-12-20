@@ -26,7 +26,7 @@ def get_token_from_header(authorization_header: str | None) -> str | None:
     return token
 
 
-def verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
+def _verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
     """The claims of a valid ``token``; empty when verification is off.
 
     Raises:
@@ -55,7 +55,7 @@ def verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
 def verify_logged_in(verifier: JWTVerifier, token: str | None) -> JWTClaims:
     """Forces bearer token authentication with valid JWT or throws 401."""
     try:
-        return verified_claims(verifier, token)
+        return _verified_claims(verifier, token)
     except (Unauthorized, HTTPException) as err:
         # err.details is sometimes string and sometimes dict (starlette declares a str)
         detail = cast("object", err.detail)
@@ -107,8 +107,8 @@ class WebsocketJWTAuthenticator(_JWTAuthenticator):
     because no matter the http status code, uvicorn will treat it as http 500.
     see: https://github.com/encode/uvicorn/blob/master/uvicorn/protocols/websockets/websockets_impl.py#L168
 
-    Instead we return the claims or None to the endpoint, in order for it to gracefully
-    close the connection in case authentication was unsuccessful.
+    Instead we return the claims, or the exception that says why the token is not valid,
+    to the endpoint, in order for it to log the reason and gracefully close the connection.
 
     In this case uvicorn's hardcoded behavior suits us:
     - if websocket.accept() was called, http 200 will be sent
@@ -116,17 +116,15 @@ class WebsocketJWTAuthenticator(_JWTAuthenticator):
     no other status code are supported.
     see: https://github.com/encode/uvicorn/blob/master/uvicorn/protocols/websockets/websockets_impl.py#L189-L207
 
-    thus we return a the claims or None and the endpoint can use it to potentially call
-    websocket.close()
+    thus the endpoint of a token that is not valid calls websocket.close()
     """
 
-    def __call__(self, authorization: str | None = Header(None)) -> JWTClaims | None:
-        """The claims of the request's bearer token, or None when it is not valid."""
-        token = get_token_from_header(authorization)
+    def __call__(self, authorization: str | None = Header(None)) -> JWTClaims | HTTPException:
+        """The claims of the request's bearer token, or why it is not valid, which is not logged."""
         try:
-            return verify_logged_in(self._verifier, token)
-        except Unauthorized, HTTPException:
-            return None
+            return _verified_claims(self._verifier, get_token_from_header(authorization))
+        except HTTPException as error:
+            return error
 
 
 class StaticBearerAuthenticator:

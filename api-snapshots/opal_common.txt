@@ -46,7 +46,6 @@ opal_common.authentication.deps:WebsocketJWTAuthenticator.__init__ function (ver
 opal_common.authentication.deps:WebsocketJWTAuthenticator.enabled attribute
 opal_common.authentication.deps:WebsocketJWTAuthenticator.verifier attribute
 opal_common.authentication.deps:get_token_from_header function (authorization_header)
-opal_common.authentication.deps:verified_claims function (verifier, token)
 opal_common.authentication.deps:verify_logged_in function (verifier, token)
 opal_common.authentication.key_set module
 opal_common.authentication.key_set:ASYMMETRIC_ALGORITHMS attribute

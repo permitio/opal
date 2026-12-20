@@ -540,6 +540,9 @@ names that are gone are under [Removed](#removed).
   `run_uvicorn` takes it, not the application: each worker imports it.
 - **`JWTVerifier.get_jwk` is gone, for `JWTSigner` too.** `get_jwks` returns the key set as a dict,
   with the keys under `keys`.
+- **`WebsocketJWTAuthenticator` returns why a token is not valid.** For such a token it returned
+  `None` and logged an ERROR. It now returns the `HTTPException` and logs nothing: check the result
+  with `isinstance(claims, HTTPException)`.
 - **click 8.4.0, typer 0.16.0 and uvicorn 0.51.0, or later.** The packages no longer install next to an older one:
   see [Dependencies and images](#dependencies-and-images).
 - **Four calls that failed or gave the wrong type.** `queue_fetch_event` and `queue_url` of a

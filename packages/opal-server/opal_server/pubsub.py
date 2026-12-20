@@ -10,7 +10,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Any, override
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
 from fastapi_websocket_pubsub import (
     ALL_TOPICS,
     EventBroadcaster,
@@ -33,8 +33,6 @@ from opal_common.authentication.authz import (
 from opal_common.authentication.deps import (
     JWTAuthenticator,
     WebsocketJWTAuthenticator,
-    get_token_from_header,
-    verified_claims,
 )
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.authentication.verifier import Unauthorized
@@ -1765,23 +1763,10 @@ class PubSub:
                 raise
             return self.client_tracker.clients()
 
-        def peer_claims(
-            authorization: Annotated[str | None, Header()] = None,
-        ) -> JWTClaims | HTTPException:
-            """The claims of a ``/ws`` peer's token, or why it is not valid.
-
-            A dependency cannot refuse a websocket: whatever it raises is a
-            500, so the endpoint refuses the peer.
-            """
-            try:
-                return verified_claims(authenticator.verifier, get_token_from_header(authorization))
-            except HTTPException as error:
-                return error
-
         @self.pubsub_router.websocket("/ws")
         async def websocket_rpc_endpoint(
             websocket: WebSocket,
-            claims: Annotated[JWTClaims | HTTPException, Depends(peer_claims)],
+            claims: Annotated[JWTClaims | HTTPException, Depends(authenticator)],
         ) -> None:
             """This is the main websocket endpoint the sidecar uses to register on policy updates.
 
