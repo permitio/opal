@@ -4,7 +4,7 @@ import time
 from collections import OrderedDict
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import (
     APIRouter,
@@ -15,7 +15,7 @@ from fastapi import (
     status,
 )
 from git.repo import Repo
-from opal_common.async_utils import run_sync
+from opal_common.async_utils import run_sync, run_to_its_end
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.bundle_maker import BundleMaker
@@ -257,7 +257,19 @@ async def get_input_paths_or_throw(
             the clone's head does not have.
     """
     input_paths = [normalize_path(p) for p in paths or []]
+    await run_to_its_end(partial(_require_paths, repo, input_paths))
 
+    # the default of GET /policy (without path params) is to return all
+    # the (opa) files in the repo.
+    return input_paths or [Path()]
+
+
+def _require_paths(repo: Repo, input_paths: list[Path]) -> None:
+    """Refuse paths the clone's head does not have; blocking, it walks the head's whole tree.
+
+    Raises:
+        HTTPException: as get_input_paths_or_throw.
+    """
     # if the repo is currently being cloned - the repo.heads is empty
     if len(repo.heads) == 0:
         raise HTTPException(
@@ -273,10 +285,6 @@ async def get_input_paths_or_throw(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"requested path {path} was not found in the policy repo!",
                 )
-
-    # the default of GET /policy (without path params) is to return all
-    # the (opa) files in the repo.
-    return input_paths or [Path()]
 
 
 def _first_held(base_hash: str, now: float) -> float:
@@ -335,7 +343,7 @@ async def _refuse_a_bundle_behind_the_client(
     """
     if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return
-    if not await run_sync(base_hash_not_reached, repo, base_hash, head):
+    if not await run_to_its_end(partial(base_hash_not_reached, repo, base_hash, head)):
         return
     fetched = await run_sync(last_fetch_time, os.fspath(repo.git_dir))
     if fetched is None:
@@ -365,6 +373,13 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
+def _head_and_diff_base(repo: Repo, base_hash: str | None) -> tuple[Commit, Commit | None]:
+    """The clone's head, and the commit to diff it from (diff_base_commit); blocking."""
+    # GitPython builds Head.commit with property(), which leaves it untyped.
+    head = cast("Commit", repo.head.commit)
+    return head, diff_base_commit(repo, base_hash, head)
+
+
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
     *,
@@ -390,6 +405,9 @@ async def get_policy(
     asker: Annotated[PolicyPullAsker | None, Depends(policy_pull_asker)],
 ) -> PolicyBundle:
     """Serve the policy bundle of the server's policy repo: in full, or a diff from base_hash."""
+    # What reads the clone runs on a thread: it reads every policy file through
+    # git processes, which takes as long as the repo is large. get_repo closes the
+    # request's repo, so a cancelled request waits for the thread to be done with it.
     maker = BundleMaker(
         repo,
         in_directories=set(input_paths),
@@ -397,8 +415,7 @@ async def get_policy(
         root_manifest_path=opal_server_config.POLICY_REPO_MANIFEST_PATH,
         bundle_ignore=opal_server_config.BUNDLE_IGNORE,
     )
-    head = repo.head.commit
-    base_commit = diff_base_commit(repo, base_hash, head)
+    head, base_commit = await run_to_its_end(partial(_head_and_diff_base, repo, base_hash))
     if base_commit is None:
         if base_hash is not None and base_hash != "":
             await _refuse_a_bundle_behind_the_client(repo, base_hash, head, asker)
@@ -406,5 +423,5 @@ async def get_policy(
                 "base_hash is not the full hash of a commit in the history of the "
                 "policy repo's tracked branch; serving the full policy bundle"
             )
-        return maker.make_bundle(head)
-    return maker.make_diff_bundle(base_commit, head)
+        return await run_to_its_end(partial(maker.make_bundle, head))
+    return await run_to_its_end(partial(maker.make_diff_bundle, base_commit, head))

@@ -1015,6 +1015,10 @@ names that are gone are under [Removed](#removed).
   however long the fetch takes. A fetch has a time limit,
   [`OPAL_POLICY_REPO_FETCH_TIMEOUT`](/getting-started/configuration#opal_policy_repo_fetch_timeout),
   and git stops with the server.
+- **The server answers while it builds the bundle of a large policy repository.** Outside scopes
+  mode, `GET /policy` read the repository on the event loop, and the worker answered nothing
+  meanwhile: 1.4 seconds for a repository of 20,000 policy files, on a fast machine. That work now
+  runs in a thread, as it does for a scope's bundle.
 - **Webhooks and polls share one check of the policy repository.** Outside scopes mode, however many
   come during a fetch, one more fetch follows it. A webhook that comes during the first clone waits
   for it, where its check failed.
