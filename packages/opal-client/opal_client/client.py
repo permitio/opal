@@ -18,7 +18,7 @@ from opal_client.config import PolicyStoreTypes, opal_client_config
 from opal_client.connectivity.api import init_connectivity_router
 from opal_client.data.api import init_data_router
 from opal_client.data.updater import DataUpdater
-from opal_client.engine.runner import AsyncCallback, CedarRunner, OpaRunner
+from opal_client.engine.runner import CedarRunner, OpaRunner
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.api import init_policy_router
 from opal_client.policy.updater import PolicyUpdater
@@ -311,16 +311,15 @@ class OpalClient:
             return
         await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
 
-    def _rehydration_callbacks(self) -> list[AsyncCallback]:
-        """What refills the inline engine after it restarts, which leaves it empty."""
-        callbacks: list[AsyncCallback] = []
+    async def _rehydrate_store(self) -> None:
+        """Refills the inline engine after it restarts, which leaves it empty.
+
+        The backup replaces all data in the engine and can be older than what the server
+        has, so policy and data are fetched only once it is loaded, or could not be.
+        """
         if self.offline_mode_enabled:
-            callbacks.append(self.load_store_from_backup)
-        if self.policy_updater is not None and self.policy_updater:
-            callbacks.append(self._rehydrate_policy)
-        if self.data_updater is not None and self.data_updater:
-            callbacks.append(self._rehydrate_data)
-        return callbacks
+            await self.load_store_from_backup()
+        await asyncio.gather(self._rehydrate_policy(), self._rehydrate_data())
 
     def _init_engine_runner(
         self,
@@ -335,7 +334,7 @@ class OpalClient:
             return OpaRunner.setup_opa_runner(
                 options=opa_options,
                 piped_logs_format=opal_client_config.INLINE_OPA_LOG_FORMAT,
-                rehydration_callbacks=self._rehydration_callbacks(),
+                rehydration_callbacks=[self._rehydrate_store],
             )
 
         if inline_cedar_enabled and self.policy_store_type == PolicyStoreTypes.CEDAR:
@@ -343,7 +342,7 @@ class OpalClient:
             return CedarRunner.setup_cedar_runner(
                 options=cedar_options,
                 piped_logs_format=opal_client_config.INLINE_CEDAR_LOG_FORMAT,
-                rehydration_callbacks=self._rehydration_callbacks(),
+                rehydration_callbacks=[self._rehydrate_store],
             )
 
         return False
