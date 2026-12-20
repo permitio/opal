@@ -6,13 +6,21 @@ told until the callbacks have taken it, by this source or by the next one on the
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+import resource
+from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from itertools import pairwise
+from logging import WARNING
 from pathlib import Path
 from typing import cast, override
 
 import pytest
-from git import Repo
+from git import GitError, Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.retry_waits import FIRST_RETRY_WAIT_SECONDS, MAX_RETRY_WAIT_SECONDS
@@ -21,6 +29,7 @@ from opal_common.tests.log_capture import CapturedRecords, capture_records
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 
 _AN_HOUR = 3600
+_ANNOUNCED_REF = "refs/opal/announced"
 #: Seconds a step that should take a moment gets on a slow machine.
 _MOMENT = 30
 
@@ -28,6 +37,12 @@ _MOMENT = 30
 def _head(clone: Path) -> Commit:
     with Repo(clone) as repo:
         return cast("Commit", repo.head.commit)
+
+
+def _announced(clone: Path) -> str:
+    """The commit that the next source on the clone takes as the last one told."""
+    with Repo(clone) as repo:
+        return str(repo.git.rev_parse("--verify", f"{_ANNOUNCED_REF}^{{commit}}"))
 
 
 def _commit(clone: Path, name: str) -> Commit:
@@ -61,14 +76,9 @@ class _Source(BasePolicySource):
         if self.down:
             msg = "the remote is down"
             raise ConnectionError(msg)
-        if not self.pushed:
-            return
-        clone = Path(self.local_clone_path)
-        before = _head(clone)
         while self.pushed:
-            _commit(clone, self.pushed.pop(0))
-        with Repo(clone) as repo:
-            await self._on_new_policy(before, cast("Commit", repo.head.commit))
+            _commit(Path(self.local_clone_path), self.pushed.pop(0))
+        await self._tell_of_new_policy()
 
     async def _tell(self, old: Commit, new: Commit) -> None:
         if self.refuse_updates:
@@ -228,16 +238,26 @@ async def test_an_update_that_was_not_told_is_told_by_the_next_check(clone: Path
 
 
 @pytest.mark.asyncio
-async def test_an_update_that_was_not_told_is_told_with_the_next_one(clone: Path) -> None:
+async def test_an_update_that_can_never_be_told_is_told_with_the_next_one(clone: Path) -> None:
+    """The checks that cannot tell of it still bring what is pushed after it."""
     source = _Source(clone)
     known = _head(clone)
+
+    async def _refuse_the_second(_old: Commit, new: Commit) -> None:
+        if new.message == "second":
+            msg = "the update could not be told"
+            raise OSError(msg)
+
+    source.add_on_new_policy_callback(_refuse_the_second)
     async with _running(source):
-        source.refuse_updates = True
         source.pushed = ["second"]
-        with pytest.raises(OSError, match="could not be told"):
-            await source.check_for_changes()
-        source.refuse_updates = False
+        for _ in range(3):
+            with pytest.raises(OSError, match="could not be told"):
+                await source.check_for_changes()
+        source.told.clear()
+        assert _announced(clone) == known.hexsha
         source.pushed = ["third"]
+        await source.check_for_changes()
         await source.check_for_changes()
 
     assert source.told == [(known.hexsha, _head(clone).hexsha)]
@@ -286,45 +306,125 @@ async def test_what_the_first_load_changed_in_a_clone_is_told(clone: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_clone_that_the_first_load_made_is_not_told(tmp_path: Path) -> None:
-    """Every client asks for the policy when it connects; what the checks bring later is told."""
+async def test_a_clone_that_the_first_load_made_is_told_of_what_came_after_it(
+    tmp_path: Path,
+) -> None:
+    """Every client asks for the policy when it connects, and can do so before the first check."""
     path = tmp_path / "clone"
+    cloned: list[str] = []
 
     class _Cloned(_Source):
         @override
         async def get_initial_policy_state_from_remote(self) -> None:
             Repo.init(path).close()
-            _commit(path, "first")
+            cloned.append(_commit(path, "first").hexsha)
+            self.pushed = ["second"]
 
     source = _Cloned(path)
 
     async with _running(source):
-        assert source.told == []
-        known = _head(path)
-        source.pushed = ["second"]
-        await source.check_for_changes()
+        pass
 
-    assert source.told == [(known.hexsha, _head(path).hexsha)]
+    assert source.told == [(cloned[0], _head(path).hexsha)]
 
 
-@pytest.mark.parametrize("record", ["1" * 40, ""], ids=["a commit git's gc removed", "cut short"])
-@pytest.mark.parametrize("pushed", [[], ["second"]], ids=["nothing new", "a new commit"])
+@pytest.mark.parametrize("record", ["", "not a hash", "1" * 40, "a file's"])
 @pytest.mark.asyncio
-async def test_after_a_record_the_clone_cannot_follow_the_whole_policy_is_told(
-    clone: Path, record: str, pushed: list[str]
+async def test_a_record_that_names_no_commit_of_the_clone_is_made_again(
+    clone: Path, record: str
 ) -> None:
+    """As one that is missing: from the head that the source finds, with no error."""
     source = _Source(clone)
     async with _running(source):
         pass
-    (clone / ".git" / "opal-last-told").write_text(record)
+    if record == "a file's":
+        record = _head(clone).tree["first"].hexsha
+    (clone / ".git" / _ANNOUNCED_REF).write_text(record)
+    known = _head(clone)
     later = _Source(clone)
-    later.pushed = list(pushed)
+    later.pushed = ["second"]
+
+    with capture_records() as logs:
+        async with _running(later):
+            pass
+
+    assert later.told == [(known.hexsha, _head(clone).hexsha)]
+    assert _announced(clone) == _head(clone).hexsha
+    assert [r["message"] for r in logs.deployed if r["level"].no >= WARNING] == []
+
+
+@pytest.mark.asyncio
+async def test_a_commit_to_tell_from_outlives_a_rewritten_history_and_gits_gc(clone: Path) -> None:
+    known = _head(clone)
+    stopped = _Source(clone)
+    async with _running(stopped):
+        stopped.refuse_updates = True
+        with Repo(clone) as repo:
+            (clone / "rewritten").touch()
+            repo.index.add(["rewritten"])
+            rewritten = repo.index.commit("rewritten", parent_commits=[])
+        with pytest.raises(OSError, match="could not be told"):
+            await stopped.check_for_changes()
+    with Repo(clone) as repo:
+        repo.git.reflog("expire", "--expire=now", "--all")
+        repo.git.gc("--quiet", "--prune=now")
+        assert [head.name for head in repo.heads] == [repo.active_branch.name]
+    later = _Source(clone)
 
     async with _running(later):
         pass
 
-    head = _head(clone).hexsha
-    assert later.told == [(head, head)]
+    assert later.told == [(known.hexsha, rewritten.hexsha)]
+
+
+@contextmanager
+def _no_file_can_be_opened(_clone: Path) -> Generator[None]:
+    """As when the clients' connections hold every file descriptor of the process."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (3, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@contextmanager
+def _git_fails(clone: Path) -> Generator[None]:
+    config = clone / ".git" / "config"
+    text = config.read_text()
+    config.write_text("not a config")
+    try:
+        yield
+    finally:
+        config.write_text(text)
+
+
+@pytest.mark.parametrize("trouble", [_no_file_can_be_opened, _git_fails])
+@pytest.mark.asyncio
+async def test_an_update_whose_commit_cannot_be_read_is_told_by_the_next_check(
+    clone: Path, trouble: Callable[[Path], AbstractContextManager[None]]
+) -> None:
+    """Mutation: taken for a clone with no commit, it is a check that worked, and told nobody."""
+
+    class _Troubled(_Source):
+        trouble = False
+
+        @override
+        async def _tell_of_new_policy(self) -> None:
+            with trouble(clone) if self.trouble else nullcontext():
+                await super()._tell_of_new_policy()
+
+    source = _Troubled(clone)
+    known = _head(clone)
+    async with _running(source):
+        source.trouble = True
+        source.pushed = ["second"]
+        with pytest.raises((OSError, GitError)):
+            await source.check_for_changes()
+        source.trouble = False
+        await source.check_for_changes()
+
+    assert source.told == [(known.hexsha, _head(clone).hexsha)]
 
 
 @pytest.mark.asyncio
@@ -351,19 +451,27 @@ async def test_a_source_whose_first_load_failed_makes_no_check(clone: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_record_that_cannot_be_kept_fails_the_checks_and_not_the_start(clone: Path) -> None:
-    """The disk is full, say: the clone is served, and the checks go on until it has room."""
-    in_the_way = clone / ".git" / "opal-last-told"
-    in_the_way.mkdir()
+async def test_a_record_that_cannot_be_written_fails_neither_the_start_nor_a_check(
+    clone: Path,
+) -> None:
+    """The disk is full, say: the source goes on from what it told, until it has room."""
+    lock = clone / ".git" / f"{_ANNOUNCED_REF}.lock"
+    lock.parent.mkdir()
+    lock.touch()
+    heads = [_head(clone).hexsha]
     source = _Source(clone)
     with capture_records() as logs:
-        await source.run()
-        try:
-            await _until(lambda: _lines(logs, "ERROR", "Is a directory"))
-            in_the_way.rmdir()
-            source.pushed = ["second"]
+        async with _running(source):
+            for name in ("second", "third"):
+                source.pushed = [name]
+                await source.check_for_changes()
+                heads.append(_head(clone).hexsha)
+            lock.unlink()
+            source.pushed = ["fourth"]
             await source.check_for_changes()
-        finally:
-            await source.stop()
+            heads.append(_head(clone).hexsha)
 
-    assert len(source.told) == 1
+    assert source.told == list(pairwise(heads))
+    assert _announced(clone) == heads[-1]
+    assert _lines(logs, "ERROR", "") == []
+    assert len(_lines(logs, "WARNING", _ANNOUNCED_REF)) == 3

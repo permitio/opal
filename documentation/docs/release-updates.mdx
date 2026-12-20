@@ -653,7 +653,9 @@ names that are gone are under [Removed](#removed).
   failed: change an `except` that names one of those.
 - **The policy sources of opal-common run git, and their checks, another way.** A subclass of
   `BasePolicySource` implements `_check_for_changes`: `check_for_changes` calls it, for one check at
-  a time. `RepoCloner.clone` leaves the working tree empty for `BranchTracker` to check out, and
+  a time. It brings the clone up to date, then calls `_tell_of_new_policy()`, which replaces
+  `_on_new_policy(old, new)`: the callbacks get the commit they were last told of, and the clone's
+  head. `RepoCloner.clone` leaves the working tree empty for `BranchTracker` to check out, and
   `BranchTracker.checkout` returns nothing, where it returned git's output.
 - **`inspect.signature()` and `typing.get_type_hints()` can raise `NameError`** on some functions of
   the three packages, mostly of opal-client and opal-server, for a type that is imported only for
@@ -1079,8 +1081,8 @@ names that are gone are under [Removed](#removed).
   source, once when it starts, and after a check that failed it checks again by itself until one
   succeeds, after a random wait that grows up to 2 minutes. It logs one ERROR when the checks start
   to fail, in place of `Error occurred during polling task` for each poll, and an INFO line when
-  they work again. An update that it fetched and was stopped before it told the clients of is told
-  when it starts again on the same clone. With metrics on, the new gauge
+  they work again. An update that it could not tell the clients of, or was stopped before it did, is told by the next
+  check, or when the server starts again on the same clone. With metrics on, the new gauge
   `opal_server.policy_repo.fetch_age_seconds` grows while a policy repository cannot be fetched
   ([Policy repository metrics](/tutorials/monitoring_opal#policy-repository-metrics)).
 - **Webhooks and polls share one check of the policy repository.** Outside scopes mode, however many

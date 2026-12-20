@@ -2,10 +2,9 @@ import asyncio
 import contextlib
 import os
 from collections.abc import Awaitable, Callable, Iterable
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from git import BadName, InvalidGitRepositoryError, NoSuchPathError, Repo
+from git import GitCommandError, InvalidGitRepositoryError, NoSuchPathError, Reference, Repo
 from git.objects.commit import Commit
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
@@ -15,9 +14,10 @@ from opal_common.retry_waits import retry_wait
 OnNewPolicyCallback = Callable[[Commit, Commit], Awaitable[object]]
 OnPolicyFailureCallback = Callable[[Exception], Awaitable[object]]
 
-# The file in a clone's .git that names the commit the callbacks were last told
-# of. The next source on the clone, in another worker or after a restart, reads it.
-_TOLD_RECORD_NAME = "opal-last-told"
+# The clone's ref at the commit that the callbacks were last told of, which git
+# keeps as long as the ref is there. The next source on the clone, in another
+# worker or after a restart, reads it. It is no branch, and no fetch touches it.
+_ANNOUNCED_REF = "refs/opal/announced"
 
 
 class BasePolicySource:
@@ -55,6 +55,8 @@ class BasePolicySource:
         # The checks that failed since the last one that succeeded.
         self._failed_checks = 0
         self._check_ended = asyncio.Event()
+        # The commit the callbacks were last told of, once it is read (_read_told).
+        self._told: str | None = None
         self.remote_source_url = remote_source_url
         # Path.expanduser raises where there is no home directory; os.path leaves the ~.
         self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111  # see above
@@ -96,9 +98,8 @@ class BasePolicySource:
         finally:
             self._check_waiting = False
         try:
-            await run_sync(_start_told_record, self.local_clone_path)
+            await self._read_told()
             await self._check_for_changes()
-            await self._tell_of_untold_head()
         except Exception as error:
             self._failed_checks += 1
             log = logger.error if self._failed_checks == 1 else logger.debug
@@ -119,7 +120,10 @@ class BasePolicySource:
             self._check_ended.set()
 
     async def _check_for_changes(self) -> None:
-        """One check of the remote, under ``_update_lock``."""
+        """One check of the remote, under ``_update_lock``.
+
+        It brings the clone up to date, then calls _tell_of_new_policy.
+        """
         raise NotImplementedError
 
     async def run(self) -> None:
@@ -130,7 +134,7 @@ class BasePolicySource:
         """
         # The load can move the head of a clone that an earlier release left.
         with contextlib.suppress(Exception):  # the first check fails on it too, and is logged
-            await run_sync(_start_told_record, self.local_clone_path)
+            await self._read_told()
         await self.get_initial_policy_state_from_remote()
         if self._load_failed:
             return
@@ -176,23 +180,35 @@ class BasePolicySource:
         retry = retry_wait(self._failed_checks - 1)
         return retry if polling is None else min(retry, polling)
 
-    async def _tell_of_untold_head(self) -> None:
-        """Tell the callbacks of the clone's head, if a check or the load left it untold."""
-        head = await run_sync(_untold_head, self.local_clone_path)
-        if head is not None:
-            with head.repo:
-                await self._on_new_policy(head, head)
+    async def _read_told(self) -> None:
+        """Read which commit the callbacks were last told of, before the clone moves on."""
+        if self._told is None:
+            self._told = await run_sync(_last_told, self.local_clone_path)
 
-    async def _on_new_policy(self, old: Commit, new: Commit) -> None:
-        """Triggers callbacks registered with on_new_policy().
+    async def _tell_of_new_policy(self) -> None:
+        """Tell the callbacks of the clone's head, unless it is what they were last told of.
 
-        ``old`` is the clone's head before this check. The callbacks get the
-        commit they were last told of, which is older after an update that
-        could not be told.
+        It is the commit of this check, or one that was left untold: by a check
+        that was cancelled, or whose callbacks failed, or by the source before
+        this one. They are told what changed since the commit they know. The
+        first commit of a clone changes nothing that the clients have.
         """
-        old = await run_sync(_last_told, new) or old
-        await self._run_callbacks(self._on_new_policy_callbacks, old, new)
-        await run_sync(_record_told, new)
+        head = await run_sync(_head, self.local_clone_path)
+        if head is None:
+            return
+        with head.repo as repo:
+            if head.hexsha == self._told:
+                return
+            if self._told is not None:
+                logger.info(
+                    "Telling the clients of the policy's change from commit {old} to {new}",
+                    old=self._told,
+                    new=head.hexsha,
+                )
+                told = await run_sync(repo.commit, self._told)
+                await self._run_callbacks(self._on_new_policy_callbacks, told, head)
+            self._told = head.hexsha
+            await run_sync(_record_told, head)
 
     async def _run_callbacks(
         self,
@@ -212,65 +228,58 @@ class BasePolicySource:
         await self._run_callbacks(self._on_failure_callbacks, exc)
 
 
-def _head(clone: str) -> Commit | None:
-    """The commit the clone at this path is at, with its repo open; None without one."""
+def _commit_at(repo: Repo, name: str) -> Commit | None:
+    """The commit that ``name`` is at in the repo; None when it is at none."""
     try:
-        repo = Repo(clone)
+        commit = repo.git.rev_parse("--verify", "--quiet", f"{name}^{{commit}}")
+    except GitCommandError as error:
+        if error.status != 1:  # git failed: it did not find that there is none
+            raise
+        return None
+    return repo.commit(commit)
+
+
+def _head(clone: str) -> Commit | None:
+    """The commit the clone is at, with its repo open; None for a clone with no commit."""
+    repo = Repo(clone)
+    head = None
+    try:
+        head = _commit_at(repo, "HEAD")
+    finally:
+        if head is None:
+            repo.close()
+    return head
+
+
+def _last_told(clone: str) -> str | None:
+    """The commit that the clone's _ANNOUNCED_REF is at; None without a clone, or a commit in it.
+
+    A clone whose ref is missing (a new one, or an earlier release's) or names
+    no commit (the machine lost power as it was written, say) gets it at its head.
+    """
+    try:
+        head = _head(clone)
     except InvalidGitRepositoryError, NoSuchPathError:
         return None
-    if repo.head.is_valid():
-        # GitPython builds Head.commit with property(), which leaves it untyped.
-        return cast("Commit", repo.head.commit)
-    repo.close()
-    return None
-
-
-def _told_record(commit: Commit) -> Path:
-    return Path(commit.repo.git_dir) / _TOLD_RECORD_NAME
+    if head is None:
+        return None
+    with head.repo as repo:
+        told = _commit_at(repo, _ANNOUNCED_REF)
+        if told is None:
+            _record_told(head)
+            told = head
+        return told.hexsha
 
 
 def _record_told(commit: Commit) -> None:
-    _told_record(commit).write_text(commit.hexsha)
-
-
-def _recorded(commit: Commit) -> str | None:
-    """The hash in the record of the clone that ``commit`` is in."""
+    """Set the _ANNOUNCED_REF of the clone that ``commit`` is in to it."""
     try:
-        return _told_record(commit).read_text()
-    except FileNotFoundError:
-        return None
-
-
-def _start_told_record(clone: str) -> None:
-    """Take a clone with no record, a new one or an earlier release's, as told of its head."""
-    head = _head(clone)
-    if head is None:
-        return
-    with head.repo:
-        if _recorded(head) is None:
-            _record_told(head)
-
-
-def _untold_head(clone: str) -> Commit | None:
-    """The clone's head, with its repo open, if the callbacks were not told of it."""
-    head = _head(clone)
-    if head is None or _recorded(head) != head.hexsha:
-        return head
-    head.repo.close()
-    return None
-
-
-def _last_told(new: Commit) -> Commit | None:
-    """The commit that the callbacks were last told of, in the clone of ``new``.
-
-    None when there is no record of it. ``new`` itself, with which the
-    callbacks tell the whole policy, when the clone does not hold that commit
-    any more: one that a force push took off the branch, say.
-    """
-    told = _recorded(new)
-    if told is None:
-        return None
-    try:
-        return new.repo.commit(told)
-    except BadName, ValueError:
-        return new
+        # It renames a new file into place, whatever the ref held before.
+        Reference(commit.repo, _ANNOUNCED_REF).set_reference(commit)
+    except OSError as error:
+        logger.warning(
+            "Could not set {ref} in the policy repo to the commit the clients were told of, so "
+            "the next leader tells them of it again: {error}",
+            ref=_ANNOUNCED_REF,
+            error=error,
+        )

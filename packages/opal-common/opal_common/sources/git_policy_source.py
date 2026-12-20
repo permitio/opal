@@ -158,9 +158,8 @@ class GitPolicySource(BasePolicySource):
     async def _check_for_changes(self) -> None:
         """Bring the tracked branch to the remote's (BranchTracker.pull).
 
-        If after the pull the watcher detects new commits, it will call
-        the callbacks registered with _on_new_policy(), and then repack the
-        clone if it needs it (_repack).
+        The callbacks are then told of what they do not know yet, and after
+        that the clone is repacked if it needs it (_repack).
 
         Raises:
             RuntimeError: no branch is tracked, as get_initial_policy_state_from_remote
@@ -181,9 +180,9 @@ class GitPolicySource(BasePolicySource):
                 prev_head=prev.hexsha,
                 new_head=latest.hexsha,
             )
-            await self._on_new_policy(old=prev, new=latest)
         else:
             logger.info("No new commits: HEAD is at '{head}'", head=latest.hexsha)
+        await self._tell_of_new_policy()
         # A check that waits for the clone repacks it after it.
         if self._repack_due and not self._check_waiting:
             await self._repack(tracker)

@@ -28,6 +28,7 @@ import httpx
 import pygit2
 import pytest
 from fastapi_websocket_pubsub import PubSubEndpoint
+from git import Repo
 from git.objects.commit import Commit
 from opal_common.git_utils import clone_git
 from opal_common.git_utils.branch_tracker import BranchTracker
@@ -106,6 +107,11 @@ class _PolicyRepo:
             return str(repo.references[f"refs/heads/{self.branch}"].target)
         finally:
             repo.free()
+
+    def announced(self) -> str:
+        """The commit that the next server takes as the last one the clients were told of."""
+        with Repo(self.clone) as repo:
+            return str(repo.git.rev_parse("--verify", "refs/opal/announced"))
 
     def hang(self) -> str:
         """Commit, and have the server stop in the middle of its next fetch; the commit."""
@@ -328,19 +334,55 @@ async def test_a_push_during_an_update_is_not_lost(policy_repo: _PolicyRepo) -> 
     assert policy_repo.head() == third
 
 
+@pytest.mark.asyncio
+async def test_a_commit_that_cannot_be_told_does_not_keep_the_next_from_the_clients(
+    policy_repo: _PolicyRepo,
+) -> None:
+    """It is served, and what is pushed after it is fetched, and told with it."""
+    first = policy_repo.origin_head
+    updates: list[tuple[str, str]] = []
+    async with _running(policy_repo) as watcher:
+        second = policy_repo.origin.commit("master")
+
+        async def _tell(old: Commit, new: Commit) -> None:
+            if new.hexsha == second:
+                msg = "no update can be made of this commit"
+                raise ValueError(msg)
+            updates.append((old.hexsha, new.hexsha))
+
+        watcher._watcher.add_on_new_policy_callback(_tell)
+        for _ in range(2):
+            await _webhook(watcher)
+            await _webhooks_done(watcher)
+        served = policy_repo.head()
+        third = policy_repo.origin.commit("master")
+        await _webhook(watcher)
+        await _webhooks_done(watcher)
+
+    assert served == second
+    assert updates == [(first, third)]
+
+
 @pytest.mark.parametrize("pushed", [True, False])
 @pytest.mark.asyncio
 async def test_a_webhook_during_a_repack_of_the_clone_does_not_wait_for_it(
     policy_repo: _PolicyRepo, monkeypatch: pytest.MonkeyPatch, *, pushed: bool
 ) -> None:
-    """The repack is stopped, and made after the webhook's check, whatever that finds."""
+    """The repack is stopped, and made after the webhook's check, whatever that finds.
+
+    A server that ends during a repack leaves nothing for the next one to tell.
+    """
     repacks: list[str] = []
+    untold_at_a_repack: list[str] = []
     run = CloneGit.run
 
     def _run(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
         if command != "gc":
             run(git, command, *args, **kwargs)
-        elif not repacks:
+            return
+        if policy_repo.announced() != policy_repo.head():
+            untold_at_a_repack.append(policy_repo.announced())
+        if not repacks:
             repacks.append("under way")
             if git.stopping.wait(30):
                 repacks[0] = "stopped"
@@ -369,6 +411,7 @@ async def test_a_webhook_during_a_repack_of_the_clone_does_not_wait_for_it(
             await _webhooks_done(watcher)
 
     assert repacks == ["stopped", "done"]
+    assert untold_at_a_repack == []
     assert _errors(logs) == []
 
 
@@ -567,20 +610,26 @@ async def test_a_restarted_server_tracks_the_branch_that_replaced_its_last_one(
     assert (policy_repo.clone / "new.rego").read_text() == "package new\n"
 
 
+@pytest.mark.parametrize("an_earlier_release", [False, True])
 @pytest.mark.parametrize("branch", ["master", "other"])
 @pytest.mark.asyncio
 async def test_a_push_while_the_server_was_down_is_fetched_when_it_starts(
-    policy_repo: _PolicyRepo, branch: str
+    policy_repo: _PolicyRepo, branch: str, *, an_earlier_release: bool
 ) -> None:
     """Polling is off, and the push's webhook found no server.
 
     The clone holds each branch as it was at the last fetch, the one that the
-    server now starts to track included.
+    server now starts to track included. One that an earlier release made does
+    not say which commit the clients were told of.
     """
     first = policy_repo.origin_head
     policy_repo.origin.branch("other")
     async with _running(policy_repo):
         pass
+    assert policy_repo.announced() == first
+    if an_earlier_release:
+        with Repo(policy_repo.clone) as repo:
+            repo.git.update_ref("-d", "refs/opal/announced")
     pushed = policy_repo.origin.commit(branch)
     policy_repo.branch = branch
 

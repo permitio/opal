@@ -286,11 +286,10 @@ async def test_the_next_leader_tells_of_a_commit_that_a_stop_left_untold(
     bundles = _BundleServer()
     async with _source(bundles, tmp_path) as source:
         updates = _record_updates(source)
-        await source.get_initial_policy_state_from_remote()
+        await source.run()
         bundles.bundle = _bundle("v2")
         held = _HeldWork(source.tar_to_git.extract_bundle_tar)
         monkeypatch.setattr(source.tar_to_git, "extract_bundle_tar", held)
-        source._start_polling_task(source.check_for_changes)
         await held.started.wait()
         stop = asyncio.create_task(source.stop())
         await asyncio.sleep(0.05)
