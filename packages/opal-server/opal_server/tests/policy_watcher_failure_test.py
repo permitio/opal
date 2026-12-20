@@ -22,6 +22,7 @@ import pytest
 import uvicorn
 from opal_common.config import opal_common_config
 from opal_common.git_utils.exceptions import GitFailedError
+from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
 from opal_common.tests.keyless_start import free_port, keyless_env, run
@@ -32,6 +33,7 @@ from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
+from tenacity import stop_after_attempt
 from typer.testing import CliRunner
 
 _SSH_URL = "git@git.example.test:org/policy.git"
@@ -171,11 +173,12 @@ async def test_a_clone_that_gives_up_fails_the_watcher_with_git_s_error(
 
     No ERROR has a traceback, which would show git's error as it is.
     """
+    # One try, and no time limit: however slowly git starts, the error is its own.
+    monkeypatch.setattr(RepoCloner, "DEFAULT_RETRY_CONFIG", {"stop": stop_after_attempt(1)})
     source = GitPolicySource(
         remote_source_url=f"http://u:s3cret@127.0.0.1:{free_port()}/org/policy.git",
         local_clone_path=str(tmp_path / "clone"),
         branch_name="main",
-        request_timeout=0.5,
     )
 
     with capture_records() as logs:
