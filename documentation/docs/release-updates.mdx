@@ -447,7 +447,7 @@ must install it itself: the packages no longer do.
   workers again without end. A setting that only a worker checks ends `run` with status 3, with
   several workers too. An app started with uvicorn or gunicorn directly logs the refusal
   once in each worker, without a traceback, and its workers exit with status 3, on which uvicorn
-  0.54 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
+  0.50 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
   refuses.
 - **A wrong key, enum or JSON setting ends the start with one line.** It names the setting and
   what it takes, where the start ended with a traceback that, for a key or an enum, did not name

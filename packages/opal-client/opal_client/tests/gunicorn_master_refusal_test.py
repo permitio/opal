@@ -14,6 +14,7 @@ exit code 1. The client image installs opal-client without opal-server.
 import subprocess
 from pathlib import Path
 
+import pytest
 from opal_client.tests.gunicorn_unreadable_boolean_test import _without_opal_server
 from opal_common.tests.keyless_start import (
     REPO_ROOT,
@@ -43,15 +44,27 @@ def _run_gunicorn(tmp_path: Path, **settings: str) -> subprocess.CompletedProces
     return run([*_GUNICORN, *bind], env, tmp_path)
 
 
-def test_gunicorn_with_four_workers_logs_a_client_refusal_once(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("settings", "refusal"),
+    [
+        pytest.param({}, "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set", id="no key"),
+        pytest.param(
+            {"OPAL_AUTH_DISABLED": "true", "OPAL_AUTH_REVOKED_TOKEN_IDS": "[1"},
+            "Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS starts with '[' but is not a JSON list",
+            id="revoked token ids",
+        ),
+    ],
+)
+def test_gunicorn_with_four_workers_logs_a_client_refusal_once(
+    tmp_path: Path, settings: dict[str, str], refusal: str
+) -> None:
     """Mutation: without the client's checks in ``when_ready``, each of the four workers logs.
 
     Each logs the refusal.
     """
-    result = _run_gunicorn(tmp_path)
+    result = _run_gunicorn(tmp_path, **settings)
 
     assert result.returncode == 3, result.stderr
-    refusal = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
     refusals = [line for line in error_lines(result.stderr) if refusal in line]
     assert len(refusals) == 1, result.stderr
     assert "Booting worker" not in result.stderr

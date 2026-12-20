@@ -92,7 +92,8 @@ def run_uvicorn(
     """Serve the application at ``app_path`` with uvicorn.
 
     A start that fails ends the process with uvicorn's exit code for it, 3.
-    With several workers and ``kwargs``, ``uvicorn.run`` returns instead.
+    With several workers, uvicorn before 0.50 starts them again instead, and
+    with ``kwargs`` too ``uvicorn.run`` returns.
 
     Args:
         app_path: The application's import string, ``module:attribute``.
