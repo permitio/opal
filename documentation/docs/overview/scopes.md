@@ -807,14 +807,14 @@ only on `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`. The server refuses any other
 publish whole: it logs a warning that names the topics and closes the
 connection.
 
-When something publishes updates through a scoped client's own connection, such
-as a policy decision point that forwards local data updates to the other clients
-of its scope, set
+A scoped client may publish updates through its own connection on its own
+scopes' topics whatever its `peer_type`, as a policy decision point that
+forwards local data updates to the other clients of its scope does, and on no
+other scope's. Where clients only listen, set
 [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope)
-to `true` on the server: a token with an `allowed_scopes` claim may then publish
-on its own scopes' topics whatever its `peer_type`. Without it, the warning and
-the reason the connection closes with name the setting. Or publish the updates
-with a `datasource` token, on `POST /scopes/<scope_id>/data/update`.
+to `false` on the server: the warning and the reason the connection closes with
+then name the setting, and updates are published with a `datasource` token, on
+`POST /scopes/<scope_id>/data/update`.
 
 Only a `datasource` token without an `allowed_scopes` claim may subscribe to
 the topics opal-server uses itself:
@@ -833,13 +833,13 @@ how many there are, and cuts a topic longer than 100 characters to its first
 `OPAL_AUTH_PUBLIC_KEY`), none of these limits apply, whatever
 `OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE` is set to.
 
-:::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
-A client token can publish only its statistics on `/ws`, and a refused publish
-closes the connection, with a warning in the server's log. Publish data updates with
-`POST /data/config` (or `POST /scopes/<scope_id>/data/update`) and a
-`datasource` token, or set `OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true` to let
-tokens with an `allowed_scopes` claim publish on their own scopes' topics.
-opal-client publishes only its statistics, so it needs no change.
+:::warning Breaking change in OPAL 0.10: client tokens publish on `/ws` only in their own scopes
+A client token without an `allowed_scopes` claim can publish only its statistics
+on `/ws`, and a token with the claim only on its own scopes' topics; a refused
+publish closes the connection, with a warning in the server's log. Publish other
+data updates with `POST /data/config` (or `POST /scopes/<scope_id>/data/update`)
+and a `datasource` token. opal-client publishes only its statistics, so it needs
+no change.
 :::
 
 :::warning Change in OPAL 0.10: `allowed_scopes` limits `datasource` tokens

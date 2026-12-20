@@ -6,7 +6,7 @@ with ``allowed_scopes`` included (see scoped_datasource_publish_test), may
 publish only on the channel an opal-client reports its connection on
 (``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``) and, when it carries
 ``allowed_scopes``, on its own scopes' topics. There, a token that is not a
-``datasource`` token also needs ``OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE``, off
+``datasource`` token also needs ``OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE``, on
 by default. A refused publish is refused whole: the server logs a WARNING
 naming the topics and closes the peer's connection, with a reason that names
 the setting where turning it on would allow the publish. Subscriptions are not
@@ -726,15 +726,15 @@ async def test_a_refusal_on_the_tokens_own_scope_cuts_each_long_topic() -> None:
     _assert_cut(_refusal_text(refusal), topics)
 
 
-def test_client_tokens_may_not_publish_updates_by_default(
+def test_client_tokens_may_publish_in_their_own_scopes_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(SETTING, raising=False)
-    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is False
+    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is True
 
 
 def test_the_setting_is_read_from_its_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(SETTING, "true")
-    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is True
+    monkeypatch.setenv(SETTING, "false")
+    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is False

@@ -1076,11 +1076,11 @@ Comma-separated web origins (such as `https://admin.example.com`) that may open 
 
 #### OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE
 
-Default: `False`
+Default: `True`
 
-With authentication on, whether a `/ws` peer whose token is not a `datasource` token may publish policy and data updates on the topics of the scopes its token's `allowed_scopes` claim lists (`<scope_id>:policy:...` and `<scope_id>:data:...`). When off, such a peer may publish only an opal-client's statistics. The server refuses any other publish whole: it logs a warning that names the topics (at most one a minute for each token and reason in each server worker, the others at DEBUG), and closes the peer's connection with code 1008 and a reason, which opal-client logs as a warning before it connects again. The warning and the reason name this setting for a publish on the topics of the token's own scopes.
+With authentication on, whether a `/ws` peer whose token is not a `datasource` token may publish policy and data updates on the topics of the scopes its token's `allowed_scopes` claim lists (`<scope_id>:policy:...` and `<scope_id>:data:...`). It is on by default, for clients that publish updates through their own connection, such as a policy decision point that forwards local data updates to the other clients of its scope: each client of a scope can send updates to all of the scope's clients, and to no other scope's.
 
-Turn it on when something publishes updates through a client's own connection, such as a policy decision point that forwards local data updates to the other clients of its scope. Each client of a scope can then send updates to all of the scope's clients. The other way is to publish them with a `datasource` token, on `POST /scopes/{scope_id}/data/update`.
+Turn it off where clients only listen, so that no client token can change what other clients get: such a peer may then publish only an opal-client's statistics. The server refuses any other publish whole: it logs a warning that names the topics (at most one a minute for each token and reason in each server worker, the others at DEBUG), and closes the peer's connection with code 1008 and a reason, which opal-client logs as a warning before it connects again. The warning and the reason name this setting for a publish on the topics of the token's own scopes. Updates can still be published with a `datasource` token, on `POST /scopes/{scope_id}/data/update`.
 
 It changes nothing for `datasource` tokens, with or without an `allowed_scopes` claim, for what the server publishes itself, or for client tokens without the claim, which may publish only statistics with either value. With authentication off ([`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled)) the server checks no publish, so every peer may publish on any topic, whatever this is set to.
 

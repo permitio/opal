@@ -134,7 +134,7 @@ only where something else covers the same risk, such as a network that keeps oth
 | **The client's API hides the policy store's secrets**: `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in its URL; `/callbacks` masks header values. | [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets) set to `false` |
 | **The server fetches external data configs** itself, with the client's token in a header, not in a URL. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) set to `false` |
 | **Data updates are capped** at 983040 bytes: a larger one is refused. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) |
-| **Client tokens may not publish updates on `/ws`**: with authentication on, a token that is not a `datasource` token may publish only an opal-client's statistics; another publish closes its connection. | [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope) set to `true` lets a token with an `allowed_scopes` claim publish on its own scopes' topics. |
+| **Client tokens publish updates on `/ws` only in their own scopes**: with authentication on, a token that is not a `datasource` token may publish an opal-client's statistics and, with an `allowed_scopes` claim, updates on its own scopes' topics; another publish closes its connection. | [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope) set to `false` allows such a token its statistics only. |
 | **Request bodies are capped at 10 MiB**: the server answers 413 to an HTTP request with a larger body, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) |
 | **A scope clone is capped at 5 GiB**: a clone or fetch that takes it past that is stopped. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) |
 | **git on the policy repository has a time limit**: outside scopes mode, a fetch is stopped after 120 seconds and made again after a wait of up to 2 minutes, and each try of the first clone after 10 minutes. | [`OPAL_POLICY_REPO_FETCH_TIMEOUT`](/getting-started/configuration#opal_policy_repo_fetch_timeout) and [`OPAL_POLICY_REPO_CLONE_TIMEOUT`](/getting-started/configuration#opal_policy_repo_clone_timeout) |
@@ -160,11 +160,11 @@ and each fetch to the sources it is meant for.
   once its `exp` passes, and one without `exp` is refused
   ([`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp)). A pub/sub
   connection (`/ws`) is closed when its token's `exp` passes.
-- **Publishing data updates needs a `datasource` token**, on `POST /data/config` and on `/ws`
-  alike. On `/ws` any other token may publish only an opal-client's statistics; another publish
-  closes the connection. With
+- **Publishing data updates needs a `datasource` token** on `POST /data/config`. On `/ws` any
+  other token may publish an opal-client's statistics and, with an `allowed_scopes` claim, updates
+  on its own scopes' topics, and nothing else; another publish closes the connection. With
   [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope)
-  on, a token with an `allowed_scopes` claim may also publish on its own scopes' topics. See
+  off, such a token may publish only its statistics. See
   [Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt).
 - **`listener` tokens are refused on `/ws`**, and `GET /data/config` and `GET /policy` answer
   them 403.
