@@ -38,7 +38,7 @@ import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 [addr] = [arg for arg in sys.argv if arg.startswith("--addr=")]
-policies, data, written = {{}}, {{}}, []
+policies, data, written, imports = {{}}, {{}}, [], []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,6 +63,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, {{"result": data}})
         elif self.path == "/written":
             self.answer(200, {{"result": written}})
+        elif self.path == "/imports":
+            self.answer(200, {{"result": imports}})
         else:
             self.answer(200, {{}})
 
@@ -81,6 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") == "/v1/data":
             data.clear()
             data.update(json.loads(content))
+            imports.append(dict(data))
         else:
             data[self.path.removeprefix("/v1/data/")] = json.loads(content)
         self.answer(204)
@@ -138,6 +141,10 @@ class _Engine:
         """Whether it has the health check policy, and the rule ``ready`` in it is true."""
         health_policy = (await self.policies()).get(HEALTH_POLICY)
         return health_policy is not None and _ready_rule(health_policy)
+
+    async def got_a_backup(self) -> bool:
+        """Whether a backup was loaded since the engine started: only that replaces all data."""
+        return bool((await self._get("/imports"))["result"])
 
     async def crash(self) -> None:
         with contextlib.suppress(aiohttp.ClientConnectionError):
@@ -251,14 +258,13 @@ async def client(
     running.cancel()
 
 
-async def _wait_for_the_refill(engine: _Engine) -> None:
-    """Waits until the engine has what the server has, and then for what could replace it."""
+async def _wait_for_the_servers_state(engine: _Engine) -> None:
+    """Waits until the engine holds the server's policy and data."""
 
-    async def has_the_servers_state() -> bool:
-        return await engine.policies() == NEW_POLICIES and await engine.data() == NEW_DATA
+    async def refilled() -> bool:
+        return (await engine.policies(), await engine.data()) == (NEW_POLICIES, NEW_DATA)
 
-    await _until(has_the_servers_state)
-    await asyncio.sleep(1)
+    await _until(refilled)
 
 
 @pytest.mark.usefixtures("client")
@@ -267,10 +273,9 @@ async def test_after_a_restart_the_servers_policy_and_data_replace_the_backups(
     engine: _Engine,
 ) -> None:
     await engine.crash()
-    await _wait_for_the_refill(engine)
-
-    assert await engine.data() == NEW_DATA
-    assert await engine.policies() == NEW_POLICIES
+    # All of the backup goes in before anything is fetched, so nothing of it comes after that
+    await _until(engine.got_a_backup)
+    await _wait_for_the_servers_state(engine)
 
 
 @pytest.mark.asyncio
@@ -299,10 +304,7 @@ async def test_a_backup_that_cannot_be_loaded_does_not_stop_the_refetch(
     backup.write_text("{")  # noqa: ASYNC240  # a small local file
 
     await engine.crash()
-    await _wait_for_the_refill(engine)
-
-    assert await engine.data() == NEW_DATA
-    assert await engine.policies() == NEW_POLICIES
+    await _wait_for_the_servers_state(engine)
 
 
 @pytest.mark.asyncio
@@ -316,7 +318,7 @@ async def test_a_backup_taken_before_the_engine_is_refilled_keeps_the_last_one(
     await _until(up_and_empty)
     await client.backup_store()
     kept = json.loads(backup.read_text())  # noqa: ASYNC240  # a small local file
-    await _wait_for_the_refill(engine)
+    await _wait_for_the_servers_state(engine)
     await client.backup_store()
 
     assert kept == OLD
@@ -444,8 +446,6 @@ async def test_a_health_policy_the_restarted_engine_does_not_take_does_not_stop_
 
     with capture_logs() as logs:
         await engine.crash()
-        await _wait_for_the_refill(engine)
+        await _wait_for_the_servers_state(engine)
 
-    assert await engine.data() == NEW_DATA
-    assert await engine.policies() == NEW_POLICIES
     assert "Could not write the health check policy after the policy engine" in logs.combined
