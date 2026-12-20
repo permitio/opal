@@ -138,6 +138,8 @@ Where the suite checks more than `run.sh` did:
   update leaves the stack, and none fetches over HTTPS.
   `test_each_client_trusts_a_full_ca_bundle` checks instead, with no network, that each client's
   default SSL context, the one its HTTPS fetches use, loads the image's CA bundle.
+- `test_each_opa_answers_that_its_client_is_ready_and_healthy` queries the health check policy
+  (`data.system.opal.ready` and `healthy`) in each client's OPA.
 - The startup check for client errors waits until both clients have reported their first
   data update to a server, then watches for 15 s, the window `run.sh` gave it.
 
