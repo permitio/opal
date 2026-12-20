@@ -91,6 +91,7 @@ However, if you choose to utilize data.json files, here are a few important poin
 - The data from the files will be nested in the policy-store under the path of it's folder (i.e. `/foldername/data.json` in the repo will be loaded under ` /v1/data/foldername`)
 - The files of nested folders go together: `foldername/sub/data.json` is loaded under `/v1/data/foldername/sub`, next to the data of `foldername/data.json`, and in place of a `sub` key that `foldername/data.json` may have
 - When a commit changes a file, the client writes what changed, and leaves what data sources and data updates wrote elsewhere under the same folder. Where a file and a data update have the same key, the last write wins, and a full policy bundle writes all keys of the files again - use different folders to avoid that
+- In a folder that data updates wrote to, a commit that changes more than 1,000 values is written in several requests, so a decision between two of them sees a part of the commit
 - When a file is deleted from the repo, the client removes its data with the next policy update. Only a file that was deleted while the client was not running leaves its data in an OPA that kept running (or that was loaded from an offline backup), because the client cannot tell it from data that others wrote: delete it from OPA, or restart OPA
 
 ### 3) OPAL Server notifies its OPAL clients about policy updates {#policy-update-message}

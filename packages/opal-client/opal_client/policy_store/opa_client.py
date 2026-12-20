@@ -5,8 +5,9 @@ import itertools
 import json
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from contextlib import AbstractAsyncContextManager
+from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -37,6 +38,7 @@ from opal_client.policy_store.data_files import (
     data_url_path,
     parse_action_path,
     parse_data_path,
+    read_data_files,
     wrap_root_list,
 )
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
@@ -1087,30 +1089,57 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     async def _store_data_files(self, bundle: PolicyBundle) -> None:
         """Writes what a bundle changes in the data files, and leaves the data of others."""
-        for path in self._data_files.take(bundle):
-            await self._store_data_files_at(path)
+        # parsing large files takes long: not on the event loop, nor while data updates wait
+        files = await asyncio.to_thread(read_data_files, bundle)
+        updates = self._data_files.take(bundle, files)
+        while (update := await asyncio.to_thread(next, updates, None)) is not None:
+            await self._store_data_files_at(update)
         self._data_files.data_stored()
 
     @retry(**RETRY_CONFIG)
-    async def _store_data_files_at(self, path: DataPath) -> None:
+    async def _store_data_files_at(self, update: DataFilesUpdate) -> None:
+        path = update.path
         async with self._lock_data(path):
-            # comparing large files would hold the event loop
-            update = await asyncio.to_thread(self._data_files.changes_at, path)
-            if not update.replaces_all:
-                await self._store_changes(update)
+            # The folders asked about, and whether OPA lacked them, so that they were written whole
+            folders: dict[DataPath, bool] = {}
+            if self._data_files.may_be_absent(update) and await self._store_if_absent(
+                update, path, folders
+            ):
                 return
-            self._data_files.files_wrote(path)
-            if update.document is ABSENT:
-                await self._delete_data(data_url_path(path))
-            else:
-                await self._put_data(data_url_path(path), update.document)
+            changes = await asyncio.to_thread(self._data_files.changes, update)
+            if changes != [DataChange(path, update.document)]:
+                await self._store_changes(update, changes, folders)
+                return
+            with self._files_write([path]):
+                if update.document is ABSENT:
+                    await self._delete_data(data_url_path(path))
+                else:
+                    await self._put_data(data_url_path(path), update.document)
 
-    async def _store_changes(self, update: DataFilesUpdate) -> None:
+    @contextlib.contextmanager
+    def _files_write(self, paths: Sequence[DataPath]) -> Generator[None]:
+        """Notes that the data files wrote at the paths, also when OPA's answer was lost."""
+        try:
+            yield
+        except UnexpectedStatusError as e:
+            if e.status < status.HTTP_500_INTERNAL_SERVER_ERROR:
+                # OPA refused the request, and took nothing of it
+                paths = ()
+            raise
+        finally:
+            for path in paths:
+                self._data_files.files_wrote(path)
+
+    async def _store_changes(
+        self, update: DataFilesUpdate, all_changes: list[DataChange], folders: dict[DataPath, bool]
+    ) -> None:
         """Writes changes of the data files among data that others wrote."""
-        # The folders asked about, and whether OPA lacked them, so that they were written whole
-        folders: dict[DataPath, bool] = {}
-        patched = [change for change in update.changes if not change.only_if_absent]
-        for changes in itertools.batched(patched, _CHANGES_PER_PATCH, strict=False):
+        patched = [change for change in all_changes if not change.only_if_absent]
+        for batch in itertools.batched(patched, _CHANGES_PER_PATCH, strict=False):
+            # the others went with a folder that was written whole
+            changes = [change for change in batch if not self._is_under(change.path, folders)]
+            if not changes:
+                continue
             try:
                 await self._patch_changes(changes)
             except UnexpectedStatusError as e:
@@ -1122,14 +1151,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         await self._remove_if_there(change)
                     else:
                         await self._store_with_folders(update, change, folders)
-        for change in update.changes:
+        for change in all_changes:
             if change.only_if_absent:
                 await self._store_with_folders(update, change, folders)
 
+    @staticmethod
+    def _is_under(path: DataPath, folders: dict[DataPath, bool]) -> bool:
+        """Whether the path is under one of the folders that were written whole."""
+        return any(folders.get(path[:end]) for end in range(len(path)))
+
     async def _patch_changes(self, changes: Sequence[DataChange]) -> None:
-        for change in changes:
-            self._data_files.files_wrote(change.path)
-        await self._patch_data("", [change.as_patch_action() for change in changes])
+        with self._files_write([change.path for change in changes]):
+            await self._patch_data("", [change.as_patch_action() for change in changes])
         for change in changes:
             self._copy_change(change)
 
@@ -1139,7 +1172,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         if change.value is ABSENT:
             self._policy_data_cache.delete(data_url_path(change.path))
         else:
-            self._policy_data_cache.set(data_url_path(change.path), change.value)
+            # a copy, since later writes change it in place
+            self._policy_data_cache.set(data_url_path(change.path), deepcopy(change.value))
 
     async def _remove_if_there(self, change: DataChange) -> None:
         try:
@@ -1170,8 +1204,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
             # others put a value there that is no object, so that it can hold no key
             folder = path[:-1]
-            self._data_files.files_wrote(folder)
-            await self._put_data(data_url_path(folder), update.value_at(folder))
+            with self._files_write([folder]):
+                await self._put_data(data_url_path(folder), update.value_at(folder))
             folders[folder] = True
 
     async def _store_if_absent(
@@ -1179,12 +1213,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     ) -> bool:
         """Writes all that the data files have at ``path``, and returns whether OPA lacked it."""
         if path not in folders:
-            response = await self._put_data(
-                data_url_path(path), update.value_at(path), only_if_absent=True
-            )
+            url_path = data_url_path(path)
+            # Empty first: if the answer is lost, it is not known whether others have the folder,
+            # but then nothing in it is the files'
+            try:
+                response = await self._put_data(url_path, {}, only_if_absent=True)
+            except BaseException:
+                self._data_files.may_be_lost(update)
+                raise
             folders[path] = response.status_code != status.HTTP_304_NOT_MODIFIED
             if folders[path]:
-                self._data_files.files_wrote(path)
+                with self._files_write([path]):
+                    await self._put_data(url_path, update.value_at(path))
         return folders[path]
 
     def _lock_data(self, path: DataPath) -> AbstractAsyncContextManager[object]:

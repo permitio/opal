@@ -7,6 +7,7 @@ others wrote since, and writes only what a bundle changes in the files.
 """
 
 import json
+from copy import deepcopy
 from itertools import chain
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
@@ -20,15 +21,23 @@ from opal_common.logging_utils.errors import describe_error
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from opal_common.schemas.policy import DataModule, PolicyBundle
+    from opal_common.schemas.policy import PolicyBundle
 
 type DataPath = tuple[str, ...]
 
-#: The text of each data file, by the path of its folder.
-type _Files = dict[DataPath, str]
-
 #: There is nothing at a path (None is JSON's null).
 ABSENT: Final = object()
+
+
+class DataFile(NamedTuple):
+    """The text of a data file, and the keys of the object in it."""
+
+    text: str
+    keys: frozenset[str]
+
+
+#: The data files, by the path of their folder.
+type _Files = dict[DataPath, DataFile]
 
 
 class DataChange(NamedTuple):
@@ -53,22 +62,20 @@ class DataChange(NamedTuple):
 
 
 class DataFilesUpdate(NamedTuple):
-    """What a bundle changes in the data files at a path and under it.
+    """What a bundle makes of the data files' data at a path and under it.
 
-    ``document`` is all that its files have there, and ABSENT when they have nothing.
+    ``document`` is all that its files have there, and ``olds`` are what OPA may have of them now.
+    Each is ABSENT where there is nothing.
     """
 
     path: DataPath
+    olds: list[object]
     document: object
-    changes: list[DataChange]
 
     @property
-    def replaces_all(self) -> bool:
-        """Whether the one change is to put the document in place of all that is at the path."""
-        if not self.changes:
-            return False
-        first = self.changes[0]
-        return first.path == self.path and not first.only_if_absent
+    def is_new(self) -> bool:
+        """Whether OPA may not have had the files, so that it may have anything in their place."""
+        return any(old is ABSENT for old in self.olds)
 
     def value_at(self, path: DataPath) -> object:
         """What the bundle's files have at ``path``, which is the update's or under it."""
@@ -150,37 +157,42 @@ class StoredDataFiles:
         # The files that OPA may have, the newest last. A write that failed may have been made, or
         # a part of it, so those of before it are kept until one succeeds. Empty before any bundle.
         self._versions: list[_Files] = []
-        # Whether the newest are from a full bundle: all of them are written again
-        self._full = False
         # The folders that a data file is in or under
         self._folders: set[DataPath] = set()
         self._data = _Region(by_files=True)
 
-    def take(self, bundle: PolicyBundle) -> list[DataPath]:
+    def take(
+        self, bundle: PolicyBundle, bundle_files: dict[DataPath, DataFile | None]
+    ) -> Iterator[DataFilesUpdate]:
         """Notes the data files of a bundle that is about to be written.
 
+        Args:
+            bundle: The bundle.
+            bundle_files: What ``read_data_files`` returned for it.
+
         Returns:
-            The paths to write, with ``changes_at`` each. None of them is under another.
+            What to write, with ``changes`` each. Getting the next one parses its files, which
+            takes long for large ones. No update's path is under another's.
         """
-        self._full = bundle.old_hash is None
-        files = {} if self._full else dict(self._files)
+        is_full = bundle.old_hash is None
+        files = {} if is_full else dict(self._files)
         for folder in BundleUtils.sorted_data_modules_to_delete(bundle):
             files.pop(_file_path(str(folder)), None)
-        for module in bundle.data_modules:
-            path = _file_path(module.path)
-            if _is_json(module, path, bundle.hash):
-                files[path] = module.data
+        for path, file in bundle_files.items():
+            if file is not None:
+                files[path] = file
             elif path in self._files:
                 files[path] = self._files[path]
-        older = [version for version in self._versions or [{}] if version != files]
+        older = [version for version in self._versions if version != files]
+        if files and {} not in older and (is_full or not older):
+            # OPA may have lost its data since, as it does when it restarts
+            older.insert(0, {})
         changed = {
             path
             for version in older
             for path in version.keys() | files.keys()
             if version.get(path) != files.get(path)
         }
-        if self._full:
-            changed.update(files)
         self._versions = [*older, files]
         self._folders = {
             path[:end]
@@ -188,20 +200,29 @@ class StoredDataFiles:
             for path in version
             for end in range(len(path) + 1)
         }
-        return sorted(
+        outermost = sorted(
             path for path in changed if not any(path[:end] in changed for end in range(len(path)))
         )
+        return _updates(outermost, self._versions)
 
-    def changes_at(self, path: DataPath) -> DataFilesUpdate:
-        """What to write at ``path`` and under it, for the files that ``take`` noted last."""
-        *older, files = self._versions
-        document = _document_at(files, path)
-        olds = [_document_at(version, path) for version in older]
-        if self._full:
-            # OPA may have lost its data since, as it does when it restarts
-            olds.append(ABSENT)
-        changes = _changes(path, olds, document, self._data.at(path))
-        return DataFilesUpdate(path, document, list(changes))
+    def changes(self, update: DataFilesUpdate) -> list[DataChange]:
+        """What to write for an update, where others may have written under its path."""
+        data = self._data.at(update.path)
+        return list(_changes(update.path, update.olds, update.document, data))
+
+    def may_be_absent(self, update: DataFilesUpdate) -> bool:
+        """Whether OPA may have nothing at an update's path, as others wrote there or above it."""
+        return (
+            update.is_new
+            and isinstance(update.document, dict)
+            and not self._data.at(update.path).by_files
+        )
+
+    def may_be_lost(self, update: DataFilesUpdate) -> None:
+        """Notes that OPA may have none of the files, so that all of them are written again."""
+        if not update.is_new:
+            update.olds.append(ABSENT)
+            self._versions.insert(0, {})
 
     def data_stored(self) -> None:
         """Notes that OPA has the data files that ``take`` noted last, and no others."""
@@ -216,18 +237,18 @@ class StoredDataFiles:
         self._data.write(path, by_files=True)
 
     def others_wrote(self, path: DataPath) -> None:
-        """Notes that a data update wrote at ``path``, or removed what was there.
+        """Notes that a data update wrote at ``path``.
 
-        Data updates may write to any number of paths. Once a bundle has told where data files
-        are, the outermost folder that has none above it, in it or under it stands for the path.
+        Data updates may write to any number of paths. While it is known which files OPA has, the
+        outermost part of the path where they have no data stands for all of it.
         """
-        if self._versions:
-            for end in range(len(path)):
-                folder = path[:end]
-                if any(folder in version for version in self._versions):
+        if len(self._versions) == 1:
+            files = self._versions[0]
+            for end, key in enumerate(path):
+                if path[:end] in files and key in files[path[:end]].keys:
                     break
-                if folder not in self._folders:
-                    path = folder
+                if path[: end + 1] not in self._folders:
+                    path = path[: end + 1]
                     break
         self._data.write(path, by_files=False)
 
@@ -237,36 +258,66 @@ def _file_path(folder: str) -> DataPath:
     return PurePosixPath(folder.lstrip("/")).parts
 
 
-def _is_json(module: DataModule, path: DataPath, commit_hash: str) -> bool:
-    try:
-        json.loads(module.data)
-    except json.JSONDecodeError as e:
-        logger.warning(
-            "bundle contains non-json data module: {module_path}",
-            err=describe_error(e),
-            module_path=f"/{'/'.join(path)}",
-            bundle_hash=commit_hash,
-        )
-        return False
-    return True
+def read_data_files(bundle: PolicyBundle) -> dict[DataPath, DataFile | None]:
+    """A bundle's data files by the path of their data, None for one that is not JSON.
+
+    It parses them, which takes long for large ones.
+    """
+    files: dict[DataPath, DataFile | None] = {}
+    for module in bundle.data_modules:
+        path = _file_path(module.path)
+        text = module.data
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            logger.warning(
+                "bundle contains non-json data module: {module_path}",
+                err=describe_error(e),
+                module_path=f"/{'/'.join(path)}",
+                bundle_hash=bundle.hash,
+            )
+            files[path] = None
+            continue
+        if not path and isinstance(data, list):
+            data = wrap_root_list(data)
+            text = json.dumps(data)
+        files[path] = DataFile(text, frozenset(data if isinstance(data, dict) else ()))
+    return files
 
 
-def _load(path: DataPath, text: str) -> object:
+def _load(file: DataFile) -> object:
     """A data file's data as OPA is sent it."""
-    data = policy_store_json(json.loads(text))
-    return data if path else wrap_root_list(data)
+    return policy_store_json(json.loads(file.text))
 
 
-def _document_at(files: _Files, path: DataPath) -> object:
+def _updates(paths: list[DataPath], versions: list[_Files]) -> Iterator[DataFilesUpdate]:
+    """What to write at each path, from any of the older versions to the last one."""
+    # The last outer file that was parsed, since many paths in a row may be under it. It is the
+    # same in all versions: otherwise its path would be the one to write.
+    outer: dict[DataPath, object] = {}
+    for path in paths:
+        *olds, document = [_document_at(files, path, outer) for files in versions]
+        yield DataFilesUpdate(path, olds, document)
+
+
+def _document_at(files: _Files, path: DataPath, outer: dict[DataPath, object]) -> object:
     """What the files have at ``path``, as if the outer folders' were written first."""
-    ends = range(len(path), -1, -1)
-    above = next((path[:end] for end in ends if path[:end] in files), None)
     document: object = ABSENT
-    if above is not None:
-        document = _value_at(_load(above, files[above]), path[len(above) :])
+    if path in files:
+        document = _load(files[path])
+    else:
+        ends = range(len(path) - 1, -1, -1)
+        above = next((path[:end] for end in ends if path[:end] in files), None)
+        if above is not None:
+            if above not in outer:
+                outer.clear()
+                outer[above] = _load(files[above])
+            document = _value_at(outer[above], path[len(above) :])
+            if isinstance(document, dict):
+                document = deepcopy(document)
     below = (file for file in files if len(file) > len(path) and file[: len(path)] == path)
     for file in sorted(below, key=len):
-        document = _with_value(document, file[len(path) :], _load(file, files[file]))
+        document = _with_value(document, file[len(path) :], _load(files[file]))
     return document
 
 
@@ -291,10 +342,9 @@ def _with_value(document: object, path: DataPath, value: object) -> dict[str, An
 
 
 def _is_same(old: object, new: object) -> bool:
-    """Whether two values are the same JSON. In Python, 1 == True."""
-    return old is not ABSENT and (
-        json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
-    )
+    """Whether two values are the same JSON."""
+    # in Python, 1 == True
+    return old == new and json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
 
 
 def _changes(
@@ -328,4 +378,10 @@ def _changes(
         if data.by_files and any(old is not ABSENT for old in olds):
             yield DataChange(path, ABSENT)
     elif not all(_is_same(old, new) for old in olds):
+        if is_shared and isinstance(new, dict):
+            logger.warning(
+                "A data file replaces what data updates wrote at {path}: OPA's API cannot write "
+                'next to it a key that is "", or that is under a key "." or ".."',
+                path=f"/{'/'.join(path)}",
+            )
         yield DataChange(path, new)

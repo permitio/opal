@@ -12,9 +12,12 @@ repo, so that their files come in the order in which the server sends them.
 import asyncio
 import json
 import random
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import suppress
+from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import aiofiles
@@ -23,11 +26,13 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from git import Actor, Commit, Repo
-from opal_client.policy_store.data_files import StoredDataFiles
+from opal_client.policy_store import data_files, opa_client
+from opal_client.policy_store.data_files import StoredDataFiles, read_data_files
 from opal_client.policy_store.opa_client import OpaClient
-from opal_client.tests.fake_opa_data import FakeOpaData
+from opal_client.tests.fake_opa_data import FakeOpaData, FakeOpaPolicies
+from opal_client.utils import policy_store_json
 from opal_common.git_utils.bundle_maker import BundleMaker
-from opal_common.schemas.policy import DataModule, DeletedFiles, PolicyBundle
+from opal_common.schemas.policy import DataModule, DeletedFiles, PolicyBundle, RegoModule
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import RetryError, wait_none
 
@@ -109,21 +114,20 @@ def opa() -> FakeOpaData:
     return FakeOpaData()
 
 
-@pytest_asyncio.fixture
-async def opa_url(opa: FakeOpaData, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async def no_policies(_request: web.Request) -> web.Response:
-        return web.json_response({"result": []})
+@pytest.fixture
+def policies(opa: FakeOpaData) -> FakeOpaPolicies:
+    return FakeOpaPolicies(opa)
 
+
+@pytest_asyncio.fixture
+async def opa_url(
+    opa: FakeOpaData, policies: FakeOpaPolicies, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[str]:
     # the store's own attempts, whose wait is set when its module is imported
     monkeypatch.setattr(OpaClient._store_data_files_at.retry, "wait", wait_none())
-
-    async def store_policy(_request: web.Request) -> web.Response:
-        return web.json_response({})
-
     app = web.Application()
-    app.router.add_get("/v1/policies", no_policies)
-    app.router.add_put("/v1/policies/{name}", store_policy)
     opa.add_routes(app)
+    policies.add_routes(app)
     async with TestServer(app) as server:
         yield str(server.make_url("")).rstrip("/")
         opa.release.set()
@@ -309,6 +313,23 @@ async def test_a_value_that_a_data_update_replaced_changes_only_when_the_file_ch
     assert opa.data == {"x": {"k": 2}}
 
 
+@pytest.mark.parametrize("file", [{"bob": "admin"}, {"deep": {"bob": "admin"}}])
+@pytest.mark.asyncio
+async def test_a_value_that_a_data_update_deleted_returns_only_when_the_file_changes_it(
+    opa: FakeOpaData, client: _Client, file: dict[str, Any]
+) -> None:
+    path = "/x/deep/bob" if "deep" in file else "/x/bob"
+    await client.load({"x/data.json": {**file, "k": 1}})
+    await client.store.set_policy_data("viewer", path=path)
+    await client.store.delete_policy_data(path=path)
+    without_bob = json.loads(json.dumps(opa.data["x"]))
+
+    await client.update({"x/data.json": {**file, "k": 2}})
+
+    assert opa.data == {"x": {**without_bob, "k": 2}}
+    assert "bob" not in json.dumps(opa.data)
+
+
 @pytest.mark.asyncio
 async def test_data_that_was_there_before_the_first_policy_stays(
     opa: FakeOpaData, client: _Client
@@ -383,6 +404,96 @@ async def test_a_full_bundle_leaves_what_the_client_did_not_write(
     await client.load({"x/data.json": {"k": 1}})
 
     assert opa.data == {"old": {"k": 1}, "x": {"k": 1}}
+
+
+@pytest.mark.parametrize(
+    ("update", "path", "writes"),
+    [
+        pytest.param({"bob": 1}, "", [("PUT", "/x")] * 2, id="others-wrote-the-root"),
+        pytest.param(
+            {"bob": 1},
+            "/x",
+            [("PUT", "/x"), ("PATCH", ""), ("PUT", "/x/users"), ("PUT", "/x/users")],
+            id="others-wrote-the-folder",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_folder_that_opa_lacks_is_made_and_then_written_whole(
+    opa: FakeOpaData, client: _Client, update: object, path: str, writes: list[tuple[str, str]]
+) -> None:
+    await client.store.set_policy_data(update, path=path)
+    opa.writes.clear()
+    users = {str(number): {"roles": {"viewer": True}} for number in range(2500)}
+
+    await client.load({"x/data.json": {"users": users}})
+
+    assert opa.data["x"]["users"] == users
+    assert opa.writes == writes
+
+
+@pytest.mark.parametrize("faults", [["lost"], [None, "lost"]])
+@pytest.mark.asyncio
+async def test_a_file_whose_folder_was_lost_is_the_files_again_also_without_an_answer(
+    opa: FakeOpaData, client: _Client, faults: list[Literal["lost"] | None]
+) -> None:
+    """A data update of the root removed the folder, and the answers to the next writes are lost."""
+    await client.load({"x/data.json": {"k": 1, "admins": ["bob"]}})
+    await client.store.set_policy_data({"users": {"bob": 1}}, path="")
+    opa.faults = [*faults]
+    await client.update({"x/data.json": {"k": 2, "admins": ["bob"]}})
+    assert opa.data == {"users": {"bob": 1}, "x": {"k": 2, "admins": ["bob"]}}
+
+    await client.update({"x/data.json": {"k": 2}})
+
+    assert opa.data == {"users": {"bob": 1}, "x": {"k": 2}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_folder_that_was_lost_is_whole_after_a_commit_that_was_given_up(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """The first write that got no answer leaves an empty folder, as if the files were there."""
+    await client.load({"x/data.json": {"k": 1, "admins": ["bob"]}})
+    await client.store.set_policy_data({"users": {"bob": 1}}, path="")
+    opa.faults = [None, "lost"]
+    opa.faults += ["down"] * 100
+    with pytest.raises(RetryError):
+        await client.update({"x/data.json": {"k": 2, "admins": ["bob"]}})
+    opa.faults.clear()
+
+    await client.update({"x/data.json": {"k": 3, "admins": ["bob"]}})
+
+    assert opa.data == {"users": {"bob": 1}, "x": {"k": 3, "admins": ["bob"]}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_new_file_whose_write_got_no_answer_leaves_no_key_when_it_is_gone_again(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.store.set_policy_data({"users": {"bob": 1}}, path="")
+    opa.faults = ["lost"]
+    opa.faults += ["down"] * 100
+    with pytest.raises(RetryError):
+        await client.load({"x/data.json": {"admins": ["bob"]}})
+    opa.faults.clear()
+
+    await client.load({"z/data.json": {"k": 1}})
+
+    assert _without_empty(opa.data) == {"users": {"bob": 1}, "z": {"k": 1}}
+
+
+@pytest.mark.asyncio
+async def test_a_full_bundle_restores_what_opa_lost(opa: FakeOpaData, client: _Client) -> None:
+    files = {"x/data.json": {"k": 1}, "z/data.json": {"k": 1}}
+    await client.load(files)
+    opa.data = {"z": {"k": 1}}
+
+    await client.load(files)
+
+    assert opa.data == {"x": {"k": 1}, "z": {"k": 1}}
 
 
 async def _restore(client: _Client, backup: Path, data: _Documents) -> None:
@@ -534,9 +645,152 @@ async def test_a_data_update_waits_for_the_data_file_that_is_written_above_it(
     assert opa.data == {"x": {"k": 2, "users": {"bob": 1}}}
 
 
-def test_data_updates_away_from_the_data_files_are_not_remembered_one_by_one() -> None:
+@pytest.mark.asyncio
+async def test_data_updates_do_not_wait_while_files_are_parsed(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Large files take seconds. Here each takes until a data update was made."""
+    parsing = threading.Semaphore(0)
+    updated = threading.Semaphore(0)
+    waited: list[bool] = []
+
+    def loads(text: str) -> object:
+        parsing.release()
+        waited.append(updated.acquire(timeout=STUCK))
+        return json.loads(text)
+
+    await client.load({"x/data.json": {"k": 1}})
+    monkeypatch.setattr(
+        data_files,
+        "json",
+        SimpleNamespace(loads=loads, dumps=json.dumps, JSONDecodeError=json.JSONDecodeError),
+    )
+    async with asyncio.TaskGroup() as tasks:
+        commit = tasks.create_task(client.update({"x/data.json": {"k": 2}}))
+        while not commit.done():
+            if parsing.acquire(blocking=False):
+                await client.store.set_policy_data({"bob": len(waited)}, path="/x/users")
+                updated.release()
+            await asyncio.sleep(0.001)
+
+    # when the bundle is read, and for each of its two versions
+    assert waited == [True] * 3
+    assert opa.data == {"x": {"k": 2, "users": {"bob": 2}}}
+
+
+@pytest.mark.asyncio
+async def test_an_outer_file_is_parsed_once_for_all_files_added_under_it(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outer = {"k": 1, "x": {"0": {"own": 1}}}
+    await client.load({"data.json": outer, "x/0/a/data.json": {"k": 0}})
+    parsed: list[object] = []
+
+    def encode(data: object) -> object:
+        parsed.append(json.loads(json.dumps(data)))
+        return policy_store_json(data)
+
+    monkeypatch.setattr(data_files, "policy_store_json", encode)
+    nested = {f"x/{number}/data.json": {"k": number} for number in range(5)}
+
+    await client.update({"data.json": outer, "x/0/a/data.json": {"k": 0}, **nested})
+
+    assert parsed.count(outer) == 1
+    added = {str(number): {"k": number} for number in range(5)}
+    assert opa.data == {"k": 1, "x": {**added, "0": {"k": 0, "a": {"k": 0}}}}
+
+
+@pytest.mark.asyncio
+async def test_a_file_added_over_a_commit_that_was_not_written_brings_all_of_it(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """OPA still has the files of before that commit, and both have the outer file's value."""
+    outer = {"data.json": {"x": {"own": 1}}}
+    await client.load({**outer, "x/a/data.json": {"k": 1}})
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+    opa.faults = ["down"] * 100
+    with pytest.raises(RetryError):
+        await client.update({**outer, "x/a/data.json": {"k": 2}})
+    opa.faults.clear()
+
+    await client.update({**outer, "x/a/data.json": {"k": 2}, "x/data.json": {"n": 1}})
+
+    assert opa.data == {"x": {"n": 1, "a": {"k": 2}, "users": {"bob": 1}}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_data_update_between_two_attempts_is_not_taken_for_the_files(
+    opa: FakeOpaData, client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opa_client, "_CHANGES_PER_PATCH", 1)
+    await client.load({"x/data.json": {"k": 1}})
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+    opa.faults = ["held", "down"]
+    async with asyncio.timeout(STUCK), asyncio.TaskGroup() as tasks:
+        tasks.create_task(client.update({"x/data.json": {"k": 1, "deep": {"a": 1}, "new": 1}}))
+        await opa.holding.wait()
+        tasks.create_task(client.store.set_policy_data("viewer", path="/x/deep/bob"))
+        await _until(lambda: len(client.store._data_lock._waiters) == 1)
+        opa.release.set()
+
+    await client.update({"x/data.json": {"k": 1}})
+
+    assert opa.data == {"x": {"k": 1, "users": {"bob": 1}, "deep": {"bob": "viewer"}}}
+    assert client.copy() == opa.data
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_opa_refused_leaves_the_data_of_data_updates(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """OPA takes all changes of a PATCH or none, and none that gives data to the path of a rule."""
+    opa.rules = {("x", "taken")}
+    await client.load({"x/data.json": {"mode": "file"}})
+    await client.store.set_policy_data("update", path="/x/mode")
+    with pytest.raises(RetryError):
+        await client.update({"x/data.json": {"mode": "new", "taken": 2}})
+
+    await client.update({"x/data.json": {"k": 1}})
+
+    assert opa.data == {"x": {"k": 1, "mode": "update"}}
+
+
+@pytest.mark.asyncio
+async def test_a_file_with_an_empty_key_replaces_the_data_of_others_with_a_warning(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.store.set_policy_data({"bob": 1}, path="/x/users")
+
+    with capture_logs() as logs:
+        await client.load({"x/data.json": {"": 1, "k": 1}})
+
+    assert opa.data == {"x": {"": 1, "k": 1}}
+    assert "replaces what data updates wrote at /x" in logs.combined
+
+
+@pytest.mark.asyncio
+async def test_a_list_at_the_root_is_put_in_an_object_with_one_warning(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.load({"data.json": [1]})
+    await client.store.set_policy_data({"bob": 1}, path="/users")
+
+    with capture_logs() as logs:
+        await client.update({"data.json": [2]})
+
+    assert opa.data == {"items": [2], "users": {"bob": 1}}
+    assert len([line for line in logs.text if "put a list on OPA's root document" in line]) == 1
+
+
+@pytest.mark.parametrize("folder", [(), ("x",)])
+def test_data_updates_away_from_the_files_data_are_not_remembered_one_by_one(
+    folder: _Path,
+) -> None:
     files = StoredDataFiles()
-    files.take(_bundle(1, {("x",): {"k": 1}}, None))
+    bundle = _bundle(1, {folder: {"k": 1}}, None)
+    files.take(bundle, read_data_files(bundle))
+    files.data_stored()
 
     for number in range(100):
         files.others_wrote(("users", str(number), "role"))
@@ -577,15 +831,52 @@ def _bundle(
 
 def _random_files(rng: random.Random) -> dict[_Path, dict[str, Any]]:
     """Files of some of the folders, whose keys are also the names of folders."""
+    folders = [folder for folder in FOLDERS if rng.random() < 0.6] or FOLDERS[-1:]
     return {
         folder: {
             key: rng.randrange(3) if key == "a" else {"a": rng.randrange(3)}
             for key in ("a", "b", "x", "y")
             if rng.random() < 0.5
         }
-        for folder in FOLDERS
-        if rng.random() < 0.6
+        for folder in folders
     }
+
+
+#: Each uses the one before it. A full bundle deletes them by name.
+CHAIN = {
+    "b.rego": "package users\n\nfound(name) := name\n",
+    "a.rego": "package roles\n\nimport data.users\n\nof(name) := users.found(name)\n",
+    "c.rego": "package app\n\nimport data.roles\n\ndefault admin := false\n",
+}
+RULE_AMONG_DATA = {"x/rules.rego": "package x\n\ndefault allow := false\n"}
+
+
+def _random_policies(rng: random.Random) -> dict[str, str]:
+    """The first few policies of the chain, and maybe a rule in the folder of a data file."""
+    chosen = [*CHAIN.items()][: rng.randrange(len(CHAIN) + 1)]
+    if rng.random() < 0.5:
+        chosen += RULE_AMONG_DATA.items()
+    return {name: f"{raw}# {rng.randrange(2)}\n" for name, raw in chosen}
+
+
+def _with_policies(
+    bundle: PolicyBundle, policies: dict[str, str], old: dict[str, str]
+) -> PolicyBundle:
+    changed = [name for name, raw in policies.items() if old.get(name) != raw]
+    gone = [Path(name) for name in old if name not in policies]
+    assert bundle.deleted_files is not None
+    deleted = bundle.deleted_files.model_copy(update={"policy_modules": gone})
+    modules = [
+        RegoModule(path=name, package_name=policies[name].split()[1], rego=policies[name])
+        for name in changed
+    ]
+    return bundle.model_copy(
+        update={
+            "manifest": [*bundle.manifest, *changed],
+            "policy_modules": modules,
+            "deleted_files": deleted,
+        }
+    )
 
 
 def _put_at(document: dict[str, Any], path: _Path, value: object) -> None:
@@ -594,11 +885,13 @@ def _put_at(document: dict[str, Any], path: _Path, value: object) -> None:
     document[path[-1]] = value
 
 
-def _expected(files: dict[_Path, dict[str, Any]], updates: dict[_Path, int]) -> dict[str, Any]:
-    """The files' data, those of deeper folders over those of outer ones, and the updates'."""
-    document = {"root": {}}
+def _expected(
+    older: dict[str, Any], files: dict[_Path, dict[str, Any]], updates: dict[_Path, int]
+) -> dict[str, Any]:
+    """The older data, the files' over it, deeper folders over outer ones, and the updates'."""
+    document = {"root": deepcopy(older)}
     for folder in sorted(files, key=len):
-        _put_at(document, ("root", *folder), json.loads(json.dumps(files[folder])))
+        _put_at(document, ("root", *folder), deepcopy(files[folder]))
     for path, value in updates.items():
         _put_at(document, ("root", *path), value)
     return document["root"]
@@ -614,20 +907,34 @@ def _without_empty(document: dict[str, Any]) -> dict[str, Any]:
 
 
 class _History:
-    """Sends the store random commits and data updates, and knows what OPA must have then."""
+    """Sends a store random commits and data updates, and knows what OPA must have then."""
 
-    def __init__(self, store: OpaClient, opa: FakeOpaData, rng: random.Random) -> None:
-        self._store = store
+    def __init__(
+        self, opa_url: str, opa: FakeOpaData, policies: FakeOpaPolicies, rng: random.Random
+    ) -> None:
+        self._opa_url = opa_url
         self._opa = opa
+        self._policies = policies
         self._rng = rng
         self._number = 0
+        self.restart_client()
+
+    def restart_client(self) -> None:
+        """Starts a new client. OPA keeps its data, which the client knows nothing of."""
+        self._store = OpaClient(self._opa_url, cache_policy_data=True)
         self._stored: tuple[int, dict[_Path, dict[str, Any]]] | None = None
+        self._stored_policies: dict[str, str] = {}
         self._updates: dict[_Path, int] = {}
+        #: What OPA has of before the client started, but for what data updates wrote over.
+        self._older = {"root": deepcopy(self._opa.data)}
+        #: The folders of all files sent since, also in commits that were not stored.
+        self._folders: set[_Path] = set()
 
     async def update_data(self) -> None:
         """Writes or deletes a key that no file has, anywhere among the files' data."""
         folder = self._rng.choice([*FOLDERS, ("b",), ("x", "b"), ("x", "y", "b"), ("w",)])
         path = (*folder, self._rng.choice(["u1", "u2"]))
+        self._forget_older(path)
         if self._updates.pop(path, None) is None:
             self._number += 1
             self._updates[path] = self._number
@@ -635,31 +942,48 @@ class _History:
         else:
             await self._store.delete_policy_data(path="/".join(path))
 
+    def _forget_older(self, path: _Path) -> None:
+        document = self._older
+        for key in ("root", *path)[:-1]:
+            document = document.get(key, {})
+        document.pop(("root", *path)[-1], None)
+
     async def commit(self) -> None:
         """Stores the bundle of a commit, whole or as a diff, and checks what OPA has then."""
         self._number += 1
-        files = _random_files(self._rng)
+        files, policies = _random_files(self._rng), _random_policies(self._rng)
         base = None if self._rng.random() < 0.2 else self._stored
-        await self._store.set_policies(_bundle(self._number, files, base, self._rng))
-        self._stored = (self._number, files)
+        bundle = _bundle(self._number, files, base, self._rng)
+        old_policies = {} if base is None else self._stored_policies
+        self._folders |= files.keys()
+        await self._store.set_policies(_with_policies(bundle, policies, old_policies))
+        self._stored, self._stored_policies = (self._number, files), policies
 
-        expected = _without_empty(_expected(files, self._updates))
-        assert _without_empty(self._opa.data) == expected
+        for folder in self._folders:
+            self._forget_older(folder)
+        older = self._older.get("root", {})
+        assert _without_empty(self._opa.data) == _without_empty(
+            _expected(older, files, self._updates)
+        )
+        assert self._policies.modules == policies
+        expected = _expected({}, files, self._updates)
         copy = self._store._policy_data_cache
         assert copy is not None
-        assert _without_empty(copy.get_data()) == expected
+        assert _without_empty(copy.get_data()) == _without_empty(expected)
+        # what is left is in no file's folder, so that nobody knows whose it is
+        self._opa.data, self._older = expected, {}
 
 
-@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("seed", range(8))
 @pytest.mark.asyncio
 async def test_opa_has_the_newest_files_and_all_data_updates_after_any_history(
-    opa: FakeOpaData, opa_url: str, seed: int
+    opa: FakeOpaData, policies: FakeOpaPolicies, opa_url: str, seed: int
 ) -> None:
     """Commits, full bundles, data updates and failed writes, in any order."""
     rng = random.Random(seed)  # noqa: S311  # a repeatable history, not a secret
-    history = _History(OpaClient(opa_url, cache_policy_data=True), opa, rng)
+    history = _History(opa_url, opa, policies, rng)
     for _ in range(40):
-        if rng.random() < 0.5:
+        for _ in range(rng.randrange(3)):
             await history.update_data()
         opa.faults = [rng.choice([None, None, None, "down", "lost"]) for _ in range(6)]
         with suppress(RetryError):
