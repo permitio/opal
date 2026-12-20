@@ -341,6 +341,13 @@ async def test_a_redirect_to_the_policy_repo_is_refused_as_to_any_private_addres
     redirector.routes["/repo.git" + _SUFFIX] = policy_repo_url + _SUFFIX
     url = f"http://src.example.test:{redirector.port}/repo.git"
     clone = tmp_path / "clone"
+    ask = git_cli._ask
+
+    async def _ask_the_redirector_only(addresses: list[str], *args: Any) -> bytes:
+        assert addresses == ["127.0.0.1"], "OPAL followed the redirect"
+        return await ask(addresses, *args)
+
+    monkeypatch.setattr(git_cli, "_ask", _ask_the_redirector_only)
 
     if checked_by == "the fetcher":
         cloning = _fetcher(tmp_path, url)._clone_measured()
