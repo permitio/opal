@@ -6,6 +6,7 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from tenacity import stop_after_attempt
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -19,15 +20,23 @@ if TYPE_CHECKING:
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, *, entry_guard: EntryFetchGuard | None = None) -> None:
+    def __init__(
+        self, *, entry_guard: EntryFetchGuard | None = None, one_attempt: bool = False
+    ) -> None:
         """Creates the fetching engine, retrying as OPAL_DATA_UPDATER_CONN_RETRY says.
 
         Args:
             entry_guard (EntryFetchGuard, optional): for a fetcher of data source
                 entries, or of the callbacks a data update message names, what
                 their requests may not reach; None checks nothing.
+            one_attempt (bool, optional): make each fetch once, and leave it to the
+                caller to log a failure: for a caller that makes the fetch again itself.
         """
-        retry_config = opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
+        retry_config: dict[str, Any] = (
+            {"stop": stop_after_attempt(1)}
+            if one_attempt
+            else opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
+        )
         retry_config["reraise"] = True  # This is currently not configurable
 
         # The underlying fetching engine
@@ -37,6 +46,7 @@ class DataFetcher:
             enqueue_timeout=opal_common_config.FETCHING_ENQUEUE_TIMEOUT,
             retry_config=retry_config,
             entry_guard=entry_guard,
+            quiet=one_attempt,
         )
 
     async def __aenter__(self) -> Self:
@@ -79,12 +89,8 @@ class DataFetcher:
             return None
 
         logger.info("Fetching data from url: {url}", url=redact_url(url))
-        try:
-            # ask the engine to get our data
-            return await self._engine.handle_url(url, config=config)
-        except TimeoutError:
-            logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
-            raise
+        # ask the engine to get our data
+        return await self._engine.handle_url(url, config=config)
 
     async def handle_urls(
         self, urls: Sequence[tuple[str, FetcherConfig, JsonableValue | None]]

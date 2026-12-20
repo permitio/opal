@@ -3,7 +3,6 @@ from typing import Any, ClassVar, Self
 
 from opal_common.fetcher.events import FetchEvent  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
-from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import FetchCertificateError
 from tenacity import (
     retry,
@@ -12,8 +11,6 @@ from tenacity import (
     stop,
     wait,
 )
-
-logger = get_logger("opal.providers")
 
 
 class BaseFetchProvider:
@@ -73,12 +70,8 @@ class BaseFetchProvider:
         return await attempter()
 
     async def process(self, data: Any) -> Any:  # noqa: ANN401  # each provider's own data type
-        """Process fetched data (self._process_), logging a failure."""
-        try:
-            return await self._process_(data)
-        except BaseException:
-            logger.exception("Failed to process fetched data")
-            raise
+        """Process fetched data (self._process_)."""
+        return await self._process_(data)
 
     async def __aenter__(self) -> Self:
         return self

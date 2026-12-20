@@ -18,6 +18,7 @@ opal_common.async_utils:TasksPool.restart function ()
 opal_common.async_utils:TasksPool.shutdown async function (*, force=...)
 opal_common.async_utils:repeated_call async function (func, seconds, *args, logger=...)
 opal_common.async_utils:run_sync async function (func, *args, **kwargs)
+opal_common.async_utils:run_to_its_end async function (func, *, on_cancel=...)
 opal_common.authentication module
 opal_common.authentication.authz module
 opal_common.authentication.authz:is_unscoped_datasource function (claims)
@@ -199,10 +200,10 @@ opal_common.confi.confi:cast_list function (sub_cast=..., delimiter=..., strip=.
 opal_common.confi.confi:cast_number function (number_type, numbers=...)
 opal_common.confi.confi:cast_pydantic function (model)
 opal_common.confi.confi:confi attribute
-opal_common.confi.confi:config attribute
 opal_common.confi.confi:describe_settings_source function ()
 opal_common.confi.confi:ignore_confi_delay_cast function (cast_func)
 opal_common.confi.confi:load_conf_if_none function (variable, conf)
+opal_common.confi.confi:settings_reader function ()
 opal_common.confi.types module
 opal_common.confi.types:ConfiDelay class ()
 opal_common.confi.types:ConfiDelay.__init__ function (value, index=...)
@@ -272,7 +273,6 @@ opal_common.confi:cast_private_key export
 opal_common.confi:cast_public_key export
 opal_common.confi:cast_pydantic export
 opal_common.confi:confi export
-opal_common.confi:config export
 opal_common.confi:describe_settings_source export
 opal_common.confi:describe_validation_error export
 opal_common.confi:get_cli_object_for_config_objects export
@@ -283,6 +283,7 @@ opal_common.confi:load_conf_if_none export
 opal_common.confi:log_exception export
 opal_common.confi:no_cast export
 opal_common.confi:redact_sensitive_text export
+opal_common.confi:settings_reader export
 opal_common.confi:undefined export
 opal_common.config module
 opal_common.config:LOG_LEVELS attribute
@@ -301,7 +302,6 @@ opal_common.config:OpalCommonConfig.CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE attribute
 opal_common.config:OpalCommonConfig.DATA_UPDATE_ALLOWED_HOSTS attribute
 opal_common.config:OpalCommonConfig.DATA_UPDATE_ALLOWED_METHODS attribute
 opal_common.config:OpalCommonConfig.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES attribute
-opal_common.config:OpalCommonConfig.ENABLE_DATADOG_APM attribute
 opal_common.config:OpalCommonConfig.ENABLE_METRICS attribute
 opal_common.config:OpalCommonConfig.FETCHING_CALLBACK_TIMEOUT attribute
 opal_common.config:OpalCommonConfig.FETCHING_ENQUEUE_TIMEOUT attribute
@@ -372,6 +372,7 @@ opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.__aexit__ asy
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.fetch_timeout attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.queue_fetch_event async function (event, callback)
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.queue_url async function (url, callback, config=..., fetcher=...)
+opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.quiet attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.register attribute
 opal_common.fetcher.engine.base_fetching_engine:BaseFetchingEngine.register_failure_handler function (callback)
 opal_common.fetcher.engine.core_callbacks module
@@ -388,13 +389,14 @@ opal_common.fetcher.engine.fetching_engine:FetchingEngine.DEFAULT_ENQUEUE_TIMEOU
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.DEFAULT_WORKER_COUNT attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.__aenter__ async function ()
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.__aexit__ async function (exc_type, exc, tb)
-opal_common.fetcher.engine.fetching_engine:FetchingEngine.__init__ function (register_config=..., worker_count=..., callback_timeout=..., enqueue_timeout=..., retry_config=..., *, entry_guard=...)
+opal_common.fetcher.engine.fetching_engine:FetchingEngine.__init__ function (register_config=..., worker_count=..., callback_timeout=..., enqueue_timeout=..., retry_config=..., *, entry_guard=..., quiet=...)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.create_worker function ()
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.fetch_timeout attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.gen_uid staticmethod function ()
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.handle_url async function (url, timeout=..., **kwargs)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.queue_fetch_event async function (event, callback, enqueue_timeout=...)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.queue_url async function (url, callback, config=..., fetcher=...)
+opal_common.fetcher.engine.fetching_engine:FetchingEngine.quiet attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.register attribute
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.register_failure_handler function (callback)
 opal_common.fetcher.engine.fetching_engine:FetchingEngine.start_workers function ()
@@ -424,7 +426,6 @@ opal_common.fetcher.fetch_provider:BaseFetchProvider.parse_event function (event
 opal_common.fetcher.fetch_provider:BaseFetchProvider.process async function (data)
 opal_common.fetcher.fetch_provider:BaseFetchProvider.set_entry_guard function (guard)
 opal_common.fetcher.fetch_provider:BaseFetchProvider.set_retry_config function (retry_config)
-opal_common.fetcher.fetch_provider:logger attribute
 opal_common.fetcher.fetch_targets module
 opal_common.fetcher.fetch_targets:ALLOW_LOCAL_ADDRESSES_SETTING attribute
 opal_common.fetcher.fetch_targets:EntryFetchGuard class ()
@@ -496,8 +497,9 @@ opal_common.git_utils module
 opal_common.git_utils.branch_tracker module
 opal_common.git_utils.branch_tracker:BranchTracker class ()
 opal_common.git_utils.branch_tracker:BranchTracker.DEFAULT_RETRY_CONFIG attribute
-opal_common.git_utils.branch_tracker:BranchTracker.__init__ function (repo, branch_name=..., remote_name=..., retry_config=..., ssh_key=..., *, repo_url=...)
+opal_common.git_utils.branch_tracker:BranchTracker.__init__ function (repo, branch_name=..., remote_name=..., retry_config=..., ssh_key=..., *, repo_url=..., git=..., fetch_timeout=...)
 opal_common.git_utils.branch_tracker:BranchTracker.checkout function ()
+opal_common.git_utils.branch_tracker:BranchTracker.collect_garbage function ()
 opal_common.git_utils.branch_tracker:BranchTracker.latest_commit attribute
 opal_common.git_utils.branch_tracker:BranchTracker.prev_commit attribute
 opal_common.git_utils.branch_tracker:BranchTracker.pull function ()
@@ -519,6 +521,16 @@ opal_common.git_utils.bundle_utils:BundleUtils.sorted_data_modules_to_delete sta
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_data_modules_to_load staticmethod function (bundle)
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_policy_modules_to_delete staticmethod function (bundle)
 opal_common.git_utils.bundle_utils:BundleUtils.sorted_policy_modules_to_load staticmethod function (bundle)
+opal_common.git_utils.clone_git module
+opal_common.git_utils.clone_git:CloneGit class ()
+opal_common.git_utils.clone_git:CloneGit.__init__ function (clone_path)
+opal_common.git_utils.clone_git:CloneGit.in_thread async function (func)
+opal_common.git_utils.clone_git:CloneGit.path attribute
+opal_common.git_utils.clone_git:CloneGit.remove_leftovers function ()
+opal_common.git_utils.clone_git:CloneGit.run function (command, *args, config=..., env=..., cwd=..., timeout=..., timeout_setting=...)
+opal_common.git_utils.clone_git:CloneGit.stopping attribute
+opal_common.git_utils.clone_git:GitStoppedError class (git.GitError)
+opal_common.git_utils.clone_git:GitTimeoutError class (git.GitError)
 opal_common.git_utils.commit_viewer module
 opal_common.git_utils.commit_viewer:CommitViewer class ()
 opal_common.git_utils.commit_viewer:CommitViewer.__enter__ function ()
@@ -584,17 +596,30 @@ opal_common.git_utils.env:validate_git_ssh_settings function (url, ssh_key)
 opal_common.git_utils.exceptions module
 opal_common.git_utils.exceptions:GitFailedError class (Exception)
 opal_common.git_utils.exceptions:GitFailedError.__init__ function (exc)
+opal_common.git_utils.kill_leftovers module
+opal_common.git_utils.kill_leftovers:file_names function (directory)
+opal_common.git_utils.kill_leftovers:killed_by_signal function (status)
+opal_common.git_utils.kill_leftovers:partial_downloads function (objects_dir)
+opal_common.git_utils.kill_leftovers:remove_kill_leftovers function (repo_path, made_since=...)
+opal_common.git_utils.process_group module
+opal_common.git_utils.process_group:EPERM_MEANS_NO_LIVE_MEMBER attribute
+opal_common.git_utils.process_group:SH attribute
+opal_common.git_utils.process_group:WATCHDOG_SCRIPT attribute
+opal_common.git_utils.process_group:live_members function (pgid)
+opal_common.git_utils.process_group:stop_group function (proc, grace, *, kill_wait, what)
+opal_common.git_utils.process_group:watched_argv function (argv, *, prelude=...)
 opal_common.git_utils.repo_cloner module
 opal_common.git_utils.repo_cloner:CloneResult class ()
 opal_common.git_utils.repo_cloner:CloneResult.__init__ function (repo)
 opal_common.git_utils.repo_cloner:CloneResult.repo attribute
+opal_common.git_utils.repo_cloner:PARTIAL_CLONE_DIR attribute
 opal_common.git_utils.repo_cloner:RepoClonePathFinder class ()
 opal_common.git_utils.repo_cloner:RepoClonePathFinder.__init__ function (base_clone_path, clone_subdirectory_prefix, *, use_fixed_path)
 opal_common.git_utils.repo_cloner:RepoClonePathFinder.create_new_clone_path function ()
 opal_common.git_utils.repo_cloner:RepoClonePathFinder.get_clone_path function ()
 opal_common.git_utils.repo_cloner:RepoCloner class ()
 opal_common.git_utils.repo_cloner:RepoCloner.DEFAULT_RETRY_CONFIG attribute
-opal_common.git_utils.repo_cloner:RepoCloner.__init__ function (repo_url, clone_path, *, branch_name=..., retry_config=..., ssh_key=..., clone_timeout=...)
+opal_common.git_utils.repo_cloner:RepoCloner.__init__ function (repo_url, clone_path, *, branch_name=..., retry_config=..., ssh_key=..., clone_timeout=..., try_timeout=..., git=...)
 opal_common.git_utils.repo_cloner:RepoCloner.branch_name attribute
 opal_common.git_utils.repo_cloner:RepoCloner.clone async function ()
 opal_common.git_utils.repo_cloner:RepoCloner.path attribute
@@ -630,6 +655,9 @@ opal_common.http_utils:FetchCertificateError class (Exception)
 opal_common.http_utils:FetchedResponseTooLargeError class (Exception)
 opal_common.http_utils:SENSITIVE_NAME_SUFFIXES attribute
 opal_common.http_utils:SENSITIVE_QUERY_PARAMS attribute
+opal_common.http_utils:UnexpectedStatusError class (ValueError)
+opal_common.http_utils:UnexpectedStatusError.__init__ function (message, status)
+opal_common.http_utils:UnexpectedStatusError.status attribute
 opal_common.http_utils:aiohttp_body_encoding function (response)
 opal_common.http_utils:certificate_failure function (error, url)
 opal_common.http_utils:decode_aiohttp_json function (response, body)
@@ -646,8 +674,12 @@ opal_common.local_addresses:is_local_host function (host)
 opal_common.local_addresses:is_own_address function (address)
 opal_common.local_addresses:is_private_address function (address)
 opal_common.logger module
+opal_common.logger:configure_logs export
 opal_common.logger:configure_logs function ()
+opal_common.logger:get_logger export
 opal_common.logger:get_logger function (_name=...)
+opal_common.logger:logger export
+opal_common.logger:logs_configured export
 opal_common.logger:logs_configured function ()
 opal_common.logging_utils module
 opal_common.logging_utils.decorators module
@@ -920,7 +952,6 @@ opal_common.sources.api_policy_source:ApiPolicySource.__init__ function (remote_
 opal_common.sources.api_policy_source:ApiPolicySource.api_update_policy async function ()
 opal_common.sources.api_policy_source:ApiPolicySource.build_auth_headers function (token=..., path=...)
 opal_common.sources.api_policy_source:ApiPolicySource.bundle_hash attribute
-opal_common.sources.api_policy_source:ApiPolicySource.check_for_changes async function ()
 opal_common.sources.api_policy_source:ApiPolicySource.etag attribute
 opal_common.sources.api_policy_source:ApiPolicySource.fetch_policy_bundle_from_api_source async function (url, token)
 opal_common.sources.api_policy_source:ApiPolicySource.get_initial_policy_state_from_remote async function ()
@@ -950,9 +981,9 @@ opal_common.sources.base_policy_source:BasePolicySource.stop async function ()
 opal_common.sources.base_policy_source:OnNewPolicyCallback attribute
 opal_common.sources.base_policy_source:OnPolicyFailureCallback attribute
 opal_common.sources.git_policy_source module
+opal_common.sources.git_policy_source:DEFAULT_FETCH_TIMEOUT attribute
 opal_common.sources.git_policy_source:GitPolicySource class (opal_common.sources.base_policy_source.BasePolicySource)
-opal_common.sources.git_policy_source:GitPolicySource.__init__ function (remote_source_url, local_clone_path, *, branch_name=..., ssh_key=..., polling_interval=..., request_timeout=...)
-opal_common.sources.git_policy_source:GitPolicySource.check_for_changes async function ()
+opal_common.sources.git_policy_source:GitPolicySource.__init__ function (remote_source_url, local_clone_path, *, branch_name=..., ssh_key=..., polling_interval=..., request_timeout=..., fetch_timeout=...)
 opal_common.sources.git_policy_source:GitPolicySource.get_initial_policy_state_from_remote async function ()
 opal_common.start_refusal module
 opal_common.start_refusal:START_REFUSED_EXIT_CODE attribute
@@ -1014,5 +1045,5 @@ opal_common.utils:get_authorization_header function (token)
 opal_common.utils:get_filepaths_with_glob function (root_path, file_regex)
 opal_common.utils:hash_file function (tmp_file_path)
 opal_common.utils:sorted_list_from_set function (s)
-opal_common.utils:throw_if_bad_status_code async function (response, expected, logger=...)
+opal_common.utils:throw_if_bad_status_code async function (response, expected, logger=..., log_level=...)
 opal_common.utils:tuple_to_dict function (tup)

@@ -371,6 +371,15 @@ class FetchedResponseTooLargeError(Exception):
     """A response is larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES."""
 
 
+class UnexpectedStatusError(ValueError):
+    """A server answered with an HTTP status the caller does not take."""
+
+    def __init__(self, message: str, status: int) -> None:
+        """Sets the error's message, and the status the server answered with."""
+        super().__init__(message)
+        self.status = status
+
+
 class FetchCertificateError(Exception):
     """The TLS certificate of the server a fetch connected to did not verify.
 

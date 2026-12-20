@@ -143,6 +143,8 @@ Every time a transaction [is ended](https://github.com/permitio/opal/blob/master
 
 This feature, if activated, will trigger a callback (HTTP call to a configurable url) after every successful [data update](trigger_data_updates). It allows you to track which data updates completed successfully and were correctly saved to OPA cache.
 
+The report of an update tells, for each of its entries, whether it was `fetched` and `saved`. The client fetches an entry that failed again (see [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)), and once it is saved sends one more report, with the same `update_id` and only that entry.
+
 #### When should I use update callbacks?
 
 If you are using OPAL to sync your policy agents, you typically have a service (let's call it the **update source** service) that pushes updates via OPAL server, and OPAL server propagates this update to your fleet of agents.

@@ -1,17 +1,12 @@
-"""A one-time entry that was not saved is fetched again.
+"""Until every entry of the data sources configuration is saved, each is fetched again.
 
-With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, a one-time entry of the
-data sources configuration that was not saved is fetched again.
-
-A one-time entry (one without periodic_update_interval) is fetched once per
-load of the configuration. With the setting on, /ready answers 503 until
-every entry was saved, so an entry whose source was down when the client
-started would keep the client out of rotation until the next reload, which
-only a reconnect or POST /data-updater/trigger brings. Instead, the data
-updater fetches such an entry again, every REFETCH_WAIT_SECONDS, until it is
-saved, a reload replaces the configuration, or the updater stops. An entry
-the client refuses is not fetched again: it would be refused again. With the
-setting off, nothing changes: an entry is fetched once per load.
+With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, /ready answers 503 until every entry was saved,
+so an entry that the client gave up on would keep it out of rotation until the next reload,
+which only a reconnect or POST /data-updater/trigger brings. An entry that fails is always
+fetched again (see data_entry_keeps_retrying_test); one that /ready waits for is fetched again
+also after an answer that would end the retries of another entry, such as a 404. Only an entry
+that this client refuses is not: it would be refused again. A reload that replaces the
+configuration ends the retries of its entries.
 """
 
 import asyncio
@@ -21,8 +16,8 @@ from typing import Any, override
 from unittest.mock import AsyncMock
 
 import pytest
+from opal_client import update_retry
 from opal_client.config import opal_client_config
-from opal_client.data import updater as updater_module
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
@@ -33,7 +28,7 @@ from opal_common.schemas.data import (
     DataSourceEntryWithPollingInterval,
     JsonableValue,
 )
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import capture_logs, response_error
 
 TOPIC = "policy_data"
 A = "https://data.example/a"
@@ -42,15 +37,17 @@ WAIT = 0.01
 
 
 class _Sources(DataFetcher):
-    """Answers every fetch, but those of the urls in ``failing``, and those in ``refusing``.
+    """Answers every fetch, but those of the urls in ``failing``, ``missing`` and ``refusing``.
 
-    The fetch provider refuses those in ``refusing``.
+    The source answers 404 for those in ``missing``, and the fetch provider refuses those in
+    ``refusing``.
     """
 
     def __init__(self, failing: Iterable[str], refusing: Iterable[str] = ()) -> None:
         super().__init__()
         self.failing = set(failing)
         self.refusing = set(refusing)
+        self.missing: set[str] = set()
         self.asked: Counter[str] = Counter()
 
     @override
@@ -65,6 +62,8 @@ class _Sources(DataFetcher):
         if url in self.refusing:
             msg = f"host of {url} resolves to 127.0.0.1"
             raise FetchTargetRefusedError(msg)
+        if url in self.missing:
+            raise response_error({}, url, status=404)
         if url in self.failing:
             msg = f"{url} is down"
             raise OSError(msg)
@@ -102,7 +101,8 @@ def _updater(sources: _Sources, entries: list[DataSourceEntryWithPollingInterval
 @pytest.fixture
 def waits_for_all(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True, raising=False)
-    monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(update_retry, "FIRST_RETRY_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(update_retry, "MAX_RETRY_WAIT_SECONDS", WAIT)
 
 
 async def _wait_until(condition: Callable[[], bool], seconds: float = 5) -> None:
@@ -112,33 +112,40 @@ async def _wait_until(condition: Callable[[], bool], seconds: float = 5) -> None
 
 
 async def _let_refetches_run(rounds: int = 10) -> None:
-    """Long enough for several refetches to run, were any scheduled."""
+    """Long enough for several retries to run, were any scheduled."""
     await asyncio.sleep(WAIT * rounds)
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("waits_for_all")
-async def test_an_entry_that_failed_is_saved_once_its_source_answers() -> None:
-    sources = _Sources(failing={B})
-    updater = _updater(sources, [_entry(A), _entry(B)])
+@pytest.mark.parametrize("interval", [None, 3600], ids=["one-time", "periodic"])
+@pytest.mark.parametrize("answer", ["failing", "missing"])
+async def test_an_entry_that_failed_is_saved_once_its_source_answers(
+    answer: str, interval: float | None
+) -> None:
+    sources = _Sources(failing=())
+    urls_without_answer = sources.failing if answer == "failing" else sources.missing
+    urls_without_answer.add(B)
+    updater = _updater(sources, [_entry(A), _entry(B, periodic_update_interval=interval)])
     try:
         with capture_logs() as logs:
             await updater.get_base_policy_data()
             await _wait_until(lambda: sources.asked[B] >= 2)
             assert not updater.data_sources_loaded
 
-            sources.failing.clear()
+            urls_without_answer.clear()
             await _wait_until(lambda: updater.data_sources_loaded)
     finally:
         await updater.stop()
 
     assert sources.asked[A] == 1
-    refetch_warnings = [
+    retry_warnings = [
         line
         for line in logs.text
         if "| WARNING" in line and B in line and "fetching it again" in line
     ]
-    assert refetch_warnings
+    assert len(retry_warnings) == 1
+    assert "/ready answers 503" in retry_warnings[0]
 
 
 @pytest.mark.asyncio
@@ -179,22 +186,7 @@ async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("waits_for_all")
-async def test_a_periodic_entry_is_left_to_its_own_runs() -> None:
-    sources = _Sources(failing={B})
-    updater = _updater(sources, [_entry(B, periodic_update_interval=3600)])
-    try:
-        await updater.get_base_policy_data()
-        await _wait_until(lambda: sources.asked[B] == 1)
-        await _let_refetches_run()
-    finally:
-        await updater.stop()
-
-    assert sources.asked[B] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("waits_for_all")
-async def test_a_reload_that_drops_the_entry_ends_its_refetches() -> None:
+async def test_a_reload_that_drops_the_entry_ends_its_retries() -> None:
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
@@ -212,40 +204,3 @@ async def test_a_reload_that_drops_the_entry_ends_its_refetches() -> None:
         await updater.stop()
 
     assert sources.asked[B] == asked_before_the_reload
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("waits_for_all")
-async def test_stop_ends_a_refetch_that_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", 3600)
-    sources = _Sources(failing={B})
-    updater = _updater(sources, [_entry(B)])
-    await updater.get_base_policy_data()
-    await _wait_until(lambda: sources.asked[B] == 1)
-    await _let_refetches_run()
-
-    try:
-        await asyncio.wait_for(updater.stop(), timeout=5)
-    except TimeoutError:
-        pytest.fail("stop() waited for a refetch to come due")
-    assert sources.asked[B] == 1
-
-
-@pytest.mark.asyncio
-async def test_with_the_setting_off_an_entry_is_fetched_once_per_load(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", False, raising=False
-    )
-    monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", WAIT)
-    sources = _Sources(failing={B})
-    updater = _updater(sources, [_entry(A), _entry(B)])
-    try:
-        await updater.get_base_policy_data()
-        await _wait_until(lambda: sources.asked[B] == 1)
-        await _let_refetches_run()
-    finally:
-        await updater.stop()
-
-    assert sources.asked[B] == 1

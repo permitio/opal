@@ -34,7 +34,6 @@ opal_server.cli:print_config function ()
 opal_server.cli:run function (engine_type=...)
 opal_server.config module
 opal_server.config:OpalServerConfig class (opal_common.confi.confi.Confi)
-opal_server.config:OpalServerConfig.ALLOWED_ORIGINS attribute
 opal_server.config:OpalServerConfig.ALL_DATA_ROUTE attribute
 opal_server.config:OpalServerConfig.ALL_DATA_TOPIC attribute
 opal_server.config:OpalServerConfig.ALL_DATA_URL attribute
@@ -93,6 +92,7 @@ opal_server.config:OpalServerConfig.POLICY_REFRESH_INTERVAL attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_FOLDER_PREFIX attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_PATH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_TIMEOUT attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_FETCH_TIMEOUT attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_MAIN_BRANCH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_MANIFEST_PATH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_POLLING_INTERVAL attribute
@@ -208,7 +208,6 @@ opal_server.git_cli module
 opal_server.git_cli:CLONE_ID_MARKER attribute
 opal_server.git_cli:CheckHop attribute
 opal_server.git_cli:CloneTooLargeError class (RuntimeError)
-opal_server.git_cli:EPERM_MEANS_NO_LIVE_MEMBER attribute
 opal_server.git_cli:GitCliBusyError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliError class (RuntimeError)
 opal_server.git_cli:GitCliError.__init__ function (returncode, stderr_tail)
@@ -228,7 +227,6 @@ opal_server.git_cli:MIN_GIT_VERSION attribute
 opal_server.git_cli:OnGone attribute
 opal_server.git_cli:PIN_GIT_VERSION attribute
 opal_server.git_cli:REFLOGS_SET_ASIDE attribute
-opal_server.git_cli:WATCHDOG_SCRIPT attribute
 opal_server.git_cli:background_ops function ()
 opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
@@ -245,10 +243,8 @@ opal_server.git_cli:free_bytes function (path)
 opal_server.git_cli:git_dir_bytes function (git_dir)
 opal_server.git_cli:host_key_record function (clones_dir, host, port)
 opal_server.git_cli:kill_grace_seconds function ()
-opal_server.git_cli:killed_by_signal function (status)
 opal_server.git_cli:known_hosts_file function ()
 opal_server.git_cli:known_hosts_problem function ()
-opal_server.git_cli:live_members function (pgid)
 opal_server.git_cli:low_disk_problem function (clones_dir)
 opal_server.git_cli:mark_op_finished function (fd)
 opal_server.git_cli:mark_op_started function (fd)
@@ -261,7 +257,6 @@ opal_server.git_cli:pinned_resolve function (url, resolved=...)
 opal_server.git_cli:refuse_low_disk function (clones_dir)
 opal_server.git_cli:remove_dead_key_dirs function ()
 opal_server.git_cli:remove_dead_op_leftovers function (repo_path)
-opal_server.git_cli:remove_kill_leftovers function (repo_path, made_since=...)
 opal_server.git_cli:remove_tree function (path)
 opal_server.git_cli:scope_clones_dir function ()
 opal_server.git_cli:source_auth_problem function (url, auth)

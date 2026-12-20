@@ -31,7 +31,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
-from opal_common.http_utils import redact_sensitive_text
+from opal_common.http_utils import UnexpectedStatusError, redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (  # noqa: TC002  # store method annotations are evaluated at runtime
@@ -115,7 +115,7 @@ async def _refuse_other_statuses(
     """Accept the policy store's reply for its status.
 
     Raises:
-        ValueError: the reply's status is not one of
+        UnexpectedStatusError: the reply's status is not one of
             ``accepted_status_codes``. The message names the status and the
             reply: parsed when it is JSON, else the start of its text, whatever
             its content type and charset.
@@ -123,7 +123,7 @@ async def _refuse_other_statuses(
     if raw_response.status not in accepted_status_codes:
         error = _error_reply_detail(await raw_response.text(errors="replace"))
         msg = f"Policy store: unexpected status code: {raw_response.status}, error: {error}"
-        raise ValueError(msg)
+        raise UnexpectedStatusError(msg, raw_response.status)
 
 
 async def proxy_response_unless_invalid(
@@ -132,7 +132,7 @@ async def proxy_response_unless_invalid(
     """The policy store's reply, proxied.
 
     Raises:
-        ValueError: the reply's status is not one of
+        UnexpectedStatusError: the reply's status is not one of
             ``accepted_status_codes``.
     """
     await _refuse_other_statuses(raw_response, accepted_status_codes)

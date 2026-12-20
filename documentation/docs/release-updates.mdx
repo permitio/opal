@@ -1055,6 +1055,19 @@ names that are gone are under [Removed](#removed).
   `/` or unset `HOME=/opal`, so the default `OPAL_BASE_DIR` and SSH key file are writable. Root
   and `opal` keep their own `HOME`. A container command that bypasses the start script under an
   arbitrary user id needs `OPAL_BASE_DIR` (or `HOME`) set.
+- **opal-client keeps trying after a failed policy or data fetch.** It gave up after five attempts,
+  about 25 seconds, and stayed on the old policy or data until the next update or reconnect: a
+  server whose first clone took longer left it without a policy. Now it makes the fetch again, with
+  a wait that grows up to 2 minutes, until it succeeds or a newer update replaces it. A data entry
+  saved late never overwrites a newer update: what is newer is written again after it, and a
+  `PATCH` of data that is still missing may wait for it. One WARNING says that the retries start
+  (`fetching it again`), and an update with callbacks is reported once more when its entry is saved
+  at last. After a restart of the policy engine, the client also asks for its data sources
+  configuration until the server answers. The ERROR lines `Timeout while fetching url`, `Failed to
+  process fetched data` and `Failed to decode response from url` are gone: `Failed to fetch data
+  for entry url` covers them. See
+  [`OPAL_POLICY_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_policy_updater_conn_retry)
+  and [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry).
 
 #### Dependencies and images
 

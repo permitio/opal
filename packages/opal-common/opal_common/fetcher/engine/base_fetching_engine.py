@@ -19,6 +19,14 @@ class BaseFetchingEngine:
         """Seconds a worker gives one fetch before it stops it (None: no limit)."""
         return None
 
+    @property
+    def quiet(self) -> bool:
+        """Whether a fetch that failed is logged at DEBUG, by a worker, and not as an error.
+
+        For an engine whose caller logs what its fetches raise, and makes them again itself.
+        """
+        return False
+
     async def __aenter__(self) -> Self:
         """Async Context manager to cancel tasks on exit."""
         raise NotImplementedError

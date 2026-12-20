@@ -71,7 +71,6 @@ opal_client.config:EngineLogFormat.MINIMAL attribute
 opal_client.config:EngineLogFormat.NONE attribute
 opal_client.config:OpalClientConfig class (opal_common.confi.confi.Confi)
 opal_client.config:OpalClientConfig export
-opal_client.config:OpalClientConfig.ALLOWED_ORIGINS attribute
 opal_client.config:OpalClientConfig.API_DOCS_ENABLED attribute
 opal_client.config:OpalClientConfig.AUTH_REQUIRE_EXP attribute
 opal_client.config:OpalClientConfig.AUTH_REVOKED_TOKEN_IDS attribute
@@ -168,11 +167,47 @@ opal_client.data.fetcher module
 opal_client.data.fetcher:DataFetcher class ()
 opal_client.data.fetcher:DataFetcher.__aenter__ async function ()
 opal_client.data.fetcher:DataFetcher.__aexit__ async function (exc_type, exc, tb)
-opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=...)
+opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=..., one_attempt=...)
 opal_client.data.fetcher:DataFetcher.handle_url async function (url, config, data)
 opal_client.data.fetcher:DataFetcher.handle_urls async function (urls)
 opal_client.data.fetcher:DataFetcher.start async function ()
 opal_client.data.fetcher:DataFetcher.stop async function ()
+opal_client.data.pending_entries module
+opal_client.data.pending_entries:MAX_PENDING_ENTRIES attribute
+opal_client.data.pending_entries:PendingEntries class ()
+opal_client.data.pending_entries:PendingEntries.__contains__ function (item)
+opal_client.data.pending_entries:PendingEntries.__init__ function ()
+opal_client.data.pending_entries:PendingEntries.__len__ function ()
+opal_client.data.pending_entries:PendingEntries.clear function ()
+opal_client.data.pending_entries:PendingEntries.config_load attribute
+opal_client.data.pending_entries:PendingEntries.discard function (item)
+opal_client.data.pending_entries:PendingEntries.keep function (item)
+opal_client.data.pending_entries:PendingEntries.must_wait function (item)
+opal_client.data.pending_entries:PendingEntries.next_order function ()
+opal_client.data.pending_entries:PendingEntries.ready function ()
+opal_client.data.pending_entries:PendingEntries.replays_after function (item)
+opal_client.data.pending_entries:PendingEntries.settle function (item, replaced_paths=...)
+opal_client.data.pending_entries:PendingEntries.start_config_load function ()
+opal_client.data.pending_entries:PendingEntries.too_many attribute
+opal_client.data.pending_entries:PendingEntry class ()
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, order, config_load=..., split_root_data=..., replay=..., saved=..., announced=..., retries=..., due=...)
+opal_client.data.pending_entries:PendingEntry.__post_init__ function ()
+opal_client.data.pending_entries:PendingEntry.announced attribute
+opal_client.data.pending_entries:PendingEntry.config_load attribute
+opal_client.data.pending_entries:PendingEntry.due attribute
+opal_client.data.pending_entries:PendingEntry.entry attribute
+opal_client.data.pending_entries:PendingEntry.is_patch attribute
+opal_client.data.pending_entries:PendingEntry.order attribute
+opal_client.data.pending_entries:PendingEntry.path attribute
+opal_client.data.pending_entries:PendingEntry.replaced_paths attribute
+opal_client.data.pending_entries:PendingEntry.replaces function (other)
+opal_client.data.pending_entries:PendingEntry.replay attribute
+opal_client.data.pending_entries:PendingEntry.retries attribute
+opal_client.data.pending_entries:PendingEntry.same_fetch_as function (other)
+opal_client.data.pending_entries:PendingEntry.saved attribute
+opal_client.data.pending_entries:PendingEntry.split_root_data attribute
+opal_client.data.pending_entries:PendingEntry.update attribute
+opal_client.data.pending_entries:PendingEntry.writes attribute
 opal_client.data.rpc module
 opal_client.data.rpc:TenantAwareRpcEventClientMethods class (fastapi_websocket_pubsub.rpc_event_methods.RpcEventClientMethods)
 opal_client.data.rpc:TenantAwareRpcEventClientMethods.TOPIC_SEPARATOR attribute
@@ -190,11 +225,11 @@ opal_client.data.updater:DataUpdater.get_policy_data_config async function (url=
 opal_client.data.updater:DataUpdater.on_connect async function (client, channel)
 opal_client.data.updater:DataUpdater.on_disconnect async function (channel)
 opal_client.data.updater:DataUpdater.reset function ()
+opal_client.data.updater:DataUpdater.schedule_reload function (reason)
 opal_client.data.updater:DataUpdater.start async function ()
 opal_client.data.updater:DataUpdater.stop async function ()
-opal_client.data.updater:DataUpdater.trigger_data_update async function (update)
+opal_client.data.updater:DataUpdater.trigger_data_update async function (update, *, config_load=...)
 opal_client.data.updater:DataUpdater.wait_until_done async function ()
-opal_client.data.updater:REFETCH_WAIT_SECONDS attribute
 opal_client.engine module
 opal_client.engine.logger module
 opal_client.engine.logger:log_engine_output_opa async function (line, logs_format=...)
@@ -299,8 +334,9 @@ opal_client.policy.fetcher module
 opal_client.policy.fetcher:PolicyFetcher class ()
 opal_client.policy.fetcher:PolicyFetcher.__init__ function (backend_url=..., token=...)
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (directories=..., base_hash=...)
+opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle_once async function (directories, base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
-opal_client.policy.fetcher:force_valid_bundle function (bundle)
+opal_client.policy.fetcher:force_valid_bundle function (bundle, log_level=...)
 opal_client.policy.options module
 opal_client.policy.options:ConnRetryOptions class (pydantic.BaseModel)
 opal_client.policy.options:ConnRetryOptions.attempts attribute
@@ -492,6 +528,13 @@ opal_client.pubsub_connection:handshake_refused_status function (error)
 opal_client.pubsub_connection:pubsub_connect_kwargs function ()
 opal_client.pubsub_connection:pubsub_retry_config function (server_url)
 opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopping, channel)
+opal_client.update_retry module
+opal_client.update_retry:FIRST_RETRY_WAIT_SECONDS attribute
+opal_client.update_retry:MAX_RETRY_WAIT_SECONDS attribute
+opal_client.update_retry:retry_may_help function (error)
+opal_client.update_retry:retry_wait function (retries)
+opal_client.update_retry:run_to_end async function (writes)
+opal_client.update_retry:store_may_recover function (error)
 opal_client.utils module
 opal_client.utils:SslContextKwargs class (typing.TypedDict)
 opal_client.utils:SslContextKwargs.ssl attribute

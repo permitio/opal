@@ -249,7 +249,7 @@ async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
                 str(server.make_url("")).rstrip("/"), FAKE_KEY
             )
 
-    assert "unexpected server connection error: ValueError" in logs.combined
+    assert "unexpected server connection error: UnexpectedStatusError" in logs.combined
     assert FAKE_KEY not in logs.combined
     warnings = [line for line in logs.text if "Unexpected response code 500" in line]
     assert len(warnings) == 1

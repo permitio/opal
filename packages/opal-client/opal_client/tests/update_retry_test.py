@@ -1,0 +1,157 @@
+"""How long a failed policy or data update waits for its next attempt, and when there is none.
+
+The wait doubles with each attempt up to MAX_RETRY_WAIT_SECONDS, and is drawn from the upper half
+of that, so that clients that failed together do not all ask again together. A fetch that the
+client refused, or that the source answered with a 4xx, would end the same way again, except for
+the statuses that ask for patience (408, 425 and 429). A write is tried again only when the policy
+store was not reached, or was busy: one it refused would be refused again.
+"""
+
+from collections.abc import Callable
+
+import aiohttp
+import httpx
+import pytest
+from opal_client import update_retry
+from opal_client.update_retry import retry_may_help, retry_wait, store_may_recover
+from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
+from opal_common.fetcher.fetcher_register import NoMatchingFetchProviderError
+from opal_common.http_utils import (
+    FetchCertificateError,
+    FetchedResponseTooLargeError,
+    UnexpectedStatusError,
+)
+from opal_common.tests.redaction_fixtures import response_error
+from tenacity import RetryError, retry, stop_after_attempt
+
+
+def _aiohttp_status(status: int) -> aiohttp.ClientResponseError:
+    return response_error({}, status=status)
+
+
+def _httpx_status(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://data.example/users")
+    return httpx.HTTPStatusError(
+        "failed", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+def _unexpected_status(status: int) -> UnexpectedStatusError:
+    return UnexpectedStatusError("unexpected status", status)
+
+
+def _raised_from(cause: Exception) -> Exception:
+    error = Exception("Failed to fetch data for entry")
+    error.__cause__ = cause
+    return error
+
+
+def _after_the_stores_attempts(cause: Exception) -> RetryError:
+    """``cause`` as the policy store clients' methods raise it, after their own attempts."""
+
+    @retry(stop=stop_after_attempt(1))
+    def write() -> None:
+        raise cause
+
+    with pytest.raises(RetryError) as raised:
+        write()
+    return raised.value
+
+
+def test_the_wait_grows_to_the_maximum_and_stays_there() -> None:
+    first = update_retry.FIRST_RETRY_WAIT_SECONDS
+    longest = update_retry.MAX_RETRY_WAIT_SECONDS
+    limits = [first, first * 2, first * 4, longest, longest]
+
+    for retries, limit in enumerate(limits):
+        waits = [retry_wait(retries) for _ in range(200)]
+        assert limit / 2 <= min(waits)
+        assert max(waits) <= limit
+
+    assert longest / 2 <= retry_wait(1_000_000) <= longest
+
+
+def test_the_wait_is_not_the_same_for_every_client() -> None:
+    assert len({retry_wait(0) for _ in range(50)}) > 1
+
+
+def test_the_longest_wait_is_a_few_minutes_at_most() -> None:
+    assert update_retry.MAX_RETRY_WAIT_SECONDS <= 5 * 60
+
+
+@pytest.mark.parametrize("make_error", [_aiohttp_status, _httpx_status, _unexpected_status])
+@pytest.mark.parametrize(
+    ("status", "helps"),
+    [
+        (400, False),
+        (401, False),
+        (403, False),
+        (404, False),
+        (408, True),
+        (410, False),
+        (425, True),
+        (429, True),
+        (500, True),
+        (502, True),
+        (503, True),
+    ],
+)
+def test_a_status_decides_whether_a_fetch_is_made_again(
+    make_error: Callable[[int], Exception], status: int, *, helps: bool
+) -> None:
+    error = make_error(status)
+
+    assert retry_may_help(error) is helps
+    assert retry_may_help(_raised_from(error)) is helps
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FetchTargetRefusedError("host resolves to 127.0.0.1"),
+        FetchCertificateError("self-signed certificate"),
+        FetchedResponseTooLargeError("over the limit"),
+        NoMatchingFetchProviderError("no such provider"),
+        aiohttp.InvalidURL("not a url"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_refused_fetch_is_not_made_again(error: Exception) -> None:
+    assert not retry_may_help(error)
+    assert not retry_may_help(_raised_from(error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TimeoutError(), aiohttp.ClientConnectionError(), OSError("no route"), LookupError("no table")],
+    ids=lambda error: type(error).__name__,
+)
+def test_any_other_failed_fetch_is_made_again(error: Exception) -> None:
+    assert retry_may_help(error)
+    assert retry_may_help(_raised_from(error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        aiohttp.ClientConnectionError(),
+        TimeoutError(),
+        _unexpected_status(429),
+        _unexpected_status(500),
+        _unexpected_status(503),
+    ],
+    ids=["not-reached", "timeout", "429", "500", "503"],
+)
+def test_a_write_the_store_did_not_take_is_tried_again(error: Exception) -> None:
+    assert store_may_recover(error)
+    assert store_may_recover(_after_the_stores_attempts(error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_unexpected_status(400), _unexpected_status(404), ValueError("not a list"), RuntimeError()],
+    ids=["400", "404", "ValueError", "RuntimeError"],
+)
+def test_a_write_the_store_refused_is_not_tried_again(error: Exception) -> None:
+    assert not store_may_recover(error)
+    assert not store_may_recover(_after_the_stores_attempts(error))

@@ -1958,6 +1958,8 @@ Default:
 
 Retry options when connecting to the policy source (e.g., the policy bundle server).
 
+These are the attempts of one fetch. When all of them fail, the client logs a WARNING and fetches the policy again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time, until a fetch succeeds. A newer policy update is fetched at once, and covers the one that failed. An answer that another request would not change (a 4xx status other than 408, 425 and 429, a response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or a certificate that does not verify) is not asked for again until the next update.
+
 ### Data Updates Configuration
 
 #### OPAL_DATA_UPDATER_ENABLED
@@ -1988,7 +1990,7 @@ Default: `False`
 
 When OPAL Client's `GET /ready` answers 200. Off, it answers 200 once a policy update and one data update have been saved, however many entries the data sources configuration has, so a client that loaded one source of several is reported ready. On, it answers 200 only once a policy update has been saved and every entry of the data sources configuration the client loaded has been fetched and saved once, the first run of each entry with `periodic_update_interval` included. Entries whose topics are not in `OPAL_DATA_TOPICS` are not waited for, and a configuration with no entries is ready once the policy is saved.
 
-While the client is not ready, an entry it refuses (a `dst_path`, host or fetch provider it does not allow), or one whose fetch or save fails, keeps `/ready` at 503, and each failed attempt logs a WARNING that names the entry's URL, credentials masked. A reload of the configuration before then, after a reconnect or a `POST /data-updater/trigger`, waits for the entries of the configuration it loaded instead, so a fixed configuration makes the client ready without a restart. Once ready, the client stays ready through later reloads and failed updates, so a server restart does not take clients out of service. A client that loaded its offline-mode backup answers 200 without waiting, and with `OPAL_DATA_UPDATER_ENABLED=false` the setting changes nothing. `/healthy` and the `ready` rule of the healthcheck policy (`OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED`) are not affected.
+While the client is not ready, an entry it refuses (a `dst_path`, host or fetch provider it does not allow), or one whose fetch or save fails, keeps `/ready` at 503, and the client logs a WARNING that names the entry's URL, credentials masked. The client fetches an entry that failed again until it is saved (see [`OPAL_DATA_UPDATER_CONN_RETRY`](#opal_data_updater_conn_retry)), here whatever status its source answered with, but not an entry it refuses. A reload of the configuration before then, after a reconnect or a `POST /data-updater/trigger`, waits for the entries of the configuration it loaded instead, so a fixed configuration makes the client ready without a restart. Once ready, the client stays ready through later reloads and failed updates, so a server restart does not take clients out of service. A client that loaded its offline-mode backup answers 200 without waiting, and with `OPAL_DATA_UPDATER_ENABLED=false` the setting changes nothing. `/healthy` and the `ready` rule of the healthcheck policy (`OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED`) are not affected.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal#opal-client).
 
@@ -2044,6 +2046,12 @@ Default:
 ```
 
 Retry options when connecting to the base data source (e.g., an external API server which returns data snapshot).
+
+These are the attempts of one fetch. When all of them fail, or the policy store cannot be reached, the client logs a WARNING and fetches the entry again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time, until the entry is saved or a newer update of the same path, or of a parent path, replaces it:
+
+- A newer update of a part of the entry's data is applied at once, and once more after the entry. A `PATCH` that cannot be applied twice waits for the entry.
+- An entry that the client refuses, or whose source answers with a 4xx status other than 408, 425 and 429, is not fetched again.
+- When more than 500 entries are waiting, the client logs a WARNING and loads all data sources again instead. An update of data that the data sources configuration does not cover must then be sent again.
 
 #### OPAL_DATA_STORE_CONN_RETRY
 

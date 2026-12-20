@@ -318,7 +318,11 @@ class OpalClient:
         updater = self.data_updater
         if updater is None or not updater or self.opal_server_connectivity_disabled:
             return
-        await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
+        try:
+            await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
+        except Exception:  # noqa: BLE001  # the updater has logged it
+            # Nothing else loads the data again while the connection to the server is up
+            updater.schedule_reload("The data was not loaded after the policy engine restarted")
 
     def _on_engine_restart(self) -> None:
         self._engine_restarts += 1

@@ -77,6 +77,25 @@ async def test_a_failed_fetch_raises_its_own_error_at_once() -> None:
                 )
 
 
+@pytest.mark.asyncio
+async def test_a_quiet_engine_leaves_a_failed_fetch_to_its_caller_to_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    once = {"stop": stop_after_attempt(1), "reraise": True}
+    async with _engine(worker_count=1, retry_config=once, quiet=True) as engine:
+        with (
+            caplog.at_level(logging.INFO, logger="opal.fetcher"),
+            pytest.raises(LookupError, match="no table named t1"),
+        ):
+            async with asyncio.timeout(STUCK_AFTER):
+                await engine.handle_url(
+                    "https://failing.example/data",
+                    config={"fetcher": "FailingProvider"},
+                )
+
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
 _HELD_URL = "https://held.example/data"
 _QUICK_URL = "https://quick.example/data"
 

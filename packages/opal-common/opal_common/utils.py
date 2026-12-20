@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
+    UnexpectedStatusError,
     aiohttp_body_encoding,
     read_limited_body,
 )
@@ -53,18 +54,21 @@ def _error_body_cap() -> int:
 
 
 async def throw_if_bad_status_code(
-    response: aiohttp.ClientResponse, expected: list[int], logger: Logger | None = None
+    response: aiohttp.ClientResponse,
+    expected: list[int],
+    logger: Logger | None = None,
+    log_level: str = "WARNING",
 ) -> aiohttp.ClientResponse:
     """Returns the response if its status is expected, else logs it and raises.
 
     The body of an unexpected reply is read up to 64 KiB, or up to
     OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES when that is smaller, counted after
-    decompression, and logged at WARNING: parsed when it is JSON, else as
+    decompression, and logged at ``log_level``: parsed when it is JSON, else as
     text. A longer body is logged as over the cap, without its contents. The
     response is released either way.
 
     Raises:
-        ValueError: if the status is not in ``expected``.
+        UnexpectedStatusError: if the status is not in ``expected``.
     """
     if response.status in expected:
         return response
@@ -74,7 +78,8 @@ async def throw_if_bad_status_code(
         body = await read_limited_body(response, str(response.url), cap)
     except FetchedResponseTooLargeError:
         if logger:
-            logger.warning(
+            logger.log(
+                log_level,
                 "Unexpected response code {status}: its body is over {cap} bytes and is not shown",
                 status=response.status,
                 cap=cap,
@@ -87,13 +92,14 @@ async def throw_if_bad_status_code(
         except json.JSONDecodeError:
             details = text
         if logger:
-            logger.warning(
+            logger.log(
+                log_level,
                 "Unexpected response code {status}: {details}",
                 status=response.status,
                 details=details,
             )
     msg = f"unexpected response code while fetching bundle: {response.status}"
-    raise ValueError(msg)
+    raise UnexpectedStatusError(msg, response.status)
 
 
 def tuple_to_dict(tup: tuple[str, str]) -> dict[str, str]:
