@@ -1358,9 +1358,9 @@ class OpalServerConfig(Confi):
         "POLICY_BUNDLE_MAX_FILES",
         100_000,
         description="The most files, folders and links an API policy bundle may hold "
-        "(default 100,000). A bundle that holds more is refused before anything of it is "
-        "written: the last policy stays served, and the next check fetches the bundle again. "
-        "0 sets no limit.",
+        "(default 100,000); each folder on a file's path counts, listed in the bundle or not. "
+        "A bundle that holds more is refused before anything of it is written: the last policy "
+        "stays served, and the next check fetches the bundle again. 0 sets no limit.",
     )
     POLICY_BUNDLE_SERVER_AWS_REGION = confi.str(
         "POLICY_BUNDLE_SERVER_AWS_REGION",

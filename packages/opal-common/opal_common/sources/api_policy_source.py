@@ -107,8 +107,9 @@ class ApiPolicySource(BasePolicySource):
         max_unpacked_bytes (int, optional): the most a bundle may unpack to, in bytes; one that
             unpacks to more is refused (PolicyBundleTooLargeError) before anything of it is
             written. 0 sets no limit. Defaults to 4 GiB.
-        max_files (int, optional): the most files, folders and links a bundle may hold; one that
-            holds more is refused the same way. 0 sets no limit. Defaults to 100,000.
+        max_files (int, optional): the most files, folders and links a bundle may hold, the
+            folders on its files' paths included; one that holds more is refused the same way.
+            0 sets no limit. Defaults to 100,000.
     """
 
     def __init__(

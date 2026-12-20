@@ -16,7 +16,7 @@ import pytest
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
-from opal_common.security.bundle_limits import BundleOverLimitError
+from opal_common.security.bundle_limits import BundleOverLimitError, LimitedBundle
 
 KIB = 1024
 MIB = 1024 * KIB
@@ -48,6 +48,13 @@ def _sparse(size: int, *pieces: tuple[int, int]) -> Member:
         "GNU.sparse.map": ",".join(f"{offset},{length}" for offset, length in pieces),
         "GNU.sparse.size": str(size),
     }
+    return info, content
+
+
+def _with_comment(member: Member, size: int) -> Member:
+    """``member`` with a comment of ``size`` bytes in its header."""
+    info, content = member
+    info.pax_headers = {"comment": "x" * size}
     return info, content
 
 
@@ -162,6 +169,48 @@ def test_global_headers_count_for_each_file_that_gets_a_copy(tmp_path: Path, tar
     assert not target.exists()
 
 
+HEADERS_THAT_KEEP_TOO_MUCH = {
+    "sparse files of many pieces": [_sparse(1, *[(0, 0)] * 300) for _ in range(100)],
+    "long names of wide characters": [
+        _file(f"{n}/{'n' * 1200}\N{GRINNING FACE}.rego") for n in range(2000)
+    ],
+    # What many ordinary files leave of their allowance is not one file's to take.
+    "one large header after many files": [
+        *(_file(f"{n}.rego") for n in range(2000)),
+        _with_comment(_file("policy.rego"), 2 * MIB),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "members", HEADERS_THAT_KEEP_TOO_MUCH.values(), ids=HEADERS_THAT_KEEP_TOO_MUCH
+)
+def test_headers_count_for_the_memory_their_members_take(
+    tmp_path: Path, target: Path, members: list[Member]
+) -> None:
+    """Each member's header is within the 4 KiB a member adds, or the headers together are."""
+    bundle = _bundle(tmp_path, *members)
+
+    with pytest.raises(BundleOverLimitError, match="POLICY_BUNDLE_MAX_UNPACKED_BYTES=0"):
+        _extract(bundle, target, max_unpacked_bytes=1024 * MIB, max_files=0)
+
+    assert not target.exists()
+
+
+def test_the_records_of_a_header_are_not_kept_once_it_is_checked(tmp_path: Path) -> None:
+    records = {f"record{n}": "x" for n in range(10)}
+    files = [_file(f"{n}.rego") for n in range(3)]
+    for info, _ in files:
+        info.pax_headers = dict(records)
+    bundle = _bundle(tmp_path, *files)
+
+    with LimitedBundle(bundle, MIB, 0) as archive, tarfile.open(fileobj=archive) as tar:
+        members = archive.read_members(tar)
+
+    assert [member.name for member in members] == ["0.rego", "1.rego", "2.rego"]
+    assert [member.pax_headers for member in members] == [{}, {}, {}]
+
+
 def test_a_bundle_of_many_files_with_extended_headers_is_extracted(
     tmp_path: Path, target: Path
 ) -> None:
@@ -170,7 +219,7 @@ def test_a_bundle_of_many_files_with_extended_headers_is_extracted(
     files = [_file(f"{folder}/{n}.rego") for n in range(1000)]
     bundle = _bundle(tmp_path, *files, global_headers={"comment": "0" * 40})
 
-    _extract(bundle, target, max_unpacked_bytes=64 * MIB, max_files=1000)
+    _extract(bundle, target, max_unpacked_bytes=64 * MIB, max_files=1001)
 
     assert len(list((target / folder).iterdir())) == 1000
 
@@ -203,6 +252,43 @@ def test_a_bundle_with_as_many_members_as_the_limit_is_extracted(
     _extract(_bundle(tmp_path, *FOUR_MEMBERS), target, max_unpacked_bytes=0, max_files=4)
 
     assert {path.name for path in target.iterdir()} == {"sub", "link.rego", "copy.rego"}
+
+
+UNLISTED_FOLDERS = {
+    # 3 folders and a file
+    "one deep file": [_file("a/b/c/policy.rego")],
+    # "b/.." leads back to "a", and extracting the file makes "b" all the same.
+    "a path that leads back": [_file("a/b/../c/policy.rego")],
+    # 2 folders and 2 files
+    "files that share their folders": [_file("a/b/policy.rego"), _file("a/./b/data.json")],
+    # "a" counts once, though it is made for the file and listed after it.
+    "a folder listed after its file": [
+        _file("a/b/policy.rego"),
+        _entry("./a/", tarfile.DIRTYPE),
+        _entry("link.rego", tarfile.SYMTYPE, "a/b/policy.rego"),
+    ],
+    "a folder listed twice": [
+        _entry("a", tarfile.DIRTYPE),
+        _entry("a", tarfile.DIRTYPE),
+        _entry("a", tarfile.DIRTYPE),
+        _file("a/policy.rego"),
+    ],
+}
+
+
+@pytest.mark.parametrize("members", UNLISTED_FOLDERS.values(), ids=UNLISTED_FOLDERS)
+def test_the_folders_on_a_files_path_count_whether_the_bundle_lists_them_or_not(
+    tmp_path: Path, target: Path, members: list[Member]
+) -> None:
+    """Each bundle makes 4 files, folders and links, or lists as many."""
+    bundle = _bundle(tmp_path, *members)
+
+    with pytest.raises(BundleOverLimitError, match="POLICY_BUNDLE_MAX_FILES"):
+        _extract(bundle, target, max_unpacked_bytes=0, max_files=3)
+    assert not target.exists()
+
+    _extract(bundle, target, max_unpacked_bytes=0, max_files=4)
+    assert list(target.rglob("policy.rego"))
 
 
 def test_limits_of_zero_take_any_bundle(tmp_path: Path, target: Path) -> None:
