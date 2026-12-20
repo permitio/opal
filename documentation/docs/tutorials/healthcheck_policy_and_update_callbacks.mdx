@@ -157,11 +157,15 @@ Set the following env var to turn on the feature:
 OPAL_SHOULD_REPORT_ON_DATA_UPDATES=True
 ```
 
-Set a default callback (will be called after each successful data update):
+OPAL client then reports to the OPAL server's own route, `OPAL_SERVER_URL` followed by `/data/callback_report`. It sends `OPAL_CLIENT_TOKEN` with the report, as the server takes no report without a token while authentication is on.
+
+To report elsewhere, set the default callbacks yourself (they will be called after each successful data update):
 
 ```
 OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":["http://opal_server:7002/data/callback_report"]}
 ```
+
+OPAL client sends `OPAL_CLIENT_TOKEN` to no callback that you set, even one with the OPAL server's url as here. If the callback needs a token, give it a config with an `Authorization` header, as shown below.
 
 You can check out a complete docker-compose configuration that uses this feature [here](https://github.com/permitio/opal/blob/master/docker/docker-compose-with-callbacks.yml).
 

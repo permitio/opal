@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
 from opal_client.callbacks.api import init_callbacks_api
 from opal_client.callbacks.register import CallbacksRegister
-from opal_client.config import PolicyStoreTypes, opal_client_config
+from opal_client.config import PolicyStoreTypes, built_in_update_callback, opal_client_config
 from opal_client.connectivity.api import init_connectivity_router
 from opal_client.data.api import init_data_router
 from opal_client.data.updater import DataUpdater
@@ -170,7 +170,12 @@ class OpalClient:
         else:
             default_callbacks = []
 
-        self._callbacks_register = CallbacksRegister(default_callbacks)
+        # compared with the server's url as it is now: code may change it after the settings load
+        built_in_callback = built_in_update_callback(opal_client_config.SERVER_URL)
+        self._callbacks_register = CallbacksRegister(
+            default_callbacks,
+            built_in=built_in_callback == opal_client_config.DEFAULT_UPDATE_CALLBACKS,
+        )
 
         self._startup_wait = None
         if opal_client_config.WAIT_ON_SERVER_LOAD:

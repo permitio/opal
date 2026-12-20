@@ -6,7 +6,7 @@ opal_client.callbacks.api:init_callbacks_api function (authenticator, register)
 opal_client.callbacks.register module
 opal_client.callbacks.register:CallbackConfig attribute
 opal_client.callbacks.register:CallbacksRegister class ()
-opal_client.callbacks.register:CallbacksRegister.__init__ function (initial_callbacks=...)
+opal_client.callbacks.register:CallbacksRegister.__init__ function (initial_callbacks=..., *, built_in=...)
 opal_client.callbacks.register:CallbacksRegister.all function ()
 opal_client.callbacks.register:CallbacksRegister.calc_hash function (url, config)
 opal_client.callbacks.register:CallbacksRegister.get function (key)
@@ -14,6 +14,7 @@ opal_client.callbacks.register:CallbacksRegister.normalize_callbacks function (c
 opal_client.callbacks.register:CallbacksRegister.normalize_message_callbacks function (callbacks, guard)
 opal_client.callbacks.register:CallbacksRegister.put function (url, config=..., key=...)
 opal_client.callbacks.register:CallbacksRegister.remove function (key)
+opal_client.callbacks.register:CallbacksRegister.to_send function ()
 opal_client.callbacks.register:MessageCallbacks class (typing.NamedTuple)
 opal_client.callbacks.register:MessageCallbacks.operators attribute required
 opal_client.callbacks.register:MessageCallbacks.publishers attribute required
@@ -59,6 +60,8 @@ opal_client.client:OpalClient.verifier attribute
 opal_client.client:RPC_LIBRARY_LOGGER_NAME attribute
 opal_client.client:configure_rpc_library_logs function ()
 opal_client.config module
+opal_client.config:BUILT_IN_CALLBACK_HEADERS attribute
+opal_client.config:BuiltInUpdateCallback class (opal_common.schemas.data.UpdateCallback)
 opal_client.config:ConnRetryOptions export
 opal_client.config:EngineLogFormat class (str, enum.Enum)
 opal_client.config:EngineLogFormat export
@@ -141,6 +144,7 @@ opal_client.config:OpalClientConfig.load_policy_store function ()
 opal_client.config:OpalClientConfig.on_load function ()
 opal_client.config:PolicyStoreAuth export
 opal_client.config:PolicyStoreTypes export
+opal_client.config:built_in_update_callback function (server_url)
 opal_client.config:opal_client_config attribute
 opal_client.config:opal_client_config export
 opal_client.config:opal_common_config export

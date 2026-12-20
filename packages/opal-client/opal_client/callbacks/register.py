@@ -1,13 +1,14 @@
 import hashlib
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from opal_client.config import opal_client_config
+from opal_client.config import BUILT_IN_CALLBACK_HEADERS, opal_client_config
 from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, refused_host
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
+from opal_common.utils import get_authorization_header
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -47,6 +48,21 @@ def _refused_message_callback(
     return refusal
 
 
+def _with_client_token(config: HttpFetcherConfig) -> HttpFetcherConfig:
+    """A copy of ``config`` with the client's token, or ``config`` itself.
+
+    Itself when the client has no token, or when the operator set the headers.
+    """
+    token = opal_client_config.CLIENT_TOKEN
+    # The setting's default is a placeholder, which no server takes.
+    if not token or token == opal_client_config.entries["CLIENT_TOKEN"].default:
+        return config
+    if config.headers is not None and config.headers != BUILT_IN_CALLBACK_HEADERS:
+        return config
+    name, value = get_authorization_header(token)
+    return config.model_copy(update={"headers": {**(config.headers or {}), name: value}})
+
+
 class CallbacksRegister:
     """A store for callbacks to other services, invoked on OPA state changes.
 
@@ -54,12 +70,26 @@ class CallbacksRegister:
     OPA state, all the callbacks in this register will be called.
     """
 
-    def __init__(self, initial_callbacks: list[str | CallbackConfig] | None = None) -> None:
+    def __init__(
+        self,
+        initial_callbacks: list[str | CallbackConfig] | None = None,
+        *,
+        built_in: bool = False,
+    ) -> None:
+        """Registers the initial callbacks.
+
+        Args:
+            initial_callbacks: The client's DEFAULT_UPDATE_CALLBACKS.
+            built_in: Whether nobody set them, so that they are the OPAL server's own callback
+                route. Only then are they sent with the client's token.
+        """
         self._callbacks: dict[str, CallbackConfig] = {}
         # url-only initial callbacks: the urls DEFAULT_UPDATE_CALLBACK_CONFIG is for
         self._default_config_urls: set[str] = set()
         if initial_callbacks is not None:
             self._load_initial_callbacks(initial_callbacks)
+        # The callback itself, not its key: POST /callbacks can put another url under that key.
+        self._built_in = next(iter(self._callbacks.values()), None) if built_in else None
         logger.info("Callbacks register loaded")
 
     def _load_initial_callbacks(self, initial_callbacks: list[str | CallbackConfig]) -> None:
@@ -207,6 +237,20 @@ class CallbacksRegister:
         """Removes a callback from the register, if exists."""
         if key in self._callbacks:
             del self._callbacks[key]
+
+    def to_send(self) -> list[CallbackConfig]:
+        """Each registered callback's url, and the config it is sent with.
+
+        The client's token is added here, to the built-in default callback, and not kept in the
+        register: GET /callbacks shows what the register holds.
+        """
+        callbacks: list[CallbackConfig] = []
+        for callback in self._callbacks.values():
+            url, config = callback
+            if callback is self._built_in:
+                config = _with_client_token(config)
+            callbacks.append((url, config))
+        return callbacks
 
     def all(self) -> Generator[CallbackEntry]:
         """A generator yielding all the callback configs currently registered.

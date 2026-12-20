@@ -38,6 +38,22 @@ def _websocket_url(server_url: str) -> str:
     return server_url
 
 
+class BuiltInUpdateCallback(UpdateCallback):
+    """The value of DEFAULT_UPDATE_CALLBACKS while nobody sets it.
+
+    A type of its own, so that it never equals a value that is set, even one with the same url:
+    only the built-in callback is sent with the client's token.
+    """
+
+
+def built_in_update_callback(server_url: str) -> BuiltInUpdateCallback:
+    """The built-in default callback: the callback route of the OPAL server at ``server_url``."""
+    return BuiltInUpdateCallback(callbacks=[f"{server_url}/data/callback_report"])
+
+
+BUILT_IN_CALLBACK_HEADERS = {"content-type": "application/json"}
+
+
 # Opal Client general configuration -------------------------------------------
 class EngineLogFormat(str, Enum):  # noqa: UP042  # print-config shows members with str()
     """What the client logs of the inline engine's (OPA's or Cedar's) output."""
@@ -504,10 +520,11 @@ class OpalClientConfig(Confi):
         HttpFetcherConfig,
         {
             "method": "post",
-            "headers": {"content-type": "application/json"},
+            "headers": BUILT_IN_CALLBACK_HEADERS,
             "process_data": False,
         },
-        description="Configuration for the default update callback",
+        description="Configuration for the default update callback. With headers of its "
+        "own, the built-in DEFAULT_UPDATE_CALLBACKS is sent those and not CLIENT_TOKEN.",
         # headers may carry the callback's auth
         sensitive=True,
     )
@@ -516,8 +533,10 @@ class OpalClientConfig(Confi):
         "DEFAULT_UPDATE_CALLBACKS",
         UpdateCallback,
         # confi.delay passes the lambda the setting its parameter names
-        confi.delay(lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}),  # noqa: N803
-        description="Where/How the client should report on the completion of data updates",
+        confi.delay(lambda SERVER_URL="": built_in_update_callback(SERVER_URL)),  # noqa: N803
+        description="Where/How the client should report on the completion of data updates. "
+        "When not set, to the OPAL server's own callback route, with CLIENT_TOKEN. No "
+        "callback that is set here is sent that token.",
         # callback urls can embed auth, and their configs auth headers
         sensitive=True,
     )

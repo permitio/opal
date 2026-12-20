@@ -1977,13 +1977,17 @@ Default:
 
 Default configuration for update callbacks: the url-only callbacks in `OPAL_DEFAULT_UPDATE_CALLBACKS` are called with it, headers included. A url-only callback named in a data update message gets it in full only when the url is one of those; any other url gets it without its headers, except `Content-Type`.
 
+If you set headers here, the built-in callback (see [`OPAL_DEFAULT_UPDATE_CALLBACKS`](#opal_default_update_callbacks)) is sent exactly those, and not `OPAL_CLIENT_TOKEN`: add an `Authorization` header if your server has authentication on.
+
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 #### OPAL_DEFAULT_UPDATE_CALLBACKS
 
 Default: `{"callbacks": ["http://localhost:7002/data/callback_report"]}`
 
-Where/how the client should report on the completion of data updates. When not set, its one callback is `OPAL_SERVER_URL` followed by `/data/callback_report`.
+Where/how the client should report on the completion of data updates. When not set, its one callback is `OPAL_SERVER_URL` followed by `/data/callback_report`, and the client sends it `OPAL_CLIENT_TOKEN` as a bearer token, which the server needs while authentication is on.
+
+The client sends that token to no callback that you set here, even one with the same url, nor to one from the `/callbacks` API or a data update message. Give such a callback a config with the headers it needs (see [update callbacks](/tutorials/healthcheck_policy_and_update_callbacks#callbacks)).
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 

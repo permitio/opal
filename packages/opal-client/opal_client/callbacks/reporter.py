@@ -7,7 +7,6 @@ import aiohttp
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_common.fetcher.fetch_targets import EntryFetchGuard
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import is_http_error_response, redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -15,6 +14,7 @@ from opal_common.schemas.data import DataUpdateReport
 
 if TYPE_CHECKING:
     from opal_client.callbacks.register import CallbackConfig, CallbacksRegister
+    from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 
 GetUserDataHandler = Callable[[DataUpdateReport], Awaitable[dict[str, Any]]]
 
@@ -126,11 +126,9 @@ class CallbacksReporter:
                 report.user_data = await self._get_user_data_handler(report)
             report_data = build_callback_payload(report)
 
-            # the register's configs should not be None
-            registered = [
-                (entry.url, entry.config or HttpFetcherConfig()) for entry in self._register.all()
-            ]
-            operator_requests = _requests(registered + (operator_callbacks or []), report_data)
+            operator_requests = _requests(
+                self._register.to_send() + (operator_callbacks or []), report_data
+            )
             publisher_requests = _requests(extra_callbacks or [], report_data)
 
             # log only the URLs — FetcherConfig may carry Authorization headers and the full

@@ -589,6 +589,7 @@ names that are gone are under [Removed](#removed).
   | `OpaServerOptions` | `opal_client.engine.options` | `opal_client.client` |
   | `DataUpdater` | `opal_client.data.updater` | `opal_client.data.api` |
   | `FetcherConfig` | `opal_common.fetcher.events` | `opal_client.data.fetcher` |
+  | `HttpFetcherConfig` | `opal_common.fetcher.providers.http_fetch_provider` | `opal_client.callbacks.reporter` |
   | `JsonableValue` | `opal_common.schemas.data` | `opal_client.data.fetcher`, `opal_client.data.updater` |
   | `JWTAuthenticator` | `opal_common.authentication.deps` | `opal_client.callbacks.api`, `opal_client.connectivity.api`, `opal_server.policy.webhook.api` |
   | `PolicyStoreTransactionContextManager` | `opal_client.policy_store.base_policy_store_client` | `opal_client.data.updater` |
@@ -959,6 +960,11 @@ names that are gone are under [Removed](#removed).
 - **The example compose file shows callbacks that the client reads**
   ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
   JSON, so a client that copied it did not start.
+- **opal-client's default callback works with authentication on**
+  ([#166](https://github.com/permitio/opal/issues/166)). With
+  [`OPAL_DEFAULT_UPDATE_CALLBACKS`](/getting-started/configuration#opal_default_update_callbacks)
+  not set, the client reports to the OPAL server, which answered 401 because the report had no
+  token. It now sends `OPAL_CLIENT_TOKEN` there, and to no other callback.
 - **The server answers while it applies a large API policy bundle.** The worker that loads the
   bundle hashed, unpacked and committed it on its event loop and answered nothing meanwhile: 27
   seconds for a bundle of 4,000 files. Past gunicorn's worker timeout it was killed, and started
