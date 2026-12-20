@@ -1,6 +1,5 @@
 """What a git that was killed leaves in a clone, and its removal."""
 
-import math
 import os
 import re
 from pathlib import Path
@@ -68,18 +67,12 @@ def killed_by_signal(status: int | None) -> bool:
     return _SH_SIGNAL_BASE < status <= _SH_SIGNAL_BASE + _MAX_SIGNAL
 
 
-def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> bool:
+def remove_kill_leftovers(repo_path: Path) -> bool:
     """Remove what a git op killed by a signal can leave in a clone.
 
     Remove what a git fetch, a git gc, or a repack's git config or git
     pack-refs, killed by a signal can leave in a clone; whether all of it is
     gone (False: some of it could not be listed or removed, each logged).
-
-    With ``made_since`` (a ``time.time()``: when the killed git's step
-    started), a lock file or packed-refs.new is removed only when it was last
-    written at that second or later, as the step's own would be; an older one
-    is not the step's, and is left, logged at INFO. Seconds, not finer, since a
-    filesystem may keep no more.
 
     Run only by the holder of the clone's lock, with no other op's process
     left, and only inside this clone's git dir: the lock files of the refs
@@ -92,6 +85,9 @@ def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> b
     them, a pack with a ``.keep`` is never merged by a repack, and a partial
     pack takes the disk for good. Never raises.
 
+    A lock goes whatever its date: the clock of the clone's volume need not
+    be this server's, and every git op of the clone takes the clone's lock.
+
     Such a ``.keep`` names the pid and host of its fetch, and is removed
     whatever they are: only a git command-line fetch writes one, and that
     fetch holds the clone's lock, which needs a filesystem where flock
@@ -103,8 +99,6 @@ def remove_kill_leftovers(repo_path: Path, made_since: float | None = None) -> b
     git_dir = repo_path / ".git"
     ref_locks, complete = _lock_files(git_dir / "refs", git_dir / "logs")
     doomed = [git_dir / name for name in _GIT_DIR_LOCKS] + ref_locks
-    if made_since is not None:
-        doomed = [lock for lock in doomed if _made_since(lock, made_since)]
     downloads, listed = partial_downloads(git_dir / "objects")
     doomed += downloads
     complete = complete and listed
@@ -211,29 +205,6 @@ def partial_downloads(objects_dir: Path) -> tuple[list[Path], bool]:
             continue
         doomed += [directory / n for n in names if n.endswith(_DOWNLOAD_TEMP_SUFFIXES)]
     return doomed, complete
-
-
-def _made_since(lock: Path, since: float) -> bool:
-    """Return whether ``lock`` is there and was last written at ``since`` or later.
-
-    Whether ``lock`` is there and was last written at the second of
-    ``since`` (a ``time.time()``) or later. One whose time cannot be read
-    counts as made since: the removal then tries it, and says why it
-    failed.
-    """
-    try:
-        written = lock.lstat().st_mtime
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    if written >= math.floor(since):
-        return True
-    logger.info(
-        "Left {path}: it is older than the git step that was stopped, so another op's",
-        path=lock,
-    )
-    return False
 
 
 def _lock_files(*directories_to_search: Path) -> tuple[list[Path], bool]:

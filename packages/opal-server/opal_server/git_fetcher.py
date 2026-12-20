@@ -3357,9 +3357,6 @@ def _tidy_refs(
     pack-refs exits 128 on a packed-refs.lock it finds, git config 255 on a
     config.lock). What cannot be removed keeps the repack recorded in the
     clone's lock file, for the next op on the clone to try again.
-
-    That removal takes only the locks made since the step started, to the
-    second (remove_kill_leftovers).
     """
     path = os.fspath(repo_path)
     git_dir = Path(repo_path) / ".git"
@@ -3394,11 +3391,9 @@ def _tidy_refs(
 _REFS_RUN_FAILING_STEP = "pack-refs"
 
 
-def _clean_up_ref_step(
-    step: _RepackStep, repo_path: str | os.PathLike[str], step_started: float
-) -> None:
-    """Remove the locks a ref step's git left, made since the step started."""
-    step.removed(complete=remove_kill_leftovers(Path(repo_path), made_since=step_started))
+def _clean_up_ref_step(step: _RepackStep, repo_path: str | os.PathLike[str]) -> None:
+    """Remove the locks a ref step's git left."""
+    step.removed(complete=remove_kill_leftovers(Path(repo_path)))
 
 
 def _run_ref_step(
@@ -3419,12 +3414,11 @@ def _run_ref_step(
     """
     path = os.fspath(repo_path)
     what = f"git {name} in {path}"
-    step_started = time.time()
     try:
         returncode, stderr = step.run(
             _watched_argv([git, "-C", path, *args]),
             what=what,
-            after_stop=partial(_clean_up_ref_step, step, repo_path, step_started),
+            after_stop=partial(_clean_up_ref_step, step, repo_path),
             refs_step=True,
         )
     except TimeoutError as e:
@@ -3438,7 +3432,7 @@ def _run_ref_step(
         return None
     err = _stderr_tail(stderr)
     if killed_by_signal(returncode):
-        _clean_up_ref_step(step, repo_path, step_started)  # an OOM kill, say
+        _clean_up_ref_step(step, repo_path)  # an OOM kill, say
     if returncode != 0:
         _emit_ref_step_failed(name.replace("-", "_"))
         if refs_only and name == _REFS_RUN_FAILING_STEP:

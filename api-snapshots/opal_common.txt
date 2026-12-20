@@ -611,7 +611,7 @@ opal_common.git_utils.kill_leftovers:PACK_TEMP_PREFIXES attribute
 opal_common.git_utils.kill_leftovers:file_names function (directory)
 opal_common.git_utils.kill_leftovers:killed_by_signal function (status)
 opal_common.git_utils.kill_leftovers:partial_downloads function (objects_dir)
-opal_common.git_utils.kill_leftovers:remove_kill_leftovers function (repo_path, made_since=...)
+opal_common.git_utils.kill_leftovers:remove_kill_leftovers function (repo_path)
 opal_common.git_utils.process_group module
 opal_common.git_utils.process_group:EPERM_MEANS_NO_LIVE_MEMBER attribute
 opal_common.git_utils.process_group:SH attribute
