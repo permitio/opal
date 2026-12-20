@@ -1,9 +1,13 @@
 """Utilities to run UVICORN / GUNICORN."""
 
+import inspect
 import multiprocessing
+import os
+import sys
 from typing import TYPE_CHECKING, Any, cast, override
 
 import gunicorn.app.base
+from opal_common.start_refusal import START_REFUSED_EXIT_CODE
 
 if TYPE_CHECKING:
     from gunicorn.config import Config
@@ -66,6 +70,16 @@ def run_gunicorn(
     GunicornApp(app, options).run()
 
 
+def uvicorn_worker_count(configured: int | None) -> int:
+    """The number of workers uvicorn starts when ``configured`` is the number it is given.
+
+    For None that is ``WEB_CONCURRENCY``, or one worker when it is not set.
+    """
+    if configured is None:
+        configured = int(os.environ.get("WEB_CONCURRENCY", "1"))
+    return configured or 1
+
+
 def run_uvicorn(
     app_path: str,
     number_of_workers: int | None = None,
@@ -76,6 +90,9 @@ def run_uvicorn(
     **kwargs: Any,
 ) -> None:
     """Serve the application at ``app_path`` with uvicorn.
+
+    A start that fails ends the process with uvicorn's exit code for it, 3.
+    With several workers and ``kwargs``, ``uvicorn.run`` returns instead.
 
     Args:
         app_path: The application's import string, ``module:attribute``.
@@ -95,4 +112,27 @@ def run_uvicorn(
     # uvicorn is not an opal-common requirement: imported only when it serves.
     import uvicorn  # noqa: PLC0415  # optional dependency
 
-    uvicorn.run(app_path, **options)
+    if kwargs or reload or options["workers"] == 1:
+        uvicorn.run(app_path, **options)
+    else:
+        _run_uvicorn_workers(app_path, options)
+
+
+def _run_uvicorn_workers(app_path: str, options: dict[str, Any]) -> None:
+    """Run several uvicorn workers as ``uvicorn.run`` does, but fail when their start does.
+
+    ``uvicorn.run`` returns when a worker that cannot start stops them all, as
+    it does when a signal stops them.
+    """
+    import uvicorn  # noqa: PLC0415  # optional dependency
+    from uvicorn.supervisors import Multiprocess  # noqa: PLC0415  # optional dependency
+
+    config = uvicorn.Config(app_path, **options)
+    arguments: dict[str, Any] = {"sockets": [config.bind_socket()]}
+    if "target" in inspect.signature(Multiprocess).parameters:
+        # uvicorn before 0.51
+        arguments["target"] = uvicorn.Server(config).run
+    supervisor = Multiprocess(config, **arguments)
+    supervisor.run()
+    if any(worker.process.exitcode == START_REFUSED_EXIT_CODE for worker in supervisor.processes):
+        sys.exit(START_REFUSED_EXIT_CODE)

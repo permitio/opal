@@ -289,6 +289,42 @@ def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path: Path) -
     assert "Starting OPAL client" not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("settings", "refusal", "exit_code"),
+    [
+        (
+            {"OPAL_AUTH_REVOKED_TOKEN_IDS": "[1"},
+            "Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS starts with '['",
+            1,
+        ),
+        (
+            {"OPAL_POLICY_STORE_TYPE": "CEDAR", "OPAL_POLICY_STORE_AUTH_TYPE": "tls"},
+            _CEDAR_TLS,
+            3,
+        ),
+    ],
+    ids=["checked before the workers", "checked by the workers"],
+)
+def test_opal_client_run_fails_when_two_workers_would_refuse_to_start(
+    settings: dict[str, str], refusal: str, exit_code: int, tmp_path: Path
+) -> None:
+    """Mutation: uvicorn.run returns once its workers stopped, and the command ends with 0."""
+    env = keyless_env(
+        **_STANDALONE,
+        **_rsa_public_key(tmp_path, "RS256"),
+        **settings,
+        OPAL_CLIENT_API_SERVER_WORKER_COUNT="2",
+        OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
+        OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == exit_code, result.stderr
+    assert refusal in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_opal_client_run_gives_its_options_to_both_workers(tmp_path: Path) -> None:
     """The options turn authentication on, and the store's TLS off, against the variables.
 

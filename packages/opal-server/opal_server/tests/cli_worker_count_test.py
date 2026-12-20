@@ -1,26 +1,26 @@
 """`opal-server run` with no --engine-type starts uvicorn, and says so.
 
-On that engine it starts the worker count OPAL_SERVER_WORKER_COUNT gives; unset, it leaves the count
-to uvicorn, which starts one worker (or WEB_CONCURRENCY), as the configuration guide says.
+On that engine it starts the worker count OPAL_SERVER_WORKER_COUNT gives; unset, it starts one
+worker (or WEB_CONCURRENCY), as the configuration guide says.
 
-uvicorn.run and run_gunicorn are replaced: they would start the server.
+run_uvicorn and run_gunicorn are replaced: they would start the server.
 """
 
 import pytest
-import uvicorn
 from opal_server import cli
 from opal_server.config import opal_server_config
 from typer.testing import CliRunner, Result
 
 
 @pytest.fixture
-def uvicorn_options(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
-    started: list[dict[str, object]] = []
+def uvicorn_workers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The worker count of each uvicorn start, which never starts a server."""
+    started: list[int] = []
 
-    def _run(_app_path: str, **options: object) -> None:
-        started.append(options)
+    def _run(_app_path: str, workers: int, **_options: object) -> None:
+        started.append(workers)
 
-    monkeypatch.setattr(uvicorn, "run", _run)
+    monkeypatch.setattr(cli, "run_uvicorn", _run)
     return started
 
 
@@ -47,33 +47,38 @@ def _run_server() -> Result:
 
 
 def test_no_engine_type_starts_uvicorn(
-    uvicorn_options: list[dict[str, object]], gunicorn_starts: list[tuple[object, ...]]
+    uvicorn_workers: list[int], gunicorn_starts: list[tuple[object, ...]]
 ) -> None:
     result = _run_server()
 
     assert "-- Starting OPAL Server (with uvicorn) --" in result.output
-    assert len(uvicorn_options) == 1
+    assert len(uvicorn_workers) == 1
     assert gunicorn_starts == []
 
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_set_worker_count_starts_that_many_workers(
-    monkeypatch: pytest.MonkeyPatch, uvicorn_options: list[dict[str, object]], count: int
+    monkeypatch: pytest.MonkeyPatch, uvicorn_workers: list[int], count: int
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", count)
 
     _run_server()
 
-    (options,) = uvicorn_options
-    assert options["workers"] == count
+    assert uvicorn_workers == [count]
 
 
-def test_unset_worker_count_leaves_uvicorns_default(
-    monkeypatch: pytest.MonkeyPatch, uvicorn_options: list[dict[str, object]]
+@pytest.mark.parametrize(("web_concurrency", "count"), [(None, 1), ("3", 3)])
+def test_unset_worker_count_starts_uvicorns_default(
+    monkeypatch: pytest.MonkeyPatch,
+    uvicorn_workers: list[int],
+    web_concurrency: str | None,
+    count: int,
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", None)
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    if web_concurrency is not None:
+        monkeypatch.setenv("WEB_CONCURRENCY", web_concurrency)
 
     _run_server()
 
-    (options,) = uvicorn_options
-    assert options["workers"] is None
+    assert uvicorn_workers == [count]

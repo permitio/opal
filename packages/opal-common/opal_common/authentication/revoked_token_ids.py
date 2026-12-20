@@ -54,6 +54,19 @@ def parse_revoked_token_ids(value: str) -> list[str]:
     return ids
 
 
+def revoked_token_ids_refusal(value: str) -> str | None:
+    """Why ``value`` may not start a server or a client, or None when it may.
+
+    As ``read_revoked_token_ids`` refuses it, without its log lines: asked
+    before a worker exists.
+    """
+    try:
+        parse_revoked_token_ids(value)
+    except ValueError as error:
+        return f"Cannot start: {error}"
+    return None
+
+
 def read_revoked_token_ids(value: str) -> list[str]:
     """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads them.
 

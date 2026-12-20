@@ -437,9 +437,11 @@ must install it itself: the packages no longer do.
 - **opal-server logs warnings at startup, and still starts**, when authentication is turned off with [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) (and a second one when [`OPAL_WS_ALLOWED_ORIGINS`](/getting-started/configuration#opal_ws_allowed_origins) is empty too), when [`OPAL_AUTH_MASTER_TOKEN`](/getting-started/configuration#opal_auth_master_token) is unset, when [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) is `false`, when [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) is `0`, and, with a git policy repository ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)), for a missing or short [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret) that it does not refuse. A server without a policy repository, such as a data-only server or a scopes server with no default scope, is neither warned nor refused for the webhook secret: its `POST /webhook` starts no policy check. With scopes on, it also warns when [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses) is on with [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts) empty, as a scope's source may then be on any host the server can reach, private addresses included (set the list when scope writers are not fully trusted), and when [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key) is unset; and, with authentication on, when [`OPAL_CLIENT_LOAD_LIMIT_NOTATION`](/getting-started/configuration#opal_client_load_limit_notation) is set without `OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION`.
 - **`run` exits 1 when a setting stops the start.** `opal-server run` and `opal-client run`
   print the reason on stderr and exit 1 when the public key cannot verify
-  `OPAL_AUTH_JWT_ALGORITHM` or the policy repository's SSH settings stop the start, and
-  `opal-server run` when a scopes setting does; with several uvicorn workers they used to start
-  workers again without end. An app started with uvicorn or gunicorn directly logs the refusal
+  `OPAL_AUTH_JWT_ALGORITHM` or `OPAL_AUTH_REVOKED_TOKEN_IDS` cannot be read, and
+  `opal-server run` when its two keys are not one pair, or the policy repository's SSH settings or
+  a scopes setting stop the start; with several uvicorn workers they used to start
+  workers again without end. A setting that only a worker checks ends `run` with status 3, with
+  several workers too. An app started with uvicorn or gunicorn directly logs the refusal
   once in each worker, without a traceback, and its workers exit with status 3, on which uvicorn
   0.54 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
   refuses.

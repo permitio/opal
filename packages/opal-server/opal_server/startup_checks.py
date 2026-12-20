@@ -1,13 +1,16 @@
-"""Whether opal-server may start with its webhook secret, SSH settings and scope settings.
+"""Whether opal-server may start with its webhook secret, SSH settings, keys and scope settings.
 
 The settings are the webhook secret it has, the SSH settings of its policy
-repository outside scopes mode, and, in scopes mode, its scope settings. The
+repository outside scopes mode, its key pair and revoked token ids, and, in
+scopes mode, its scope settings. The
 server checks them at startup (``OpalServer``), and so do the places that run
 before a worker exists (``server_start_refusal``): ``opal-server run``, before
 it starts an engine, and gunicorn's master, before it starts a worker; in scopes
 mode the master's scope preload checks them instead, before it clones.
 """
 
+from opal_common.authentication.revoked_token_ids import revoked_token_ids_refusal
+from opal_common.authentication.signer import key_pair_problem
 from opal_common.authentication.startup_check import (
     SERVER_KEY_SETTINGS,
     auth_settings_refusal,
@@ -142,6 +145,34 @@ def refuse_to_start_on_policy_repo_ssh(*, init_policy_watcher: bool) -> None:
         refuse_to_start(refusal)
 
 
+def signer_refusal() -> str | None:
+    """Why the revoked token ids or the key pair may not start the server.
+
+    As a worker refuses them when it makes its token signer.
+
+    Returns:
+        The refusal, which names the settings at fault, or None.
+    """
+    return revoked_token_ids_refusal(opal_server_config.AUTH_REVOKED_TOKEN_IDS) or key_pair_problem(
+        opal_server_config.AUTH_PRIVATE_KEY,
+        opal_common_config.AUTH_PUBLIC_KEY,
+        opal_common_config.AUTH_JWT_ALGORITHM,
+    )
+
+
+def refuse_to_start_on_signer() -> None:
+    """Stop a server whose token signer could not be made, with an ERROR first.
+
+    See ``signer_refusal``.
+
+    Raises:
+        StartRefusedError: the refusal.
+    """
+    refusal = signer_refusal()
+    if refusal is not None:
+        refuse_to_start(refusal)
+
+
 def check_webhook_secret() -> None:
     """Stop the server when ``POST /webhook`` would check git webhooks against a weak secret.
 
@@ -225,8 +256,10 @@ def scopes_settings_refusal() -> str | None:
 def server_start_refusal() -> str | None:
     """Why the server's settings may not start it, asked before a worker exists.
 
-    The refusal is the first of the checks a worker runs at startup, in the
-    order it runs them, so both refuse with the same error first.
+    The refusal is the first of the checks above, in the order a worker runs
+    them at startup, so both refuse with the same error first. A worker checks
+    a few more settings, such as ``OPAL_CLIENT_LOAD_LIMIT_NOTATION``, where it
+    uses them.
 
     Returns:
         The refusal, or None.
@@ -236,5 +269,6 @@ def server_start_refusal() -> str | None:
         or public_key_refusal()
         or scopes_settings_refusal()
         or policy_repo_ssh_refusal(init_policy_watcher=opal_server_config.REPO_WATCHER_ENABLED)
+        or signer_refusal()
         or webhook_secret_refusal()
     )

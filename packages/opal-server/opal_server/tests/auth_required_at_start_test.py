@@ -290,8 +290,22 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
             True,
             (_SYMMETRIC_REFUSAL,),
         ),
+        ({"OPAL_AUTH_PUBLIC_KEY": _FURTHER_PUBLIC_KEY}, True, (_NOT_ONE_PAIR,)),
+        ({"OPAL_AUTH_PUBLIC_KEY": _FURTHER_PUBLIC_KEY}, False, (_NO_PRIVATE_KEY,)),
+        (
+            {"OPAL_AUTH_REVOKED_TOKEN_IDS": "[1"},
+            True,
+            ("Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS starts with '['",),
+        ),
     ],
-    ids=["no keys", "key cannot verify", "further keys"],
+    ids=[
+        "no keys",
+        "key cannot verify",
+        "further keys",
+        "key pair mismatch",
+        "no private key",
+        "revoked token ids",
+    ],
 )
 def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     *, settings: dict[str, str], with_keys: bool, expected: tuple[str, ...], tmp_path: Path
@@ -308,8 +322,7 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     the key and are started again without end.
     """
     env = keyless_env(
-        **(key_files(tmp_path) if with_keys else {}),
-        **settings,
+        **{**(key_files(tmp_path) if with_keys else {}), **settings},
         OPAL_SERVER_WORKER_COUNT="2",
         OPAL_SERVER_HOST="127.0.0.1",
         OPAL_SERVER_BIND_PORT=str(free_port()),
@@ -323,6 +336,26 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     assert _SYMMETRIC_SECRET not in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
+
+
+def test_opal_server_run_fails_when_its_two_workers_refuse_to_start(tmp_path: Path) -> None:
+    """A setting that only a worker checks ends the command with the workers' exit code.
+
+    Mutation: uvicorn.run returns once its workers stopped, and the command ends with 0.
+    """
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_CLIENT_LOAD_LIMIT_NOTATION="lots",
+        OPAL_SERVER_WORKER_COUNT="2",
+        OPAL_SERVER_HOST="127.0.0.1",
+        OPAL_SERVER_BIND_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 3, result.stderr
+    assert "Cannot start: OPAL_CLIENT_LOAD_LIMIT_NOTATION='lots'" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_opal_server_run_gives_its_options_to_both_workers(tmp_path: Path) -> None:

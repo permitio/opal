@@ -10,7 +10,7 @@ sys.path.append(str(Path(__file__).parent.parent.absolute()))
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
-from opal_common.corn_utils import run_gunicorn, run_uvicorn
+from opal_common.corn_utils import run_gunicorn, run_uvicorn, uvicorn_worker_count
 from opal_common.http_utils import redact_sensitive_text
 from opal_server.config import opal_server_config
 from opal_server.startup_checks import server_start_refusal
@@ -25,9 +25,7 @@ app = get_typer_app()
 @app.command()
 def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
     """Run the server as a daemon."""
-    # Before an engine starts: with several workers, uvicorn starts a worker
-    # again each time it stops at startup, so the server's own refusal would not
-    # end the command.
+    # Before an engine starts: each of several workers would log the refusal.
     refusal = server_start_refusal()
     if refusal is not None:
         # As the log masks it: a check may repeat a setting's value.
@@ -52,7 +50,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
         opal_common_config.export_options()
         run_uvicorn(
             "opal_server.main:app",
-            workers=opal_server_config.SERVER_WORKER_COUNT,
+            uvicorn_worker_count(opal_server_config.SERVER_WORKER_COUNT),
             host=opal_server_config.SERVER_HOST,
             port=opal_server_config.SERVER_BIND_PORT,
         )
