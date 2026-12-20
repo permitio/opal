@@ -1055,8 +1055,12 @@ names that are gone are under [Removed](#removed).
   repeats at DEBUG. A connection that lasted over a minute starts both again.
 - **opal-server logs a WARNING when it refuses a topic on `/ws` that the token's `permitted_topics`
   claim does not list**, or the topic it purges scopes on. It logged no line that named the topic.
-  The WARNING names the topics, the reason and the client. Every refusal of a subscribe, unsubscribe
-  or publish on `/ws` now logs once a minute for a token and a reason; the repeats log at DEBUG.
+  The WARNING names the topics, the reason and the client.
+- **A client that opal-server refuses on `/ws` again and again is logged once a minute.** Each
+  refused connection or call logged a line of its own, and a 0.9 client connects again at once. Each
+  worker now logs a refusal once a minute for a reason and a token, or an address when the token is
+  not valid; the repeats log at DEBUG. The ERROR for a token that is not valid names the address, and
+  the INFO line `Closing connection, remote address` is gone.
 - **A lost engine or server connection is logged as a WARNING**
   ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
   level of WARNING hid them. So is each attempt to connect to the server that fails, with the error

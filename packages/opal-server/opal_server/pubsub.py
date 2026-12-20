@@ -10,7 +10,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Any, override
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, WebSocket
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket
 from fastapi_websocket_pubsub import (
     ALL_TOPICS,
     EventBroadcaster,
@@ -30,7 +30,12 @@ from opal_common.authentication.authz import (
     is_unscoped_datasource,
     require_unscoped_datasource,
 )
-from opal_common.authentication.deps import JWTAuthenticator, WebsocketJWTAuthenticator
+from opal_common.authentication.deps import (
+    JWTAuthenticator,
+    WebsocketJWTAuthenticator,
+    get_token_from_header,
+    verified_claims,
+)
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.confi.confi import load_conf_if_none
@@ -666,6 +671,13 @@ async def _accept_unless_gone(websocket: WebSocket) -> bool:
 def _address(websocket: WebSocket) -> str:
     client = websocket.client
     return "unknown" if client is None else f"{client.host}:{client.port}"
+
+
+def _peer_of(websocket: WebSocket, claims: JWTClaims | HTTPException) -> str:
+    """What tells a ``/ws`` peer from others when it is refused (``PeerRefusals.peer``)."""
+    if not isinstance(claims, HTTPException) and "sub" in claims:
+        return repr((claims["sub"], claims.get("allowed_scopes")))
+    return "unknown" if websocket.client is None else websocket.client.host
 
 
 async def _close_channel(channel: RpcChannel) -> None:
@@ -1545,8 +1557,8 @@ class PubSub:
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
-        # See PeerRefusals.of_tokens: this worker's connections share it.
-        self._refusals_of_tokens: dict[tuple[str, str], float] = {}
+        # See PeerRefusals.of_peers: this worker's connections share it.
+        self._refusals_of_peers: dict[tuple[str, str], float] = {}
         # Pub/Sub Internals
         authenticator = WebsocketJWTAuthenticator(signer)
         self.notifier = _PeerNotifier(
@@ -1752,17 +1764,33 @@ class PubSub:
                 raise
             return self.client_tracker.clients()
 
+        def peer_claims(
+            authorization: Annotated[str | None, Header()] = None,
+        ) -> JWTClaims | HTTPException:
+            """The claims of a ``/ws`` peer's token, or why it is not valid.
+
+            A dependency cannot refuse a websocket: whatever it raises is a
+            500, so the endpoint refuses the peer.
+            """
+            try:
+                return verified_claims(authenticator.verifier, get_token_from_header(authorization))
+            except HTTPException as error:
+                return error
+
         @self.pubsub_router.websocket("/ws")
         async def websocket_rpc_endpoint(
-            websocket: WebSocket, claims: Annotated[JWTClaims | None, Depends(authenticator)]
+            websocket: WebSocket,
+            claims: Annotated[JWTClaims | HTTPException, Depends(peer_claims)],
         ) -> None:
             """This is the main websocket endpoint the sidecar uses to register on policy updates.
 
             as you can see, this endpoint is protected by an HTTP
             Authorization Bearer token.
             """
+            refusals = PeerRefusals(_peer_of(websocket, claims), self._refusals_of_peers)
             try:
-                await self._serve_peer(websocket, claims)
+                with current_refusals.set(refusals):
+                    await self._serve_peer(websocket, claims)
             finally:
                 # Left there by _keep_refusal when a refused call ended the connection.
                 refusal = getattr(websocket.state, "pubsub_refusal", None)
@@ -1771,29 +1799,33 @@ class PubSub:
                 else:
                     await _close_unless_gone(websocket, code=1008, reason=refusal)
 
-    async def _serve_peer(self, websocket: WebSocket, claims: JWTClaims | None) -> None:
+    async def _serve_peer(self, websocket: WebSocket, claims: JWTClaims | HTTPException) -> None:
         """Serve a ``/ws`` peer's connection until it ends; refused peers are not accepted.
 
         Args:
             websocket: The peer's websocket.
-            claims: The claims of the peer's token; None when it failed to
-                authenticate.
+            claims: The claims of the peer's token, or why it is not valid.
         """
         if not self._origin_allowed(websocket):
             return
-        if claims is None:
-            logger.info(
-                "Closing connection, remote address: {remote_address}",
-                remote_address=websocket.client,
-                reason="Authentication failed",
+        if isinstance(claims, HTTPException):
+            log_refusal(
+                # One of the verifier's few descriptions: none repeats the token.
+                str(claims.detail),
+                "Authentication failed with {status_code} due to error: {error}; refused the "
+                "/ws connection from {address}",
+                level="ERROR",
+                status_code=claims.status_code,
+                error=claims.detail,
+                address=_address(websocket),
             )
             return
         if claims.get("peer_type") == PeerType.listener:
-            logger.warning(
-                "Refused a /ws connection from {remote_address}: a listener "
-                "token is for an opal-client's own API; connect with a client "
-                "or datasource token",
-                remote_address=websocket.client,
+            log_refusal(
+                "a listener token",
+                "Refused a /ws connection from {address}: a listener token is for an "
+                "opal-client's own API; connect with a client or datasource token",
+                address=_address(websocket),
             )
             return
         expires_at = _expiry_of(claims)
@@ -1808,16 +1840,9 @@ class PubSub:
         expiry = None
         if expires_at is not None:
             expiry = asyncio.create_task(_close_when_expired(websocket, expires_at))
-        refusals = PeerRefusals(
-            token=repr((claims.get("sub"), claims.get("allowed_scopes"))),
-            of_tokens=self._refusals_of_tokens,
-        )
-        with (
-            current_refusals.set(refusals),
-            self.client_tracker.new_client(
-                source_host, source_port, websocket.query_params
-            ) as client_info,
-        ):
+        with self.client_tracker.new_client(
+            source_host, source_port, websocket.query_params
+        ) as client_info:
             token = current_client.set(client_info)
             try:
                 # The peer's websocket goes in its channel's context,
@@ -1839,7 +1864,8 @@ class PubSub:
         origin = websocket.headers.get("origin")
         if not allowed or origin is None or origin in allowed:
             return True
-        logger.warning(
+        log_refusal(
+            "an Origin that is not allowed",
             "Refused a /ws connection from {address}: its Origin {origin!r} is not "
             "one of OPAL_WS_ALLOWED_ORIGINS",
             address=_address(websocket),

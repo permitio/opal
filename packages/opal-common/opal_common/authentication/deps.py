@@ -26,10 +26,11 @@ def get_token_from_header(authorization_header: str | None) -> str | None:
     return token
 
 
-def _verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
-    """The claims of a valid ``token``; raises a 401 for any other token.
+def verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
+    """The claims of a valid ``token``; empty when verification is off.
 
-    Empty claims when verification is off.
+    Raises:
+        Unauthorized: ``token`` is None or not valid.
     """
     if not verifier.enabled:
         logger.debug("JWT verification disabled, cannot verify requests!")
@@ -54,7 +55,7 @@ def _verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
 def verify_logged_in(verifier: JWTVerifier, token: str | None) -> JWTClaims:
     """Forces bearer token authentication with valid JWT or throws 401."""
     try:
-        return _verified_claims(verifier, token)
+        return verified_claims(verifier, token)
     except (Unauthorized, HTTPException) as err:
         # err.details is sometimes string and sometimes dict (starlette declares a str)
         detail = cast("object", err.detail)

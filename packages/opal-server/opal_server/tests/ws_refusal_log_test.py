@@ -1,15 +1,15 @@
-"""The server logs each ``/ws`` call it refuses, and no peer can fill the log with them.
+"""The server logs each ``/ws`` handshake and call it refuses, and no peer fills the log with them.
 
-A refusal is a WARNING (an ERROR for an update too big for the backbone) that says what was refused
-and what to change. It comes once a minute for a token and a reason: each refusal closes the
-connection, and a refused client may connect again many times a second. The refusals between log at
-DEBUG.
+A refusal is a WARNING (an ERROR for a token that is not valid, and for an update too big for the
+backbone) that says what was refused and what to change. It comes once a minute for a reason and a
+token, or an address when there is no valid token: each refusal ends the connection, and a refused
+client may connect again many times a second. The refusals between log at DEBUG.
 """
 
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 import websockets
@@ -32,6 +32,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 from opal_server.tests.ws_refusal_reasons_test import REFUSED, Refused
 from websockets.asyncio.client import ClientConnection
+from websockets.typing import Origin
 
 PURGE_CHANNEL = opal_server_config.SCOPES_PURGE_CHANNEL
 PERMITTED = {"peer_type": "datasource", "permitted_topics": ["policy_data", PURGE_CHANNEL]}
@@ -251,6 +252,141 @@ async def test_a_message_that_is_no_rpc_message_ends_the_connection(message: str
 
     assert (peer.close_code, peer.close_reason) == (1008, "a message is not a pub/sub RPC message")
     assert _levels(logs) == ["WARNING", "DEBUG"]
+
+
+@dataclass
+class Handshake:
+    """A connection that the server refuses before it is accepted."""
+
+    #: What the log line says of it.
+    logged: str
+    level: str = "ERROR"
+    #: None for no token.
+    token: str | None = None
+    origin: str | None = None
+    #: The peer's address, as a proxy on the server's machine gives it.
+    address: str = "192.0.2.1"
+
+    async def refused_by(self, host: str) -> None:
+        """Try to connect; the server must refuse it."""
+        headers = [("X-Forwarded-For", self.address)]
+        if self.token is not None:
+            headers.append(get_authorization_header(self.token))
+        origin = None if self.origin is None else Origin(self.origin)
+        with pytest.raises(websockets.exceptions.InvalidStatus) as refused:
+            await websockets.connect(f"ws://{host}/ws", additional_headers=headers, origin=origin)
+        assert refused.value.response.status_code == 403
+
+
+NO_TOKEN = Handshake("access token was not provided")
+BAD_TOKEN = Handshake("Could not decode access token", token="not-a-token")
+BAD_ORIGIN = Handshake(
+    "'https://other.example'",
+    "WARNING",
+    token=_token(**DATASOURCE),
+    origin="https://other.example",
+)
+HANDSHAKES = {
+    "no token": NO_TOKEN,
+    "a bad token": BAD_TOKEN,
+    "a listener token": Handshake(
+        "a listener token", "WARNING", token=_token(peer_type="listener")
+    ),
+    "an origin that is not allowed": BAD_ORIGIN,
+}
+
+
+@pytest.fixture
+def origins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", ["https://admin.example.com"])
+
+
+async def _levels_of_refused(pubsub: PubSub, handshakes: Sequence[Handshake]) -> list[str]:
+    """The level of the one line that the server logs for each of ``handshakes``."""
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            for handshake in handshakes:
+                await handshake.refused_by(host)
+    lines = [
+        line
+        for line in logs.emitted
+        if line["name"].startswith("opal_") and line["level"].name != "INFO"
+    ]
+    for handshake, line in zip(handshakes, lines, strict=True):
+        assert handshake.logged in line["message"]
+        assert handshake.address in line["message"]
+    return [line["level"].name for line in lines]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("origins")
+@pytest.mark.parametrize("handshake", HANDSHAKES.values(), ids=HANDSHAKES.keys())
+async def test_a_client_refused_at_each_handshake_is_logged_once_a_minute(
+    clock: ManualClock, handshake: Handshake
+) -> None:
+    pubsub = _pubsub()
+
+    at_once = await _levels_of_refused(pubsub, [handshake] * 3)
+    clock.now += 60
+    after_a_minute = await _levels_of_refused(pubsub, [handshake])
+
+    assert at_once == [handshake.level, "DEBUG", "DEBUG"]
+    assert after_a_minute == [handshake.level]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("origins")
+async def test_each_refused_address_and_each_reason_is_logged() -> None:
+    elsewhere = replace(NO_TOKEN, address="192.0.2.2")
+
+    levels = await _levels_of_refused(_pubsub(), [NO_TOKEN, BAD_TOKEN, elsewhere, BAD_ORIGIN])
+
+    assert levels == ["ERROR", "ERROR", "ERROR", "WARNING"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("origins")
+@pytest.mark.parametrize(
+    "handshakes",
+    [
+        [replace(BAD_TOKEN, token=token) for token in ("a", "b", "c")],
+        [
+            replace(BAD_ORIGIN, origin=f"https://{site}.example", logged=site)
+            for site in ("a", "b", "c")
+        ],
+    ],
+    ids=["tokens", "origins"],
+)
+async def test_what_a_refused_handshake_sends_makes_no_new_line(
+    handshakes: list[Handshake],
+) -> None:
+    levels = await _levels_of_refused(_pubsub(), handshakes)
+
+    assert levels == [handshakes[0].level, "DEBUG", "DEBUG"]
+
+
+@pytest.mark.asyncio
+async def test_many_addresses_fill_neither_the_log_nor_the_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As a caller can name any address to a server that trusts every proxy.
+
+    Past the limit the addresses share one line a minute for each reason.
+    """
+    monkeypatch.setattr(ws_refusals, "_MAX_REMEMBERED", 2)
+    pubsub = _pubsub()
+    addresses = [f"192.0.2.{number}" for number in range(5)]
+
+    levels = await _levels_of_refused(
+        pubsub,
+        [
+            *(replace(NO_TOKEN, address=address) for address in addresses),
+            replace(BAD_TOKEN, address=addresses[0]),
+        ],
+    )
+
+    assert levels == ["ERROR", "ERROR", "ERROR", "DEBUG", "DEBUG", "ERROR"]
+    assert len(pubsub._refusals_of_peers) == 4
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,4 @@
-"""The log lines of the ``/ws`` calls the server refuses, limited so that no peer fills the log."""
+"""The log lines of the ``/ws`` peers the server refuses, limited so that none fills the log."""
 
 import time
 from contextvars import ContextVar
@@ -6,11 +6,15 @@ from dataclasses import dataclass
 
 from opal_common.logger import logger
 
-# How long a refused token is remembered: within it, its further refusals for the
+# How long a refused peer is remembered: within it, its further refusals for the
 # same reason log at DEBUG, as a client may connect again and retry at once.
-_TOKEN_MEMORY_SECONDS = 60.0
+_MEMORY_SECONDS = 60.0
+# How many refusals are remembered. Past it, the new peers share one line for each
+# reason, so that many addresses fill neither the memory nor the log.
+_MAX_REMEMBERED = 1000
 _FURTHER_REFUSALS = (
-    f". Further such refusals of this token for {_TOKEN_MEMORY_SECONDS:.0f} seconds log at DEBUG."
+    ". Further such refusals of this token or address for "
+    f"{_MEMORY_SECONDS:.0f} seconds log at DEBUG."
 )
 
 
@@ -36,33 +40,34 @@ def is_new_to[Key](memory: dict[Key, float], key: Key, now: float, seconds: floa
 class PeerRefusals:
     """The refusals of one ``/ws`` peer that were not logged at DEBUG."""
 
-    #: What tells the peer's token from others.
-    token: str
-    #: The tokens refused on any of the worker's connections, each with the
+    #: What tells the peer from others: its token, or its address without a valid one.
+    peer: str
+    #: The peers refused on any of the worker's connections, each with the
     #: reason, and when that was logged, oldest first.
-    of_tokens: dict[tuple[str, str], float]
+    of_peers: dict[tuple[str, str], float]
 
     def is_new(self, reason: str) -> bool:
-        """Whether a refusal for ``reason`` is the first for the peer's token.
+        """Whether a refusal for ``reason`` is the first for the peer.
 
         It is remembered, so the next one is not.
         """
-        return is_new_to(
-            self.of_tokens, (self.token, reason), time.monotonic(), _TOKEN_MEMORY_SECONDS
-        )
+        refusal = (self.peer, reason)
+        if refusal not in self.of_peers and len(self.of_peers) >= _MAX_REMEMBERED:
+            refusal = ("", reason)
+        return is_new_to(self.of_peers, refusal, time.monotonic(), _MEMORY_SECONDS)
 
 
-# Set while a peer's connection is served, so in its calls too.
+# Set from a peer's handshake to the end of its connection, so in its calls too.
 current_refusals: ContextVar[PeerRefusals] = ContextVar("current_refusals")
 
 
 def log_refusal(reason: str, message: str, *, level: str = "WARNING", **fields: object) -> None:
-    """Log a refused call: at ``level`` once, then at DEBUG for a while.
+    """Log a refused handshake or call: at ``level`` once, then at DEBUG for a while.
 
     A ``/ws`` peer's refusals for one ``reason`` log at ``level`` once a
-    minute for its token: each ends the peer's connection, and the peer may
-    connect again at once. Outside a ``/ws`` connection, as on an HTTP route,
-    every refusal logs at ``level``.
+    minute for its token, or for its address without a valid one: each ends
+    the peer's connection, and the peer may connect again at once. Outside a
+    ``/ws`` connection, as on an HTTP route, every refusal logs at ``level``.
 
     Args:
         reason: Which refusal this is. It is kept in memory, so it must be one
