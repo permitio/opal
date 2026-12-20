@@ -504,7 +504,9 @@ class DataUpdater:
         channel: RpcChannel,  # noqa: ARG002  # the pub/sub library passes it
     ) -> None:
         """Invoked when the Pub/Sub client disconnects from the server."""
-        logger.info("Disconnected from server")
+        # the client ends the connection itself when it stops
+        level = "INFO" if self._stopping else "WARNING"
+        logger.log(level, "Disconnected from server")
 
     def reset(self) -> None:
         """Resets internal state so the updater can be started again after being stopped."""

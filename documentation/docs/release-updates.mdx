@@ -425,6 +425,12 @@ exceptions, parameters that must be passed by keyword, and more. See
   once in each worker, without a traceback, and its workers exit with status 3, on which uvicorn
   0.54 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
   refuses.
+- **A wrong key, enum or JSON setting ends the start with one line.** It names the setting and
+  what it takes, where the start ended with a traceback that, for a key or an enum, did not name
+  the setting. The line never shows a key or a JSON setting's value. An app started with uvicorn
+  or gunicorn directly ends with status 3 for these too. For a setting of opal-common, such as
+  `OPAL_AUTH_PUBLIC_KEY`, it ended with status 1, and uvicorn with several workers kept starting
+  them again without end.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
   and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
@@ -926,6 +932,18 @@ names that are gone are under [Removed](#removed).
 - **The log says why a scope's sync request, a bundle or the statistics failed.** For a Redis error
   the line gave only the error's class. It now gives the type and the message, with credentials
   masked. A log filter that matches the old `Type('message')` form needs a change.
+- **A lost engine or server connection is logged as a WARNING**
+  ([#711](https://github.com/permitio/opal/issues/711)). The client logged both at INFO, so a log
+  level of WARNING hid them. A connection that the client ends itself stays at INFO.
+- **The example compose file shows callbacks that the client reads**
+  ([#166](https://github.com/permitio/opal/issues/166)). Its callback with a config was not valid
+  JSON, so a client that copied it did not start.
+- **The server answers while it applies a large API policy bundle.** The worker that loads the
+  bundle hashed, unpacked and committed it on its event loop and answered nothing meanwhile: 27
+  seconds for a bundle of 4,000 files. Past gunicorn's worker timeout it was killed, and started
+  again with the same bundle. That work now runs in a thread.
+- **The server stops while it downloads an API policy bundle.** The stop was taken for a failed
+  download, which was tried again, and the shutdown waited until something killed the process.
 - **A first scope clone always has its time limit.** When the check of the source's URL used up
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
   git was started with no limit at all. The clone now fails with an error that names the setting,
@@ -934,7 +952,9 @@ names that are gone are under [Removed](#removed).
   reads it as git does: it clears the values before it.
 - **opal-client applies data updates that wait for the same path in the order they arrived.**
   An update that asked for the path while another released it could be written ahead of
-  updates already waiting, and the policy store could keep an older value than the newest.
+  updates already waiting, and the policy store could keep an older value than the newest. An
+  update with several entries still takes its turn for each path only when it reaches that entry,
+  so a later update can write a path before it.
 - **opal-client reports a policy store's error reply that is not JSON**
   ([#506](https://github.com/permitio/opal/issues/506)). A proxy's error page or cedar-agent's
   422 is reported with its status and the start of its body, where the client reported a

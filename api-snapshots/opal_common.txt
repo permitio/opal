@@ -162,12 +162,18 @@ opal_common.confi.confi:FloatRange.__init__ function (*, finite, above)
 opal_common.confi.confi:FloatRange.__str__ function ()
 opal_common.confi.confi:FloatRange.above attribute
 opal_common.confi.confi:FloatRange.finite attribute
+opal_common.confi.confi:HiddenValueError class (opal_common.confi.confi.UnreadableValueError)
+opal_common.confi.confi:HiddenValueError.__init__ function (problem, remedy)
 opal_common.confi.confi:NotABooleanError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:NotABooleanError.__init__ function (value)
 opal_common.confi.confi:NotAChoiceError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:NotAChoiceError.__init__ function (value, choices)
+opal_common.confi.confi:NotAKeyError class (opal_common.confi.confi.HiddenValueError)
+opal_common.confi.confi:NotAKeyError.__init__ function (kind, key_format)
 opal_common.confi.confi:NotAListError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:NotAListError.__init__ function (value, delimiter)
+opal_common.confi.confi:NotAMemberError class (opal_common.confi.confi.UnreadableValueError)
+opal_common.confi.confi:NotAMemberError.__init__ function (value, enum_type)
 opal_common.confi.confi:NotANumberError class (opal_common.confi.confi.UnreadableValueError)
 opal_common.confi.confi:NotANumberError.__init__ function (value, number_type)
 opal_common.confi.confi:NotInRangeError class (opal_common.confi.confi.UnreadableValueError)
@@ -188,6 +194,7 @@ opal_common.confi.confi:ValueT attribute
 opal_common.confi.confi:build_config function ()
 opal_common.confi.confi:cast_boolean function (value)
 opal_common.confi.confi:cast_choice function (choices)
+opal_common.confi.confi:cast_enum function (enum_type)
 opal_common.confi.confi:cast_list function (sub_cast=..., delimiter=..., strip=...)
 opal_common.confi.confi:cast_number function (number_type, numbers=...)
 opal_common.confi.confi:cast_pydantic function (model)
@@ -236,9 +243,12 @@ opal_common.confi:EnumT export
 opal_common.confi:FALSE_STRINGS export
 opal_common.confi:FloatOption export
 opal_common.confi:FloatRange export
+opal_common.confi:HiddenValueError export
 opal_common.confi:NotABooleanError export
 opal_common.confi:NotAChoiceError export
+opal_common.confi:NotAKeyError export
 opal_common.confi:NotAListError export
+opal_common.confi:NotAMemberError export
 opal_common.confi:NotANumberError export
 opal_common.confi:NotInRangeError export
 opal_common.confi:PACKAGE_FOLDER export
@@ -255,6 +265,7 @@ opal_common.confi:ValueT export
 opal_common.confi:build_config export
 opal_common.confi:cast_boolean export
 opal_common.confi:cast_choice export
+opal_common.confi:cast_enum export
 opal_common.confi:cast_list export
 opal_common.confi:cast_number export
 opal_common.confi:cast_private_key export

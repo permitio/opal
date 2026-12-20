@@ -190,7 +190,7 @@ class LivenessProbeMixin:
                         label=self._probe_log_label,
                     )
                 else:
-                    logger.info(
+                    logger.warning(
                         "{label} liveness probe: engine became unreachable",
                         label=self._probe_log_label,
                     )

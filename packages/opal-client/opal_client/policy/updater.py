@@ -240,7 +240,9 @@ class PolicyUpdater:
 
     async def _on_disconnect(self, _channel: RpcChannel) -> None:
         """Pub/Sub on_disconnect callback."""
-        logger.info("Disconnected from server")
+        # the client ends the connection itself when it stops
+        level = "INFO" if self._stopping else "WARNING"
+        logger.log(level, "Disconnected from server")
 
     def reset(self) -> None:
         """Resets internal state so the updater can be started again after being stopped."""

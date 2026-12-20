@@ -30,6 +30,7 @@ from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
+from opal_common.tests.redaction_fixtures import capture_logs
 
 
 def _make_transaction(transaction_type: TransactionType, *, success: bool) -> StoreTransaction:
@@ -288,8 +289,11 @@ async def test_unhealthy_when_engine_hangs_then_recovers() -> None:
 
             # Simulate OPA hang.
             server.mode = _ToggleHealthServer.UNHEALTHY_HANG
-            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
+            with capture_logs() as logs:
+                await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
             assert await client.is_healthy() is False
+            [lost] = [line for line in logs.text if "engine became unreachable" in line]
+            assert "WARNING" in lost
 
             # OPA recovers.
             server.mode = _ToggleHealthServer.HEALTHY
