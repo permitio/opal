@@ -530,6 +530,7 @@ opal_server.pubsub:PubSub.pubsub_router attribute
 opal_server.pubsub:current_client attribute
 opal_server.pubsub:foreign_topics_for_log function (topics, allowed_scopes)
 opal_server.pubsub_resilience module
+opal_server.pubsub_resilience:BroadcasterDownError class (ConnectionError)
 opal_server.pubsub_resilience:FIRST_SUBSCRIPTION attribute
 opal_server.pubsub_resilience:FROZEN_PUBLISHES_METRIC attribute
 opal_server.pubsub_resilience:FreezablePubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)

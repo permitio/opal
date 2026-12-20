@@ -33,8 +33,11 @@ from cryptography.x509.oid import NameOID
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
+from opal_client.data.updater import DataUpdater
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.authentication.signer import JWTSigner
 from opal_common.tests.keyless_start import free_port as _free_port
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 from opal_common.utils import get_authorization_header
@@ -72,6 +75,8 @@ CONNECT_TIMEOUT = 50.0
 PUBLISH_TIMEOUT = 40.0
 PING_INTERVAL = 50.0
 PING_TIMEOUT = 40.0
+# Why the server closes the connection of a client it cannot read the broadcasts for.
+BROADCASTER_DOWN = "the server cannot connect to its broadcaster; try again later"
 
 
 def _bulk(value: str) -> bytes:
@@ -703,6 +708,73 @@ async def test_a_client_after_a_failed_start_gets_the_other_workers_updates(
             async with _peer(host, _token(), ["policy_data"]) as peer:
                 await _wait_for(lambda: fake.push("EventNotifier", _notification(3)), within=5)
                 assert await peer.topics_up_to("policy_data") == ["policy_data"]
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_comes_while_redis_is_down_is_asked_to_come_back(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With the stock broadcaster: code 1013 and why, and one line a minute with the error."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    headers = [get_authorization_header(_token())]
+    async with FakeRedis() as fake:
+        fake.on_accept = "close"
+        with capture_records() as logs:
+            async with _serving(_app(_pubsub(fake.url()))) as host:
+                for _ in range(3):
+                    async with connect(f"ws://{host}/ws", additional_headers=headers) as peer:
+                        await asyncio.wait_for(peer.wait_closed(), STUCK_AFTER)
+                    assert (peer.close_code, peer.close_reason) == (1013, BROADCASTER_DOWN)
+
+    lines = starting_with(logs.emitted, "Could not connect to the broadcaster")
+    assert [line["level"].name for line in lines] == ["ERROR", "DEBUG", "DEBUG"]
+    assert "ConnectionError: " in lines[0]["message"]
+    # the server's own log, and the libraries'
+    assert [line for line in logs.emitted if line["level"].name == "ERROR"] == lines[:1]
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_opal_client_that_comes_while_redis_is_down_connects_once_it_is_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the stock broadcaster. The client's log gives the server's reason, not its token."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    async with FakeRedis() as fake:
+        fake.on_accept = "close"
+        pubsub = _pubsub(fake.url())
+        with capture_records() as logs:
+            async with _serving(_app(pubsub)) as host:
+                updater = DataUpdater(
+                    token=_token(),
+                    pubsub_url=f"ws://{host}/ws",
+                    fetch_on_connect=False,
+                    data_topics=["policy_data"],
+                    policy_store=MockPolicyStoreClient(),
+                )
+                await updater.start()
+                try:
+                    closed = "The server closed the pub/sub connection"
+                    await _wait_for(lambda: starting_with(logs.deployed, closed))
+                    fake.on_accept = "serve"
+                    await _wait_for(
+                        lambda: any(
+                            "policy_data" in client.subscribed_topics
+                            for client in pubsub.client_tracker.clients().values()
+                        )
+                    )
+                finally:
+                    await updater.stop()
+
+    warnings = [
+        line["message"]
+        for line in logs.deployed
+        if line["name"] == "opal_client.pubsub_connection" and line["level"].name == "WARNING"
+    ]
+    assert warnings
+    for warning in warnings:
+        assert f": {BROADCASTER_DOWN}; retrying in " in warning
+        assert "token" not in warning.lower()
 
 
 @pytest.mark.asyncio

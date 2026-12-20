@@ -62,6 +62,7 @@ from opal_server.data.data_update_publisher import (
 from opal_server.publisher import warn_on_unescaped_percent_in_uri
 from opal_server.pubsub_resilience import (
     POSTGRES_NOTIFY_MAX_BYTES,
+    BroadcasterDownError,
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
     SafeConnectionManager,
@@ -1848,6 +1849,13 @@ class PubSub:
                 # The peer's websocket goes in its channel's context,
                 # where a delivery reads whether the peer is leaving.
                 await self.endpoint.main_loop(websocket, claims=claims, peer_websocket=websocket)
+            except BroadcasterDownError:
+                # 1013 is "try again later": nothing is wrong with the peer or its token.
+                await _close_unless_gone(
+                    websocket,
+                    code=1013,
+                    reason="the server cannot connect to its broadcaster; try again later",
+                )
             finally:
                 current_client.reset(token)
                 if expiry is not None:

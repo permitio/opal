@@ -67,6 +67,7 @@ from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.topics.utils import POLICY_PREFIX
+from opal_server.ws_refusals import log_refusal
 from pydantic import ValidationError
 from starlette.websockets import WebSocketState
 
@@ -267,6 +268,10 @@ class SafeConnectionManager(ConnectionManager):
         return closed
 
 
+class BroadcasterDownError(ConnectionError):
+    """The stock broadcaster could not connect to its backbone."""
+
+
 class StockBroadcaster(EventBroadcaster):
     """The library's broadcaster, for a server with BROADCAST_RECONNECT_ENABLED off.
 
@@ -293,21 +298,39 @@ class StockBroadcaster(EventBroadcaster):
 
         A start that fails, or is cancelled, raises and leaves no listener
         counted: the only one counted is the one it is for.
+
+        Raises:
+            BroadcasterDownError: the backbone cannot be reached.
         """
-        if self._subscription_task is None and self._last_reader is not None:
+        if self._subscription_task is None:
             try:
-                await asyncio.wait({self._last_reader})
-            except asyncio.CancelledError:
+                if self._last_reader is not None:
+                    await asyncio.wait({self._last_reader})
+                if self.listening_broadcast_channel is None:
+                    await self._connect_listening_channel()
+            except BaseException:
                 self._listen_count = 0
                 raise
-        try:
-            await super().start_reader_task()
-        except BaseException:
-            self.listening_broadcast_channel = None
-            self._listen_count = 0
-            raise
+        await super().start_reader_task()
         self._last_reader = self._subscription_task
         return self._subscription_task
+
+    async def _connect_listening_channel(self) -> None:
+        """Connect to the backbone, and log a failure, which the library does for every client."""
+        channel = self._broadcast_type(self._broadcast_url)
+        try:
+            await channel.connect()
+        except Exception as error:
+            reason = describe_error(error)
+            log_refusal(
+                "the broadcaster is down",
+                "Could not connect to the broadcaster, so this worker refuses its /ws clients: "
+                "{error}",
+                level="ERROR",
+                error=reason,
+            )
+            raise BroadcasterDownError(reason) from error
+        self.listening_broadcast_channel = channel
 
 
 class ReconnectingBroadcaster(EventBroadcaster):

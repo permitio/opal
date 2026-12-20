@@ -26,6 +26,8 @@ CLOSE_MESSAGE_TOO_BIG = 1009
 # the close code opal-server gives a reason with: the token expired, or the
 # server refused what the client subscribed to or published
 _CLOSE_POLICY_VIOLATION = 1008
+# the close code of a server that cannot serve any client now, with the reason
+_CLOSE_TRY_AGAIN_LATER = 1013
 # the longest wait after a refusal: a client refused for what it publishes still
 # gets its updates in between
 _MAX_REFUSAL_WAIT_SECONDS = 30
@@ -208,7 +210,10 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
                     limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
                     reason=closed.sent.reason,
                 )
-            if closed.rcvd is not None and closed.rcvd.code == _CLOSE_POLICY_VIOLATION:
+            if closed.rcvd is not None and closed.rcvd.code in (
+                _CLOSE_POLICY_VIOLATION,
+                _CLOSE_TRY_AGAIN_LATER,
+            ):
                 self._refusals.add(closed.rcvd.reason)
             # as the library's handler: a closed connection ends the reader
             return None

@@ -1030,8 +1030,11 @@ names that are gone are under [Removed](#removed).
 - **With `OPAL_BROADCAST_RECONNECT_ENABLED=false`, a worker whose first client came while the
   broadcaster was down gets the other workers' updates again.** It never started reading, so its
   clients stayed connected and missed those updates until a restart. The next client now starts the
-  reader. Until the broadcaster is back, such a worker refuses its clients. The same happened to a
-  worker whose only client left and connected again at once, until that client left again.
+  reader. The same happened to a worker whose only client left and connected again at once, until
+  that client left again. Until the broadcaster is back, such a worker refuses its clients with
+  close code 1013 (try again later) and the reason, which opal-client logs as it tries again, and
+  logs an ERROR with the broadcaster's error once a minute for a token. It refused that first client
+  with HTTP 403, as if its token were not valid, and logged a traceback.
 - **`GET /pubsub_client_info` no longer lists clients whose connection failed.** A client whose
   connection ended with an error stayed listed, and in memory, until the worker restarted.
 - **`GET /statistics` no longer brings back clients that disconnected.** With several workers, one
