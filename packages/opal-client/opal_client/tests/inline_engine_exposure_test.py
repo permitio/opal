@@ -53,6 +53,7 @@ from opal_client.engine.runner import (
 )
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
+from opal_common.confi.confi import UnreadableSettingError
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
@@ -355,7 +356,7 @@ def test_an_option_the_cedar_agent_does_not_have_is_refused(
 ) -> None:
     """``files`` was such an option: it was taken, and the files were never loaded."""
     with pytest.raises(
-        ValueError, match=r"OPAL_INLINE_CEDAR_CONFIG: .*: files \(extra_forbidden\)"
+        UnreadableSettingError, match=r"OPAL_INLINE_CEDAR_CONFIG .*: files \(extra_forbidden\)"
     ):
         _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG='{"files": ["policy.cedar"]}')
 
