@@ -873,6 +873,21 @@ names that are gone are under [Removed](#removed).
   until one is stored.
 - **A JSON patch of the whole data document reaches OPA.** A data update with `save_method: PATCH`
   and an empty `dst_path` was sent in a form OPA refuses, so it always failed.
+- **A JSON patch is applied once in offline mode.** With `OPAL_OFFLINE_MODE_ENABLED`, a patch fetched
+  from a URL was sent to OPA twice and reported as failed, and an inline one that was used again
+  went to the wrong path. A patch the backup copy cannot take is now logged as a WARNING and not
+  sent to OPA again.
+- **A full policy bundle with a renamed file is stored.** OPA refuses the new file while the old one
+  has the same `default` rule, and the old one was deleted only after every write had worked: OPA
+  kept the old policy, and each update failed, until the old file was deleted by hand.
+- **Deleting a policy that OPA no longer has does not fail the update.** After a commit that deleted
+  one file and broke another, every later policy update was reported as failed, the one that fixed
+  the broken file included, until the client was restarted.
+- **A policy that cedar-agent refuses fails the policy update.** opal-client reported such a policy as
+  loaded, with nothing in its log, while the agent had no policy for that file or an old one. It now
+  logs the agent's reply as an ERROR, applies the rest of the bundle and reports the update as
+  failed, as it does with OPA. A client that starts on a bundle with such a policy is not ready until
+  the policy is fixed.
 - **A first scope clone always has its time limit.** When the check of the source's URL used up
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout),
   git was started with no limit at all. The clone now fails with an error that names the setting,

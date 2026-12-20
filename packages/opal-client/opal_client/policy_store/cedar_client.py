@@ -30,6 +30,12 @@ from opal_common.start_refusal import refuse_to_start
 from tenacity import retry
 
 
+def _raise_if_refused(policy_ids: list[str]) -> None:
+    if policy_ids:
+        msg = f"cedar-agent refused these policies: {', '.join(policy_ids)}"
+        raise RuntimeError(msg)
+
+
 class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     """Communicates with cedar-agent via its REST API."""
 
@@ -368,10 +374,9 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
         import_data = json.loads(await reader.read())
 
-        for policy_id, raw in import_data["policies"].items():
-            await self.set_policy(policy_id=policy_id, policy_code=raw)
-
+        refused = await self._set_each_policy(import_data["policies"])
         await self.set_policy_data(import_data["data"])
+        _raise_if_refused(refused)
 
     @override
     async def get_policy_version(self) -> str | None:
@@ -380,8 +385,9 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     @affects_transaction
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
-        for policy in bundle.policy_modules:
-            await self.set_policy(policy.path, policy.rego)
+        refused = await self._set_each_policy(
+            {policy.path: policy.rego for policy in bundle.policy_modules}
+        )
 
         deleted_modules: list[str] | set[str] = []
 
@@ -393,4 +399,21 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         for module_id in deleted_modules:
             await self.delete_policy(policy_id=module_id)
+        # raised after the deletes: what can be applied of the bundle is
+        _raise_if_refused(refused)
         self._policy_version = bundle.hash
+
+    async def _set_each_policy(self, policies: dict[str, str]) -> list[str]:
+        """Write the policies to cedar-agent, and return the ids of those it refused."""
+        refused: list[str] = []
+        for policy_id, policy_code in policies.items():
+            response = await self.set_policy(policy_id, policy_code)
+            if response is not None and response.status_code != status.HTTP_200_OK:
+                logger.error(
+                    "cedar-agent refused policy {policy_id}. status: {status_code}, body: {body}",
+                    policy_id=policy_id,
+                    status_code=response.status_code,
+                    body=bytes(response.body).decode(),
+                )
+                refused.append(policy_id)
+        return refused

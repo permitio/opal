@@ -38,7 +38,7 @@ from opal_common.schemas.policy import (  # noqa: TC002  # store method annotati
     DataModule,
     PolicyBundle,
 )
-from opal_common.schemas.store import JSONPatchAction, StoreTransaction, TransactionType
+from opal_common.schemas.store import StoreTransaction, TransactionType
 from pydantic import (
     BaseModel,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
@@ -410,13 +410,21 @@ class OpaStaticDataCache:
                 reason=str(e),
             )
 
-    def patch(self, path: str, data: list[JSONPatchAction]) -> None:
-        """Apply the JSON-patch actions ``data`` at ``path`` of the copy."""
-        for i, _ in enumerate(data):
-            if path != "/":
-                data[i].path = path + data[i].path
-        patch = jsonpatch.JsonPatch.from_string(json.dumps(policy_store_json(data)))
-        patch.apply(self._root_data, in_place=True)
+    def patch(self, path: str, actions: list[dict[str, Any]]) -> None:
+        """Apply the JSON-patch ``actions``, as OPA was sent them, at ``path`` of the copy."""
+        parent = path.rstrip("/")
+        patch = jsonpatch.JsonPatch(
+            [{**action, "path": f"{parent}{action['path']}"} for action in actions]
+        )
+        try:
+            patch.apply(self._root_data, in_place=True)
+        except (jsonpatch.JsonPatchException, jsonpatch.JsonPointerException) as e:
+            # OPA took the patch, so the copy differs from OPA's data already
+            logger.warning(
+                "Offline backup copy not fully patched at {path}: {reason}",
+                path=path or "/",
+                reason=str(e),
+            )
 
     def delete(self, path: str) -> None:
         """Delete ``path`` from the copy, or all of it for the root."""
@@ -795,6 +803,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
             ops = failed_ops  # retry failed ops
 
+    async def _delete_bundle_module(self, module_id: str) -> Response | None:
+        """Delete a module a bundle no longer has; one OPA does not have is deleted already."""
+        response = await self.delete_policy(policy_id=module_id)
+        if response is not None and response.status_code == status.HTTP_404_NOT_FOUND:
+            return None
+        return response
+
     async def _set_policies_from_complete_bundle(self, bundle: PolicyBundle) -> None:
         module_ids_in_store: set[str] = set(await self.get_policy_module_ids())
         module_ids_in_bundle: set[str] = {module.path for module in bundle.policy_modules}
@@ -805,21 +820,22 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             for module in BundleUtils.sorted_data_modules_to_load(bundle):
                 await self._set_policy_data_from_bundle_data_module(module, bundle_hash=bundle.hash)
 
-            # save bundled policies into store
             await OpaClient._attempt_operations_with_postponed_failure_retry(
+                # save bundled policies into store
                 [
                     functools.partial(
                         self.set_policy, policy_id=module.path, policy_code=module.rego
                     )
                     for module in BundleUtils.sorted_policy_modules_to_load(bundle)
                 ]
+                + [
+                    # remove policies from the store that are not in the bundle (because this bundle
+                    # is "complete", i.e: contains all policy modules for a given hash)
+                    # Note: config.POLICY_STORE_POLICY_PATHS_TO_IGNORE can leave some in place
+                    functools.partial(self._delete_bundle_module, module_id)
+                    for module_id in sorted(module_ids_to_delete)
+                ]
             )
-
-            # remove policies from the store that are not in the bundle
-            # (because this bundle is "complete", i.e: contains all policy modules for a given hash)
-            # Note: this can be ignored below by config.POLICY_STORE_POLICY_PATHS_TO_IGNORE
-            for module_id in module_ids_to_delete:
-                await self.delete_policy(policy_id=module_id)
 
             # save policy version (hash) into store
             self._policy_version = bundle.hash
@@ -844,7 +860,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 ]
                 + [
                     # remove deleted policies from store
-                    functools.partial(self.delete_policy, policy_id=module_id)
+                    functools.partial(self._delete_bundle_module, str(module_id))
                     for module_id in BundleUtils.sorted_policy_modules_to_delete(bundle)
                 ]
             )
@@ -938,6 +954,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     ) -> Response:
         """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data."""
         path = self._safe_data_module_path(path)
+        actions = policy_store_json(policy_data)
 
         async with aiohttp.ClientSession(
             trust_env=True,
@@ -948,7 +965,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
-                    data=json.dumps(policy_store_json(policy_data)),
+                    data=json.dumps(actions),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -960,7 +977,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         ],
                     )
                     if self._policy_data_cache:
-                        self._policy_data_cache.patch(path, policy_data)  # ty: ignore[invalid-argument-type]  # PATCH data validates to a JSONPatchAction list
+                        # OPA took it, so it is a list of JSON-patch actions
+                        self._policy_data_cache.patch(path, cast("list[dict[str, Any]]", actions))
                     return response
             except aiohttp.ClientError as e:
                 logger.warning("Opa connection error: {err}", err=describe_error(e))
