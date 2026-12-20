@@ -299,6 +299,16 @@ def test_inline_cedar_listens_on_the_configured_address(
     assert arguments == ["--addr", host, "--port", port]
 
 
+def test_an_option_the_cedar_agent_does_not_have_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``files`` was such an option: it was taken, and the files were never loaded."""
+    with pytest.raises(
+        ValueError, match=r"OPAL_INLINE_CEDAR_CONFIG: .*: files \(extra_forbidden\)"
+    ):
+        _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG='{"files": ["policy.cedar"]}')
+
+
 def _other_address() -> str | None:
     """This machine's IPv4 address on its default route, if it has one.
 

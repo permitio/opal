@@ -1812,7 +1812,7 @@ Names of environment variables (comma-separated) that the inline policy engine, 
 
 Default: `{}`
 
-If inline Cedar is enabled, provide options for running the Cedar agent.
+If inline Cedar is enabled, provide options for running the Cedar agent: `addr`, `authentication` and `authentication_token`. OPAL client does not start with an option that is not one of these.
 
 The agent listens on `127.0.0.1:8180` unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
 

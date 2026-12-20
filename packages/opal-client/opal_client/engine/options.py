@@ -125,7 +125,10 @@ class OpaServerOptions(BaseModel):
 
 
 class CedarServerOptions(RedactedReprMixin, BaseModel):
-    """Options to configure the Cedar agent (apply when choosing to run Cedar inline)."""
+    """Options to configure the Cedar agent (apply when choosing to run Cedar inline).
+
+    An option that is not one of these is refused.
+    """
 
     # printed by print-config as part of INLINE_CEDAR_CONFIG
     _redacted_repr_fields: ClassVar[set[str]] = {"authentication_token"}
@@ -144,15 +147,12 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
         None,
         description="If authentication is 'token', this specifies the token to use.",
     )
-    files: list[str] | None = Field(
-        None,
-        description="list of built-in policies files that must be loaded on startup.",
-    )
 
     model_config = ConfigDict(
         use_enum_values=True,
         populate_by_name=True,
         alias_generator=_cli_alias,
+        extra="forbid",
         hide_input_in_errors=True,
     )
 
@@ -205,5 +205,3 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
         yield match.group("addr") or "0.0.0.0"  # noqa: S104  # no ip in addr: every interface
         yield "--port"
         yield match.group("port") or "8180"
-
-        # files are not passed on yet
