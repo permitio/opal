@@ -6,6 +6,8 @@ import sys
 from typing import TYPE_CHECKING, Any, cast, override
 
 import gunicorn.app.base
+import gunicorn.util
+from gunicorn.errors import HaltServer
 from opal_common.start_refusal import START_REFUSED_EXIT_CODE
 
 if TYPE_CHECKING:
@@ -18,11 +20,11 @@ def calc_default_number_of_workers() -> int:
 
 
 class GunicornApp(gunicorn.app.base.BaseApplication):
-    """A gunicorn application that serves ``app`` with the given gunicorn settings."""
+    """A gunicorn application that serves the app at ``app_path`` with the given settings."""
 
-    def __init__(self, app: object, options: dict[str, object] | None = None) -> None:
+    def __init__(self, app_path: str, options: dict[str, object] | None = None) -> None:
         self.options = options or {}
-        self.application = app
+        self.app_path = app_path
         super().__init__()
 
     @override
@@ -40,21 +42,34 @@ class GunicornApp(gunicorn.app.base.BaseApplication):
 
     @override
     def load(self) -> object:
-        """The application gunicorn serves."""
-        return self.application
+        """Import the application: in each worker, so that the workers share nothing it holds."""
+        return gunicorn.util.import_app(self.app_path)
+
+    @override
+    def run(self) -> None:
+        """Serve until stopped; workers that cannot start end the process with their exit code."""
+        try:
+            super().run()
+        except HaltServer as halt:
+            # gunicorn stops on the first such worker, and raises this for the next one it meets
+            # while it stops.
+            sys.exit(halt.exit_status)
 
 
 def run_gunicorn(
-    app: object,
+    app_path: str,
     number_of_workers: int | None = None,
     host: str | None = None,
     port: int | None = None,
     **kwargs: Any,
 ) -> None:
-    """Serve ``app`` with gunicorn and uvicorn workers.
+    """Serve the application at ``app_path`` with gunicorn and uvicorn workers.
+
+    Each worker imports it. A start that fails ends the process with gunicorn's
+    exit code for it, 3, or 4 for an ``attribute`` the module does not have.
 
     Args:
-        app: The ASGI application.
+        app_path: The application's import string, ``module:attribute``.
         number_of_workers: The number of workers; by default two per CPU, and one more.
         host: The address to bind to; 127.0.0.1 by default.
         port: The port to bind to; 8080 by default.
@@ -66,7 +81,7 @@ def run_gunicorn(
         "worker_class": "uvicorn_worker.UvicornWorker",
     }
     options.update(kwargs)
-    GunicornApp(app, options).run()
+    GunicornApp(app_path, options).run()
 
 
 def uvicorn_worker_count(configured: int | None) -> int:

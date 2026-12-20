@@ -305,8 +305,9 @@ def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path: Path) -
     ],
     ids=["checked before the workers", "checked by the workers"],
 )
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
 def test_opal_client_run_fails_when_two_workers_would_refuse_to_start(
-    settings: dict[str, str], refusal: str, exit_code: int, tmp_path: Path
+    *, engine: str, settings: dict[str, str], refusal: str, exit_code: int, tmp_path: Path
 ) -> None:
     """Mutation: uvicorn.run returns once its workers stopped, and the command ends with 0."""
     env = keyless_env(
@@ -318,18 +319,20 @@ def test_opal_client_run_fails_when_two_workers_would_refuse_to_start(
         OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
     )
 
-    result = run([*_CLI, "run"], env, tmp_path)
+    result = run([*_CLI, "run", "--engine-type", engine], env, tmp_path)
 
     assert result.returncode == exit_code, result.stderr
     assert refusal in result.stderr
     assert "Traceback" not in result.stderr
 
 
-def test_opal_client_run_gives_its_options_to_both_workers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
+def test_opal_client_run_gives_its_options_to_both_workers(engine: str, tmp_path: Path) -> None:
     """The options turn authentication on, and the store's TLS off, against the variables.
 
-    uvicorn starts each of two workers as a new process: a route that needs a
-    token refuses a request without one, and no log shows a secret option.
+    uvicorn starts each of two workers as a new process, and gunicorn's import
+    the client themselves: a route that needs a token refuses a request without
+    one, and no log shows a secret option.
 
     Mutation: without the common settings' export in ``run``, the workers read
     the variable alone, and the route answers 200; without the client's, they
@@ -352,10 +355,12 @@ def test_opal_client_run_gives_its_options_to_both_workers(tmp_path: Path) -> No
         OPAL_INLINE_CEDAR_ENABLED="false",
         OPAL_POLICY_STORE_TYPE="CEDAR",
         OPAL_POLICY_STORE_AUTH_TYPE="tls",
+        # macOS ends a forked worker that asks the system for its proxies, as the client does.
+        OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES",
     )
 
     status, stderr = first_answer(
-        [*_CLI, *arguments, "run"],
+        [*_CLI, *arguments, "run", "--engine-type", engine],
         env,
         tmp_path,
         f"http://127.0.0.1:{port}/policy-store/config",

@@ -338,7 +338,10 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     assert "Starting OPAL Server" not in result.stdout
 
 
-def test_opal_server_run_fails_when_its_two_workers_refuse_to_start(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
+def test_opal_server_run_fails_when_its_two_workers_refuse_to_start(
+    engine: str, tmp_path: Path
+) -> None:
     """A setting that only a worker checks ends the command with the workers' exit code.
 
     Mutation: uvicorn.run returns once its workers stopped, and the command ends with 0.
@@ -351,18 +354,20 @@ def test_opal_server_run_fails_when_its_two_workers_refuse_to_start(tmp_path: Pa
         OPAL_SERVER_BIND_PORT=str(free_port()),
     )
 
-    result = run([*_CLI, "run"], env, tmp_path)
+    result = run([*_CLI, "run", "--engine-type", engine], env, tmp_path)
 
     assert result.returncode == 3, result.stderr
     assert "Cannot start: OPAL_CLIENT_LOAD_LIMIT_NOTATION='lots'" in result.stderr
     assert "Traceback" not in result.stderr
 
 
-def test_opal_server_run_gives_its_options_to_both_workers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
+def test_opal_server_run_gives_its_options_to_both_workers(engine: str, tmp_path: Path) -> None:
     """The options turn authentication on, which the variable turns off.
 
-    uvicorn starts each of two workers as a new process: a route that needs a
-    token refuses a request without one, and no log shows a secret option.
+    uvicorn starts each of two workers as a new process, and gunicorn's import
+    the app themselves: a route that needs a token refuses a request without
+    one, and no log shows a secret option.
 
     Mutation: without the export in ``run``, the workers read the variable
     alone, and the route answers 200.
@@ -382,7 +387,10 @@ def test_opal_server_run_gives_its_options_to_both_workers(tmp_path: Path) -> No
     env = keyless_env(OPAL_AUTH_DISABLED="true", OPAL_REPO_WATCHER_ENABLED="false")
 
     status, stderr = first_answer(
-        [*_CLI, *arguments, "run"], env, tmp_path, f"http://127.0.0.1:{port}/data/config"
+        [*_CLI, *arguments, "run", "--engine-type", engine],
+        env,
+        tmp_path,
+        f"http://127.0.0.1:{port}/data/config",
     )
 
     assert status == 401, stderr

@@ -200,7 +200,7 @@ Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode. Its name has n
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
-| `startup` | count | | A server process that built the app. In the Docker image, each gunicorn worker as it starts, so a worker that gunicorn restarts counts again; the gunicorn master sends none. Under `opal-server run`, each uvicorn worker, or one for all the gunicorn workers, which fork from the process that built it. |
+| `startup` | count | | A server process that built the app. Each uvicorn or gunicorn worker as it starts, so a worker that is started again counts again; the gunicorn master sends none. |
 
 ## Token verification metric
 

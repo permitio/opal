@@ -68,6 +68,17 @@ def test_no_engine_type_starts_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
     assert gunicorn_starts == []
 
 
+def test_gunicorn_workers_import_the_client_themselves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: a client made in the command would be one that its workers share."""
+    started: list[tuple[object, ...]] = []
+    monkeypatch.setattr(corn_utils, "run_gunicorn", lambda *args, **_kwargs: started.append(args))
+
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", "gunicorn"])
+
+    assert result.exit_code == 0, result.output
+    assert [app for app, *_options in started] == ["opal_client.main:app"]
+
+
 def test_an_unknown_engine_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: any name but gunicorn's, such as a misspelled one, started uvicorn."""
     started: list[tuple[object, ...]] = []

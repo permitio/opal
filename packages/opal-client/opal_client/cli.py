@@ -20,7 +20,6 @@ from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 
 if TYPE_CHECKING:
-    from fastapi.applications import FastAPI
     from typer.models import Context
 
 app = get_typer_app()
@@ -50,11 +49,8 @@ def run(
     )
 
     if engine_type == EngineType.GUNICORN:
-        app: FastAPI
-        from opal_client.main import app  # noqa: PLC0415  # the import creates the client
-
         run_gunicorn(
-            app,
+            "opal_client.main:app",
             opal_client_config.CLIENT_API_SERVER_WORKER_COUNT,
             host=opal_client_config.CLIENT_API_SERVER_HOST,
             port=opal_client_config.CLIENT_API_SERVER_PORT,

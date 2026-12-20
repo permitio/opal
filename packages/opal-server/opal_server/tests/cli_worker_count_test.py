@@ -111,35 +111,37 @@ def test_the_options_are_in_the_environment_only_for_workers_that_read_them_ther
     assert result.stdout.splitlines()[-1] == token
 
 
-_FORK_WORKERS = """
-import asyncio
+_GUNICORN_WORKERS = """
 import os
 
-from opal_server import cli, statistics
+import gunicorn.app.base
+from opal_server import cli, server
 
-statistics.SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 0
 made = []
 
-class Statistics(statistics.OpalStatistics):
-    def __init__(self, endpoint):
-        super().__init__(endpoint)
+class Server(server.OpalServer):
+    def __init__(self, **options):
+        super().__init__(**options)
         made.append(self)
 
-statistics.OpalStatistics = Statistics
+class Arbiter:
+    def __init__(self, app):
+        self.app = app
 
-async def start(stats):
-    await stats.run()
-    print(*stats.state.servers, stats._workers_count, flush=True)
+    def run(self):
+        for _ in range(2):
+            worker = os.fork()
+            if worker == 0:
+                self.app.wsgi()
+                (own,) = made
+                statistics = own.opal_statistics
+                ids = [own.pubsub.broadcaster._id, *statistics.state.servers]
+                print(*ids, statistics._workers_count, flush=True)
+                os._exit(0)
+            assert os.waitpid(worker, 0)[1] == 0
 
-def fork_workers(_app, _workers, **_options):
-    for _ in range(2):
-        worker = os.fork()
-        if worker == 0:
-            asyncio.run(start(*made))
-            os._exit(0)
-        assert os.waitpid(worker, 0)[1] == 0
-
-cli.run_gunicorn = fork_workers
+server.OpalServer = Server
+gunicorn.app.base.Arbiter = Arbiter
 cli.cli()
 """
 
@@ -149,27 +151,32 @@ cli.cli()
     [(["--server-worker-count", "2"], 2), ([], calc_default_number_of_workers())],
     ids=["set", "default"],
 )
-def test_each_gunicorn_worker_has_statistics_of_its_own(
+def test_each_gunicorn_worker_has_ids_of_its_own(
     tmp_path: Path, options: list[str], count: int
 ) -> None:
-    """Gunicorn forks its workers from the command's process, which has made the app.
+    """A worker drops the broadcasts that carry its own id, and such statistics messages.
 
-    Mutation: with an id made with the app, the workers ignored each other's messages.
+    The arbiter is replaced by one that forks two workers as gunicorn's does, and serves nothing.
+
+    Mutation: with an app made before the fork, the two had the same ids, and each dropped the
+    other's updates.
     """
     env = keyless_env(
         OPAL_AUTH_DISABLED="true",
         OPAL_REPO_WATCHER_ENABLED="false",
         OPAL_STATISTICS_ENABLED="true",
+        OPAL_BROADCAST_URI="redis://127.0.0.1:1",
     )
+    command = [*options, "run", "--engine-type", "gunicorn"]
 
-    result = run(["-c", _FORK_WORKERS, *options, "run", "--engine-type", "gunicorn"], env, tmp_path)
+    result = run(["-c", _GUNICORN_WORKERS, *command], env, tmp_path)
 
     assert result.returncode == 0, result.stderr
-    (first, first_count), (second, second_count) = (
-        line.split() for line in result.stdout.splitlines()[-2:]
-    )
-    assert first != second
-    assert first_count == second_count == str(count)
+    workers = [line.split() for line in result.stdout.splitlines()[-2:]]
+    broadcaster_ids, statistics_ids, counts = zip(*workers, strict=True)
+    assert len(set(broadcaster_ids)) == 2
+    assert len(set(statistics_ids)) == 2
+    assert counts == (str(count), str(count))
 
 
 @pytest.mark.parametrize(("web_concurrency", "count"), [(None, 1), ("3", 3)])

@@ -354,13 +354,14 @@ opal_common.config:OpalCommonConfig.STATISTICS_REMOVE_CLIENT_CHANNEL attribute
 opal_common.config:opal_common_config attribute
 opal_common.corn_utils module
 opal_common.corn_utils:GunicornApp class (gunicorn.app.base.BaseApplication)
-opal_common.corn_utils:GunicornApp.__init__ function (app, options=...)
-opal_common.corn_utils:GunicornApp.application attribute
+opal_common.corn_utils:GunicornApp.__init__ function (app_path, options=...)
+opal_common.corn_utils:GunicornApp.app_path attribute
 opal_common.corn_utils:GunicornApp.load function ()
 opal_common.corn_utils:GunicornApp.load_config function ()
 opal_common.corn_utils:GunicornApp.options attribute
+opal_common.corn_utils:GunicornApp.run function ()
 opal_common.corn_utils:calc_default_number_of_workers function ()
-opal_common.corn_utils:run_gunicorn function (app, number_of_workers=..., host=..., port=..., **kwargs)
+opal_common.corn_utils:run_gunicorn function (app_path, number_of_workers=..., host=..., port=..., **kwargs)
 opal_common.corn_utils:run_uvicorn function (app_path, number_of_workers=..., host=..., port=..., *, reload=..., **kwargs)
 opal_common.corn_utils:uvicorn_worker_count function (configured)
 opal_common.emport module

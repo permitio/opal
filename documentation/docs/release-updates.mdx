@@ -534,6 +534,9 @@ names that are gone are under [Removed](#removed).
   `create_update_all_directories_in_repo` in `opal_server.policy.watcher.callbacks` are plain
   functions. `get_repo` in `opal_server.policy.bundles.api` takes no parameters and yields the
   repository: use it with FastAPI's `Depends`.
+- **`run_gunicorn` takes the application's import string.** The first parameter of `run_gunicorn`
+  and `GunicornApp` in `opal_common.corn_utils` is `app_path`, a `module:attribute` string as
+  `run_uvicorn` takes it, not the application: each worker imports it.
 - **`JWTVerifier.get_jwk` is gone, for `JWTSigner` too.** `get_jwks` returns the key set as a dict,
   with the keys under `keys`.
 - **click 8.4.0, typer 0.16.0 and uvicorn 0.51.0, or later.** The packages no longer install next to an older one:
@@ -856,10 +859,14 @@ names that are gone are under [Removed](#removed).
 - **`GET /stats` counts servers when `opal-server run` starts several uvicorn workers.** Its
   `server_count` was the number of workers, and it was 0 while a server whose workers
   `UVICORN_NUM_WORKERS` gives was starting. It is now at least 1.
-- **Each worker of `opal-server run --engine-type gunicorn` has its own id in the statistics.**
-  The workers of a server shared one, so they ignored each other's requests for the clients they
-  know: a worker that gunicorn started again could miss the clients of the others in
-  `GET /statistics`.
+- **Updates reach the clients of every worker of `opal-server run --engine-type gunicorn`.** With
+  several workers and `OPAL_BROADCAST_URI` set, a client heard of an update only when it was
+  connected to the worker that published it. The command made the app before gunicorn forked the
+  workers, so all of them had the id by which a worker knows its own broadcasts, and each dropped
+  what the others sent. They shared their id in the statistics too, so a worker that gunicorn
+  started again could miss the clients of the others in `GET /statistics`. Each worker now imports
+  the app itself, as it does in the Docker image and with uvicorn, which did not have the problem,
+  and takes about 50 MB more memory for it. `opal-client run --engine-type gunicorn` does the same.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour

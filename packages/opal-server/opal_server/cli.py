@@ -23,7 +23,6 @@ from opal_server.startup_checks import server_start_refusal
 
 if TYPE_CHECKING:
     from click.core import Context
-    from fastapi.applications import FastAPI
 
 app = get_typer_app()
 
@@ -50,11 +49,8 @@ def run(
     os.environ["UVICORN_NUM_WORKERS"] = str(workers)
 
     if engine_type == EngineType.GUNICORN:
-        app: FastAPI
-        from opal_server.main import app  # noqa: PLC0415  # the import creates the app
-
         run_gunicorn(
-            app,
+            "opal_server.main:app",
             workers,
             host=opal_server_config.SERVER_HOST,
             port=opal_server_config.SERVER_BIND_PORT,
