@@ -10,7 +10,10 @@ import base64
 import hashlib
 import io
 import os
+import re
 import tarfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -440,13 +443,111 @@ async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
     assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
 
 
+# Each limit on what a bundle unpacks to, with a bundle over it that is a small download, and what
+# the log says of that bundle.
+OVER_UNPACKED_LIMITS = {
+    "unpacked size": (
+        {"max_unpacked_bytes": LIMIT},
+        _bundle({**V2, "zeros.json": "0" * (10 * LIMIT)}),
+        f"unpacks to over {LIMIT} bytes (POLICY_BUNDLE_MAX_UNPACKED_BYTES)",
+    ),
+    "files": (
+        {"max_files": 3},
+        _bundle({**V2, "a.json": "{}", "b.json": "{}"}),
+        "holds over 3 files, folders and links (POLICY_BUNDLE_MAX_FILES)",
+    ),
+}
+
+
+def _names_in(folder: str) -> list[str]:
+    return sorted(path.name for path in Path(folder).iterdir())
+
+
+@contextmanager
+def _error_records() -> Generator[list[Record]]:
+    """The records logged at ERROR and above meanwhile."""
+    records: list[Record] = []
+
+    def keep(message: Message) -> None:
+        records.append(message.record)
+
+    sink = logger.add(keep, level="ERROR")
+    try:
+        yield records
+    finally:
+        logger.remove(sink)
+
+
 @pytest.mark.asyncio
-async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later(
+@pytest.mark.parametrize(
+    ("limits", "bundle", "reason"), OVER_UNPACKED_LIMITS.values(), ids=OVER_UNPACKED_LIMITS
+)
+async def test_a_bundle_that_unpacks_to_too_much_is_refused_and_the_policy_kept(
+    bundle_server: BundleServer,
+    clone_path: str,
+    client: TestClient,
+    tmp_path: Path,
+    *,
+    limits: dict[str, int],
+    bundle: bytes,
+    reason: str,
+) -> None:
+    """It is refused as a download over its limit is.
+
+    One line in the log, no retry, the last policy stays served, and the next
+    check fetches the bundle again.
+    """
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path, **limits)
+        updates = _record_updates(source)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
+        v1 = _served(client)
+        files = _names_in(clone_path)
+        assert len(bundle) < LIMIT
+        bundle_server.bundle = bundle
+
+        for _ in range(2):
+            requests = bundle_server.requests
+            with (
+                _error_records() as records,
+                pytest.raises(PolicyBundleTooLargeError, match=re.escape(reason)),
+            ):
+                await _check(source)
+            assert bundle_server.requests == requests + 1
+            assert _served(client) == v1
+            assert _names_in(clone_path) == files
+            [record] = records
+            assert reason in record["message"]
+            assert record["exception"] is None
+        assert updates == []
+
+        bundle_server.bundle = _bundle(V2)
+        await _check(source)
+
+    v2_hash, v2_modules = _served(client)
+    assert v2_modules == {"policy.rego": V2["policy.rego"]}
+    assert updates == [(v1[0], v2_hash)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limits", "big", "reason"),
+    [
+        ({"max_bundle_bytes": LIMIT}, _big_bundle(), f"is over {LIMIT} bytes"),
+        *OVER_UNPACKED_LIMITS.values(),
+    ],
+    ids=["download", *OVER_UNPACKED_LIMITS],
+)
+async def test_an_initial_bundle_over_a_limit_is_fetched_again_ever_later(
     bundle_server: BundleServer,
     clone_path: str,
     client: TestClient,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    limits: dict[str, int],
+    big: bytes,
+    reason: str,
 ) -> None:
     """At startup, each refusal of a bundle over the limit waits twice as long as the one before.
 
@@ -454,7 +555,6 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
     as the one before, up to 5 minutes, and says why; another failure waits 5
     seconds. The bundle is loaded once it fits.
     """
-    big = _big_bundle()
     refused = _bundle({**V1, "../outside.rego": "package out\n"})
     served = [big] * 8 + [refused, big, _bundle(V1)]
     bundle_server.bundle = served[0]
@@ -467,24 +567,16 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
             bundle_server.bundle = served[len(waits)]
         await real_sleep(0)
 
-    records: list[Record] = []
-
-    def keep(message: Message) -> None:
-        records.append(message.record)
-
-    sink = logger.add(keep, level="ERROR")
-    try:
+    with _error_records() as records:
         async with bundle_server.test_server() as server:
-            source = _source(server, clone_path, tmp_path, max_bundle_bytes=LIMIT)
+            source = _source(server, clone_path, tmp_path, **limits)
             with monkeypatch.context() as patch:
                 patch.setattr(asyncio, "sleep", fake_sleep)
                 await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
-    finally:
-        logger.remove(sink)
 
     assert waits == [5, 10, 20, 40, 80, 160, 300, 300, 5, 300]
     assert _served(client)[1] == {"policy.rego": V1["policy.rego"]}
-    too_large = [record for record in records if f"over {LIMIT} bytes" in record["message"]]
+    too_large = [record for record in records if reason in record["message"]]
     assert len(too_large) == 9
     assert all(record["exception"] is None for record in too_large)
     assert "again in 5 seconds" in too_large[0]["message"]
@@ -505,7 +597,7 @@ async def test_a_limit_of_zero_takes_a_bundle_of_any_size(
     assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
 
 
-def test_the_default_limit_is_one_gibibyte(tmp_path: Path) -> None:
+def test_the_source_has_the_limits_of_the_servers_defaults(tmp_path: Path) -> None:
     source = ApiPolicySource(
         remote_source_url="http://bundles.example.com",
         local_clone_path=str(tmp_path / "clone"),
@@ -514,13 +606,19 @@ def test_the_default_limit_is_one_gibibyte(tmp_path: Path) -> None:
 
     assert source.max_bundle_bytes == 1024**3
     assert opal_server_config.POLICY_BUNDLE_MAX_BYTES == 1024**3
+    assert source.tar_to_git.max_unpacked_bytes == 4 * 1024**3
+    assert opal_server_config.POLICY_BUNDLE_MAX_UNPACKED_BYTES == 4 * 1024**3
+    assert source.tar_to_git.max_files == 100_000
+    assert opal_server_config.POLICY_BUNDLE_MAX_FILES == 100_000
 
 
-def test_the_server_gives_the_source_its_configured_limit(
+def test_the_server_gives_the_source_its_configured_limits(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_MAX_BYTES", 12345)
+    monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_MAX_UNPACKED_BYTES", 67890)
+    monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_MAX_FILES", 42)
     task = setup_watcher_task(
         publisher=TopicPublisher(),
         pubsub_endpoint=PubSubEndpoint(),
@@ -536,6 +634,8 @@ def test_the_server_gives_the_source_its_configured_limit(
     assert isinstance(task, PolicyWatcherTask)
     assert isinstance(task._watcher, ApiPolicySource)
     assert task._watcher.max_bundle_bytes == 12345
+    assert task._watcher.tar_to_git.max_unpacked_bytes == 67890
+    assert task._watcher.tar_to_git.max_files == 42
 
 
 @pytest.mark.asyncio

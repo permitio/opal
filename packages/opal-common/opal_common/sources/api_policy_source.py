@@ -17,6 +17,11 @@ from opal_common.git_utils.tar_file_to_local_git_extractor import (
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
+from opal_common.security.bundle_limits import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_UNPACKED_BYTES,
+    BundleOverLimitError,
+)
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.utils import (
     build_aws_rest_auth_headers,
@@ -38,14 +43,14 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
-#: of a bundle over the size limit.
+#: of a bundle over a limit.
 _INITIAL_RETRY_SECONDS = 5
-#: The longest the initial load waits after a bundle over the size limit.
+#: The longest the initial load waits after a bundle over a limit.
 _TOO_LARGE_MAX_WAIT_SECONDS = 300
 
 
 class PolicyBundleTooLargeError(ValueError):
-    """The bundle server sent a bundle over the size limit.
+    """The bundle server sent a bundle over a limit: on its size, unpacked size or files.
 
     It is refused as any bundle the server refuses: the last policy stays served.
     """
@@ -102,6 +107,11 @@ class ApiPolicySource(BasePolicySource):
         max_bundle_bytes (int, optional): the largest bundle downloaded, in bytes; a bigger one
             is refused (PolicyBundleTooLargeError) and not read past the limit. 0 sets no limit.
             Defaults to 1 GiB.
+        max_unpacked_bytes (int, optional): the most a bundle may unpack to, in bytes; one that
+            unpacks to more is refused (PolicyBundleTooLargeError) before anything of it is
+            written. 0 sets no limit. Defaults to 4 GiB.
+        max_files (int, optional): the most files, folders and links a bundle may hold; one that
+            holds more is refused the same way. 0 sets no limit. Defaults to 100,000.
     """
 
     def __init__(
@@ -117,6 +127,8 @@ class ApiPolicySource(BasePolicySource):
         policy_bundle_path: str = ".",
         policy_bundle_git_add_pattern: str = "*",
         max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
+        max_unpacked_bytes: int = DEFAULT_MAX_UNPACKED_BYTES,
+        max_files: int = DEFAULT_MAX_FILES,
     ) -> None:
         super().__init__(
             remote_source_url=remote_source_url,
@@ -136,6 +148,8 @@ class ApiPolicySource(BasePolicySource):
             self.local_clone_path,
             self.tmp_bundle_path,
             self.policy_bundle_git_add_pattern,
+            max_unpacked_bytes=max_unpacked_bytes,
+            max_files=max_files,
         )
         self._update_lock = asyncio.Lock()
 
@@ -143,9 +157,9 @@ class ApiPolicySource(BasePolicySource):
     async def get_initial_policy_state_from_remote(self) -> None:
         """Commits the bundle to the local repo, retrying until it can; a check waits until it has.
 
-        A failed attempt is retried after 5 seconds. A bundle over the size
-        limit is fetched again after 5 seconds the first time, and after
-        twice the last such wait each time after, up to 5 minutes. A repo
+        A failed attempt is retried after 5 seconds. A bundle over a limit
+        is fetched again after 5 seconds the first time, and after twice
+        the last such wait each time after, up to 5 minutes. A repo
         that a restart finds gets a commit only if the bundle differs from
         its last commit.
         """
@@ -164,8 +178,8 @@ class ApiPolicySource(BasePolicySource):
                 ) = await self.fetch_policy_bundle_from_api_source(
                     self.remote_source_url, self.token
                 )
-                self.local_git = await _run_sync_to_its_end(
-                    self.tar_to_git.create_local_git, commit_msg=f"new version {current_hash}"
+                self.local_git = await self._commit_bundle(
+                    self.tar_to_git.create_local_git, f"new version {current_hash}"
                 )
             except PolicyBundleTooLargeError as error:
                 self.etag, self.bundle_hash = applied_versions
@@ -214,12 +228,16 @@ class ApiPolicySource(BasePolicySource):
                 self.local_git,
                 prev_commit,
                 new_commit,
-            ) = await _run_sync_to_its_end(
-                self.tar_to_git.extract_bundle_to_local_git,
-                commit_msg=f"new version {current_hash}",
+            ) = await self._commit_bundle(
+                self.tar_to_git.extract_bundle_to_local_git, f"new version {current_hash}"
             )
         except asyncio.CancelledError:
             self.etag, self.bundle_hash = applied_versions
+            raise
+        except PolicyBundleTooLargeError as error:
+            self.etag, self.bundle_hash = applied_versions
+            # An expected refusal: one line, no traceback.
+            logger.error("{error}", error=str(error))  # noqa: TRY400
             raise
         except Exception:
             self.etag, self.bundle_hash = applied_versions
@@ -232,6 +250,18 @@ class ApiPolicySource(BasePolicySource):
         if new_commit is None:
             return False, None, current_hash, None, None
         return True, prev_version, current_hash, prev_commit, new_commit
+
+    async def _commit_bundle[R](self, commit: Callable[[str], R], commit_msg: str) -> R:
+        """Runs ``commit``, which unpacks the downloaded bundle and commits it, in a thread.
+
+        Raises:
+            PolicyBundleTooLargeError: the bundle unpacks to more than ``max_unpacked_bytes``
+                or holds more than ``max_files``; nothing of it was written.
+        """
+        try:
+            return await _run_sync_to_its_end(commit, commit_msg)
+        except BundleOverLimitError as error:
+            raise self._too_large(str(error)) from error
 
     async def _fetch_bundle(self) -> FetchResult:
         """One try of api_update_policy's fetch, which logs its failure."""
@@ -413,7 +443,7 @@ class ApiPolicySource(BasePolicySource):
         """
         limit = self.max_bundle_bytes
         if limit and response.content_length is not None and response.content_length > limit:
-            raise self._too_large(limit)
+            raise self._too_large(_over_bytes(limit))
         try:
             with path.open("wb") as file:
                 await self._write_chunks(response, file, limit)
@@ -435,14 +465,13 @@ class ApiPolicySource(BasePolicySource):
         async for chunk in response.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
             written += len(chunk)
             if limit and written > limit:
-                raise self._too_large(limit)
+                raise self._too_large(_over_bytes(limit))
             file.write(chunk)
 
-    def _too_large(self, limit: int) -> PolicyBundleTooLargeError:
+    def _too_large(self, reason: str) -> PolicyBundleTooLargeError:
         return PolicyBundleTooLargeError(
-            f"The policy bundle at {redact_url(str(self.remote_source_url))} is over "
-            f"{limit} bytes (POLICY_BUNDLE_MAX_BYTES): it is refused, and the last "
-            "policy stays served"
+            f"The policy bundle at {redact_url(str(self.remote_source_url))} {reason}: "
+            "it is refused, and the last policy stays served"
         )
 
     @override
@@ -486,6 +515,10 @@ class ApiPolicySource(BasePolicySource):
                 )
                 raise RuntimeError(msg)
             await self._on_new_policy(old=prev_commit, new=new_commit)
+
+
+def _over_bytes(limit: int) -> str:
+    return f"is over {limit} bytes (POLICY_BUNDLE_MAX_BYTES)"
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:

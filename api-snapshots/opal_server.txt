@@ -81,6 +81,8 @@ opal_server.config:OpalServerConfig.MAX_REQUEST_BODY_BYTES attribute
 opal_server.config:OpalServerConfig.NO_RPC_LOGS attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_GIT_ADD_PATTERN attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_FILES attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_UNPACKED_BYTES attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_AWS_REGION attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN_ID attribute
@@ -163,6 +165,7 @@ opal_server.config:OpalServerConfig.STATISTICS_SERVER_KEEPALIVE_TIMEOUT attribut
 opal_server.config:OpalServerConfig.STATISTICS_STATE_SYNC_CHANNEL attribute
 opal_server.config:OpalServerConfig.STATISTICS_WAKEUP_CHANNEL attribute
 opal_server.config:OpalServerConfig.WS_ALLOWED_ORIGINS attribute
+opal_server.config:OpalServerConfig.WS_CLIENT_PUBLISH_IN_OWN_SCOPE attribute
 opal_server.config:OpalServerConfig.on_load function ()
 opal_server.config:PolicyBundleServerType class (str, enum.Enum)
 opal_server.config:PolicyBundleServerType.AWS_S3 attribute

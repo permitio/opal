@@ -135,6 +135,7 @@ only where something else covers the same risk, such as a network that keeps oth
 | **Client tokens may not publish updates on `/ws`**: with authentication on, a token that is not a `datasource` token may publish only an opal-client's statistics; another publish closes its connection. | [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope) set to `true` lets a token with an `allowed_scopes` claim publish on its own scopes' topics. |
 | **Request bodies are capped at 10 MiB**: the server answers 413 to an HTTP request with a larger body, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) |
 | **A scope clone is capped at 5 GiB**: a clone or fetch that takes it past that is stopped. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) |
+| **An API policy bundle's size and files are capped** at 1 GiB to download, 4 GiB unpacked, and 100,000 files, folders and links: a bundle over a limit is refused before anything of it is unpacked, and the last policy stays served. | [`OPAL_POLICY_BUNDLE_MAX_BYTES`](/getting-started/configuration#opal_policy_bundle_max_bytes), [`OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES`](/getting-started/configuration#opal_policy_bundle_max_unpacked_bytes) and [`OPAL_POLICY_BUNDLE_MAX_FILES`](/getting-started/configuration#opal_policy_bundle_max_files) |
 | **A credential in a scope source's URL parameters is refused**: the server does not clone or fetch a scope whose source URL gives a value to a parameter of its query string, its fragment or its path (`;private_token=...`) named like a credential (such as `private_token`, `client_secret` or `X-Amz-Signature`), which git would put on its command line and in its errors. | None: give the credential in the scope's `policy.auth`. |
 | **`github_token` auth needs an http(s) URL**: `PUT /scopes` answers 422 for a scope with `github_token` auth and an SSH URL, which never connected (ssh gets no token). | None: give the scope an `https://` URL, or `ssh` auth with a key. |
 | **A client ahead of the server gets a 503, not an older policy**: a server whose clone has not reached the commit a client holds answers 503 with `Retry-After: 5` while the clone is behind, and has it fetched; the client keeps the policy it has. Only once a fetch made since the client first sent that commit still does not bring it (a force push took it off the branch) does the client get the full bundle. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) set to `0`, for a scope's policy. `GET /policy` has no setting. |
@@ -308,6 +309,11 @@ and each fetch to the sources it is meant for.
   ([`OPAL_POLICY_BUNDLE_MAX_BYTES`](/getting-started/configuration#opal_policy_bundle_max_bytes)),
   as is a bundle file whose path goes through a symlink in the bundle; the last policy stays
   served. See [Policy syncing from API](/tutorials/track_an_api_bundle_server).
+- **What a bundle unpacks to is checked before anything of it is written**: over 4 GiB
+  ([`OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES`](/getting-started/configuration#opal_policy_bundle_max_unpacked_bytes))
+  or 100,000 files, folders and links
+  ([`OPAL_POLICY_BUNDLE_MAX_FILES`](/getting-started/configuration#opal_policy_bundle_max_files)),
+  it is refused the same way.
 
 ### The images
 

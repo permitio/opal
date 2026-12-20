@@ -603,12 +603,14 @@ opal_common.git_utils.tar_file_to_local_git_extractor module
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_COMMAND_CONFIG attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_FOLDER attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor class ()
-opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.__init__ function (local_clone_path, tmp_bundle_path, policy_bundle_git_add_pattern=...)
+opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.__init__ function (local_clone_path, tmp_bundle_path, policy_bundle_git_add_pattern=..., *, max_unpacked_bytes=..., max_files=...)
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.create_local_git function (commit_msg=...)
-opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.extract_bundle_tar function (path, mode=...)
+opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.extract_bundle_tar function (path)
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.extract_bundle_to_local_git function (commit_msg)
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.is_git_repo staticmethod function (path)
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.local_clone_path attribute
+opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.max_files attribute
+opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.max_unpacked_bytes attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.policy_bundle_git_add_pattern attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:TarFileToLocalGitExtractor.tmp_bundle_path attribute
 opal_common.git_utils.url_credentials module
@@ -892,6 +894,15 @@ opal_common.schemas.webhook:SecretTypeEnum class (enum.StrEnum)
 opal_common.schemas.webhook:SecretTypeEnum.signature attribute
 opal_common.schemas.webhook:SecretTypeEnum.token attribute
 opal_common.security module
+opal_common.security.bundle_limits module
+opal_common.security.bundle_limits:BundleOverLimitError class (opal_common.security.tarsafe.TarSafeError)
+opal_common.security.bundle_limits:DEFAULT_MAX_FILES attribute
+opal_common.security.bundle_limits:DEFAULT_MAX_UNPACKED_BYTES attribute
+opal_common.security.bundle_limits:LimitedBundle class (gzip.GzipFile)
+opal_common.security.bundle_limits:LimitedBundle.__init__ function (path, max_unpacked_bytes, max_files)
+opal_common.security.bundle_limits:LimitedBundle.read function (size=...)
+opal_common.security.bundle_limits:LimitedBundle.read_members function (tar_file)
+opal_common.security.bundle_limits:LimitedBundle.seek function (offset, whence=...)
 opal_common.security.sslcontext module
 opal_common.security.sslcontext:get_custom_ssl_context function ()
 opal_common.security.tarsafe module
@@ -903,7 +914,7 @@ opal_common.security.tarsafe:open attribute
 opal_common.sources module
 opal_common.sources.api_policy_source module
 opal_common.sources.api_policy_source:ApiPolicySource class (opal_common.sources.base_policy_source.BasePolicySource)
-opal_common.sources.api_policy_source:ApiPolicySource.__init__ function (remote_source_url, local_clone_path, *, polling_interval=..., token=..., token_id=..., region=..., bundle_server_type=..., policy_bundle_path=..., policy_bundle_git_add_pattern=..., max_bundle_bytes=...)
+opal_common.sources.api_policy_source:ApiPolicySource.__init__ function (remote_source_url, local_clone_path, *, polling_interval=..., token=..., token_id=..., region=..., bundle_server_type=..., policy_bundle_path=..., policy_bundle_git_add_pattern=..., max_bundle_bytes=..., max_unpacked_bytes=..., max_files=...)
 opal_common.sources.api_policy_source:ApiPolicySource.api_update_policy async function ()
 opal_common.sources.api_policy_source:ApiPolicySource.build_auth_headers function (token=..., path=...)
 opal_common.sources.api_policy_source:ApiPolicySource.bundle_hash attribute

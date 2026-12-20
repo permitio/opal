@@ -1338,6 +1338,22 @@ The largest API policy bundle the server downloads, in bytes (1 GiB by default).
 
 For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
 
+#### OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES
+
+Default: `4294967296`
+
+The most an API policy bundle may unpack to, in bytes (4 GiB by default). The limit holds for the tar archive in the bundle (`gunzip -c bundle.tar.gz | wc -c` shows its size) and for the bundle's files together, where a hard link counts as the file it links to. A bundle that unpacks to more is refused before anything of it is written, as one over [`OPAL_POLICY_BUNDLE_MAX_BYTES`](#opal_policy_bundle_max_bytes) is: the log names the setting, the last policy stays served, and the next check fetches the bundle again, at startup after the same growing wait. So is a bundle whose tar headers are far larger than its files need: over 1 MiB, with 4 KiB more for each file. `0` sets no limit, on the headers either.
+
+For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
+
+#### OPAL_POLICY_BUNDLE_MAX_FILES
+
+Default: `100000`
+
+The most files, folders and links an API policy bundle may hold, those the server leaves out (in a `.git` folder) included. A bundle that holds more is refused as one over [`OPAL_POLICY_BUNDLE_MAX_UNPACKED_BYTES`](#opal_policy_bundle_max_unpacked_bytes) is. `0` sets no limit.
+
+For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
+
 #### OPAL_POLICY_BUNDLE_TMP_PATH
 
 Default: `/tmp/bundle.tar.gz`

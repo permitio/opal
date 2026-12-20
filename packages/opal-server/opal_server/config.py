@@ -1290,6 +1290,24 @@ class OpalServerConfig(Confi):
         "GiB). A bigger bundle is not read past the limit and is refused: the last policy "
         "stays served, and the next check fetches the bundle again. 0 sets no limit.",
     )
+    POLICY_BUNDLE_MAX_UNPACKED_BYTES = confi.int(
+        "POLICY_BUNDLE_MAX_UNPACKED_BYTES",
+        4 * 1024**3,
+        description="The most an API policy bundle may unpack to, in bytes (default 4 GiB): "
+        "the limit holds for the tar archive in the bundle, and for its files together, where "
+        "a hard link counts as the file it links to. A bundle that unpacks to more, or whose "
+        "tar headers are far larger than its files need, is refused before anything of it is "
+        "written: the last policy stays served, and the next check fetches the bundle again. "
+        "0 sets no limit.",
+    )
+    POLICY_BUNDLE_MAX_FILES = confi.int(
+        "POLICY_BUNDLE_MAX_FILES",
+        100_000,
+        description="The most files, folders and links an API policy bundle may hold "
+        "(default 100,000). A bundle that holds more is refused before anything of it is "
+        "written: the last policy stays served, and the next check fetches the bundle again. "
+        "0 sets no limit.",
+    )
     POLICY_BUNDLE_SERVER_AWS_REGION = confi.str(
         "POLICY_BUNDLE_SERVER_AWS_REGION",
         "us-east-1",

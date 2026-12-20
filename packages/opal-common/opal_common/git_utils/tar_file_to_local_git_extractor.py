@@ -6,11 +6,16 @@ import shutil
 import tarfile  # noqa: TC003  # inspect.signature evaluates annotations
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Literal, cast
+from typing import cast
 
 import git
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.logger import logger
+from opal_common.security.bundle_limits import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_UNPACKED_BYTES,
+    LimitedBundle,
+)
 from opal_common.security.tarsafe import TarSafe
 
 # The paths here stay str, handled with os.path: pathlib would normalize them
@@ -18,9 +23,6 @@ from opal_common.security.tarsafe import TarSafe
 # does not, and an OSError of a Path-taking call, logged, shows the Path's repr.
 
 GIT_FOLDER = ".git"
-
-# The modes TarFile.open reads a file with.
-type _TarReadMode = Literal["r", "r:*", "r:", "r:gz", "r:bz2", "r:xz"]
 
 # Passed to each git command run on the local repo: git runs no file system
 # monitor and no hook, whatever the repo's config says.
@@ -173,6 +175,8 @@ class TarFileToLocalGitExtractor:
     Args:
         local_clone_path(str):  path for the local git to manage policies
         tmp_bundle_path(Path):  path to download bundle from api source
+        max_unpacked_bytes(int):  the most a bundle may unpack to, in bytes (0: no limit)
+        max_files(int):  the most files, folders and links a bundle may hold (0: no limit)
     """
 
     def __init__(
@@ -180,10 +184,15 @@ class TarFileToLocalGitExtractor:
         local_clone_path: str,
         tmp_bundle_path: Path,
         policy_bundle_git_add_pattern: str = "*",
+        *,
+        max_unpacked_bytes: int = DEFAULT_MAX_UNPACKED_BYTES,
+        max_files: int = DEFAULT_MAX_FILES,
     ) -> None:
         self.local_clone_path = local_clone_path
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
+        self.max_unpacked_bytes = max_unpacked_bytes
+        self.max_files = max_files
 
     def create_local_git(self, commit_msg: str = "Init") -> git.Repo:
         """Commits the bundle to the local repo, and replaces the repo's files with the bundle's.
@@ -228,6 +237,8 @@ class TarFileToLocalGitExtractor:
             had none) and the bundle's commit (None if none was made).
 
         Raises:
+            BundleOverLimitError: the bundle unpacks to more than
+                ``max_unpacked_bytes`` or holds more than ``max_files``.
             TarSafeError: the bundle has a member, or a link target,
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
@@ -358,23 +369,28 @@ class TarFileToLocalGitExtractor:
             )
         _remove_folder(staging)
 
-    def extract_bundle_tar(self, path: str, mode: _TarReadMode = "r:gz") -> None:
+    def extract_bundle_tar(self, path: str) -> None:
         """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``.
 
         It leaves out the members in a .git folder or linking into one.
 
         Args:
             path(str): the folder to extract into
-            mode(str): mode for TarSafe default to r:gz that can open tar.gz files
 
         Raises:
+            BundleOverLimitError: the bundle unpacks to more than
+                ``max_unpacked_bytes`` or holds more than ``max_files``;
+                nothing is extracted.
             TarSafeError: a member, or a link target, is outside ``path``,
                 a member is a device, or a hard link's target is not a regular
                 file extracted before it; nothing is extracted.
             ValueError: the bundle has no member outside a .git folder.
         """
-        with TarSafe.open(self.tmp_bundle_path, mode=mode) as tar_file:
-            members = tar_file.getmembers()
+        with (
+            LimitedBundle(self.tmp_bundle_path, self.max_unpacked_bytes, self.max_files) as bundle,
+            TarSafe.open(fileobj=bundle, mode="r:") as tar_file,
+        ):
+            members = bundle.read_members(tar_file)
             kept = [member for member in members if not _in_git_folder(member)]
             if not kept:
                 msg = (
