@@ -16,6 +16,17 @@ if TYPE_CHECKING:
     from opal_common.sources.base_policy_source import BasePolicySource
 
 
+def _log_failed_trigger(trigger: asyncio.Task[None]) -> None:
+    """Log a webhook's trigger that ended with an error; one cancelled at shutdown did not fail."""
+    if trigger.cancelled() or (failure := trigger.exception()) is None:
+        return
+    # An exception can embed a credentialed remote URL, and an HTTP error's
+    # repr its request headers; describe_error masks both here as well as in
+    # the global log patcher, which only runs once configure_logs() has
+    # installed it.
+    logger.error("Webhook trigger task failed: {}", describe_error(failure))
+
+
 class BasePolicyWatcherTask:
     """Manages the asyncio tasks of the policy watcher."""
 
@@ -41,19 +52,11 @@ class BasePolicyWatcherTask:
         logger.debug("Webhook listener triggered ({})", len(self._webhook_tasks))
         # Rebuild rather than remove-while-iterating: list.remove() inside a
         # `for t in self._webhook_tasks` loop skips the element after each removal,
-        # so finished tasks accumulate. Retrieve exceptions before dropping the
-        # references — otherwise a failed trigger() is only reported by asyncio's
-        # generic "Task exception was never retrieved" at GC time.
-        for t in self._webhook_tasks:
-            if t.done() and not t.cancelled() and (failure := t.exception()) is not None:
-                # An exception can embed a credentialed remote URL, and an
-                # HTTP error's repr its request headers; describe_error masks
-                # both here as well as in the global log patcher, which only
-                # runs once configure_logs() has installed it.
-                error = describe_error(failure)
-                logger.error("Webhook trigger task failed: {}", error)
+        # so finished tasks accumulate.
         self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
-        self._webhook_tasks.append(asyncio.create_task(self.trigger(topic, data)))
+        trigger = asyncio.create_task(self.trigger(topic, data))
+        trigger.add_done_callback(_log_failed_trigger)
+        self._webhook_tasks.append(trigger)
 
     async def _listen_to_webhook_notifications(self) -> None:
         # Webhook api route can be hit randomly in all workers, so it publishes a message to
@@ -129,7 +132,7 @@ class BasePolicyWatcherTask:
 
     async def _fail(self, exc: BaseException) -> None:
         """Called when the watcher fails, and stops all tasks gracefully."""
-        # Same as _on_webhook: bound kwargs land in record["extra"] verbatim,
+        # Same as _log_failed_trigger: bound kwargs land in record["extra"] verbatim,
         # which the message-only patcher never sees.
         logger.error(
             "policy watcher failed with exception: {err}",

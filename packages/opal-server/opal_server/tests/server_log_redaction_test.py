@@ -593,14 +593,12 @@ class _FailingTriggerWatcher(watcher_task_module.BasePolicyWatcherTask):
 async def test_webhook_trigger_failure_log_masks_remote_auth(
     make_error: Callable[[], Exception], kept: str
 ) -> None:
-    """A failed trigger is logged on the next webhook notification."""
+    """A failed trigger is logged when it ends."""
     watcher = _FailingTriggerWatcher(make_error)
-    await watcher._on_webhook("webhook", {})
-    await asyncio.wait(watcher._webhook_tasks)
 
     with _captured_logs() as (text, serialized):
         await watcher._on_webhook("webhook", {})
-    await watcher.stop()
+        await asyncio.wait(watcher._webhook_tasks)
 
     (failed,) = _records(serialized, "Webhook trigger task failed")
     assert failed["message"] == f"Webhook trigger task failed: {kept}"
