@@ -59,14 +59,22 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
     def validate_save_method(
         cls, value: JsonableValue | None, info: ValidationInfo
     ) -> JsonableValue | None:
-        """Require save_method PUT or PATCH, and a JSON patch list as ``data`` with PATCH."""
+        """Require save_method PUT or PATCH, and a JSON patch list as ``data`` with PATCH.
+
+        No ``data`` means the patch is fetched from ``url``. The server sends such an
+        entry on with ``"data": null``, which must pass like a missing field.
+        """
         save_method = info.data.get("save_method")
         if save_method not in ["PUT", "PATCH"]:
             msg = "'save_method' must be either PUT or PATCH"
             raise ValueError(msg)
-        if save_method == "PATCH" and (
-            not isinstance(value, list)
-            or not all(isinstance(elem, JSONPatchAction) for elem in value)
+        if (
+            save_method == "PATCH"
+            and value is not None
+            and (
+                not isinstance(value, list)
+                or not all(isinstance(elem, JSONPatchAction) for elem in value)
+            )
         ):
             # NOTE: raise ValueError (not TypeError) - pydantic v2 only wraps
             # ValueError/AssertionError into a ValidationError, while v1 also
