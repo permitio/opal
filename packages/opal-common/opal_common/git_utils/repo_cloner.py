@@ -167,8 +167,8 @@ class RepoCloner:
         """Inits the repo cloner.
 
         Args:
-            repo_url (str | None): the url to the remote repo we want to clone; None is
-                refused with a ValueError
+            repo_url (str | None): the url to the remote repo we want to clone; None
+                and "" are refused with a ValueError
             clone_path (str): the target local path in our file system we want the
                 repo to be cloned to
             branch_name (str): the branch to clone
@@ -179,7 +179,7 @@ class RepoCloner:
                 stops retrying (it replaces the stop of retry_config); 0 keeps
                 retry_config's stop, which by default retries until the clone succeeds
         """
-        if repo_url is None:
+        if repo_url is None or repo_url == "":
             msg = "must provide repo url!"
             raise ValueError(msg)
 

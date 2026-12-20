@@ -102,7 +102,7 @@ def setup_watcher_task(
     bundle_ignore = load_conf_if_none(bundle_ignore, opal_server_config.BUNDLE_IGNORE)
     if source_type == PolicySourceTypes.Git:
         remote_source_url = load_conf_if_none(remote_source_url, opal_server_config.POLICY_REPO_URL)
-        if remote_source_url is None:
+        if remote_source_url in (None, ""):
             logger.warning(
                 "POLICY_REPO_URL is unset but repo watcher is enabled! disabling watcher."
             )

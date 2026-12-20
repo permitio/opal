@@ -47,6 +47,7 @@ from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitOrigin
 from opal_server.tests.token_route_master_token_test import _signer
+from redis.exceptions import ConnectionError as RedisConnectionError
 from tenacity import stop_after_attempt
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -298,7 +299,7 @@ class _Watchers:
             await asyncio.Event().wait()
         if self.down:
             msg = "the broadcaster is down"
-            raise ConnectionError(msg)
+            raise RedisConnectionError(msg)
 
 
 @dataclass

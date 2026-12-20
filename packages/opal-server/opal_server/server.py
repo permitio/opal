@@ -21,6 +21,7 @@ from opal_common.authentication.startup_check import (
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
 from opal_common.logger import configure_logs, logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.middleware import configure_middleware
 from opal_common.monitoring import apm, metrics
 from opal_common.synchronization.named_lock import NamedLock
@@ -117,7 +118,7 @@ def _log_statistics_failure(task: asyncio.Task[None]) -> None:
         logger.opt(exception=error).error(
             "The statistics of this worker could not start, and stay incomplete until it "
             "restarts: {err}",
-            err=repr(error),
+            err=describe_error(error),
         )
 
 

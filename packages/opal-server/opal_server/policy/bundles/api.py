@@ -22,6 +22,7 @@ from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.security import PeerType
 from opal_server.config import PolicySourceTypes, opal_server_config
@@ -102,8 +103,8 @@ class PolicyPullAsker:
         self._sending.discard(sending)
         if sending.cancelled():
             error = "it was cancelled"
-        elif sending.exception() is not None:
-            error = repr(sending.exception())
+        elif (failure := sending.exception()) is not None:
+            error = describe_error(failure)
         else:
             return
         if self._asked_at == asked_at:

@@ -43,6 +43,7 @@ from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
@@ -6104,7 +6105,7 @@ class GitPolicyFetcher(PolicyFetcher):
             logger.warning(
                 "Liveness probe for scope {scope} failed, proceeding with clone: {err}",
                 scope=self._scope_id,
-                err=repr(e),
+                err=describe_error(e),
             )
             alive = True
         if not alive:

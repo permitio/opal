@@ -19,6 +19,7 @@ from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
@@ -143,7 +144,7 @@ async def test_statistics_that_fail_to_start_log_why(
 ) -> None:
     server = _statistics_server(monkeypatch, tmp_path)
     subscribing = asyncio.Event()
-    failure = RuntimeError("the endpoint broke")
+    failure = RedisConnectionError("Error 111 connecting to redis:6379.")
 
     async def refuse(*_args: object, **_kwargs: object) -> Never:
         subscribing.set()
@@ -155,6 +156,7 @@ async def test_statistics_that_fail_to_start_log_why(
             await asyncio.wait_for(subscribing.wait(), timeout=5)
     [record] = starting_with(logs.emitted, "The statistics of this worker could not start")
     assert record["level"].name == "ERROR"
+    assert record["message"].endswith("ConnectionError: Error 111 connecting to redis:6379.")
     assert record["exception"].value is failure
 
 

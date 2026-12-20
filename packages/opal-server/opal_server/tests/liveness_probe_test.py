@@ -13,12 +13,14 @@ from typing import Never, cast, override
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import ScopePurgeCommand, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import git_scope as _git_scope
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 
 def _source(url: str = "https://git/repo-a.git") -> GitPolicyScopeSource:
@@ -60,14 +62,16 @@ async def test_no_probe_clones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.asyncio
 async def test_raising_probe_fails_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A store hiccup must not block the sync — proceed with the clone."""
+    """A store hiccup must not block the sync — proceed with the clone, and log the reason."""
 
     async def probe() -> Never:
-        msg = "redis flaked"
-        raise RuntimeError(msg)
+        msg = "Error 111 connecting to redis:6379."
+        raise RedisConnectionError(msg)
 
-    clones = await _run_with_clone_recorder(_fetcher(tmp_path, probe), monkeypatch)
+    with capture_logs() as logs:
+        clones = await _run_with_clone_recorder(_fetcher(tmp_path, probe), monkeypatch)
     assert clones == [True]
+    assert "ConnectionError: Error 111 connecting to redis:6379." in "".join(logs.text)
 
 
 class FakeScopeRepository:
