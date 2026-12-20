@@ -164,6 +164,9 @@ Docker + docker compose v2, plus uv and host Python 3.14, with the git-leak grou
   Either then gets `OPAL_SCOPES_GIT_CLI_KILL_GRACE` (5 s) to exit. The code
   defaults exceed this bed's serve windows, so offline-repo/timeout gates need
   the short timeouts to observe a healthy scope recover within their deadlines.
+- `OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES` is `true` (code default: `false`):
+  `gitea` and `blackhole` are on the compose network, whose addresses are
+  private, and the server refuses a scope's source on one by default.
 - `OPAL_SCOPES_GIT_REPACK_PACK_LIMIT` stays at the code default (50) for the
   bed. Only `test_pushes_keep_pack_count_bounded` lowers it (to 5, through
   `OPAL_TEST_REPACK_PACK_LIMIT`) for its own container and recreates the

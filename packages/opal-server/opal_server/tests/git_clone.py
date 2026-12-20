@@ -196,12 +196,13 @@ def git_op_failures(
 
 
 def fresh_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No clone open, fetched, locked or backed off in this process, for the test.
+    """No clone open, fetched, locked, backed off or refused in this process, for the test.
 
     For a module's own autouse fixture to call.
     """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
+    monkeypatch.setattr(GitPolicyFetcher, "private_sources", set())
 
 
 def cleared_fetcher_caches() -> Iterator[None]:

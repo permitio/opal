@@ -38,7 +38,12 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetchEvent,
     HttpFetchProvider,
 )
-from opal_common.local_addresses import is_local_host, is_own_address
+from opal_common.local_addresses import (
+    host_address,
+    is_local_host,
+    is_own_address,
+    is_private_address,
+)
 from tenacity import stop_after_attempt
 
 SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
@@ -127,6 +132,86 @@ def test_a_host_on_this_machine_or_its_link_is_local(host: str) -> None:
 )
 def test_private_and_public_hosts_are_not_local(host: str) -> None:
     assert not is_local_host(host)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # The first and last address of each range.
+        "10.0.0.0",
+        "10.255.255.255",
+        "172.16.0.0",
+        "172.31.255.255",
+        "192.168.0.0",
+        "192.168.255.255",
+        "100.64.0.0",
+        "100.127.255.255",
+        "240.0.0.0",
+        "255.255.255.255",
+        "fc00::",
+        "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "fec0::",
+        "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "64:ff9b:1::",
+        "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+        # inet_aton's forms of 10.0.0.5.
+        "10.5",
+        "167772165",
+        "0x0a000005",
+        "012.0.0.5",
+        # A private IPv4 address in an IPv6 address that carries it.
+        "::ffff:10.0.0.5",
+        "::ffff:c0a8:102",
+        "64:ff9b::a00:5",
+        "2002:a00:5::",
+        "::10.0.0.5",
+    ],
+)
+def test_a_host_on_a_private_network_is_private(host: str) -> None:
+    address = host_address(host)
+
+    assert address is not None
+    assert is_private_address(address)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # Next to each range.
+        "9.255.255.255",
+        "11.0.0.0",
+        "172.15.255.255",
+        "172.32.0.0",
+        "192.167.255.255",
+        "192.169.0.0",
+        "100.63.255.255",
+        "100.128.0.0",
+        "239.255.255.255",
+        "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "64:ff9b:0:ffff::",
+        "64:ff9b:2::",
+        "8.8.8.8",
+        "2001:4860:4860::8888",
+        "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::",
+        # Not on a private network, but local.
+        "127.0.0.1",
+        "::1",
+        "169.254.169.254",
+        "fe80::1",
+    ],
+)
+def test_a_public_or_local_address_is_not_private(host: str) -> None:
+    address = host_address(host)
+
+    assert address is not None
+    assert not is_private_address(address)
+
+
+@pytest.mark.parametrize("host", ["example.com", "localhost", "10.example.com", "1.2.3.4.5", ""])
+def test_a_host_name_is_no_address(host: str) -> None:
+    assert host_address(host) is None
 
 
 def test_an_address_a_socket_here_can_bind_to_is_this_machines_own() -> None:

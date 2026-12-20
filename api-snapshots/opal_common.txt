@@ -641,8 +641,10 @@ opal_common.http_utils:redact_sensitive_text function (text, url=...)
 opal_common.http_utils:redact_url function (url)
 opal_common.http_utils:redact_url_in_text function (text, url=...)
 opal_common.local_addresses module
+opal_common.local_addresses:host_address function (host)
 opal_common.local_addresses:is_local_host function (host)
 opal_common.local_addresses:is_own_address function (address)
+opal_common.local_addresses:is_private_address function (address)
 opal_common.logger module
 opal_common.logger:configure_logs function ()
 opal_common.logger:get_logger function (_name=...)

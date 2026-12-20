@@ -45,6 +45,10 @@ from opal_server.scopes.scope_repository import (
     ScopeNotFoundError,
     ScopeRepository,
 )
+from opal_server.scopes.source_url import (
+    ALLOW_PRIVATE_ADDRESSES_SETTING,
+    ALLOWED_HOSTS_SETTING,
+)
 
 if TYPE_CHECKING:
     import datetime as dt
@@ -366,6 +370,46 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         ) as publisher:
             for publication in publications_of(notification, f"{self._scope_id}:"):
                 await publisher.publish(publication.topics, publication.update)
+
+
+# Whether the start's count of the scopes on private addresses was made
+# (_log_private_sources_at_start). The preload's, in gunicorn's master, is made
+# before the fork, so the workers inherit it and do not log it again.
+_private_sources_counted = False
+
+
+def _log_private_sources_at_start(scopes_with_ids: list[tuple[Scope, str]]) -> None:
+    """Log one ERROR with how many scopes are refused for a private address at the first pass.
+
+    From the last clone or fetch of each source, the pass's own, or one before
+    it that left the source in its backoff, whose checks looked the host names
+    up side by side: nothing is looked up here. A source with a clone counts as
+    well: the policy route may still serve what that clone holds. The line
+    names no scope and no URL, only how many there are; the line logged for
+    each refused source names one of its scopes.
+
+    Args:
+        scopes_with_ids: every stored scope, each with its source id.
+    """
+    global _private_sources_counted  # noqa: PLW0603  # module state that tests set by name
+    if _private_sources_counted:
+        return
+    _private_sources_counted = True
+    refused = GitPolicyFetcher.private_sources
+    count = sum(source_id in refused for _, source_id in scopes_with_ids)
+    if count:
+        logger.error(
+            "{count} of {total} stored scopes are not cloned or fetched: their git "
+            "source is on a private network address, or on one of this server's own, "
+            "which OPAL refuses by default. They are not served, or keep an old "
+            "policy. If these are git servers of yours, set "
+            "{allow_setting}=true, or list every host your scopes use in "
+            "{hosts_setting}",
+            count=count,
+            total=len(scopes_with_ids),
+            allow_setting=ALLOW_PRIVATE_ADDRESSES_SETTING,
+            hosts_setting=ALLOWED_HOSTS_SETTING,
+        )
 
 
 def _log_refused_sync(
@@ -1024,6 +1068,10 @@ class ScopesService:
                     notify_on_changes=notify_on_changes,
                     honor_backoff=honor_backoff,
                 )
+                # Every stored source is checked by now; a poll's pass, which
+                # leaves scopes out, does not count them.
+                if not only_poll_updates:
+                    _log_private_sources_at_start(scopes_with_ids)
 
                 # Phase 2 is local-only in the common case: the repos were just
                 # handled in phase 1, so _should_fetch returns False and no network

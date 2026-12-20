@@ -76,6 +76,7 @@ from opal_server.git_cli import (
 )
 from opal_server.scopes.source_url import (
     HostLookupError,
+    PrivateAddressRefusedError,
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
@@ -4790,6 +4791,10 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: ClassVar[dict[str, int]] = {}
+    # The ids of the sources whose last clone or fetch was refused because they
+    # are on a private address, or redirect to one; kept as fetch_failures is.
+    # A source in its backoff is skipped, and still in here.
+    private_sources: ClassVar[set[str]] = set()
     # source id -> scope id -> the branch whose head this process last moved
     # the scope's local branch to (_notify_on_changes). A head that does not
     # follow the local branch's is a rewrite of the branch only when the scope
@@ -4888,6 +4893,11 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.fetch_failures[self._source_id] = (
             GitPolicyFetcher.fetch_failures.get(self._source_id, 0) + 1
         )
+        # A refused redirect's error has the refusal of its URL as its cause.
+        if any(isinstance(error, PrivateAddressRefusedError) for error in (err, err.__cause__)):
+            GitPolicyFetcher.private_sources.add(self._source_id)
+        else:
+            GitPolicyFetcher.private_sources.discard(self._source_id)
         if _backoff_base_seconds() <= 0:
             return  # kill switch: record nothing, so nothing is ever skipped
         previous = GitPolicyFetcher.source_backoff.get(self._source_id)
@@ -5073,6 +5083,7 @@ class GitPolicyFetcher(PolicyFetcher):
     def _clear_source_backoff(self) -> None:
         """A git op against this source succeeded — drop its failure history."""
         GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
+        GitPolicyFetcher.private_sources.discard(self._source_id)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
         if previous is None:
             return
@@ -5093,6 +5104,7 @@ class GitPolicyFetcher(PolicyFetcher):
         and its failure history must survive.
         """
         GitPolicyFetcher.fetch_failures.pop(source_id, None)
+        GitPolicyFetcher.private_sources.discard(source_id)
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
 

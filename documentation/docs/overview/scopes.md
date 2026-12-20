@@ -301,31 +301,50 @@ address outside those (`100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254`,
 `fd00:c1::a9fe:a9fe`), Azure's platform address (`168.63.129.16`), or the
 name `localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
-`0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
-resolves no name; before each clone and fetch the server resolves the source's
-host name once, within
+`0x7f000001`).
+
+A remote source on a private network address is refused the same way, unless the
+server sets
+[`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses)`=true`
+or lists its host in the list below: `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `fc00::/7`, `100.64.0.0/10`, `240.0.0.0/4`, `fec0::/10` and
+`64:ff9b:1::/48`, and any other address of the server's own. Docker and
+Kubernetes networks mostly give containers and services such addresses, so a git
+server in the same Compose project or cluster needs one of the two settings.
+The first sync pass of a start logs one ERROR with how many stored scopes are
+refused for this.
+
+`PUT /scopes` resolves no name; before each clone and fetch the server resolves
+the source's host name once, within
 [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout),
-and refuses one that resolves to such an address then, or to none. git then
-connects to the addresses checked, so a name whose DNS changes in between is
-not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
+and refuses one that resolves to an address refused above then, alone or among
+others, or to none. The policy route looks no name up either: it answers 503 for
+a scope whose URL holds a refused address, while a scope refused for what its
+host name resolves to, or for a redirect, is still served from the clone it has,
+without updates, and each refusal is logged and counted (reason
+`source_refused`). git then connects to the addresses checked, so a name whose
+DNS changes in between is not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
 later; an older git resolves the name again, and the server logs a WARNING
 saying so), an `ssh` source through ssh's `HostName`, its host key still
 checked under its name, and a `git://` source through the address in the URL
-git is given. With the list below empty, the server follows an `http(s)` source's redirects itself before git runs, at most
-5, each checked as a stored source's URL is (a fresh lookup included); a
-redirect to such an address fails the op, and git then fetches from where the
-redirects led, following none. Keep the server's pod from these addresses with
+git is given. With the list below empty, the server follows an `http(s)`
+source's redirects itself before git runs, at most 5, each checked as a stored
+source's URL is (a fresh lookup included); a redirect to such an address fails
+the op, and git otherwise fetches from where the redirects led, following none.
+Keep the server's pod from these addresses with
 an egress policy (a Kubernetes NetworkPolicy, say) to cover what this cannot.
 The list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
 limits the hosts a source may be on. Empty, the default, a source may be on
-any host the server can reach but those above, private addresses (`10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) included: whoever can write a
-scope can then have the server connect to any of them, and each worker of a
-scopes server logs a WARNING at start that says so. Set the list when scope
-writers are not fully trusted. With it set, `PUT /scopes` refuses with 422 a
-source on a host that is not in it. A host matches an entry that is the same
+any host the server can reach but those above. With
+`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true` and no list, whoever can write a
+scope can have the server connect to any host of its private networks, and each
+worker of a scopes server logs a WARNING at start that says so. Set the list when
+scope writers are not fully trusted, or to allow git servers on private
+addresses by name: a listed host may be on one, though not on the server itself
+or its link. With it set, `PUT /scopes` refuses with 422 a source on a host
+that is not in it. A host matches an entry that is the same
 name, case aside, or the same IP address; the port and the user are not looked
 at. The host is the one git connects to: for
 `git@github.com:company/policy.git`, `github.com`. While the list is set, a URL
@@ -908,8 +927,24 @@ longer.
 cloud metadata address, or on `localhost`, with 422, and a scope stored with one is neither
 cloned nor fetched (its sync logs an ERROR and counts reason
 `source_refused`) nor served (503), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
+A source given by a host name that resolves to such an address is neither cloned
+nor fetched, and the clone OPAL 0.10 made of it, if any, is served without updates.
 `OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
 [A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: a scope's source may not be on a private network
+`PUT /scopes` refuses a source on a private network address (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` and the others listed in
+[A scope's source URL](#a-scopes-source-url)) with 422, and a stored scope whose
+source is on one, by its URL, its host name's DNS or a redirect, is neither
+cloned nor fetched (reason `source_refused`), unless
+`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true` or
+`OPAL_SCOPES_GIT_ALLOWED_HOSTS` lists its host. With the address in its URL it
+is not served either (503); a source refused for its name's DNS or a redirect
+keeps the clone OPAL 0.10 made of it, if any, which is served without updates.
+`OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. At start, one
+ERROR says how many stored scopes are refused, those still served included.
 :::
 
 :::warning Change in OPAL 0.10: scope ids that name another scope's topics

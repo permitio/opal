@@ -1644,8 +1644,11 @@ def verify_source_url_or_throw(scope_in: Scope) -> None:
 
     Refuse a policy source URL this server's settings refuse (see
     scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
-    a host not in SCOPES_GIT_ALLOWED_HOSTS when that is set, or a URL git would
-    not fetch as a remote.
+    an address on this server or its link without
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, a host not in SCOPES_GIT_ALLOWED_HOSTS
+    when that is set, a private address when it is not, without
+    SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES, or a URL git would not fetch as a
+    remote.
 
     The 422 names the setting, never the URL, which can carry a
     credential.

@@ -34,6 +34,7 @@ from opal_common.monitoring import metrics
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.scopes import missing_scope, scope_repository
+from opal_server.scopes import service as scopes_service
 from opal_server.tests.git_clone import on_path
 
 if TYPE_CHECKING:
@@ -167,24 +168,30 @@ def no_trusted_known_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
 def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     """A process that has logged none of the lines the start checks log once per process.
 
-    A test's check then logs them whatever an earlier test's check logged.
+    A test's check then logs them whatever an earlier test's check logged, and
+    its first full sync pass is the one that counts the sources on private
+    addresses.
     """
     monkeypatch.setattr(git_cli, "_start_lines_logged", set())
     monkeypatch.setattr(missing_scope, "_cleartext_webhook_warned_pids", set())
+    monkeypatch.setattr(scopes_service, "_private_sources_counted", False)
 
 
 @pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Scope sources on local disk and on 127.0.0.1 allowed, which the tests' git remotes are.
+    """Scope sources allowed wherever the tests' git remotes are, or a test says they are.
 
     The tests' git remotes are repositories on local disk (GitOrigin, plain
     paths) and servers on 127.0.0.1, which a scope's source may be only with
-    SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
-    tests of the refusals (scope_source_url_test,
-    scope_source_local_address_test) turn them off again.
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on, and
+    some tests name hosts on private addresses, which need
+    SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES. The tests of the refusals
+    (scope_source_url_test, scope_source_local_address_test,
+    scope_source_private_address_test) turn them off again.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", True)
 
 
 @pytest.fixture

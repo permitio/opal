@@ -94,6 +94,7 @@ from opal_server.scopes.source_url import (
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
+    checks_addresses,
     checks_redirects,
     connect_address,
     follow_no_redirects,
@@ -1226,11 +1227,11 @@ def _check_git_version() -> None:
 def _check_git_pins() -> None:
     """Warn when the git on PATH is older than PIN_GIT_VERSION.
 
-    In scopes mode, with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING
-    (once, see _git_pins) when the git on PATH is older than
-    PIN_GIT_VERSION.
+    In scopes mode, while the addresses of scope sources are checked
+    (checks_addresses): log a WARNING (once, see _git_pins) when the git on
+    PATH is older than PIN_GIT_VERSION.
     """
-    if opal_server_config.SCOPES and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
+    if opal_server_config.SCOPES and checks_addresses():
         _git_pins()
 
 
@@ -1260,7 +1261,8 @@ def _git_pins() -> bool:
             "{needed} or later takes it): scope sources over http(s) fetched "
             "with git are fetched from the addresses their names resolve to "
             "when git connects, not from the ones checked against "
-            "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES. Use git {needed} or later",
+            "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES and "
+            "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES. Use git {needed} or later",
             git=git,
             version=(
                 ".".join(map(str, version))
@@ -2221,7 +2223,7 @@ async def _follow_redirects(
             raise GitCliRefusedSourceError(
                 128,
                 f"fatal: the source's URL redirects to {host}, which is refused: {e}",
-            ) from None
+            ) from e
         except HostLookupError as e:
             raise GitCliLocalError(
                 128, f"fatal: the source's URL redirects to {host}, and {e}"
@@ -2455,7 +2457,7 @@ def pinned_resolve(
     name, and looks for git on PATH.
 
     Raises:
-        GitCliRefusedSourceError: the name resolves to a local address, or to
+        GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
         GitCliLocalError: the name could not be looked up (HostLookupError).
     """
@@ -2478,7 +2480,7 @@ def pinned_connect(url: str, resolved: ResolvedHosts | None = None) -> tuple[str
     the event loop: it may resolve the name.
 
     Raises:
-        GitCliRefusedSourceError: the name resolves to a local address, or to
+        GitCliRefusedSourceError: the name resolves to a refused address, or to
             none.
         GitCliLocalError: the name could not be looked up (HostLookupError).
     """

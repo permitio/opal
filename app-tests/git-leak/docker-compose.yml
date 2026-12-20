@@ -142,6 +142,9 @@ services:
       # real. A gate that waits for a hung clone itself to end must allow the
       # 50 s.
       OPAL_SCOPES_GIT_FETCH_TIMEOUT: "10"
+      # gitea and the blackhole are on this compose network, whose addresses are
+      # private: a scope's source may be on one only with this.
+      OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES: "true"
       OPAL_REDIS_URL: "redis://redis:6379"
       OPAL_BROADCAST_URI: "postgres://opal:opal@postgres:5432/opal"
       # Make the broadcaster reconnect fast + deterministic for the postgres-

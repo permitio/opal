@@ -415,8 +415,9 @@ class OpalServer:
         self._redis_db = RedisDB(opal_server_config.REDIS_URL)
         self._scopes = ScopeRepository(self._redis_db)
         logger.info("OPAL Scopes: server is connected to scopes repository")
-        if allowed_hosts() is None:
+        if opal_server_config.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES and allowed_hosts() is None:
             logger.warning(
+                "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on and "
                 "OPAL_SCOPES_GIT_ALLOWED_HOSTS is empty: a scope's source may be "
                 "on any host the server can reach, private addresses included "
                 "(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), so "

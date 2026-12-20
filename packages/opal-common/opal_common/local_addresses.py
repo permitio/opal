@@ -1,11 +1,13 @@
-"""Which hosts are the machine OPAL runs on, or its link.
+"""Which hosts are the machine OPAL runs on, its link, or a private network.
 
-OPAL refuses to fetch from them on behalf of whoever names the URL, unless
-the operator allows it: opal-server for a scope's policy source
+OPAL refuses to fetch from the first two on behalf of whoever names the URL,
+unless the operator allows it: opal-server for a scope's policy source
 (OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES), opal-client for a data source entry
 (OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES). Private ranges (10.0.0.0/8 and the
-like) are not local, but one may still be the machine's own address
-(is_own_address), which opal-client refuses on its policy store's port.
+like) are not local. opal-server refuses a scope's policy source on one
+(is_private_address), or on one of the machine's own addresses
+(is_own_address), unless OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on;
+opal-client refuses the machine's own only on its policy store's port.
 """
 
 import errno
@@ -41,6 +43,25 @@ _METADATA_ADDRESSES = frozenset(
         ipaddress.IPv4Address("168.63.129.16"),
     }
 )
+# The addresses networks use inside, and the internet does not route.
+_PRIVATE_NETWORKS = (
+    # Private use (RFC 1918)
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    # Shared by carrier-grade NATs (RFC 6598); cloud and overlay networks
+    # give it to pods and machines.
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    # Reserved (RFC 1112, section 4); cloud networks give it to pods.
+    ipaddress.IPv4Network("240.0.0.0/4"),
+    # Unique local (RFC 4193)
+    ipaddress.IPv6Network("fc00::/7"),
+    # Site-local, deprecated (RFC 3879)
+    ipaddress.IPv6Network("fec0::/10"),
+    # A network's own NAT64 prefix (RFC 8215), which can lead to any IPv4
+    # address the network reaches
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
 # What a resolver may read as an IPv4 address in one of inet_aton's forms
 # (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
 _INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
@@ -63,24 +84,55 @@ def is_local_host(host: str) -> bool:
     """
     if host in _LOCAL_NAMES or host.endswith(".localhost"):
         return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        if not _INET_ATON_CHARS.fullmatch(host):
-            return False
-        try:
-            address = ipaddress.IPv4Address(socket.inet_aton(host))
-        except OSError:
-            return False
-    if isinstance(address, ipaddress.IPv6Address):
-        carried = _carried_ipv4(address)
-        if carried is not None:
-            address = carried
+    address = host_address(host)
+    if address is None:
+        return False
     if isinstance(address, ipaddress.IPv4Address) and address in _THIS_NETWORK:
         return True
     if address in _METADATA_ADDRESSES:
         return True
     return address.is_loopback or address.is_link_local or address.is_unspecified
+
+
+def host_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The IP address a connection to ``host`` reaches, when ``host`` is one.
+
+    Args:
+        host: A host name or an IP address, as is_local_host takes it.
+
+    Returns:
+        The address, read in any form a resolver reads as one (inet_aton's
+        127.1), or the IPv4 address an IPv6 one carries (IPv4-mapped, NAT64's
+        well-known prefix, 6to4, IPv4-compatible); None for a host name.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if not _INET_ATON_CHARS.fullmatch(host):
+            return None
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    if isinstance(address, ipaddress.IPv6Address):
+        carried = _carried_ipv4(address)
+        if carried is not None:
+            return carried
+    return address
+
+
+def is_private_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether ``address`` is one that only a private network uses (_PRIVATE_NETWORKS).
+
+    A cloud metadata address can be one, and is local too (is_local_host).
+
+    Args:
+        address: An address as host_address gives it.
+
+    Returns:
+        Whether it is in a private range.
+    """
+    return any(address in network for network in _PRIVATE_NETWORKS)
 
 
 def _carried_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:

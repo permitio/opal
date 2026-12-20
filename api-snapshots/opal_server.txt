@@ -121,6 +121,7 @@ opal_server.config:OpalServerConfig.SCOPES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOWED_HOSTS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_SOURCES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_BASE_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_MAX_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_CLI_KILL_GRACE attribute
@@ -304,6 +305,7 @@ opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=...)
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute
 opal_server.git_fetcher:GitPolicyFetcher.repo_clone_path staticmethod function (base_dir, source)
 opal_server.git_fetcher:GitPolicyFetcher.repo_hash staticmethod function (url)
 opal_server.git_fetcher:GitPolicyFetcher.repo_locks attribute
@@ -710,11 +712,13 @@ opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_SOURCES_SETTING attribute
+opal_server.scopes.source_url:ALLOW_PRIVATE_ADDRESSES_SETTING attribute
 opal_server.scopes.source_url:HOST_PATTERN_PROBLEM attribute
 opal_server.scopes.source_url:HostLookupError class (Exception)
 opal_server.scopes.source_url:HostLookupError.__init__ function (host, error)
 opal_server.scopes.source_url:HostLookupError.error attribute
 opal_server.scopes.source_url:HostLookupError.host attribute
+opal_server.scopes.source_url:PrivateAddressRefusedError class (opal_server.scopes.source_url.ScopeSourceRefusedError)
 opal_server.scopes.source_url:ResolvedHosts class ()
 opal_server.scopes.source_url:ResolvedHosts.__init__ function (addresses=...)
 opal_server.scopes.source_url:ResolvedHosts.addresses attribute
@@ -730,6 +734,7 @@ opal_server.scopes.source_url:SourceUrl.kind attribute
 opal_server.scopes.source_url:SourceUrl.problem attribute
 opal_server.scopes.source_url:allowed_hosts function ()
 opal_server.scopes.source_url:check_stored_source function (url)
+opal_server.scopes.source_url:checks_addresses function ()
 opal_server.scopes.source_url:checks_redirects function (url)
 opal_server.scopes.source_url:classify_source_url function (url)
 opal_server.scopes.source_url:connect_address function (url, resolved=...)

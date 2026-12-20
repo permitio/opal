@@ -5,8 +5,9 @@ unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on; with SCOPES_GIT_ALLOWED_HOSTS
 set, a source on another host is refused. PUT /scopes answers 422 for such a
 source, and a stored scope with one is neither cloned nor fetched: the sync
 counts the failure, backs the source off and logs an ERROR that names the
-setting, and the sync pass goes on. With SCOPES_GIT_ALLOWED_HOSTS empty, a
-scopes server says at start that a source may be on any host it can reach.
+setting, and the sync pass goes on. With SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES
+on and SCOPES_GIT_ALLOWED_HOSTS empty, a scopes server says at start that a
+source may be on any host it can reach.
 
 Before each clone and fetch a stored source's host name is looked up: a
 name with no address is refused, while a lookup the resolver could not do
@@ -1618,16 +1619,28 @@ def _start_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: 
     ]
 
 
-def test_a_scopes_server_with_no_allowed_hosts_warns_at_start(
+def test_a_scopes_server_that_takes_any_host_warns_at_start(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Private addresses allowed, which conftest does, and no allowed hosts."""
     _allow_hosts(monkeypatch)
 
     [message] = _start_warnings(monkeypatch, tmp_path, scopes=True)
 
+    assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on" in message
     assert "any host the server can reach" in message
     assert "private addresses" in message
     assert "not fully trusted" in message
+
+
+def test_a_scopes_server_that_refuses_private_addresses_does_not_warn_at_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The default."""
+    _allow_hosts(monkeypatch)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+
+    assert _start_warnings(monkeypatch, tmp_path, scopes=True) == []
 
 
 @pytest.mark.parametrize(

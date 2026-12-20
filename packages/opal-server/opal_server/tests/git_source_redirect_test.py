@@ -1,6 +1,7 @@
 """The HTTP redirects of an http(s) scope source, followed by OPAL itself.
 
-With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off and SCOPES_GIT_ALLOWED_HOSTS
+With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES
+off and SCOPES_GIT_ALLOWED_HOSTS
 empty, before git runs OPAL asks the source for its refs (info/refs)
 with redirects off, connected to the checked address, its credentials
 sent only to the source's own host and port, and follows at most 5
@@ -31,19 +32,25 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     NoAuthData,
 )
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import ResolvedHosts
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
 from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.scope_fakes import RecordingPubSub, ScopeStore
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -239,6 +246,61 @@ async def test_a_redirect_to_a_local_address_is_refused(
     assert "/repo.git" not in message
     assert git_http.requests == []
     assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.parametrize("allow_local", [False, True])
+@pytest.mark.parametrize("host", ["10.0.0.5", "[::ffff:192.168.1.2]", "inside.example.test"])
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_private_address_is_refused(
+    *,
+    allow_local: bool,
+    host: str,
+    names: dict[str, str],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether or not local addresses are allowed: each of the two settings is checked alone."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    names["inside.example.test"] = "172.16.0.9"
+    redirector.routes["/repo.git" + _SUFFIX] = f"http://{host}/repo.git" + _SUFFIX
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError) as refused:
+        await fetcher._clone_measured()
+
+    message = str(refused.value)
+    assert host.strip("[]") in message
+    assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true" in message
+    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in message
+    assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_scope_redirected_to_a_private_address_is_in_the_start_count(
+    redirector: _Redirector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the scope redirected to a local address, which the setting would not allow."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    redirector.routes["/private.git" + _SUFFIX] = "http://10.0.0.5/repo.git" + _SUFFIX
+    redirector.routes["/local.git" + _SUFFIX] = "http://169.254.169.254/repo.git" + _SUFFIX
+    base = f"http://src.example.test:{redirector.port}"
+    scopes = [
+        Scope(scope_id=name, policy=_source(f"{base}/{name}.git")) for name in ("private", "local")
+    ]
+    service = ScopesService(
+        base_dir=tmp_path / "base",
+        scopes=cast(ScopeRepository, ScopeStore(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+
+    with capture_records() as logs:
+        await service.sync_scopes(run_due_repacks=False)
+
+    counts = [r for r in logs.emitted if "stored scopes are not cloned" in r["message"]]
+    assert [r["level"].name for r in counts] == ["ERROR"]
+    assert counts[0]["message"].startswith("1 of 2 stored scopes ")
 
 
 @pytest.mark.parametrize(
