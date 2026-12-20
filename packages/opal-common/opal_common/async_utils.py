@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -34,19 +35,31 @@ async def run_to_its_end[T](
     """Run ``func`` in an executor; a cancelled caller ends only once it has returned.
 
     Cancelling does not stop a thread: the caller keeps what it holds, such as a
-    lock, until the thread is done with what that guards.
+    lock, until the thread is done with what that guards. ``func`` that waits for
+    a free thread is dropped instead, and never runs.
 
     Args:
         func: The blocking function to run.
         on_cancel: Called on the event loop when the caller is cancelled, to
             have ``func`` return soon.
     """
+    # Taken once: by the thread that begins func, or by the cancel that drops it.
+    turn = threading.Lock()
+
+    def _begin() -> T:
+        if not turn.acquire(blocking=False):
+            raise asyncio.CancelledError
+        return func()
+
     # The executor's future, not a task: an event loop that closes cancels its
     # tasks, and a cancelled one would look done with its thread still running.
-    running = asyncio.get_running_loop().run_in_executor(None, func)
+    running = asyncio.get_running_loop().run_in_executor(None, _begin)
     try:
         await asyncio.wait({running})
     except asyncio.CancelledError:
+        if turn.acquire(blocking=False):
+            running.cancel()
+            raise
         if on_cancel is not None:
             on_cancel()
         while not running.done():

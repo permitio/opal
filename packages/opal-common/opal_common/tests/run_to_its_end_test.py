@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Never
 
 import pytest
@@ -48,3 +49,27 @@ async def test_a_cancelled_caller_has_the_work_stop_and_waits_for_it() -> None:
     lines = [r["message"] for r in captured.deployed if "cancelled task" in r["message"]]
     assert len(lines) == 1, lines
     assert lines[0].endswith("stopped"), lines
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_wait_for_work_that_has_not_begun() -> None:
+    """Every thread is busy with other work; this one then never runs."""
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    release = threading.Event()
+    other = loop.run_in_executor(None, release.wait, 30)
+    ran: list[str] = []
+    caller = asyncio.create_task(run_to_its_end(lambda: ran.append("the work")))
+    await asyncio.sleep(0)
+
+    caller.cancel()
+    await asyncio.wait({caller}, timeout=5)
+    ended_before_the_other = caller.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await other
+    await loop.run_in_executor(None, ran.append, "what comes after it")
+
+    assert ended_before_the_other
+    assert ran == ["what comes after it"]
