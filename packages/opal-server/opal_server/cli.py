@@ -9,7 +9,7 @@ import typer
 sys.path.append(str(Path(__file__).parent.parent.absolute()))
 
 from opal_common.cli.docs import MainTexts
-from opal_common.cli.typer_app import get_typer_app
+from opal_common.cli.typer_app import EngineType, get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.corn_utils import run_gunicorn, run_uvicorn, uvicorn_worker_count
 from opal_common.http_utils import redact_sensitive_text
@@ -24,7 +24,9 @@ app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
+def run(
+    engine_type: EngineType = typer.Option(EngineType.UVICORN, help="What serves the API"),
+) -> None:
     """Run the server as a daemon."""
     # Before an engine starts: each of several workers would log the refusal.
     refusal = server_start_refusal()
@@ -34,7 +36,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL Server (with {engine_type}) --")
 
-    if engine_type == "gunicorn":
+    if engine_type == EngineType.GUNICORN:
         app: FastAPI
         from opal_server.main import app  # noqa: PLC0415  # the import creates the app
 

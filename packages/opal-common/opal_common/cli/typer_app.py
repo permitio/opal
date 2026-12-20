@@ -1,5 +1,14 @@
+from enum import StrEnum
+
 import typer
 from opal_common.cli.commands import all_commands
+
+
+class EngineType(StrEnum):
+    """What ``run`` serves a package's app with: its ``--engine-type``."""
+
+    UVICORN = "uvicorn"
+    GUNICORN = "gunicorn"
 
 
 def get_typer_app() -> typer.Typer:

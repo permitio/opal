@@ -71,6 +71,7 @@ opal_common.authentication.revoked_token_ids module
 opal_common.authentication.revoked_token_ids:SETTING attribute
 opal_common.authentication.revoked_token_ids:parse_revoked_token_ids function (value)
 opal_common.authentication.revoked_token_ids:read_revoked_token_ids function (value)
+opal_common.authentication.revoked_token_ids:revoked_token_ids_refusal function (value)
 opal_common.authentication.signer module
 opal_common.authentication.signer:InvalidJWTCryptoKeysError class (opal_common.start_refusal.StartRefusedError)
 opal_common.authentication.signer:JWTSigner class (opal_common.authentication.verifier.JWTVerifier)
@@ -123,10 +124,14 @@ opal_common.cli.docs:MainTexts.__init__ function (first_line, name)
 opal_common.cli.docs:MainTexts.docs attribute
 opal_common.cli.docs:MainTexts.header attribute
 opal_common.cli.typer_app module
+opal_common.cli.typer_app:EngineType class (enum.StrEnum)
+opal_common.cli.typer_app:EngineType.GUNICORN attribute
+opal_common.cli.typer_app:EngineType.UVICORN attribute
 opal_common.cli.typer_app:get_typer_app function ()
 opal_common.confi module
 opal_common.confi.cli module
 opal_common.confi.cli:SettingOption class (click.Option)
+opal_common.confi.cli:SettingOption.get_help_extra function (ctx)
 opal_common.confi.cli:SettingOption.handle_parse_result function (ctx, opts, args)
 opal_common.confi.cli:create_click_cli function (confi_entries, callback)
 opal_common.confi.cli:get_cli_object_for_config_objects function (config_objects, typer_app=..., help=..., on_start=...)
@@ -357,6 +362,7 @@ opal_common.corn_utils:GunicornApp.options attribute
 opal_common.corn_utils:calc_default_number_of_workers function ()
 opal_common.corn_utils:run_gunicorn function (app, number_of_workers=..., host=..., port=..., **kwargs)
 opal_common.corn_utils:run_uvicorn function (app_path, number_of_workers=..., host=..., port=..., *, reload=..., **kwargs)
+opal_common.corn_utils:uvicorn_worker_count function (configured)
 opal_common.emport module
 opal_common.emport:ObjectUtils class ()
 opal_common.emport:ObjectUtils.get_class_members_who_derive_of classmethod function (obj, parent_class)

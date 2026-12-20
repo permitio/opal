@@ -881,6 +881,8 @@ names that are gone are under [Removed](#removed).
 - **`run` names its default engine `uvicorn`.** `opal-server run` and `opal-client run` gave
   `uvicron` as the default of `--engine-type` in their help, and printed `with uvicron` as they
   started, though they ran uvicorn. Both now say `uvicorn`.
+- **`run` refuses an unknown `--engine-type`.** Any name but `gunicorn`, such as a misspelled one,
+  started uvicorn. A name other than `uvicorn` or `gunicorn` is now a usage error (exit 2).
 - **opal-client derives its websocket URL from `OPAL_SERVER_URL` by changing the scheme only.**
   Without [`OPAL_SERVER_WS_URL`](/getting-started/configuration#opal_server_ws_url), a leading
   `http://` becomes `ws://` and `https://` becomes `wss://`. The client used to replace `http`

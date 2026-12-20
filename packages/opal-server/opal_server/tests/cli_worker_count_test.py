@@ -62,6 +62,18 @@ def test_no_engine_type_starts_uvicorn(
     assert gunicorn_starts == []
 
 
+def test_an_unknown_engine_type_is_refused(
+    uvicorn_workers: list[int], gunicorn_starts: list[tuple[object, ...]]
+) -> None:
+    """Mutation: any name but gunicorn's, such as a misspelled one, started uvicorn."""
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", "gunicron"])
+
+    assert result.exit_code == 2, result.output
+    assert "gunicron" in result.stderr
+    assert uvicorn_workers == []
+    assert gunicorn_starts == []
+
+
 @pytest.mark.parametrize("count", [1, 3])
 def test_set_worker_count_starts_that_many_workers(
     monkeypatch: pytest.MonkeyPatch, uvicorn_workers: list[int], count: int

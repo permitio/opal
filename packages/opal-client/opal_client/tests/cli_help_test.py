@@ -68,6 +68,19 @@ def test_no_engine_type_starts_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
     assert gunicorn_starts == []
 
 
+def test_an_unknown_engine_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: any name but gunicorn's, such as a misspelled one, started uvicorn."""
+    started: list[tuple[object, ...]] = []
+    for engine in ("run_uvicorn", "run_gunicorn"):
+        monkeypatch.setattr(corn_utils, engine, lambda *args, **_kwargs: started.append(args))
+
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", "gunicron"])
+
+    assert result.exit_code == 2, result.output
+    assert "gunicron" in result.stderr
+    assert started == []
+
+
 _PRINT_TOKEN = """
 import os
 from opal_client import cli

@@ -15,7 +15,7 @@ from opal_common.authentication.startup_check import (
     public_key_refusal,
 )
 from opal_common.cli.docs import MainTexts
-from opal_common.cli.typer_app import get_typer_app
+from opal_common.cli.typer_app import EngineType, get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 
@@ -27,7 +27,9 @@ app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
+def run(
+    engine_type: EngineType = typer.Option(EngineType.UVICORN, help="What serves the API"),
+) -> None:
     """Run the client as a daemon."""
     # Before an engine starts: each of several workers would log the refusal.
     # In the order the client checks them.
@@ -47,7 +49,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
         uvicorn_worker_count,
     )
 
-    if engine_type == "gunicorn":
+    if engine_type == EngineType.GUNICORN:
         app: FastAPI
         from opal_client.main import app  # noqa: PLC0415  # the import creates the client
 
