@@ -148,14 +148,15 @@ def test_offline_copy_indexes_existing_lists_only_within_their_length() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [1, 2, 3])
 
+    # as a PUT to OPA does, it inserts the value before the item that is there
     cache.set("/arr/1", 9)
-    cache.set("/arr/3", 4)
+    cache.set("/arr/4", 4)
     with capture_logs() as logs:
         cache.set("/arr/1000000", 5)
         cache.set("/arr/x", 6)
         cache.set("/arr/1000000/deep", 7)
 
-    assert cache.get_data() == {"arr": [1, 9, 3, 4]}
+    assert cache.get_data() == {"arr": [1, 9, 2, 3, 4]}
     assert len([line for line in logs.text if "WARNING" in line]) == 3
 
 

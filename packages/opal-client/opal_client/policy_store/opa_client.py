@@ -496,8 +496,8 @@ def _set_in_document(document: dict[str, Any], segments: list[str], value: objec
     """Writes ``value`` at ``segments`` the way OPA's PUT /v1/data does.
 
     A missing parent becomes an object; a numeric segment indexes only
-    an existing list, within its length (or appends at its length). No
-    list is created or grown to reach an index.
+    an existing list, within its length, and the value goes before the
+    item that is there. No list is created or grown to reach an index.
     """
     parent: Any = document
     for segment in segments[:-1]:
@@ -514,11 +514,7 @@ def _set_in_document(document: dict[str, Any], segments: list[str], value: objec
         parent[last] = value
         return
     if isinstance(parent, list):
-        index = _list_index(parent, last, allow_append=True)
-        if index == len(parent):
-            parent.append(value)
-        else:
-            parent[index] = value
+        parent.insert(_list_index(parent, last, allow_append=True), value)
         return
     msg = f"'{last}' is under a value that is not a document"
     raise ValueError(msg)
@@ -561,7 +557,7 @@ class OpaStaticDataCache:
         self.is_written = True
         patch = jsonpatch.JsonPatch(
             [
-                {**action, "path": _json_pointer(parse_action_path(path, action["path"]))}
+                {**action, "path": _json_pointer(parse_action_path(path, action.get("path", "")))}
                 for action in actions
             ]
         )
@@ -1266,7 +1262,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             if self._policy_data_cache:
                 self._policy_data_cache.patch(path, taken)
             for action in taken:
-                self._note_data_update(parse_action_path(path, action["path"]))
+                self._note_data_update(parse_action_path(path, action.get("path", "")))
             return response
 
     async def _patch_data(self, path: str, actions: object) -> Response:

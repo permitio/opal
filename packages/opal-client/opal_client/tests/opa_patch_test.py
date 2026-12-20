@@ -126,3 +126,14 @@ async def test_a_patch_the_copy_cannot_take_is_not_sent_to_opa_again(opa: _Opa) 
 
     assert opa.patches == [("/users", [{"op": "remove", "path": "/7"}])]
     assert _copy(client) == {"users": []}
+
+
+@pytest.mark.asyncio
+async def test_an_action_without_a_path_is_for_the_path_of_the_patch(opa: _Opa) -> None:
+    client = await _client_with(opa, {"users": ["alice"]})
+    action = {"op": "add", "value": ["bob"]}
+
+    await client.patch_policy_data([action], path="/users")
+
+    assert opa.patches == [("/users", [action])]
+    assert _copy(client) == {"users": ["bob"]}
