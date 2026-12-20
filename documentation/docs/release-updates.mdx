@@ -228,7 +228,9 @@ so the two need not change at the same time. Upgrade the servers first, then the
   offers only an `ssh-rsa` host key, which libgit2 accepted. A clone is stopped at
   `OPAL_SCOPES_GIT_CLONE_TIMEOUT` (by default 5 times `OPAL_SCOPES_GIT_FETCH_TIMEOUT`, 600
   seconds) and never lands, and the pre-fork preload waits for each clone: size startup probes
-  for it. A clone timeout below `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. See
+  for it. A stopped git gets
+  [`OPAL_SCOPES_GIT_CLI_KILL_GRACE`](/getting-started/configuration#opal_scopes_git_cli_kill_grace)
+  (5 seconds) to exit before it is killed. A clone timeout below `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. See
   [Upgrading from 0.9.x or a 0.10.0 release candidate](/overview/scopes#upgrading-from-0100).
 - **opal-common's `thread_worker` and `AsyncioEventLoopThread`.** Nothing in OPAL used them, and
   the class failed on every Python since 3.10. To run blocking work from async code use
@@ -248,13 +250,12 @@ so the two need not change at the same time. Upgrade the servers first, then the
 - **`OPAL_WS_LOCAL_URL`, `OPAL_WS_TOKEN` and `OPAL_DEFAULT_DATA_URL`.** Nothing in a running
   server or client read them. They were read only by opal-server's `setup_publisher_task` and
   `setup_webhook_listener` (also removed, with `opal_server.policy.webhook.listener`), and by
-  `DataFetcher.handle_urls` called without URLs. `DataFetcher` now takes only `entry_guard`, as a
-  keyword, and `handle_urls` requires its URLs. A deployment that still sets the variables starts
-  as before; the `--ws-local-url`, `--ws-token` and `--default-data-url` command-line options are
-  gone.
-- **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
-  `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
-  sets them starts as before.
+  `DataFetcher.handle_urls` called without URLs. `DataFetcher` now takes only `entry_guard` and
+  `one_attempt`, as keywords, and `handle_urls` requires its URLs. A deployment that still sets the
+  variables starts as before; the `--ws-local-url`, `--ws-token` and `--default-data-url`
+  command-line options are gone.
+- **`OPAL_LOG_SHOW_CODE_LINE` and `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH`.** Nothing in OPAL
+  read these settings. A deployment that still sets them starts as before.
 - **`opal-client`'s `--enable-datadog-apm` option.** opal-client never read it. With it on the
   command line, `opal-client` now does not start: remove it. `OPAL_ENABLE_DATADOG_APM` works as
   before: opal-server and the images' start script read it.
@@ -288,7 +289,8 @@ so the two need not change at the same time. Upgrade the servers first, then the
     `OpalClientConfig.ALLOWED_ORIGINS` is gone as well: OPAL reads
     `OpalCommonConfig.ALLOWED_ORIGINS`.
   - opal-server: `ServerRole` in `opal_server.config`, `OpalServerConfig.ALLOWED_ORIGINS` (OPAL
-    reads `OpalCommonConfig.ALLOWED_ORIGINS`), `root_dir` in `opal_server.cli`,
+    reads `OpalCommonConfig.ALLOWED_ORIGINS`), `OpalServerConfig.DATA_UPDATE_TRIGGER_ROUTE`,
+    `root_dir` in `opal_server.cli`,
     `GitCallback` and `PolicyFetcher.fetch` in `opal_server.git_fetcher`,
     `RedisDB.set_if_not_exists`, and the `excluded_scope_id` parameter of
     `find_scope_sharing_source` in `opal_server.scopes.purge`.
@@ -337,7 +339,7 @@ so the two need not change at the same time. Upgrade the servers first, then the
   `result` and `kid`: see
   [Token verification metric](/tutorials/monitoring_opal#token-verification-metric).
 - **With `OPAL_ALLOWED_ORIGINS=*` (the default), CORS answers allow no credentials**; list the origins to allow them. A bearer token in the `Authorization` header is unaffected. See [`OPAL_ALLOWED_ORIGINS`](/getting-started/configuration#opal_allowed_origins).
-- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all addresses 100, the next ones from it, or from all, get 429 in place of 401 until the oldest failure is a minute old. A webhook with the right secret is taken all the same. A server without a webhook secret is not affected. See [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address).
+- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all addresses 100, the next ones from it, or from all, get 429 in place of 401 until the oldest failure is a minute old. A webhook with the right secret is taken all the same. A server without a webhook secret is not affected. See [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address) and [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_total).
 - **An identical signed webhook delivery starts no new check.** With a webhook secret of the
   signature type (the default
   [`OPAL_POLICY_REPO_WEBHOOK_PARAMS`](/getting-started/configuration#opal_policy_repo_webhook_params)),
@@ -388,7 +390,7 @@ so the two need not change at the same time. Upgrade the servers first, then the
   with the WARNING `Not following a redirect from <url> to <redirect url>: <reason>` on each
   attempt: update alerts on that line.
 - **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
-- **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all, of at most 1024 characters each**; an unsubscribe and a publish are held to the same per-call limits, and their topics de-duplicated. A call past these is refused and closes the connection. See [`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics).
+- **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all, of at most 1024 characters each**; an unsubscribe and a publish are held to the same per-call limits, and their topics de-duplicated. A call past these is refused and closes the connection. See [`OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`](/getting-started/configuration#opal_pubsub_client_max_topics_per_subscribe), [`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics) and [`OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH`](/getting-started/configuration#opal_pubsub_client_max_topic_length).
 - **A `/ws` peer that leaves more than 64 MiB of messages unacknowledged is disconnected**, as one past `OPAL_PUBSUB_CLIENT_MAX_PENDING` messages is; a peer with nothing pending always gets the next message. See [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes).
 - **One WARNING and one close for a peer past its limit or its reply timeout.** A `/ws` peer past
   [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending)
@@ -462,7 +464,13 @@ so the two need not change at the same time. Upgrade the servers first, then the
   opens the records of earlier keys, for rotation. Off by default: turn it on once every replica
   runs 0.10.0, and with more than one replica in two rollouts. See
   [Encrypting the stored scopes](/overview/scopes#encrypting-the-stored-scopes).
-- **Clones that no stored scope uses are removed**: every 600 seconds the scopes leader removes such clones from `git_sources`, at most 16 a look, and none while more than half are unused or the store lists no scope. `OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL=0` turns it off. Deleting a scope also removes its clone's lock file, and the sweep removes the lock files of clones that are gone. See [Clones no scope uses](/overview/scopes#clones-no-scope-uses).
+- **Clones that no stored scope uses are removed**: every 600 seconds the scopes leader removes such clones from `git_sources`, at most 16 a look, and none while more than half ([`OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE`](/getting-started/configuration#opal_scopes_orphan_sweep_max_share)) are unused or the store lists no scope. `OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL=0` turns it off. Deleting a scope also removes its clone's lock file, and the sweep removes the lock files of clones that are gone. See [Clones no scope uses](/overview/scopes#clones-no-scope-uses).
+- **Scope clones are repacked.** Once a clone holds 50 pack files, the server merges them with
+  `git repack`. While it runs, it needs free disk for one more copy of the clone's packs, and
+  about 0.5 KB of the container's memory per object of the repository. See
+  [`OPAL_SCOPES_GIT_REPACK_PACK_LIMIT`](/getting-started/configuration#opal_scopes_git_repack_pack_limit)
+  and
+  [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout).
 - **`PUT /scopes` answers 422 for a branch name git does not take as a branch** (`x~1`, `-x`, `HEAD`) and for a scope id that holds `:data:` or `:policy:`, or ends in `:data` or `:policy`; `opal_common`'s `Scope` model refuses such an id too. A scope stored with one before is still read and served. See [Create or change a scope](/overview/scopes#use-a-rest-api-call-to-create-or-change-a-scope).
 - **A scope's data entries are published as `<scope_id>:data:<topic>`**, which its clients take, and a `PUT /scopes` that changes them publishes them, so every client of the scope fetches them at once. See [A scope's data sources](/overview/scopes#a-scopes-data-sources).
 - **One token holds at most a quarter of the policy requests a worker holds while a clone is made** (`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`), whichever of its scopes it asks for; its requests past that get the immediate 503 or 409. See [`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`](/getting-started/configuration#opal_scopes_policy_clone_wait_max_inflight).
@@ -578,7 +586,10 @@ so the two need not change at the same time. Upgrade the servers first, then the
   the start of other clients. It is empty by default, and has no effect with authentication off.
 - **The API docs pages pin their scripts.** The `/docs` and `/redoc` pages of opal-server and
   opal-client load their scripts and stylesheet by exact version with an integrity hash, and no
-  web font.
+  web font. [`OPAL_API_DOCS_ENABLED`](/getting-started/configuration#opal_api_docs_enabled)`=false`
+  turns the pages and `/openapi.json` off.
+- **opal-client leaves out the DEBUG logs of its websocket libraries**, as opal-server does:
+  [`OPAL_NO_RPC_LOGS`](/getting-started/configuration#opal_no_rpc_logs)`=false` shows them.
 - **An API policy bundle with a file whose path goes through a symlink in the bundle is refused**; the last policy stays served. See [Policy syncing from API](/tutorials/track_an_api_bundle_server).
 - **An API bundle server that reuses its checkout: delete the folder once after the upgrade.** With `OPAL_POLICY_REPO_REUSE_CLONE_PATH=true` (the server image sets it), the folder under `OPAL_POLICY_REPO_CLONE_PATH` is kept across restarts. Delete it once after the upgrade: the server builds it again from the next bundle. See [Policy syncing from API](/tutorials/track_an_api_bundle_server).
 - **`opal-client obtain-token` reads the master token from `--master-token` or `OPAL_MASTER_TOKEN`**, and `publish-data-update` its token from `--token` or `OPAL_CLIENT_TOKEN`; a token given as an argument still works, with a deprecation warning. See [Obtain the JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
@@ -715,6 +726,8 @@ names that are gone are under [Removed](#removed).
   - opal-common: `type` of confi's `FromStr` is `value_type`; `name` of
     `opal_common.logger.get_logger` is `_name`; `service_name` of `configure_apm` is
     `_service_name`.
+  - opal-client: `data` of `OpaStaticDataCache.patch` is `actions`. It takes the JSON patch's
+    operations as dicts, not as `JSONPatchAction` objects.
   - opal-server: `id` of `ScopeNotFoundError` is `scope_id`; `previous_head` of
     `NewCommitsCallbacks.on_update` is `old_head`; `subscriber_id` of `ClientTracker.on_subscribe`
     and `ClientTracker.on_unsubscribe` is `_subscriber_id`; `topics` of
@@ -802,7 +815,12 @@ names that are gone are under [Removed](#removed).
     `RedisBroadcastBackend.subscribe` and `RedisBroadcastBackend.unsubscribe` is `group`. Import
     `JWTAuthenticator` from `opal_common.authentication.deps`, not from `opal_server.debug_stats`,
     `opal_server.policy.bundles.api` or `opal_server.statistics`, and `Scope` from
-    `opal_common.schemas.scopes`, not from `opal_server.scopes.orphans`.
+    `opal_common.schemas.scopes`, not from `opal_server.scopes.orphans`. `CredentialsNotGivenError`,
+    `HostKeyRefusedError` and `git_cli_enabled` of `opal_server.git_fetcher` are gone. Import
+    `CloneTooLargeError` from `opal_server.git_cli`, `WEBHOOK_SECRET_MIN_CHARS` from
+    `opal_server.startup_checks`, `WATCHDOG_SCRIPT` and `live_members` from
+    `opal_common.git_utils.process_group`, and `stored_remote_url` from
+    `opal_common.git_utils.url_credentials`.
 
 #### Operations
 
