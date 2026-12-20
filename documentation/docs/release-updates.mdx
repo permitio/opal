@@ -979,6 +979,9 @@ names that are gone are under [Removed](#removed).
 - **Deleting a policy that OPA no longer has does not fail the update.** After a commit that deleted
   one file and broke another, every later policy update was reported as failed, the one that fixed
   the broken file included, until the client was restarted.
+- **A commit that deletes a policy module and the modules that use it is applied.** OPA refuses to
+  delete a module that another one still uses, and the update failed when the bundle named that
+  module first.
 - **A policy that cedar-agent refuses fails the policy update.** opal-client reported such a policy as
   loaded, with nothing in its log, while the agent had no policy for that file or an old one. It now
   logs the agent's reply as an ERROR, applies the rest of the bundle and reports the update as

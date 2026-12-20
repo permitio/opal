@@ -291,6 +291,7 @@ opal_client.engine.runner:OpaRunner class (opal_client.engine.runner.PolicyEngin
 opal_client.engine.runner:OpaRunner.PANIC_DETECTION_SUBSTRINGS attribute
 opal_client.engine.runner:OpaRunner.__init__ function (options=..., piped_logs_format=...)
 opal_client.engine.runner:OpaRunner.get_arguments function ()
+opal_client.engine.runner:OpaRunner.get_environment function ()
 opal_client.engine.runner:OpaRunner.get_executable_path function ()
 opal_client.engine.runner:OpaRunner.handle_log_line async function (line)
 opal_client.engine.runner:OpaRunner.health_check async function ()

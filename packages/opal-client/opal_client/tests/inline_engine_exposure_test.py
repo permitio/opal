@@ -436,7 +436,7 @@ def _health_status(host: str, port: int, timeout: float) -> int:
 
 @contextlib.contextmanager
 def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
-    """Runs the real opa with the argv the client builds for ``options``.
+    """Runs the real opa with the argv and the environment the client builds for ``options``.
 
     It runs on ``port`` instead of the configured one so that nothing else in the suite
     collides with it.
@@ -446,14 +446,15 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
     """
     (addr,) = _opa_addr_arguments(options)
     host = addr.removeprefix("--addr=").rpartition(":")[0]
-    arguments = [
-        f"--addr={host}:{port}" if arg == addr else arg
-        for arg in OpaRunner(options=options).get_arguments()
-    ]
+    runner = OpaRunner(options=options)
+    arguments = [f"--addr={host}:{port}" if arg == addr else arg for arg in runner.get_arguments()]
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
         process = subprocess.Popen(
-            [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT
+            [OPA_BINARY, *arguments],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=runner.get_environment(),
         )
         try:
             deadline = time.monotonic() + 10

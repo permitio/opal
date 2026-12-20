@@ -135,6 +135,24 @@ def _error_reply_detail(body: str) -> object:
     return text
 
 
+def _refused_for_package(response: Response) -> bool:
+    """Whether OPA refused the request since it protects the module's package.
+
+    From 1.23.3 on, it protects ``system`` and all below it from its Policy API.
+    """
+    return (
+        response.status_code == status.HTTP_400_BAD_REQUEST
+        and b"access to protected packages" in bytes(response.body)
+    )
+
+
+def _how_to_allow(package: str | None) -> str:
+    return (
+        f'add "{package}" to server.apis.policy.allowed_packages in the OPA configuration file '
+        "and restart OPA"
+    )
+
+
 async def _refuse_other_statuses(
     raw_response: aiohttp.ClientResponse, accepted_status_codes: list[int]
 ) -> None:
@@ -406,6 +424,7 @@ class OpaTransactionLogPolicyWriter:
         self._store = policy_store
         self._policy_id = policy_id
         self._policy_template = policy_template
+        self._is_refused = False
 
     @staticmethod
     def _format_with_json(template: str, **kwargs: object) -> str:
@@ -441,7 +460,24 @@ class OpaTransactionLogPolicyWriter:
             transaction_policy_statistics=state.transaction_policy_statistics,
         )
         # set_policy would repeat the write with a state that can be out of date by then
-        return await self._store._put_policy(self._policy_id, policy_code)  # noqa: SLF001
+        response = await self._store._put_policy(self._policy_id, policy_code)  # noqa: SLF001
+        if response is None or response.status_code == status.HTTP_200_OK:
+            self._is_refused = False
+        elif not self._is_refused:
+            # once, and not again at each transaction
+            self._is_refused = True
+            advice = (
+                f". To let OPA take it, {_how_to_allow(get_rego_package(policy_code))}"
+                if _refused_for_package(response)
+                else ""
+            )
+            logger.error(
+                "OPA refused the health check policy, so data.system.opal is missing or out of "
+                "date: {answer}{advice}",
+                answer=_error_reply_detail(bytes(response.body).decode()),
+                advice=advice,
+            )
+        return response
 
 
 def _list_index(document: list[Any], segment: str, *, allow_append: bool) -> int:
@@ -878,6 +914,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         opa_response,
                         accepted_status_codes=[
                             status.HTTP_200_OK,
+                            # No point in immediate retry: another module still needs it, or OPA
+                            # protects its package
+                            status.HTTP_400_BAD_REQUEST,
                             status.HTTP_404_NOT_FOUND,
                         ],
                     )
@@ -964,10 +1003,28 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
             ops = failed_ops  # retry failed ops
 
+    async def _set_module(self, module_id: str, code: str) -> Response | None:
+        """Write a module; if OPA refuses it for its package, the answer says what to do."""
+        response = await self.set_policy(policy_id=module_id, policy_code=code)
+        if response is None or not _refused_for_package(response):
+            return response
+        package = get_rego_package(code)
+        return Response(
+            status_code=response.status_code,
+            content=f"OPA protects the package of the policy module {module_id} (package "
+            f"{package}) from its Policy API. Load the module when OPA starts (for the inline "
+            'OPA, "files" in OPAL_INLINE_OPA_CONFIG) and list it in '
+            f"OPAL_POLICY_STORE_POLICY_PATHS_TO_IGNORE, or {_how_to_allow(package)}",
+        )
+
     async def _delete_bundle_module(self, module_id: str) -> Response | None:
         """Delete a module a bundle no longer has; one OPA does not have is deleted already."""
         response = await self.delete_policy(policy_id=module_id)
-        if response is not None and response.status_code == status.HTTP_404_NOT_FOUND:
+        if response is None or response.status_code == status.HTTP_404_NOT_FOUND:
+            return None
+        if _refused_for_package(response):
+            # OPA takes no such module from a bundle, so it is one that OPA loaded when it started
+            logger.info("OPA keeps the policy module {}, which it loaded at its start", module_id)
             return None
         return response
 
@@ -983,9 +1040,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
                 [
-                    functools.partial(
-                        self.set_policy, policy_id=module.path, policy_code=module.rego
-                    )
+                    functools.partial(self._set_module, module.path, module.rego)
                     for module in BundleUtils.sorted_policy_modules_to_load(bundle)
                 ]
                 + [
@@ -1009,9 +1064,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
                 [
-                    functools.partial(
-                        self.set_policy, policy_id=module.path, policy_code=module.rego
-                    )
+                    functools.partial(self._set_module, module.path, module.rego)
                     for module in BundleUtils.sorted_policy_modules_to_load(bundle)
                 ]
                 + [
@@ -1466,7 +1519,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         await OpaClient._attempt_operations_with_postponed_failure_retry(
             [
-                functools.partial(self.set_policy, policy_id=module_id, policy_code=raw)
+                functools.partial(self._set_module, module_id, raw)
                 for module_id, raw in import_data["policies"].items()
             ]
         )

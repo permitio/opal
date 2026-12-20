@@ -11,6 +11,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine
 from http import HTTPStatus
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Self, override
 from urllib.parse import urlsplit
 
@@ -766,6 +767,8 @@ class OpaRunner(PolicyEngineRunner):
     """Runs OPA in a supervised subprocess."""
 
     PANIC_DETECTION_SUBSTRINGS: ClassVar[list[bytes]] = [b"go/src/runtime/panic.go"]
+    # the package of engine/healthcheck/opal.rego
+    _ALLOW_HEALTH_CHECK_POLICY = "server.apis.policy.allowed_packages={system.opal}"
 
     def __init__(
         self,
@@ -876,6 +879,38 @@ class OpaRunner(PolicyEngineRunner):
             args.extend(self._options.files)
 
         return args
+
+    @override
+    def get_environment(self) -> dict[str, str]:
+        """The engine's environment, with the setting that lets OPA take the health check policy.
+
+        From 1.23.3 on, OPA refuses a module in a ``system`` package on its Policy API unless its
+        configuration allows the package: whoever may write policies could otherwise replace
+        OPA's own authorization policy. OPA reads the setting from OPA_RUN_SET, next to the
+        operator's own there, which a ``--set`` argument would turn off.
+        """
+        environment = super().get_environment()
+        if (
+            opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED
+            and not self._operator_allows_packages(environment)
+        ):
+            settings = environment.get("OPA_RUN_SET")
+            environment["OPA_RUN_SET"] = ",".join(
+                filter(None, [settings, self._ALLOW_HEALTH_CHECK_POLICY])
+            )
+        return environment
+
+    def _operator_allows_packages(self, environment: dict[str, str]) -> bool:
+        """Whether OPA is given a list of allowed packages already, which another would replace."""
+        if "allowed_packages" in environment.get("OPA_RUN_SET", ""):
+            return True
+        config_file = self._options.config_file or environment.get("OPA_RUN_CONFIG_FILE", "")
+        if not config_file:
+            return False
+        try:
+            return "allowed_packages" in Path(config_file).read_text(errors="replace")
+        except OSError:
+            return False  # OPA does not start without the file, and says so
 
     @staticmethod
     def setup_opa_runner(
