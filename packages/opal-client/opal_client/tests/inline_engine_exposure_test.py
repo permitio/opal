@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import ipaddress
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -40,7 +41,16 @@ from typing import Any, Literal
 import pytest
 from opal_client.config import OpalClientConfig, opal_client_config
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
-from opal_client.engine.runner import CedarRunner, OpaRunner, PolicyEngineRunner
+from opal_client.engine.runner import (
+    _SECRET_NAME_ENDINGS,
+    _SECRET_NAME_PREFIX,
+    _SECRET_NAME_SUFFIXES,
+    _SECRET_NAME_WORDS,
+    _SECRET_NAMES,
+    CedarRunner,
+    OpaRunner,
+    PolicyEngineRunner,
+)
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
 from opal_common.tests.keyless_start import free_port
@@ -57,6 +67,8 @@ type _AddressInfo = list[
         tuple[str, int, int, int] | tuple[int, bytes],
     ]
 ]
+
+_DOCS = Path(__file__).resolve().parents[4] / "documentation" / "docs" / "getting-started"
 
 #: The address that means every interface, as the expected value of a test.
 EVERY_INTERFACE = "0.0.0.0"  # noqa: S104  # an expected argument, not a socket bound here
@@ -238,6 +250,45 @@ async def test_listed_names_reach_the_engine_anyway(
 
 def test_nothing_passes_through_by_default() -> None:
     assert opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH == []
+
+
+def _section(page: Path, start: str, end: str) -> str:
+    text = page.read_text()
+    begin = text.index(start)
+    return text[begin : text.index(end, begin)]
+
+
+@pytest.mark.parametrize("text", ["setting", "reference", "runner-parameters"])
+def test_the_docs_name_every_kind_of_variable_that_is_withheld(text: str) -> None:
+    described = {
+        "setting": lambda: opal_client_config.entries["INLINE_ENGINE_ENV_PASSTHROUGH"].description,
+        "reference": lambda: _section(
+            _DOCS / "configuration.mdx",
+            "#### OPAL_INLINE_ENGINE_ENV_PASSTHROUGH\n",
+            "\n#### OPAL_INLINE_CEDAR_CONFIG\n",
+        ),
+        "runner-parameters": lambda: _section(
+            _DOCS / "running-opal" / "run-opal-client" / "opa-runner-parameters.mdx",
+            "A variable looks like a credential, case aside, when:",
+            "If OPA needs a withheld variable",
+        ),
+    }[text]()
+    names = [
+        *_SECRET_NAME_WORDS,
+        *_SECRET_NAME_ENDINGS,
+        *(f"_{suffix}" for suffix in _SECRET_NAME_SUFFIXES),
+        _SECRET_NAME_PREFIX,
+        *sorted(_SECRET_NAMES),
+        "?token=",
+    ]
+
+    assert described is not None
+    missing = [
+        name
+        for name in names
+        if not re.search(rf"(?<![A-Z_]){re.escape(name)}(?![A-Z_])", described)
+    ]
+    assert missing == []
 
 
 def _client_config(monkeypatch: pytest.MonkeyPatch, **env: str) -> OpalClientConfig:

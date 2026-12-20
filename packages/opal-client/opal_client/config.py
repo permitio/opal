@@ -292,14 +292,15 @@ class OpalClientConfig(Confi):
         description="Names of environment variables the inline policy engine (OPA or "
         "the Cedar agent) gets although they are withheld by default. Withheld are "
         "OPAL_* variables and, case aside, variables that look like credentials: a "
-        "name that is or ends in _KEY, _APIKEY, _TOKEN, _SECRET(S) or "
-        "_CREDENTIAL(S); a name that ends in PASSWORD, PASSWD, PASSPHRASE or "
+        "name that is, or ends in _ and, KEY, APIKEY, TOKEN, SECRET, SECRETS, "
+        "CREDENTIAL, CREDENTIALS, JWT, DSN or CONNECTION_STRING (PDP_API_KEY, "
+        "SENTRY_DSN); a name that ends in PASSWORD, PASSWORDS, PASSWD, PASSPHRASE or "
         "WEBHOOK_URL whatever comes before (PGPASSWORD, SLACK_WEBHOOK_URL); a name "
         "that ends in _PW, _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS, _KEY_PEM or "
         "_SECRET_VALUE; a name that starts with SECRET_; AUTHORIZATION, "
-        "DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN; and a value holding a "
-        "URL with user info (user:password@ or token@), the proxy variables aside. "
-        "Comma-separated.",
+        "DATABASE_URL, REDIS_URI and REDIS_URL; and a value holding a URL with a "
+        "credential, as user info (user:password@ or token@) or in a parameter "
+        "(?token=, &sig=), the proxy variables aside. Comma-separated.",
     )
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
