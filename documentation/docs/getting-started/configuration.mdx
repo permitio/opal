@@ -2063,13 +2063,16 @@ Retry options when connecting to the base data source (e.g., an external API ser
 These are the attempts of one fetch. When all of them fail, or the policy store cannot be reached, the client logs a WARNING and tries the entry again after a wait that grows from about 15 seconds up to 2 minutes, with one request each time, until the entry is saved or a newer update of the same path, or of a parent path, replaces it:
 
 - **What is newer stays.** A newer update of a part of the entry's data is applied at once, and the client puts it into the entry's data before it writes that, so the policy store never goes back to an older value. The client cannot tell whether the source has a newer `PATCH` in its document by then: one that adds to a list would add its item a second time.
-- **A `PATCH` waits for an earlier `PATCH` of the same data** that is not saved yet, as the order of two patches can matter. Nothing else waits. A `PATCH` that the policy store refuses is tried again only while an earlier entry, which may bring the data it lacks, is not saved yet.
-- **A `PATCH` that comes from a `url` is fetched again for ten minutes**, counted from when it came. A document (`PUT`) is fetched again for as long as it takes.
+- **A `PATCH` waits for an earlier `PATCH` of the same data** that is not saved yet, as the order of two patches can matter. Nothing else waits. When the earlier one cannot be fetched, or the policy store refuses it, the others wait until ten minutes after it came, and are then applied without it.
+- **A `PATCH` that the policy store refuses** may lack data that an earlier entry, not saved yet, will bring. It is tried again each time such an entry is saved or given up, and is given up when none is left.
+- **A `PATCH` that an update names by `url` is fetched again for ten minutes**, counted from when it came. A document (`PUT`), and a `PATCH` of the data sources configuration, is fetched again for as long as it takes.
+- **Entries are fetched again five at a time**, and two at a time from one host, so a source that does not answer does not hold back the others.
 - **A `PATCH` is not sent twice when that could change the data twice.** When the policy store's answer is lost, it may have applied the patch. The client sends the patch again only if it just sets keys of objects. One that removes something, or adds to a list, is given up.
 - **What is not tried again:** an entry that the client refuses, one whose `config` its fetch provider does not take, one whose source answers with a 4xx status other than 408, 425 and 429, and one that the policy store refuses.
-- **How much may wait:** 1000 entries, not counting the documents of the data sources configuration, and 32 MiB of data, with the newer updates that are kept for them. Over that, the client gives up the oldest entry whose source does not answer. It gives up an entry whose data it already has, such as one with inline `data`, only over twice these limits.
+- **How much may wait:** 1000 entries and 32 MiB of data, with the newer updates that are kept for them, but without the entries of the data sources configuration and their own data. Over that, the client gives up the oldest entry whose source does not answer. It gives up an entry whose data it already has, such as one with inline `data`, only over twice these limits.
+- **An entry of the data sources configuration is not given up for that**, as no update would bring it. When it is the oldest, the client gives up the newer updates that it keeps for it: they stay in the policy store until the entry's own data replaces them. One WARNING names the entry (`will replace the newer updates`).
 
-For each entry it gives up, the client logs one WARNING with the entry's url and path and the reason (`is not tried again`). An update of data that the data sources configuration does not cover must then be sent again.
+For each entry it gives up, the client logs one WARNING with the entry's url and path and the reason (`is not tried again`). After either WARNING, an update of data that the data sources configuration does not cover must be sent again.
 
 #### OPAL_DATA_STORE_CONN_RETRY
 

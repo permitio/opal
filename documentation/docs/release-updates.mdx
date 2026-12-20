@@ -1355,10 +1355,10 @@ names that are gone are under [Removed](#removed).
   [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)
   or a certificate that does not verify; only a first load that
   [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources)
-  waits for is repeated after any answer. A data entry saved late never overwrites a newer update:
-  the client puts what is newer into it first. A `PATCH` that comes from a `url` is fetched again for
-  ten minutes only, and one that adds to a list or removes something is not sent again when the
-  policy engine's answer was lost. One WARNING says that the retries start (`fetching it again`), one
+  waits for is repeated after any answer. A data entry saved late does not overwrite a newer
+  update: the client puts what is newer into it first, up to 32 MiB. A `PATCH` that an update names
+  by `url` is fetched again for ten minutes only, and one that adds to a list or removes something is
+  not sent again when the policy engine's answer was lost. One WARNING says that the retries start (`fetching it again`), one
   names each data entry that the client gives up (`is not tried again`), and an update with callbacks
   is reported once more when its entry is saved at last. After a restart of the policy engine, the
   client also asks for its data sources configuration until the server answers. The ERROR lines `Timeout while fetching url`, `Failed to

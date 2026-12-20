@@ -4,11 +4,14 @@ The policy store must end as if each entry had been saved when it came, and must
 older value after a newer one. So:
 
 - An entry that was not saved is *late*, until it is saved, until newer data that was saved
-  replaces all it writes, or until the client gives it up.
+  replaces all it writes, or until the client gives it up. It gives up no entry of the data
+  sources configuration for the time or the room it takes, as no update would bring it.
 - A newer entry is saved at once. While an older one that is late could undo it, its data is kept,
   and put into what the older one writes before that is written: see ``Write.merged``.
 - Only a patch waits, for an older patch of the same data that is late. It may add to a list, or
-  remove an item by its place, which is right only in the order the patches came.
+  remove an item by its place, which is right only in the order the patches came. It waits until
+  ten minutes after the older one came, if that cannot be fetched or the store refuses it: what
+  it lacks may never come.
 
 The caller holds the lock of an entry's path when it passes the entry here, so entries that
 overlap come one at a time.
@@ -36,10 +39,11 @@ if TYPE_CHECKING:
 
     from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 
-#: How many entries may be late at once, besides the documents of the data sources configuration,
-#: which are as many as it has. Each may hold its data, and a long outage can bring any number.
+#: How many entries may be late at once, besides those of the data sources configuration, which
+#: are as many as it has. Each may hold its data, and a long outage can bring any number.
 MAX_LATE_ENTRIES = 1000
-#: How much data, as JSON, is kept for entries that are late: their own, and newer data.
+#: How much data, as JSON, is kept for entries that are late: newer data, and their own, but for
+#: those of the data sources configuration.
 MAX_KEPT_BYTES = 32 * 1024 * 1024
 # how many times as much there may be before an entry whose data is here is given up: it may
 # have waited for a source that was given up, and need no more than the time to be saved
@@ -290,12 +294,18 @@ class PendingEntry:
     write: Write
     # the load of the data sources configuration it came in, if it came in one
     config_load: int | None = None
-    # when the client gives it up if it is not fetched by then, on the event loop's clock
-    fetch_deadline: float | None = None
+    # for a patch, until when later ones wait for it, on the event loop's clock
+    deadline: float | None = None
+    # whether the store refused it
+    refused: bool = False
+    # its order when its data was fetched: what is newer than that, the data may lack
+    fetched_order: int = 0
     # set once the first report of its update was sent
     reported: asyncio.Event = field(default_factory=asyncio.Event)
-    # set while no later patch waits for it: the store refused it, or it is late no more
+    # set once no later patch waits for it
     passed: asyncio.Event = field(default_factory=asyncio.Event)
+    # set when an older entry of the same data is late no more
+    older_gone: asyncio.Event = field(default_factory=asyncio.Event)
     # whether the log says that it is fetched again
     announced: bool = False
     retries: int = 0
@@ -316,25 +326,16 @@ class PendingEntry:
             return self.entry.data
         return json.loads(self.write.text or "")
 
-    def hold(self, data: object) -> None:
-        """Keeps its data, now that it came: there is nothing left to fetch."""
-        self.write.hold(data)
-        self.fetch_deadline = None
-
     @property
-    def refused(self) -> bool:
-        """Whether the store refused it, which an older entry that is late may change."""
-        return self.passed.is_set() and not self.gone.is_set()
-
-    @property
-    def is_document_of_configuration(self) -> bool:
-        """Whether it is an entry of the data sources configuration, and no patch."""
-        return self.config_load is not None and not self.write.is_patch
+    def time_limit(self) -> float | None:
+        """Its deadline, while it keeps later patches waiting for more than the store."""
+        is_stuck = self.refused or not self.is_fetched
+        return self.deadline if is_stuck and not self.passed.is_set() else None
 
     @property
     def kept_bytes(self) -> int:
         """How much data the client keeps for it alone."""
-        if self.is_document_of_configuration or self.write.text is None:
+        if self.config_load is not None or self.write.text is None:
             return 0
         return len(self.write.text)
 
@@ -347,6 +348,11 @@ class PendingEntry:
         return self.entry.data is None and (
             self.entry is other.entry or (not self.write.is_patch and self.entry == other.entry)
         )
+
+
+def _is_waited_for(late: PendingEntry) -> bool:
+    """Whether later patches of the same data wait for it."""
+    return late.write.is_patch and not late.passed.is_set()
 
 
 class PendingEntries:
@@ -383,14 +389,11 @@ class PendingEntries:
         return [write for write in self._saved if item in write.older]
 
     def patch_before(self, item: PendingEntry) -> PendingEntry | None:
-        """The late patch that ``item``, a patch, must be applied after, if there is one.
-
-        A patch that the store refused holds back no other: what it lacks may never come.
-        """
-        if not item.write.is_patch or item.refused:
+        """The late patch that ``item``, a patch, must be applied after, if there is one."""
+        if not item.write.is_patch:
             return None
-        patches = [late for late in self.older_than(item) if late.write.is_patch]
-        return next((late for late in reversed(patches) if not late.refused), None)
+        older = reversed(self.older_than(item))
+        return next((late for late in older if _is_waited_for(late)), None)
 
     def keep(self, item: PendingEntry) -> None:
         """Makes ``item`` late, in place of an older one that makes the same fetch."""
@@ -434,23 +437,43 @@ class PendingEntries:
         dropped = set(items).intersection(self._late)
         if not dropped:
             return
-        self._late = [late for late in self._late if late not in dropped]
-        for write in self._saved:
-            write.older -= dropped
-        self._saved = [write for write in self._saved if write.older]
+        self._take_out(dropped)
         for item in dropped:
             item.gone.set()
             item.passed.set()
             if item.task is not None and item.task is not asyncio.current_task():
                 item.task.cancel()
 
-    def one_too_many(self) -> PendingEntry | None:
-        """The entry to give up, when more is kept than may be.
+    def make_newest(self, item: PendingEntry) -> None:
+        """Has a late entry count as if it came now: nothing waits for it, or is kept for it."""
+        self._take_out({item})
+        item.write.order = self.next_order()
+        if item.entry.data is None:
+            # what it fetched may lack the newer data
+            item.write.text = None
+        item.refused = False
+        item.passed.set()
+        self._late.append(item)
 
-        It is the oldest whose source did not answer. An entry whose data is here is given up
+    def _take_out(self, items: set[PendingEntry]) -> None:
+        self._late = [late for late in self._late if late not in items]
+        for late in self._late:
+            if late.refused and any(
+                item.write.order < late.write.order and item.write.overlaps(late.write)
+                for item in items
+            ):
+                late.older_gone.set()
+        for write in self._saved:
+            write.older -= items
+        self._saved = [write for write in self._saved if write.older]
+
+    def one_too_many(self) -> PendingEntry | None:
+        """The entry that too much is kept for, when more is kept than may be.
+
+        It is the oldest whose source did not answer. An entry whose data is here is named
         only when there is still far too much with no such source left.
         """
-        counted = [late for late in self._late if not late.is_document_of_configuration]
+        counted = [late for late in self._late if late.config_load is None]
         kept_bytes = sum(late.kept_bytes for late in self._late) + sum(
             len(write.text or "") + _WRITE_BYTES for write in self._saved
         )
@@ -469,13 +492,11 @@ class PendingEntries:
     def _late_with_data(self) -> list[PendingEntry]:
         """The late entries that data is kept for: their own, newer data, or later patches."""
         with_newer = set[PendingEntry]().union(*(write.older for write in self._saved))
-        patches = [late.write for late in self._late if late.write.is_patch and late.is_fetched]
+        waited_for = {self.patch_before(late) for late in self._late if late.kept_bytes}
         return [
             late
             for late in self._late
-            if late.kept_bytes
-            or late in with_newer
-            or (late.write.is_patch and any(late.write.overlaps(patch) for patch in patches))
+            if late.kept_bytes or late in with_newer or late in waited_for
         ]
 
     def start_config_load(self) -> int:

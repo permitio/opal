@@ -2,12 +2,13 @@ import asyncio
 import hashlib
 import json
 import uuid
-from contextlib import AbstractAsyncContextManager, nullcontext, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from functools import partial
 from http import HTTPStatus
 from itertools import count
 from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import unquote
+from weakref import WeakValueDictionary
 
 import aiohttp
 from aiohttp.client import ClientError, ClientSession
@@ -62,7 +63,7 @@ from opal_common.utils import get_authorization_header
 from pydantic_core import to_jsonable_python
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncGenerator, Sequence
     from types import TracebackType
 
     from fastapi_websocket_pubsub import PubSubClient
@@ -76,8 +77,11 @@ if TYPE_CHECKING:
 
 #: How many entries that were not saved are fetched again at once.
 _RETRIES_AT_ONCE = 5
-#: How long a patch is fetched again. Later patches of the same data wait for it.
-_PATCH_FETCH_SECONDS = 600
+#: How many of them from one host: one that does not answer must not hold back the others.
+_RETRIES_OF_ONE_HOST = 2
+#: How long after it came later patches of the same data wait for a patch that cannot be fetched,
+#: or that the store refuses.
+_PATCH_WAIT_SECONDS = 600
 #: How long ``stop`` waits for the updates that are being saved.
 _STOP_SECONDS = 3
 
@@ -245,6 +249,8 @@ class DataUpdater:
         # a slot for it: whoever waits longest goes first.
         self._pending = PendingEntries()
         self._retry_slots = asyncio.Semaphore(_RETRIES_AT_ONCE)
+        # by host and port, while a retry there runs or waits
+        self._host_slots = WeakValueDictionary[str, asyncio.Semaphore]()
         # Loads all data sources again, while that is due: unless another load is made
         # after the one that was the last when this was asked for
         self._reload_task: asyncio.Task[None] | None = None
@@ -385,20 +391,15 @@ class DataUpdater:
         Args:
             reason (str): Why, for the log.
         """
-        if self._start_reload():
-            logger.warning(
-                "{reason}: loading all data sources again. An update of data that the data "
-                "sources configuration does not cover must be sent again.",
-                reason=reason,
-            )
-
-    def _start_reload(self) -> bool:
-        """Starts to load all data sources again, unless that is under way."""
         self._load_before_reload = self._pending.config_load
         if self._stopping or (self._reload_task is not None and not self._reload_task.done()):
-            return False
+            return
+        logger.warning(
+            "{reason}: loading all data sources again. An update of data that the data sources "
+            "configuration does not cover must be sent again.",
+            reason=reason,
+        )
         self._reload_task = asyncio.create_task(self._reload())
-        return True
 
     async def _reload(self) -> None:
         """Loads all data sources again, if nothing else did, until the server answers."""
@@ -874,8 +875,8 @@ class DataUpdater:
             config_load=config_load,
             reported=reported,
         )
-        if item.write.is_patch and entry.data is None:
-            item.fetch_deadline = asyncio.get_running_loop().time() + _PATCH_FETCH_SECONDS
+        if item.write.is_patch:
+            item.deadline = asyncio.get_running_loop().time() + _PATCH_WAIT_SECONDS
         if self._pending.patch_before(item) is not None:
             self._keep_late(item)
             return not_fetched("an earlier update of the same data is not saved yet")
@@ -970,10 +971,8 @@ class DataUpdater:
         It may take later what it refused while an older entry is late: a patch may change
         data that is not there yet.
         """
-        if store_may_recover(error):
-            item.passed.clear()
-        else:
-            item.passed.set()
+        item.refused = not store_may_recover(error)
+        item.older_gone.clear()
         item.write.know(data)
         if item.refused and not (
             self._pending.older_than(item) or self._holds_back_ready(item.entry)
@@ -984,7 +983,7 @@ class DataUpdater:
             self._give_up(item, "the policy store may have it, as only the answer was lost")
             return
         if item.write.is_patch and not item.is_fetched:
-            item.hold(data)
+            item.write.hold(data)
         elif not item.is_fetched:
             # a document is fetched anew, as its source has it then
             item.write.text = None
@@ -995,7 +994,7 @@ class DataUpdater:
         if self._stopping or self._is_replaced(item.config_load) or item.task is not None:
             return
         if item.entry.data is not None:
-            item.hold(item.entry.data)
+            item.write.hold(item.entry.data)
         self._pending.keep(item)
         if not item.announced:
             item.announced = True
@@ -1004,7 +1003,7 @@ class DataUpdater:
                 "Data entry for {entry} was not saved; fetching it again until it is saved or "
                 "newer data replaces it{limit}{older}{ready}",
                 entry=self._name(item.entry),
-                limit="" if item.fetch_deadline is None else ", for ten minutes at most",
+                limit=", for ten minutes at most" if self._is_given_up_in_time(item) else "",
                 older=""
                 if older is None
                 else f". It waits for data entry for {self._name(older.entry)}",
@@ -1024,12 +1023,45 @@ class DataUpdater:
         )
 
     def _make_room(self) -> None:
-        """Gives up late entries while more is kept than may be."""
+        """Gives up late entries while more is kept than may be.
+
+        An entry of the configuration is not given up, as no update would bring it. Only the
+        newer data that is kept for it is: the entry's own replaces it in the end, as it does
+        when all data sources are loaded again.
+        """
         while (item := self._pending.one_too_many()) is not None:
-            self._give_up(item, "too many updates wait to be saved, or too much data")
-            if item.config_load is not None:
-                # nothing else would bring it
-                self._start_reload()
+            if item.config_load is None:
+                self._give_up(item, "too many updates wait to be saved, or too much data")
+                continue
+            self._pending.make_newest(item)
+            logger.warning(
+                "Data entry for {entry} will replace the newer updates of its data once it is "
+                "saved, as there are too many to keep. An update of data that the data sources "
+                "configuration does not cover must be sent again.",
+                entry=self._name(item.entry),
+            )
+
+    @staticmethod
+    def _is_given_up_in_time(item: PendingEntry) -> bool:
+        """Whether it is given up at its deadline: a patch that its update's source does not give.
+
+        One of the configuration is fetched again for as long as it takes, as a document is, for
+        no update would bring it. And data that is here is not given up for what it lacks.
+        """
+        return item.write.is_patch and item.config_load is None and not item.is_fetched
+
+    def _end_wait_for(self, item: PendingEntry) -> None:
+        """Lets later patches go on without a patch, at its deadline."""
+        if self._is_given_up_in_time(item):
+            self._give_up(item, "it could not be fetched for ten minutes")
+            return
+        item.passed.set()
+        logger.warning(
+            "Data entry for {entry} was not saved for ten minutes; later patches of the same data "
+            "no longer wait for it{ready}",
+            entry=self._name(item.entry),
+            ready=self._ready_waits(item.entry),
+        )
 
     @staticmethod
     def _name(entry: DataSourceEntry) -> str:
@@ -1041,19 +1073,16 @@ class DataUpdater:
         report = None
         while not item.gone.is_set():
             try:
-                async with asyncio.timeout_at(item.fetch_deadline) as limit:
+                async with asyncio.timeout_at(item.time_limit) as limit:
                     await self._wait_until_due(item)
-                    async with nullcontext() if item.is_fetched else self._retry_slots:
+                    async with nullcontext() if item.is_fetched else self._retry_slot(item):
                         item.retries += 1
                         data = await self._fetch_again(item)
                         if data is not None:
                             limit.reschedule(None)
                             report = await self._save_late(item, data)
             except TimeoutError:
-                self._give_up(item, "it could not be fetched for ten minutes")
-                if self._holds_back_ready(item.entry):
-                    # nothing else would bring it
-                    self._start_reload()
+                self._end_wait_for(item)
             except Exception:
                 logger.exception(
                     "Failed to try data entry for {entry} again", entry=self._name(item.entry)
@@ -1063,23 +1092,29 @@ class DataUpdater:
             await item.reported.wait()
             await self._send_reports([report], item.update)
 
+    @asynccontextmanager
+    async def _retry_slot(self, item: PendingEntry) -> AsyncGenerator[None]:
+        """Waits until a late entry may be fetched: few are at once, and fewer of one host."""
+        authority = item.entry.url.partition("://")[2].partition("/")[0]
+        host = authority.rpartition("@")[2].lower()
+        of_host = self._host_slots.setdefault(host, asyncio.Semaphore(_RETRIES_OF_ONE_HOST))
+        async with of_host, self._retry_slots:
+            yield
+
     async def _wait_until_due(self, item: PendingEntry) -> None:
         """Waits until a late entry is to be tried again."""
         if item.is_fetched and self._pending.patch_before(item) is not None:
             while (older := self._pending.patch_before(item)) is not None:
                 await older.passed.wait()
-            return
-        wait = retry_wait(item.retries)
-        older_entries = self._pending.older_than(item) if item.refused else []
-        if not older_entries:
-            await asyncio.sleep(wait)
-            return
-        # the store may take what it refused as soon as the older entry is there
-        with suppress(TimeoutError):
-            await asyncio.wait_for(older_entries[-1].gone.wait(), wait)
+        elif item.is_fetched and item.refused and self._pending.older_than(item):
+            # only an older entry may bring what it lacks
+            await item.older_gone.wait()
+        else:
+            await asyncio.sleep(retry_wait(item.retries))
 
     async def _fetch_again(self, item: PendingEntry) -> JsonableValue | None:
         """Fetches the data of a late entry, with one request, unless it is here."""
+        item.fetched_order = item.write.order
         if item.is_fetched:
             return item.data
         try:
@@ -1099,12 +1134,15 @@ class DataUpdater:
             DataEntryReport, optional: The report of the entry, if it was saved.
         """
         if item.write.is_patch and not item.is_fetched:
-            item.hold(data)
+            item.write.hold(data)
             if self._pending.patch_before(item) is not None:
                 self._make_room()
                 return None
         data_hash = self.calc_hash(data)
         async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
+            if item.write.order != item.fetched_order:
+                # newer data came meanwhile that is not kept, and the source may have it now
+                return None
             store_transaction = self._policy_store.transaction_context(
                 item.update.id, transaction_type=TransactionType.data
             )

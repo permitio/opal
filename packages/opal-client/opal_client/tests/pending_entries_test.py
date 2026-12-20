@@ -152,7 +152,7 @@ def test_a_patch_with_its_actions_at_a_url_may_change_all_under_its_path() -> No
     assert entries.patch_before(under) is older
     assert entries.patch_before(elsewhere) is None
 
-    older.hold([_action("add", "/alice", {})])
+    older.write.hold([_action("add", "/alice", {})])
     assert entries.patch_before(under) is None
 
 
@@ -163,7 +163,7 @@ def test_a_patch_that_is_none_is_kept_for_the_store_to_refuse(
     entries = PendingEntries()
     item = _came(entries, "/users", url=URL, save_method="PATCH")
 
-    item.hold(data)
+    item.write.hold(data)
 
     assert item.data == data
 
@@ -179,6 +179,8 @@ _PEOPLE = {"alice": {"role": "old"}, "bob": {"role": "old"}, "lines": ["a", "b"]
         ([("/users/alice/teams/x", {})], _PEOPLE | {"alice": {"role": "old", "teams": {"x": {}}}}),
         ([("/users/7", {"a": 1}), ("/users/7/a", {})], _PEOPLE | {"7": {"a": {}}}),
         ([[_action("replace", "/alice/role", "new")]], _PEOPLE | {"alice": {"role": "new"}}),
+        ([[_action("add", "/%61lice/r%6Fle", "new")]], _PEOPLE | {"alice": {"role": "new"}}),
+        ([[_action("add", "/a~1b%20c", {})]], _PEOPLE | {"a/b c": {}}),
         ([[_action("add", "/carol", {}), _action("remove", "/carol")]], _PEOPLE),
         ([[_action("remove", "/alice"), _action("remove", "/bob")]], {"lines": ["a", "b"]}),
         ([[_action("add", "/lines/-", "c")]] * 2, _PEOPLE | {"lines": ["a", "b", "c", "c"]}),
@@ -255,7 +257,7 @@ def test_a_late_patch_does_not_undo_newer_documents(
     entries = PendingEntries()
     patch = _came(entries, "/users", url=URL, save_method="PATCH")
     entries.keep(patch)
-    patch.hold(actions)
+    patch.write.hold(actions)
     for path, document in newer:
         _save(entries, _came(entries, path, data=document))
 
@@ -267,7 +269,7 @@ def test_two_items_added_to_one_list_are_two_items() -> None:
     entries = PendingEntries()
     older, newer = (_patch(entries, "/log", _action("add", "/-", number)) for number in (1, 2))
     entries.keep(older)
-    older.hold(older.entry.data)
+    older.write.hold(older.entry.data)
     older.passed.set()
     assert entries.patch_before(newer) is None
     _save(entries, newer)
@@ -280,7 +282,7 @@ def test_kept_data_is_what_the_store_would_be_sent() -> None:
     entries = PendingEntries()
     patch = _came(entries, "/users", url=URL, save_method="PATCH")
 
-    patch.hold([_action("add", "/alice", {"since": datetime(2026, 1, 1, tzinfo=UTC)})])
+    patch.write.hold([_action("add", "/alice", {"since": datetime(2026, 1, 1, tzinfo=UTC)})])
 
     assert patch.data == [_action("add", "/alice", {"since": "2026-01-01T00:00:00+00:00"})]
 
@@ -312,6 +314,18 @@ def test_newer_data_is_kept_as_long_as_an_older_entry_would_undo_it() -> None:
 
     entries.drop(users)
     assert entries.newer_than(users) == []
+
+
+def test_of_the_newer_data_at_one_path_only_the_newest_is_kept() -> None:
+    """A periodic entry saves its data again and again while an older one is late."""
+    entries = PendingEntries()
+    root = _failed(entries, "/", url=URL)
+    for run in range(50):
+        _save(entries, _came(entries, "/users", data={"run": run}))
+        _save(entries, _patch(entries, "/users", _action("add", "/extra", run)))
+
+    assert len(entries.newer_than(root)) == 2
+    assert root.write.merged({}, entries.newer_than(root)) == {"users": {"run": 49, "extra": 49}}
 
 
 def test_a_newer_update_that_failed_does_not_replace_what_the_store_has() -> None:
@@ -353,7 +367,7 @@ def test_a_root_patch_by_key_changes_what_its_keys_name() -> None:
     entries = PendingEntries()
     root = _came(entries, "/", url=URL, split=True, save_method="PATCH")
     entries.keep(root)
-    root.hold({"users": [_action("add", "/alice", {})], "groups": [_action("add", "/x", {})]})
+    root.write.hold({"users": [_action("add", "/alice", {})], "groups": [_action("add", "/x", {})]})
     assert entries.patch_before(_patch(entries, "/roles", _action("add", "/x", {}))) is None
     assert entries.patch_before(_patch(entries, "/groups", _action("add", "/x/y", {}))) is root
 
@@ -361,6 +375,29 @@ def test_a_root_patch_by_key_changes_what_its_keys_name() -> None:
 
     merged = root.write.merged(None, entries.newer_than(root))
     assert merged == {"groups": [_action("add", "/x", {})]}
+
+
+def test_a_late_entry_that_counts_as_the_newest_holds_back_nothing() -> None:
+    """Newer data is not kept for it, so what it fetched before that is of no use."""
+    entries = PendingEntries()
+    patch = _came(entries, "/users", url=URL, save_method="PATCH")
+    entries.keep(patch)
+    patch.write.hold([_action("add", "/alice", {"role": "old"}), _action("add", "/bob", {})])
+    _save(entries, _came(entries, "/users/alice", data={"role": "new"}))
+    assert len(entries.newer_than(patch)) == 1
+    later = _patch(entries, "/users", _action("add", "/alice/role", "newest"))
+    assert entries.patch_before(later) is patch
+    patch.refused = True
+
+    entries.make_newest(patch)
+
+    assert not patch.refused
+    assert entries.newer_than(patch) == []
+    assert entries.patch_before(later) is None
+    assert not patch.is_fetched
+    after_it = _patch(entries, "/users", _action("remove", "/alice"))
+    assert entries.older_than(after_it) == [patch]
+    assert entries.patch_before(after_it) is None
 
 
 def test_an_entry_that_is_fetched_again_and_again_is_late_once() -> None:
