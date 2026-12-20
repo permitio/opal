@@ -30,6 +30,12 @@ from tenacity import (
 # Where git makes a clone, in the folder it is for, until it is complete.
 PARTIAL_CLONE_DIR = ".opal-clone"
 _CLONE_TIMEOUT_SETTING = "OPAL_POLICY_REPO_CLONE_TIMEOUT"
+#: A try of the first clone gets this many times a fetch's limit, unless told otherwise.
+TRY_TIMEOUT_FETCH_TIMEOUTS = 5
+_TRY_TIMEOUT_SETTING = (
+    f"{TRY_TIMEOUT_FETCH_TIMEOUTS} times OPAL_POLICY_REPO_FETCH_TIMEOUT, as "
+    f"{_CLONE_TIMEOUT_SETTING} is unset,"
+)
 # What a try gets that starts as the clone's time runs out: 0 would be no limit.
 _LEAST_TRY_SECONDS = 0.1
 
@@ -299,7 +305,9 @@ class RepoCloner:
                 # A relative URL is a path from where the server runs.
                 cwd=Path.cwd(),
                 timeout=self._time_left(started),
-                timeout_setting=_CLONE_TIMEOUT_SETTING,
+                timeout_setting=(
+                    _CLONE_TIMEOUT_SETTING if self._clone_timeout > 0 else _TRY_TIMEOUT_SETTING
+                ),
             )
             # A clone is a fetch of every branch.
             record_fetch(partial_clone / ".git", fetch_started)

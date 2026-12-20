@@ -702,7 +702,8 @@ async def test_a_first_clone_that_hangs_is_stopped_and_made_again(
 
     errors = _errors(logs)
     assert len(errors) == 1, errors
-    assert "OPAL_POLICY_REPO_CLONE_TIMEOUT" in errors[0], errors
+    assert "5 times OPAL_POLICY_REPO_FETCH_TIMEOUT" in errors[0], errors
+    assert "OPAL_POLICY_REPO_CLONE_TIMEOUT is unset" in errors[0], errors
 
 
 @pytest.mark.asyncio
@@ -719,7 +720,9 @@ async def test_a_first_clone_past_the_clone_timeout_stops_the_server(
                 await watcher.wait_until_should_stop()
 
     assert policy_repo.shutdowns == [signal.SIGTERM]
-    assert any("OPAL_POLICY_REPO_CLONE_TIMEOUT" in e for e in _errors(logs)), _errors(logs)
+    (stopped, *_) = _errors(logs)
+    assert "OPAL_POLICY_REPO_CLONE_TIMEOUT" in stopped
+    assert "OPAL_POLICY_REPO_FETCH_TIMEOUT" not in stopped
     assert policy_repo.git_groups() == set()
     assert list(policy_repo.clone.iterdir()) == []
 

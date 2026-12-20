@@ -8,7 +8,7 @@ from git.objects.commit import Commit  # noqa: TC002  # module_annotations_test 
 from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
 from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.exceptions import GitFailedError
-from opal_common.git_utils.repo_cloner import RepoCloner
+from opal_common.git_utils.repo_cloner import TRY_TIMEOUT_FETCH_TIMEOUTS, RepoCloner
 from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
@@ -17,8 +17,6 @@ from opal_common.sources.base_policy_source import BasePolicySource
 
 #: Seconds a fetch gets, unless told otherwise.
 DEFAULT_FETCH_TIMEOUT = 120.0
-#: A try of the first clone gets this many times a fetch's, unless told otherwise.
-_CLONE_TIMEOUT_FETCH_TIMEOUTS = 5
 
 
 class GitPolicySource(BasePolicySource):
@@ -76,7 +74,7 @@ class GitPolicySource(BasePolicySource):
             ssh_key=self._ssh_key,
             clone_timeout=request_timeout if request_timeout is not None else 0,
             try_timeout=(
-                _CLONE_TIMEOUT_FETCH_TIMEOUTS * fetch_timeout if request_timeout is None else 0
+                TRY_TIMEOUT_FETCH_TIMEOUTS * fetch_timeout if request_timeout is None else 0
             ),
             git=self._git,
         )

@@ -641,6 +641,7 @@ opal_common.git_utils.repo_cloner:RepoCloner.branch_name attribute
 opal_common.git_utils.repo_cloner:RepoCloner.clone async function ()
 opal_common.git_utils.repo_cloner:RepoCloner.path attribute
 opal_common.git_utils.repo_cloner:RepoCloner.url attribute
+opal_common.git_utils.repo_cloner:TRY_TIMEOUT_FETCH_TIMEOUTS attribute
 opal_common.git_utils.tar_file_to_local_git_extractor module
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_COMMAND_CONFIG attribute
 opal_common.git_utils.tar_file_to_local_git_extractor:GIT_FOLDER attribute
