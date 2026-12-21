@@ -6,12 +6,15 @@ the peer sent.
 """
 
 import asyncio
+import json
+import logging
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
 import websockets
 from fastapi_websocket_pubsub import ALL_TOPICS
+from fastapi_websocket_rpc import logger as rpc_logger
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_common.authentication.types import JWTClaims
 from opal_common.config import opal_common_config
@@ -21,6 +24,7 @@ from opal_server.pubsub import PubSub
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     B_DATA,
+    PUBSUB_SERVER_LOGGER,
     TIMEOUT,
     _app,
     _log_as_a_running_server,
@@ -197,6 +201,69 @@ async def test_a_refused_peer_is_told_what_to_change(
     assert refused.told in reason
     assert len(reason.encode()) <= 123
     assert "tenant-" not in reason
+
+
+REFUSED_SUBSCRIBES = {
+    name: refused for name, refused in REFUSED.items() if refused.method == "subscribe"
+}
+
+
+def _library_logs_without_raising(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """Have the pub/sub library log as it does where its log line for a refusal does not raise.
+
+    Its line for a refused subscribe passes an argument its message has no
+    place for. With ``WS_RPC_LOGGING=LOGURU`` loguru ignores the argument,
+    and with the library's server logger off nothing formats the line, so
+    the line raises nothing. Set before the server is made: the library
+    picks its logger then.
+    """
+    if how == "loguru":
+        monkeypatch.setattr(rpc_logger.logging_config, "_mode", rpc_logger.LoggingModes.LOGURU)
+    else:
+        monkeypatch.setattr(logging.getLogger(PUBSUB_SERVER_LOGGER), "disabled", True)
+
+
+CLOSED = "closed"
+
+
+async def _answer(peer: websockets.ClientConnection) -> object:
+    """The server's answer to the peer's call, or ``CLOSED`` when it closes the connection first."""
+    try:
+        while True:
+            message = json.loads(await asyncio.wait_for(peer.recv(), TIMEOUT))
+            response = message.get("response") or {}
+            if response.get("call_id") == "1":
+                return response.get("result")
+    except websockets.ConnectionClosed:
+        return CLOSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["loguru", "logger off"])
+@pytest.mark.parametrize("refused", REFUSED_SUBSCRIBES.values(), ids=REFUSED_SUBSCRIBES.keys())
+async def test_a_refused_subscribe_closes_the_connection_however_the_library_logs(
+    monkeypatch: pytest.MonkeyPatch, refused: Refused, how: str
+) -> None:
+    """OPAL refuses the subscribe before the library's own, which would answer it False.
+
+    An opal-client 0.9 takes no heed of that answer, and would wait on a
+    connection that gets none of the topics.
+    """
+    _library_logs_without_raising(monkeypatch, how)
+    token = _token(**refused.claims)
+
+    async with (
+        _serving(_app(refused.server(monkeypatch))) as host,
+        websockets.connect(
+            f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
+        ) as peer,
+    ):
+        await peer.send(refused.message())
+        assert await _answer(peer) == CLOSED
+
+    assert peer.close_code == 1008
+    assert peer.close_reason is not None
+    assert refused.told in peer.close_reason
 
 
 @pytest.mark.asyncio

@@ -127,8 +127,8 @@ async def _keep_refusals(channel: RpcChannel) -> None:
 async def _keep_refusal(channel: RpcChannel, error: Exception) -> None:
     """Put the reason of the refusal behind ``error``, if there is one, on the peer's websocket.
 
-    The library drops the error of a call and ends the connection. A refusal by the notifier
-    is the error's context: the library's log line for it fails to format.
+    The library drops the error of a call and ends the connection. A refusal can be the
+    error's context, as when a library log line for it fails to format.
     """
     cause: BaseException | None = error
     while cause is not None:
@@ -1121,9 +1121,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
     rules check nothing, as ``require_peer_type`` checks nothing.
 
     A refused call raises ``Unauthorized`` out of the call, and the server
-    closes the peer's connection. The library publishes in a task of its own
-    when the peer does not wait for the publish (``sync``), so the
-    restrictions run here first: in that task a refusal would end nothing.
+    closes the peer's connection. So the restrictions run here first, on
+    subscribe and on publish: the library's subscribe catches a refusal and
+    answers False, and it publishes in a task of its own when the peer does
+    not wait for the publish (``sync``), where a refusal would end nothing.
     """
 
     def __init__(
@@ -1175,7 +1176,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
         Raises:
             Unauthorized: the call is past a limit, or names a topic the
-                peer's token may not subscribe to.
+                peer's token or a channel restriction refuses.
         """
         topics = list(dict.fromkeys(_topics_argument(topics)))
         self._refuse_long_topics(topics)
@@ -1184,6 +1185,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
             claims = self.channel.context.get("claims", {})
             _refuse_server_topic_subscribes(topics, claims)
             _refuse_unscoped_subscribes_to_scoped_tokens(topics, claims)
+        await self._notifier.restrict(topics, self.channel)
         held = self._notifier.held_topics(await self._get_channel_id_())
         topics = [topic for topic in topics if topic not in held]
         if not topics:
