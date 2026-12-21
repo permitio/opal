@@ -37,6 +37,10 @@ Fixes are released for the latest minor version only.
   [Using a webhook](/tutorials/track_a_git_repo#option-2-using-a-webhook).
 - **Give each caller the token type it needs.** Clients get `client` tokens; services that
   publish data updates get `datasource` tokens.
+- **Keep client tokens out of URLs.** With the data config at an external source
+  (`external_source_url`) that reads the `Authorization` header, set
+  [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`.
+  By default the server redirects each client there with its token in the URL.
 - **Keep secrets in a secret store** (the master token, the private key, policy repository and
   data source credentials, the scope records' key), not in your source code or images.
 - **Keep OPAL up to date** with the supported version above.
@@ -132,7 +136,6 @@ only where something else covers the same risk, such as a network that keeps oth
 | **Scope sources on the server's disk or its own host are refused**: the server fetches no scope source that is a `file://` URL or a path, or that is on a loopback, link-local, unspecified or cloud metadata address or on `localhost`. | [`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources) or [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses) set to `true` |
 | **Scope sources on a private network are refused**: the server fetches no scope source that is on a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`), on [another that the internet does not route](/overview/scopes#a-scopes-source-url), or on another address of its own, by its URL, its host name's DNS or a redirect. | [`OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_private_addresses) set to `true`, or [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts) listing the hosts scopes may use |
 | **The client's API hides the policy store's secrets**: `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in its URL; `/callbacks` masks header values. | [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets) set to `false` |
-| **The server fetches external data configs** itself, with the client's token in a header, not in a URL. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) set to `false` |
 | **Data updates are capped** at 983040 bytes: a larger one is refused. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) |
 | **Client tokens publish updates on `/ws` only in their own scopes**: with authentication on, a token that is not a `datasource` token may publish an opal-client's statistics and, with an `allowed_scopes` claim, updates on its own scopes' topics; another publish closes its connection. | [`OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE`](/getting-started/configuration#opal_ws_client_publish_in_own_scope) set to `false` allows such a token its statistics only. |
 | **Request bodies are capped at 10 MiB**: the server answers 413 to an HTTP request with a larger body, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) |
@@ -248,9 +251,12 @@ and each fetch to the sources it is meant for.
 - **opal-client refuses a fetched response over 1 GiB** (after decompression), for data
   entries, the data config and the policy bundle
   ([`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)).
-- **opal-server fetches an `external_source_url` data config itself**, with the client's token in
-  an `Authorization: Bearer` header, not in the URL
-  ([`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)).
+- **opal-server redirects a client to an `external_source_url` data config** with the client's
+  token in the URL's `token` query parameter, where proxy and access logs on the way record it, as
+  0.9 did. For a source that reads the `Authorization` header, set
+  [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`:
+  the server then fetches the config itself, with the token in an `Authorization: Bearer`
+  header, and the token stays out of URLs.
 
 ### The inline policy engine
 

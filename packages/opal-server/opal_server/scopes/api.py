@@ -2640,15 +2640,15 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             307: {
                 "description": (
                     f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, and "
-                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the caller is "
-                    "redirected to that URL, with its token, when it sent one, in "
-                    "the URL's token query parameter"
+                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false, the default: the "
+                    "caller is redirected to that URL, with its token, when it sent "
+                    "one, in the URL's token query parameter"
                 )
             },
             502: {
                 "description": (
                     f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, which the server fetches "
-                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, the default), and "
+                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true), and "
                     "it could not get the data source configuration there: the "
                     "source failed, or its answer is larger than "
                     "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
@@ -2687,11 +2687,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                         "external_source_url of OPAL_DATA_CONFIG_SOURCES",
                         scope_id=scope_id,
                     )
-                    # As GET /data/config answers: the config the server
-                    # fetched with the token in a header, or, with
-                    # OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, a redirect with
-                    # it in the URL. With authentication off a request can carry
-                    # no token.
+                    # As GET /data/config answers: a redirect with the token in
+                    # the URL, or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on,
+                    # the config the server fetched with it in a header. With
+                    # authentication off a request can carry no token.
                     return await external_source_answer(
                         str(config.external_source_url),
                         get_token_from_header(authorization),

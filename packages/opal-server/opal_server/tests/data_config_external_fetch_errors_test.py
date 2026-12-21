@@ -1,6 +1,6 @@
 """When the server cannot fetch the external data config, its log says why.
 
-With ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` unset (it is on by
+With ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on (it is off by
 default), a request the server cannot complete (the host does not answer,
 TLS fails, no answer in time, a URL the client cannot use) is a 502 for the
 caller, and the server's WARNING gives the reason: the error's type and
@@ -51,8 +51,8 @@ LIMIT = 4096
 
 
 @pytest.fixture(autouse=True)
-def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fetch_setting(monkeypatch, None)
+def fetch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fetch_setting(monkeypatch, "true")
 
 
 async def _fetch_failure(url: str) -> tuple[httpx.Response, dict[str, Any], str]:

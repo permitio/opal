@@ -192,13 +192,13 @@ topics, on those topics.
 For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
 empty configuration, or, when
 [`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
-has an `external_source_url`, the config the server fetches from it with the
-request's bearer token in an `Authorization: Bearer` header (none for a request
-without one, possible with authentication off), as `GET /data/config` does.
-With
-[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`
-it redirects there instead, with the token as the `token` query parameter; a
-request without one is redirected to the URL as configured. With
+has an `external_source_url`, a redirect there, as `GET /data/config` answers,
+with the request's bearer token as the `token` query parameter; a request
+without one (possible with authentication off) is redirected to the URL as
+configured. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
+it answers the config the server fetches from there instead, with the token in
+an `Authorization: Bearer` header (none for a request without one). With
 [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
 it answers 404 instead, with no fetch or redirect: the server's own data
 sources, and the client's token, then never reach a client of a scope that is
@@ -896,8 +896,9 @@ A scope's data entries are served and published with their topics as
 - `GET /scopes/<scope_id>/data` for a scope that is not stored answers an
   empty configuration. With an `external_source_url` in
   `OPAL_DATA_CONFIG_SOURCES` it answers as `GET /data/config` does: by default
-  the server fetches that config itself, with the client's token in an
-  `Authorization: Bearer` header (see
+  a redirect there with the client's token in the URL, and with
+  `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true` the config the server fetches
+  itself, with the token in an `Authorization: Bearer` header (see
   [A scope's data sources](#a-scopes-data-sources)).
 :::
 
