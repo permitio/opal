@@ -42,7 +42,7 @@ dependencies = [
     # The ranges the three OPAL packages share, the same in each package's pyproject.toml.
     "idna>=3.15,<4", # below 3.15: CVE-2024-3651, CVE-2026-45409
     "typer>=0.16.0,<1", # below 0.16.0: the command line fails with the click that OPAL needs
-    "fastapi>=0.135.0,<1",
+    "fastapi>=0.168.1,<1",
     "fastapi_websocket_pubsub[postgres,kafka]>=1.0.1,<2",
     "fastapi_websocket_rpc>=0.1.29,<1",
     "websockets>=16.0",
