@@ -1110,7 +1110,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             ):
                 return
             keys = await self._read_unknown_keys(path) if update.is_new else {}
-            changes = await asyncio.to_thread(self._data_files.changes, update, keys)
+            # OPA has the folder, which others made: only OPA can tell which keys are new there
+            present = await self._read_present_keys(update) if path in folders else {}
+            changes = await asyncio.to_thread(self._data_files.changes, update, keys, present)
             if changes != [DataChange(path, update.document)]:
                 await self._store_changes(update, changes, folders)
                 return
@@ -1124,19 +1126,60 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         """The keys that OPA has at ``path``, each with those under it, where not all are known."""
         if not self._data_files.has_unknown_keys(path):
             return {}
-        return {
-            key: await self._read_unknown_keys((*path, key)) for key in await self._get_keys(path)
-        }
+        found = await self._get_keys(
+            path,
+            consequence="older data may stay there, next to the data files' and that of data "
+            "updates",
+        )
+        if found is None:
+            return {}
+        return {key: await self._read_unknown_keys((*path, key)) for key in found[path]}
 
-    async def _get_keys(self, path: DataPath) -> list[str]:
-        """The keys that OPA has at ``path``, those of rules too, and none when it cannot tell."""
-        folder = "".join(f"[{json.dumps(key)}]" for key in path)
+    async def _read_present_keys(self, update: DataFilesUpdate) -> dict[DataPath, frozenset[str]]:
+        """The keys that OPA has where the files bring objects that are new there.
+
+        An object that OPA lacks is then written whole: OPA would refuse its values one by one, as
+        it lacks their folder. It asks one level at a time, in one query for each.
+        """
+        present: dict[DataPath, frozenset[str]] = {}
+        found: dict[DataPath, list[str]] | None = None
+        while folders := await asyncio.to_thread(self._data_files.folders_to_ask, update, found):
+            found = await self._get_keys(
+                update.path,
+                [folder[len(update.path) :] for folder in folders],
+                consequence="the data files' new objects there are written value by value, which "
+                "takes long for large ones",
+            )
+            if found is None:
+                break
+            present.update((folder, frozenset(keys)) for folder, keys in found.items())
+        return present
+
+    async def _get_keys(
+        self, path: DataPath, folders: Sequence[DataPath] = ((),), *, consequence: str
+    ) -> dict[DataPath, list[str]] | None:
+        """The keys that OPA has in folders at ``path`` or under it, those of rules too.
+
+        Args:
+            path: The path of the folders.
+            folders: Their paths under ``path``, all of one length.
+            consequence: What follows when OPA cannot tell, for the warning that says so.
+
+        Returns:
+            The keys by the path of their folder, none for a folder that OPA lacks, or None when
+            OPA cannot tell.
+        """
+        above = "".join(f"[{json.dumps(key)}]" for key in path)
+        under = "".join(f"[input[i][{index}]]" for index in range(len(folders[0])))
+        query: dict[str, object] = {"query": f"_ = data{above}{under}[key]"}
+        if under:
+            query["input"] = folders
         async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
                 async with session.post(
                     f"{self._opa_url}/query",
-                    json={"query": f"_ = data{folder}[key]"},
+                    json=query,
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=_KEYS_TIMEOUT_SECONDS),
                     **self._ssl_context_kwargs,
@@ -1148,17 +1191,21 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 if getattr(e, "status", 0) > status.HTTP_500_INTERNAL_SERVER_ERROR:
                     raise
                 logger.warning(
-                    "OPA may still have older data at {path}, next to the data files' and that of "
-                    "data updates: it did not tell which keys it has there: {err}",
+                    "OPA did not tell which keys it has under {path}, so {consequence}: {err}",
                     path=data_url_path(path) or "/",
+                    consequence=consequence,
                     err=describe_error(e),
                 )
-                return []
+                return None
             except aiohttp.ClientError as e:
                 logger.warning("Opa connection error: {err}", err=describe_error(e))
                 raise
-        # those of a list are numbers
-        return [row["key"] for row in result if isinstance(row["key"], str)]
+        found: dict[DataPath, list[str]] = {(*path, *folder): [] for folder in folders}
+        for row in result:
+            # those of a list are numbers
+            if isinstance(row["key"], str):
+                found[(*path, *folders[row.get("i", 0)])].append(row["key"])
+        return found
 
     @contextlib.contextmanager
     def _files_write(self, paths: Sequence[DataPath]) -> Generator[None]:

@@ -19,7 +19,7 @@ from opal_common.git_utils.bundle_utils import BundleUtils
 from opal_common.logging_utils.errors import describe_error
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
     from opal_common.schemas.policy import PolicyBundle
 
@@ -205,16 +205,53 @@ class StoredDataFiles:
         )
         return _updates(outermost, self._versions)
 
-    def changes(self, update: DataFilesUpdate, keys: dict[str, Any]) -> list[DataChange]:
+    def changes(
+        self,
+        update: DataFilesUpdate,
+        keys: dict[str, Any],
+        present: Mapping[DataPath, frozenset[str]],
+    ) -> list[DataChange]:
         """What to write for an update, where others may have written under its path.
 
         Args:
             update: The update.
             keys: For a new one, the keys that OPA has at its path, and under each key those that
                 it has there, as far as ``has_unknown_keys`` asks for them.
+            present: The keys that OPA has in some folders at the update's path or under it, as
+                far as ``folders_to_ask`` asks for them. A key that OPA lacks there, and that the
+                files did not have before, is written whole.
         """
         olds = [*update.olds, keys] if keys else update.olds
-        return list(_changes(update.path, olds, update.document, self._data.at(update.path)))
+        data = self._data.at(update.path)
+        return list(_changes(update.path, olds, update.document, data, present))
+
+    def folders_to_ask(
+        self, update: DataFilesUpdate, found: Mapping[DataPath, Iterable[str]] | None
+    ) -> list[DataPath]:
+        """The folders whose keys in OPA tell which objects of the files to write whole.
+
+        Those are where ``changes`` would write an object that is new there value by value, which
+        OPA refuses when it lacks the object too, as it then lacks the folder of each value.
+
+        Args:
+            update: The update.
+            found: The keys that OPA has in the folders asked last, or None before any.
+
+        Returns:
+            The update's path, or folders that OPA has in those asked last.
+        """
+        if found is None:
+            candidates = [update.path]
+        else:
+            candidates = [(*folder, key) for folder, keys in found.items() for key in keys]
+        folders = []
+        for folder in candidates:
+            under = folder[len(update.path) :]
+            olds = [_value_at(old, under) for old in update.olds]
+            new = update.value_at(folder)
+            if _writes_new_objects_by_value(folder, olds, new, self._data.at(folder)):
+                folders.append(folder)
+        return folders
 
     def has_unknown_keys(self, path: DataPath) -> bool:
         """Whether data of before the client started may be at ``path``, next to that of others.
@@ -361,33 +398,70 @@ def _is_same(old: object, new: object) -> bool:
     return old == new and json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
 
 
-def _changes(
+def _is_by_keys(path: DataPath, olds: list[object], new: object, data: _Region) -> bool:
+    """Whether ``_changes`` compares the values at ``path`` key by key.
+
+    It does where others wrote under the path, or wrote what is there now. OPA's API cannot name
+    an empty key, and a URL cannot name what is under "." or "..".
+    """
+    return (
+        (bool(data.parts) or not data.by_files)
+        and path[-1:] not in {(".",), ("..",)}
+        and (
+            (isinstance(new, dict) and "" not in new)
+            or (new is ABSENT and any(isinstance(old, dict) for old in olds))
+        )
+    )
+
+
+def _writes_new_objects_by_value(
     path: DataPath, olds: list[object], new: object, data: _Region
+) -> bool:
+    """Whether ``_changes`` would write value by value an object under ``path`` that no old has."""
+    if not isinstance(new, dict) or not _is_by_keys(path, olds, new, data):
+        return False
+    members = [old for old in olds if isinstance(old, dict)]
+    return any(
+        all(key not in old for old in members)
+        and _is_by_keys((*path, key), [], value, data.part(key))
+        for key, value in new.items()
+    )
+
+
+def _changes(
+    path: DataPath,
+    olds: list[object],
+    new: object,
+    data: _Region,
+    present: Mapping[DataPath, frozenset[str]],
 ) -> Iterator[DataChange]:
     """What to write for the files' value at ``path`` to go from any of ``olds`` to ``new``.
 
     Where others wrote under the path, or wrote what is there now, the value is compared key by
-    key, so that only the keys that differ are written. Of what is gone from the files, only what
-    the files wrote last is removed.
+    key, so that only the keys that differ are written. A key that no old value has is written
+    whole where ``present`` shows that OPA lacks it, since nobody else has data in it. Of what is
+    gone from the files, only what the files wrote last is removed.
     """
     is_gone = new is ABSENT
     is_shared = bool(data.parts) or not data.by_files
-    # OPA's API cannot name an empty key, and a URL cannot name what is under "." or ".."
-    if (
-        is_shared
-        and path[-1:] not in {(".",), ("..",)}
-        and (
-            (isinstance(new, dict) and "" not in new)
-            or (is_gone and any(isinstance(old, dict) for old in olds))
-        )
-    ):
+    if _is_by_keys(path, olds, new, data):
         if new == {} and not all(isinstance(old, dict) for old in olds):
             yield DataChange(path, new, only_if_absent=True)
+        in_opa = present.get(path)
         members = [value if isinstance(value, dict) else {} for value in (*olds, new)]
         for key in dict.fromkeys(chain.from_iterable(members)):
             if key:
                 *old_values, new_value = [value.get(key, ABSENT) for value in members]
-                yield from _changes((*path, key), old_values, new_value, data.part(key))
+                if (
+                    in_opa is not None
+                    and key not in in_opa
+                    and all(old is ABSENT for old in old_values)
+                ):
+                    yield DataChange((*path, key), new_value)
+                else:
+                    yield from _changes(
+                        (*path, key), old_values, new_value, data.part(key), present
+                    )
     elif is_gone:
         if data.by_files and any(old is not ABSENT for old in olds):
             yield DataChange(path, ABSENT)

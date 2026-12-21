@@ -13,6 +13,7 @@ import asyncio
 import json
 import random
 import threading
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import suppress
 from copy import deepcopy
@@ -471,7 +472,7 @@ async def test_the_first_bundle_is_stored_when_opa_cannot_tell_what_it_has(
 
     assert opa.data == {"x": {"old": 1, "k": 1, "users": {"bob": 1}}}
     assert not opa.query_failures
-    assert "may still have older data at /x" in logs.combined
+    assert "keys it has under /x, so older data may stay there" in logs.combined
 
 
 @pytest.mark.parametrize(
@@ -479,10 +480,7 @@ async def test_the_first_bundle_is_stored_when_opa_cannot_tell_what_it_has(
     [
         pytest.param({"bob": 1}, "", [("PUT", "/x")] * 2, id="others-wrote-the-root"),
         pytest.param(
-            {"bob": 1},
-            "/x",
-            [("PUT", "/x"), ("PATCH", ""), ("PUT", "/x/users"), ("PUT", "/x/users")],
-            id="others-wrote-the-folder",
+            {"bob": 1}, "/x", [("PUT", "/x"), ("PATCH", "")], id="others-wrote-the-folder"
         ),
     ],
 )
@@ -498,6 +496,79 @@ async def test_a_folder_that_opa_lacks_is_made_and_then_written_whole(
 
     assert opa.data["x"]["users"] == users
     assert opa.writes == writes
+
+
+def _users(count: int, role: str) -> dict[str, Any]:
+    return {f"u{number}": {"active": True, "roles": {role: True}} for number in range(count)}
+
+
+def _methods(opa: FakeOpaData) -> dict[str, int]:
+    """How many writes of each method OPA got. Each value refused for lack of a folder adds PUTs."""
+    return dict(Counter(method for method, _path in opa.writes))
+
+
+@pytest.mark.asyncio
+async def test_new_objects_in_a_folder_that_others_made_go_a_thousand_to_a_request(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """A data update of the root came before the first policy, and another made the folder."""
+    await client.store.set_policy_data({"base": 1})
+    await client.store.set_policy_data({"bob": 1}, path="/x/live")
+    opa.writes.clear()
+    users = _users(2500, "viewer")
+
+    await client.load({"x/data.json": users})
+
+    assert opa.data == {"base": 1, "x": {**users, "live": {"bob": 1}}}
+    assert client.copy() == opa.data
+    assert opa.writes[0] == ("PUT", "/x")
+    assert _methods(opa) == {"PUT": 1, "PATCH": 3}
+    assert len(opa.queries) == 1
+
+    opa.writes.clear()
+    await client.update({"x/data.json": {"u0": {"active": False, "roles": {"viewer": True}}}})
+
+    expected = {"u0": {"active": False, "roles": {"viewer": True}}, "live": {"bob": 1}}
+    assert opa.data == {"base": 1, "x": expected}
+    assert client.copy() == opa.data
+    assert _methods(opa) == {"PATCH": 3}
+
+
+@pytest.mark.asyncio
+async def test_new_objects_under_a_key_that_others_wrote_are_written_whole_next_to_theirs(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    """OPA has the key, and some of the objects in it: those are still merged key by key."""
+    await client.store.set_policy_data({"x": {"users": {"bob": {"roles": {"admin": True}}}}})
+    opa.writes.clear()
+    users = _users(2500, "viewer")
+
+    await client.load({"x/data.json": {"users": {**users, "bob": {"roles": {"viewer": True}}}}})
+
+    bob = {"roles": {"admin": True, "viewer": True}}
+    assert opa.data == {"x": {"users": {**users, "bob": bob}}}
+    assert client.copy() == opa.data
+    assert _methods(opa) == {"PUT": 1, "PATCH": 3}
+    # one for each level: /x, /x/users and /x/users/bob
+    assert len(opa.queries) == 3
+
+
+@pytest.mark.parametrize("failures", [[500], [None, 500]], ids=["folder", "key-in-it"])
+@pytest.mark.asyncio
+async def test_new_objects_are_written_value_by_value_when_opa_cannot_tell_its_keys(
+    opa: FakeOpaData, client: _Client, failures: list[int | None]
+) -> None:
+    """OPA evaluates the rules of the folder to answer, and one of them may fail."""
+    await client.store.set_policy_data({"x": {"users": {"bob": {"roles": {"admin": True}}}}})
+    opa.query_failures = [*failures]
+    users = _users(3, "viewer")
+
+    with capture_logs() as logs:
+        await client.load({"x/data.json": {"users": users}})
+
+    assert opa.data == {"x": {"users": {**users, "bob": {"roles": {"admin": True}}}}}
+    assert client.copy() == opa.data
+    assert "objects there are written value by value" in logs.combined
 
 
 @pytest.mark.parametrize("faults", [["lost"], [None, "lost"]])

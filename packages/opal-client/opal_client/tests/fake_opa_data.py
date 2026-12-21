@@ -26,7 +26,8 @@ class FakeOpaData:
     PATCH is applied whole or not at all. A path that is not there, or that is under a value that
     is no document, is answered 404, and data at the path of a rule 400.
 
-    Of ``/v1/query`` it knows the one query that the client makes, for the keys at a path.
+    Of ``/v1/query`` it knows the one query that the client makes, for the keys at a path, or at
+    the paths in its input under it.
     """
 
     def __init__(self) -> None:
@@ -40,8 +41,11 @@ class FakeOpaData:
         self.faults: list[Literal["down", "lost", "held"] | None] = []
         self.holding = asyncio.Event()
         self.release = asyncio.Event()
-        #: The statuses that the next queries are answered with. OPA's is 500 for a rule that fails.
-        self.query_failures: list[int] = []
+        #: The statuses that the next queries are answered with, None for an answer. OPA's is 500
+        #: for a rule that fails.
+        self.query_failures: list[int | None] = []
+        #: The bodies of the queries, as they came.
+        self.queries: list[dict[str, Any]] = []
 
     def add_routes(self, app: web.Application) -> None:
         for method in ("PUT", "PATCH", "DELETE"):
@@ -49,20 +53,32 @@ class FakeOpaData:
         app.router.add_post("/v1/query", self._query)
 
     async def _query(self, request: web.Request) -> web.Response:
-        if self.query_failures:
-            return web.json_response({"code": "internal_error"}, status=self.query_failures.pop(0))
-        query = (await request.json())["query"]
-        keys_above = query.removeprefix("_ = data").removesuffix("[key]")
-        assert query == f"_ = data{keys_above}[key]"
-        path = cast("list[str]", json.loads(keys_above.replace('"]["', '","') or "[]"))
+        body = await request.json()
+        self.queries.append(body)
+        failure = self.query_failures.pop(0) if self.query_failures else None
+        if failure is not None:
+            return web.json_response({"code": "internal_error"}, status=failure)
+        query = body["query"]
+        folders = cast("list[list[str]]", body.get("input", [[]]))
+        under = "".join(f"[input[i][{index}]]" for index in range(len(folders[0])))
+        keys_above = query.removeprefix("_ = data").removesuffix(f"{under}[key]")
+        assert query == f"_ = data{keys_above}{under}[key]"
+        above = cast("list[str]", json.loads(keys_above.replace('"]["', '","') or "[]"))
+        rows = [
+            {"i": index, "key": key} if "input" in body else {"key": key}
+            for index, folder in enumerate(folders)
+            for key in self._keys([*above, *folder])
+        ]
+        return web.json_response({"result": rows} if rows else {})
+
+    def _keys(self, path: list[str]) -> list[object]:
         value: Any = self.data
         for key in path:
             value = value.get(key) if isinstance(value, dict) else None
         keys: list[object] = [*range(len(value))] if isinstance(value, list) else []
         if isinstance(value, dict):
             keys = [*value]
-        keys += [rule[len(path)] for rule in self.rules if [*rule[: len(path)]] == path]
-        return web.json_response({"result": [{"key": key} for key in keys]} if keys else {})
+        return keys + [rule[len(path)] for rule in self.rules if [*rule[: len(path)]] == path]
 
     async def _answer(self, request: web.Request) -> web.Response:
         path = request.raw_path.removeprefix("/v1/data")
