@@ -16,6 +16,7 @@ none. Each then follows the updater from event to event.
 """
 
 import asyncio
+import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any, Self
@@ -290,7 +291,7 @@ async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
     await channel.close()
 
     await _ended(reconnect)
-    assert isinstance(reconnect.exception(), ConnectionError)
+    assert isinstance(reconnect.exception(), pubsub_connection.ClosedBeforeReloadError)
     assert await requests() == 1
 
 
@@ -325,12 +326,17 @@ class PubSubServer:
 @pytest.mark.asyncio
 @UPDATERS
 async def test_a_connection_closed_during_the_wait_is_made_again(
-    make_updater: _MakeUpdater, policy_server: PolicyServer, draws: Draws
+    make_updater: _MakeUpdater,
+    policy_server: PolicyServer,
+    draws: Draws,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The servers of a fleet resync their clients one after the other.
 
-    So a client that just connected again can lose that connection too.
+    So a client that just connected again can lose that connection too. That
+    is no error: the pub/sub library logs none, and no traceback.
     """
+    caplog.set_level(logging.INFO)
     connections: asyncio.Queue[str] = asyncio.Queue()
 
     async def on_connect(_client: PubSubClient, channel: RpcChannel) -> None:
@@ -355,3 +361,5 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
             assert len({first, second, third}) == 3
         finally:
             await updater.stop()
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors == []

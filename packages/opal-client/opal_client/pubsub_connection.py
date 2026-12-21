@@ -1,6 +1,7 @@
 """How the client connects to the OPAL server's pub/sub endpoint."""
 
 import asyncio
+import logging
 import random
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -250,8 +251,8 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChan
 
     The pub/sub library reconnects only once its connect callbacks, which
     run this wait, are done. So a connection that closes meanwhile ends the
-    wait with an error, and the library connects again: until it does, the
-    client gets no update.
+    wait with ClosedBeforeReloadError, and the library connects again: until
+    it does, the client gets no update.
 
     Args:
         stopping: set when the updater stops; it ends the wait at once.
@@ -261,7 +262,7 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChan
         Whether to reload: False once ``stopping`` is set.
 
     Raises:
-        ConnectionError: the connection closed during the wait.
+        ClosedBeforeReloadError: the connection closed during the wait.
     """
     max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
     if max_delay > 0 and not stopping.is_set():
@@ -287,8 +288,28 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChan
                 "The server closed the connection before the reload that follows "
                 "a reconnect; connecting again"
             )
-            raise ConnectionError(msg)
+            raise ClosedBeforeReloadError(msg)
     return not stopping.is_set()
+
+
+class ClosedBeforeReloadError(ConnectionError):
+    """The server closed a new connection before the reload that follows a reconnect.
+
+    Raised from a connect callback, it makes the pub/sub library connect again,
+    which OPAL logs in one line (see ``log_failed_attempt``). The library also
+    logs every error of a connect callback, at ERROR and with its traceback:
+    OpalPubSubClient leaves that record out for this error.
+    """
+
+
+# The logger of the library's RPC client, when the library logs through the
+# standard logging (its default; not with WS_RPC_LOGGING=LOGURU).
+_RPC_CLIENT_LOGGER = logging.getLogger("fastapi_ws_rpc.RPC_CLIENT")
+
+
+def _not_closed_before_reload(record: logging.LogRecord) -> bool:
+    error = record.exc_info[1] if isinstance(record.exc_info, tuple) else None
+    return not isinstance(error, ClosedBeforeReloadError)
 
 
 class OpalPubSubClient(PubSubClient):
@@ -327,6 +348,7 @@ class OpalPubSubClient(PubSubClient):
         for it, and lets the CancelledError propagate.
         """
         self._init_event_objects()
+        _RPC_CLIENT_LOGGER.addFilter(_not_closed_before_reload)
         library_run = asyncio.ensure_future(super().run(uri, wait_on_reader))
         self._library_run = library_run
         try:
