@@ -14,7 +14,7 @@ import json
 import random
 import threading
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
@@ -126,7 +126,8 @@ async def opa_url(
 ) -> AsyncIterator[str]:
     # the store's own attempts, whose wait is set when its module is imported
     monkeypatch.setattr(OpaClient._store_data_files_at.retry, "wait", wait_none())
-    app = web.Application()
+    # OPA takes bodies of up to 256 MiB by default
+    app = web.Application(client_max_size=2**28)
     opa.add_routes(app)
     policies.add_routes(app)
     async with TestServer(app) as server:
@@ -569,6 +570,75 @@ async def test_new_objects_are_written_value_by_value_when_opa_cannot_tell_its_k
     assert opa.data == {"x": {"users": {**users, "bob": {"roles": {"admin": True}}}}}
     assert client.copy() == opa.data
     assert "objects there are written value by value" in logs.combined
+
+
+@pytest.mark.asyncio
+async def test_large_new_objects_go_about_a_mebibyte_to_a_request(
+    opa: FakeOpaData, client: _Client
+) -> None:
+    await client.store.set_policy_data({"base": 1})
+    await client.store.set_policy_data({"bob": 1}, path="/x/live")
+    opa.writes.clear()
+    # five of them fit in a mebibyte, and the last one is larger than that alone
+    file = {f"u{number}": {"blob": "a" * 200_000} for number in range(24)}
+    file["large"] = {"blob": "b" * 1_200_000}
+
+    await client.load({"x/data.json": file})
+
+    assert opa.data == {"base": 1, "x": {**file, "live": {"bob": 1}}}
+    assert _methods(opa) == {"PUT": 1, "PATCH": 6}
+
+
+LARGE = "a" * 1_200_000
+
+
+async def _load_a_large_file(
+    client: _Client,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    await client.load({"x/data.json": {"blob": LARGE}})
+    return {"x": {"blob": LARGE}}, {}
+
+
+async def _put_large_data(client: _Client) -> tuple[dict[str, Any], dict[str, str]]:
+    await client.store.set_policy_data({"blob": LARGE}, path="/x")
+    return {"x": {"blob": LARGE}}, {}
+
+
+async def _put_a_large_policy(client: _Client) -> tuple[dict[str, Any], dict[str, str]]:
+    raw = f"package large\n\n# {LARGE}\n"
+    await client.store.set_policy("large.rego", raw)
+    return {}, {"large.rego": raw}
+
+
+async def _ask_for_the_keys_of_many_folders(
+    client: _Client,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The folders that the query names are a mebibyte long. Each data update is less."""
+    keys = [f"{number:04}{'k' * 1000}" for number in range(1100)]
+    await client.store.set_policy_data({"x": {key: {"a": 1} for key in keys[:550]}})
+    await client.store.patch_policy_data(
+        [{"op": "add", "path": f"/x/{key}", "value": {"a": 1}} for key in keys[550:]]
+    )
+    await client.load({"x/data.json": {key: {"n": {"v": 1}} for key in keys}})
+    return {"x": {key: {"a": 1, "n": {"v": 1}} for key in keys}}, {}
+
+
+@pytest.mark.parametrize(
+    "send",
+    [_load_a_large_file, _put_large_data, _put_a_large_policy, _ask_for_the_keys_of_many_folders],
+)
+@pytest.mark.asyncio
+async def test_a_request_over_a_mebibyte_is_streamed(
+    opa: FakeOpaData,
+    policies: FakeOpaPolicies,
+    client: _Client,
+    send: Callable[[_Client], Awaitable[tuple[dict[str, Any], dict[str, str]]]],
+) -> None:
+    """Sent at once, it would hold the event loop: aiohttp warns, which fails a test."""
+    data, modules = await send(client)
+
+    assert opa.data == data
+    assert policies.modules == modules
 
 
 @pytest.mark.parametrize("faults", [["lost"], [None, "lost"]])

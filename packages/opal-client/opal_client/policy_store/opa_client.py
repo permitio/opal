@@ -1,11 +1,11 @@
 import asyncio
 import contextlib
 import functools
-import itertools
+import io
 import json
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from typing import (
@@ -110,6 +110,14 @@ _ERROR_REPLY_EXCERPT_LENGTH = 200
 #: How many changes of the data files go into one request.
 _CHANGES_PER_PATCH = 1000
 
+#: About how many bytes of JSON the changes of the data files in one request have. A larger change
+#: goes alone.
+_BYTES_PER_PATCH = 2**20
+
+#: Over this many bytes a request body is streamed: aiohttp writes a smaller one at once, which
+#: would hold the event loop.
+_STREAMED_BODY_BYTES = 2**20
+
 #: How long OPA may take to list the keys of a folder, for which it evaluates the rules in it.
 _KEYS_TIMEOUT_SECONDS = 30
 
@@ -120,6 +128,35 @@ _ASSUMED_TOKEN_LIFETIME_SECONDS = 60
 
 #: How long the OAuth server has to answer. A write to OPA holds the lock of its path meanwhile.
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30
+
+
+def _request_body(text: str) -> bytes | io.BytesIO:
+    """A request body as aiohttp takes it, streamed when it is large.
+
+    A stream is read once, so each attempt needs its own.
+    """
+    encoded = text.encode()
+    return io.BytesIO(encoded) if len(encoded) > _STREAMED_BODY_BYTES else encoded
+
+
+def _patch_batches(changes: Iterable[DataChange]) -> Iterator[list[tuple[DataChange, str]]]:
+    """The changes with their JSON-patch actions, in batches for one request each.
+
+    A batch is closed at ``_CHANGES_PER_PATCH`` changes, or before its actions would pass
+    ``_BYTES_PER_PATCH``.
+    """
+    batch: list[tuple[DataChange, str]] = []
+    size = 0
+    for change in changes:
+        action = json.dumps(change.as_patch_action())
+        if batch and (len(batch) == _CHANGES_PER_PATCH or size + len(action) > _BYTES_PER_PATCH):
+            yield batch
+            batch = []
+            size = 0
+        batch.append((change, action))
+        size += len(action) + 1
+    if batch:
+        yield batch
 
 
 def _error_reply_detail(body: str) -> object:
@@ -833,7 +870,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
                 async with session.put(
                     f"{self._opa_url}/policies/{policy_id}",
-                    data=policy_code,
+                    data=_request_body(policy_code),
                     headers={"content-type": "text/plain", **headers},
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -1177,9 +1214,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
+                headers["Content-Type"] = "application/json"
                 async with session.post(
                     f"{self._opa_url}/query",
-                    json=query,
+                    data=_request_body(json.dumps(query)),
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=_KEYS_TIMEOUT_SECONDS),
                     **self._ssl_context_kwargs,
@@ -1225,14 +1263,19 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self, update: DataFilesUpdate, all_changes: list[DataChange], folders: dict[DataPath, bool]
     ) -> None:
         """Writes changes of the data files among data that others wrote."""
-        patched = [change for change in all_changes if not change.only_if_absent]
-        for batch in itertools.batched(patched, _CHANGES_PER_PATCH, strict=False):
+        patched = (change for change in all_changes if not change.only_if_absent)
+        for batch in _patch_batches(patched):
             # the others went with a folder that was written whole
-            changes = [change for change in batch if not self._is_under(change.path, folders)]
-            if not changes:
+            kept = [
+                (change, action)
+                for change, action in batch
+                if not self._is_under(change.path, folders)
+            ]
+            if not kept:
                 continue
+            changes = [change for change, _action in kept]
             try:
-                await self._patch_changes(changes)
+                await self._patch_changes(changes, [action for _change, action in kept])
             except UnexpectedStatusError as e:
                 if e.status != status.HTTP_404_NOT_FOUND:
                     raise
@@ -1251,9 +1294,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         """Whether the path is under one of the folders that were written whole."""
         return any(folders.get(path[:end]) for end in range(len(path)))
 
-    async def _patch_changes(self, changes: Sequence[DataChange]) -> None:
+    async def _patch_changes(
+        self, changes: Sequence[DataChange], actions: Sequence[str] | None = None
+    ) -> None:
+        """Writes the changes in one request, with their JSON-patch actions if encoded already."""
+        if actions is None:
+            actions = [json.dumps(change.as_patch_action()) for change in changes]
         with self._files_write([change.path for change in changes]):
-            await self._patch_data("", [change.as_patch_action() for change in changes])
+            await self._patch_data("", f"[{','.join(actions)}]")
         for change in changes:
             self._copy_change(change)
 
@@ -1354,12 +1402,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
+                headers["Content-Type"] = "application/json"
                 if only_if_absent:
                     headers["If-None-Match"] = "*"
                 body = json.dumps(data)
                 async with session.put(
                     f"{self._opa_url}/data{path}",
-                    data=body,
+                    data=_request_body(body),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -1390,7 +1439,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         path = self._safe_data_module_path(path)
         actions = await asyncio.to_thread(policy_store_json, policy_data)
         async with self._lock_data(parse_data_path(path)):
-            response = await self._patch_data(path, actions)
+            response = await self._patch_data(path, json.dumps(actions))
             # OPA took it, so it is a list of JSON-patch actions
             taken = cast("list[dict[str, Any]]", actions)
             if self._policy_data_cache:
@@ -1399,7 +1448,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 self._note_data_update(parse_action_path(path, action.get("path", "")))
             return response
 
-    async def _patch_data(self, path: str, actions: object) -> Response:
+    async def _patch_data(self, path: str, actions: str) -> Response:
+        """Applies JSON-patch actions, encoded already, at ``path`` of OPA's data."""
         async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
@@ -1407,7 +1457,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
-                    data=json.dumps(actions),
+                    data=_request_body(actions),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -1515,12 +1565,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         path = path.removeprefix("/")
         try:
             headers = await self._get_auth_headers()
+            headers["Content-Type"] = "application/json"
 
             async with (
                 self._opa_session() as session,
                 session.post(
                     f"{self._opa_url}/data/{path}",
-                    data=json.dumps(opa_input),
+                    data=_request_body(json.dumps(opa_input)),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response,
