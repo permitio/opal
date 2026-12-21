@@ -7,9 +7,10 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any, override
 
+import aiohttp
 import websockets
 from fastapi_websocket_pubsub import PubSubClient
-from fastapi_websocket_rpc.rpc_channel import RpcChannel
+from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
 from opal_client.config import opal_client_config
 from opal_common.http_utils import redact_url, redact_url_in_text
@@ -296,10 +297,25 @@ class ClosedBeforeReloadError(ConnectionError):
     """The server closed a new connection before the reload that follows a reconnect.
 
     Raised from a connect callback, it makes the pub/sub library connect again,
-    which OPAL logs in one line (see ``log_failed_attempt``). The library also
-    logs every error of a connect callback, at ERROR and with its traceback:
-    OpalPubSubClient leaves that record out for this error.
+    which OPAL logs in one line (see ``log_failed_attempt``).
     """
+
+
+# What a connect callback raises when the server goes away meanwhile.
+_SERVER_LOST: tuple[type[Exception], ...] = (
+    ConnectionError,
+    aiohttp.ClientConnectionError,
+    RpcChannelClosedException,
+)
+
+
+def lost_server(error: BaseException) -> bool:
+    """Whether ``error`` is the loss of the connection to the server, not a fault.
+
+    The pub/sub library connects again after it, which OPAL logs in one line
+    (see ``log_failed_attempt``). A TLS failure is a fault of the setup.
+    """
+    return isinstance(error, _SERVER_LOST) and not isinstance(error, aiohttp.ClientSSLError)
 
 
 # The logger of the library's RPC client, when the library logs through the
@@ -307,9 +323,10 @@ class ClosedBeforeReloadError(ConnectionError):
 _RPC_CLIENT_LOGGER = logging.getLogger("fastapi_ws_rpc.RPC_CLIENT")
 
 
-def _not_closed_before_reload(record: logging.LogRecord) -> bool:
+def _not_a_lost_server(record: logging.LogRecord) -> bool:
+    """Leaves out the library's traceback of a connect callback that lost the server."""
     error = record.exc_info[1] if isinstance(record.exc_info, tuple) else None
-    return not isinstance(error, ClosedBeforeReloadError)
+    return error is None or not lost_server(error)
 
 
 class OpalPubSubClient(PubSubClient):
@@ -348,7 +365,7 @@ class OpalPubSubClient(PubSubClient):
         for it, and lets the CancelledError propagate.
         """
         self._init_event_objects()
-        _RPC_CLIENT_LOGGER.addFilter(_not_closed_before_reload)
+        _RPC_CLIENT_LOGGER.addFilter(_not_a_lost_server)
         library_run = asyncio.ensure_future(super().run(uri, wait_on_reader))
         self._library_run = library_run
         try:

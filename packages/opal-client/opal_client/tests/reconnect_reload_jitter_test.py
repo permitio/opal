@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 import pytest_asyncio
 import uvicorn
@@ -30,7 +31,7 @@ from aiohttp.test_utils import TestServer
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint
 from fastapi_websocket_rpc import RpcMethodsBase
-from fastapi_websocket_rpc.rpc_channel import RpcChannel
+from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
 from opal_client import pubsub_connection
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
@@ -363,3 +364,43 @@ async def test_a_connection_closed_during_the_wait_is_made_again(
             await updater.stop()
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert errors == []
+
+
+@pytest.mark.asyncio
+@UPDATERS
+@pytest.mark.parametrize(
+    ("lost", "tracebacks"),
+    [
+        pytest.param(aiohttp.ServerDisconnectedError(), 0, id="server-disconnected"),
+        pytest.param(RpcChannelClosedException("closed"), 0, id="channel-closed"),
+        pytest.param(KeyError("a fault"), 1, id="a-fault-keeps-its-traceback"),
+    ],
+)
+async def test_a_connect_callback_that_loses_the_server_logs_no_traceback(
+    make_updater: _MakeUpdater,
+    policy_server: PolicyServer,
+    caplog: pytest.LogCaptureFixture,
+    lost: Exception,
+    tracebacks: int,
+) -> None:
+    """A server that goes away while a client connects is no error, a fault is."""
+    caplog.set_level(logging.INFO)
+    connections: list[str] = []
+    connected_again = asyncio.Event()
+
+    async def on_connect(_client: PubSubClient, channel: RpcChannel) -> None:
+        connections.append(channel.id)
+        if len(connections) == 1:
+            raise lost
+        connected_again.set()
+
+    async with PubSubServer() as server:
+        updater, _, _ = make_updater(policy_server, pubsub_url=server.url, on_connect=[on_connect])
+        await updater.start()
+        try:
+            async with asyncio.timeout(STUCK):
+                await connected_again.wait()
+        finally:
+            await updater.stop()
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["RPC Error"] * tracebacks

@@ -28,6 +28,7 @@ from opal_client.pubsub_connection import (
     OpalPubSubClient,
     PubSubConnectCallback,
     PubSubDisconnectCallback,
+    lost_server,
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
 )
@@ -397,8 +398,15 @@ class DataUpdater:
             except FetchedResponseTooLargeError:
                 # logged as a WARNING
                 raise
-            except Exception:
-                logger.exception("Failed to load data sources config")
+            except Exception as error:
+                if lost_server(error):
+                    logger.warning(
+                        "Failed to load data sources config: the connection to the server "
+                        "failed ({error})",
+                        error=describe_error(error),
+                    )
+                else:
+                    logger.exception("Failed to load data sources config")
                 raise
 
     def schedule_reload(self, reason: str) -> None:

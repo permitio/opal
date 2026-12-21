@@ -8,15 +8,19 @@ concurrent triggers leave exactly one poller per periodic entry.
 """
 
 import asyncio
+import json
+import ssl
 from collections.abc import Iterable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.redaction_fixtures import capture_logs
 
 PERIODIC_CONFIG = DataSourceConfig(
     entries=[
@@ -113,3 +117,32 @@ async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
     }
     assert pollers == set(updater._polling_update_tasks)
     await updater._stop_polling_update_tasks()
+
+
+def _certificate_refused() -> aiohttp.ClientConnectorCertificateError:
+    key = MagicMock(host="opal.example", port=443, ssl=True)
+    return aiohttp.ClientConnectorCertificateError(key, ssl.SSLCertVerificationError("expired"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "level"),
+    [
+        pytest.param(aiohttp.ServerDisconnectedError(), "WARNING", id="server-went-away"),
+        pytest.param(ValueError("not a config"), "ERROR", id="a-fault"),
+        pytest.param(_certificate_refused(), "ERROR", id="a-tls-failure-is-a-fault"),
+    ],
+)
+async def test_a_config_fetch_that_lost_the_server_is_one_warning(
+    error: Exception, level: str
+) -> None:
+    """One line for a server that went away; a fault is an ERROR with its traceback."""
+    updater = _updater()
+    updater.get_policy_data_config = AsyncMock(side_effect=error)
+    with capture_logs() as logs, pytest.raises(type(error)):
+        await updater.get_base_policy_data()
+
+    records = [json.loads(line)["record"] for line in logs.serialized]
+    failed = [r for r in records if r["message"].startswith("Failed to load data sources config")]
+    assert [r["level"]["name"] for r in failed] == [level]
+    assert (failed[0]["exception"] is not None) is (level == "ERROR")
