@@ -714,6 +714,7 @@ opal_common.logging_utils.decorators:log_exception function (logger=..., *, reth
 opal_common.logging_utils.errors module
 opal_common.logging_utils.errors:describe_error function (err, url=...)
 opal_common.logging_utils.errors:describe_validation_error function (err)
+opal_common.logging_utils.errors:root_error function (err)
 opal_common.logging_utils.filter module
 opal_common.logging_utils.filter:ModuleFilter class ()
 opal_common.logging_utils.filter:ModuleFilter.__init__ function (exclude_list=..., include_list=...)

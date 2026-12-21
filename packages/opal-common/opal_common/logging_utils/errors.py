@@ -27,6 +27,23 @@ def describe_validation_error(err: ValidationError) -> str:
     return f"{count} validation {noun} for {err.title}: {locations}"
 
 
+def root_error(err: BaseException) -> BaseException:
+    """The error a ``RetryError`` stands for: that of its last attempt.
+
+    A ``RetryError`` says only that the retries are over. Any other error, and a
+    ``RetryError`` whose last attempt returned instead of raising, is returned as is.
+
+    Args:
+        err: The exception to unwrap.
+
+    Returns:
+        The last attempt's exception, unwrapped again while it is a ``RetryError``.
+    """
+    while isinstance(err, RetryError) and (cause := err.last_attempt.exception()) is not None:
+        err = cause
+    return err
+
+
 def describe_error(err: BaseException, url: str = "") -> str:
     """Render an exception for a log line or an error string.
 
@@ -48,8 +65,7 @@ def describe_error(err: BaseException, url: str = "") -> str:
         ``"<ExceptionType>: <redacted message>"``, or just the type name when the
         exception has no message (e.g. a ``TimeoutError``).
     """
-    while isinstance(err, RetryError) and (cause := err.last_attempt.exception()) is not None:
-        err = cause
+    err = root_error(err)
     if isinstance(err, ValidationError):
         message = describe_validation_error(err)
     else:

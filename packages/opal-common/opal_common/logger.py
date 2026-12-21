@@ -9,6 +9,7 @@ from loguru import logger
 from opal_common.confi.confi import describe_settings_source
 from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
+from opal_common.logging_utils.errors import root_error
 from opal_common.logging_utils.filter import ModuleFilter
 from opal_common.logging_utils.formatter import Formatter
 from opal_common.logging_utils.intercept import InterceptHandler
@@ -47,7 +48,16 @@ def _scrub_record_message(record: Record) -> None:
     Control characters in the same values are then escaped (``\n`` and so
     on), so that a logged value, such as a scope id or a reason taken from a
     request, cannot start a line of its own. A traceback keeps its lines.
+
+    A record whose exception is tenacity's ``RetryError`` gets the exception of the
+    last attempt instead, with that exception's traceback: the wrapper says only
+    that the retries are over, and its traceback ends in tenacity.
     """
+    exception = record.get("exception")
+    if exception is not None and exception.value is not None:
+        error = root_error(exception.value)
+        if error is not exception.value:
+            record["exception"] = type(exception)(type(error), error, error.__traceback__)
     message = record.get("message")
     if message:
         record["message"] = _scrub(message)
