@@ -12,7 +12,7 @@ ARG PYTHON_VERSION=3.14
 # The uv that exports the images' lock from uv.lock at build time. The official image, pinned by
 # its index digest, which Dependabot's docker updates move.
 # ---------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # WOLFI BASE ----------------------------------------
 # The one base of every stage below. wolfi-base publishes :latest only and rebuilds it daily, so
