@@ -32,14 +32,19 @@ def exclude_none_fields(data: object) -> object:
     """Returns the data as a JSON-serializable value with its None values left out."""
     # remove default values from the pydatic model with a None value and also
     # convert the model to a valid JSON serializable type using jsonable_encoder
-    return jsonable_encoder(data, exclude_none=True)
+    return _encoded(data, exclude_none=True)
+
+
+def _encoded(data: object, *, exclude_none: bool = False) -> Any:  # noqa: ANN401  # any JSON
+    # by default jsonable_encoder leaves out the keys that start with _sa, as SQLAlchemy's do
+    return jsonable_encoder(data, exclude_none=exclude_none, sqlalchemy_safe=False)
 
 
 def _patch_action_json(action: JSONPatchAction) -> dict[str, Any]:
     # the action's unset fields (from) are left out, its value kept whole
-    encoded = jsonable_encoder(action, exclude_none=True)
+    encoded = _encoded(action, exclude_none=True)
     if action.value is not None:
-        encoded["value"] = jsonable_encoder(action.value)
+        encoded["value"] = _encoded(action.value)
     return encoded
 
 
@@ -55,4 +60,4 @@ def policy_store_json(data: object) -> object:
         return exclude_none_fields(data)
     if isinstance(data, list) and data and all(isinstance(item, JSONPatchAction) for item in data):
         return [_patch_action_json(action) for action in data]
-    return jsonable_encoder(data)
+    return _encoded(data)

@@ -148,14 +148,15 @@ def test_offline_copy_indexes_existing_lists_only_within_their_length() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [1, 2, 3])
 
+    # as a PUT to OPA does, it inserts the value before the item that is there
     cache.set("/arr/1", 9)
-    cache.set("/arr/3", 4)
+    cache.set("/arr/4", 4)
     with capture_logs() as logs:
         cache.set("/arr/1000000", 5)
         cache.set("/arr/x", 6)
         cache.set("/arr/1000000/deep", 7)
 
-    assert cache.get_data() == {"arr": [1, 9, 3, 4]}
+    assert cache.get_data() == {"arr": [1, 9, 2, 3, 4]}
     assert len([line for line in logs.text if "WARNING" in line]) == 3
 
 
@@ -166,3 +167,16 @@ def test_offline_copy_writes_into_a_list_element() -> None:
     cache.set("/arr/0/b", 2)
 
     assert cache.get_data() == {"arr": [{"a": 1, "b": 2}]}
+
+
+def test_offline_copy_reads_a_path_as_opa_does() -> None:
+    """OPA percent-decodes each key of a path, and a "*" in one is no wildcard."""
+    cache = OpaStaticDataCache()
+
+    cache.set("/a%20b/c%2Fd", {"*": 1, "e": 1})
+    cache.patch("/a%20b", [{"op": "add", "path": "/c~1d/100%25", "value": 1}])
+    assert cache.get_data() == {"a b": {"c/d": {"*": 1, "e": 1, "100%": 1}}}
+
+    cache.delete("/a%20b/c%2Fd/*")
+    cache.delete("/a%20b/missing/e")
+    assert cache.get_data() == {"a b": {"c/d": {"e": 1, "100%": 1}}}

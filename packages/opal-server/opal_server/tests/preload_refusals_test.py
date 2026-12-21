@@ -9,7 +9,8 @@ The preload refuses as a worker would, before it reads a scope, clones one
 or configures the metrics: without ``OPAL_AUTH_PUBLIC_KEY`` and without
 ``OPAL_AUTH_DISABLED=true`` (auth_required_at_start_test.py), with a public
 key that cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM`` or further
-keys in ``OPAL_AUTH_VERIFICATION_KEYS`` it cannot use, and, with
+keys in ``OPAL_AUTH_VERIFICATION_KEYS`` it cannot use, with two keys that are not
+one pair, with an ``OPAL_AUTH_REVOKED_TOKEN_IDS`` it cannot read, and, with
 authentication on, a git policy source and ``OPAL_POLICY_REPO_URL`` (the
 default scope, which ``POST /webhook`` refreshes with every other scope), with
 a webhook secret missing or shorter than 16 characters
@@ -21,9 +22,7 @@ preload goes on as before.
 ``opal-server run`` refuses before it starts an engine on the scope settings
 a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
 ``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and the scope
-record keys), as the preload does: with several uvicorn workers, uvicorn starts a worker again
-each time one stops at start, so the worker's own refusal would not end the
-command. It prints the check's message on stderr and exits 1. What the
+record keys), as the preload does. It prints the check's message on stderr and exits 1. What the
 checks log goes out with OPAL's log settings, each line once per process:
 with one uvicorn worker, the worker checks again in the command's process.
 Without ``OPAL_SCOPES`` it runs none of them. The app started with
@@ -44,7 +43,7 @@ from typing import Any, Never
 
 import opal_server.scopes.task as task_module
 import pytest
-import uvicorn
+from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_common import logger as opal_common_logger
 from opal_common.authentication.startup_check import SERVER_KEY_SETTINGS
 from opal_common.authentication.types import JWTAlgorithm
@@ -76,6 +75,9 @@ _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _UVICORN = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
+_NOT_ONE_PAIR = "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
+#: The private key of another pair than PRIVATE_KEY's.
+_FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _CANNOT_VERIFY = "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed"
 _SYMMETRIC_KEY = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 _SYMMETRIC_KEYS = json.dumps(
@@ -180,6 +182,8 @@ def _settings(
     repo_url: str | None = REPO_URL,
     algorithm: JWTAlgorithm = JWTAlgorithm.RS256,
     verification_keys: str | None = None,
+    private_key: rsa.RSAPrivateKey = PRIVATE_KEY,
+    revoked_token_ids: str = "",
 ) -> None:
     """The server's keys and further keys, OPAL_AUTH_DISABLED, and a git source with this secret.
 
@@ -188,7 +192,8 @@ def _settings(
     a git policy source with this webhook secret, which ``required`` says must
     be strong, and this ``OPAL_POLICY_REPO_URL``.
     """
-    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None)
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", private_key if keys else None)
+    monkeypatch.setattr(opal_server_config, "AUTH_REVOKED_TOKEN_IDS", revoked_token_ids)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -228,6 +233,24 @@ def _settings(
             },
             _SYMMETRIC_KEY,
         ),
+        (
+            {
+                "keys": True,
+                "auth_disabled": False,
+                "secret": _STRONG_SECRET,
+                "private_key": _FURTHER_KEY,
+            },
+            _NOT_ONE_PAIR,
+        ),
+        (
+            {
+                "keys": True,
+                "auth_disabled": False,
+                "secret": _STRONG_SECRET,
+                "revoked_token_ids": "[1",
+            },
+            "Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS starts with '['",
+        ),
     ],
     ids=[
         "no keys",
@@ -235,6 +258,8 @@ def _settings(
         "no secret",
         "RSA key, ES256",
         "symmetric further key",
+        "key pair mismatch",
+        "revoked token ids",
     ],
 )
 def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
@@ -390,11 +415,12 @@ def test_under_gunicorn_the_master_refuses_before_the_preload(
 def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The engine of each start of ``opal-server run``, recorded instead of started.
 
-    The engine of each start of ``opal-server run``: ``uvicorn.run`` and
+    The engine of each start of ``opal-server run``: ``run_uvicorn`` and
     ``run_gunicorn`` are replaced, since they would start the server.
     """
     started: list[str] = []
-    monkeypatch.setattr(uvicorn, "run", lambda *_args, **_kwargs: started.append("uvicorn"))
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "1")  # run sets it: put back after the test
+    monkeypatch.setattr(cli, "run_uvicorn", lambda *_args, **_kwargs: started.append("uvicorn"))
     monkeypatch.setattr(cli, "run_gunicorn", lambda *_args, **_kwargs: started.append("gunicorn"))
     return started
 

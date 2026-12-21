@@ -14,9 +14,8 @@ In order to override default configuration, you'll need to set this env var:
 
 :::info
 
-This section describes OPAL 0.10.0 and later. Up to 0.9.9 the default is `0.0.0.0:8181`, also with
-authorization off: whatever reaches the port can read and change OPA's policies and data. On those
-versions set `OPAL_INLINE_OPA_CONFIG='{"addr": "127.0.0.1:8181"}'`, or turn on the token check below.
+This section describes OPAL 0.10.0 and later. On an earlier version, set
+`OPAL_INLINE_OPA_CONFIG='{"addr": "127.0.0.1:8181"}'`, or turn on the token check below.
 
 :::
 
@@ -45,9 +44,9 @@ By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: o
   allow if input.path == ["health"]
   ```
 
-  OPAL keeps a module whose package is `system.*` when it loads a policy bundle, so this policy stays in place.
+  OPA does not let its API replace or delete this policy, so it stays in place when OPAL client loads a policy bundle. See [Policy modules in a `system` package](#policy-modules-in-a-system-package).
 
-`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA. When OPA serves TLS, OPAL client needs an `https://` address in `OPAL_POLICY_STORE_URL`, `OPAL_POLICY_STORE_TLS_CA` for a certificate from a private CA, and, for `"authentication": "tls"`, `OPAL_POLICY_STORE_TLS_CLIENT_CERT` and `OPAL_POLICY_STORE_TLS_CLIENT_KEY` too.
+`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA, with `tls_cert_file` and `tls_private_key_file` set and no `http://` in `addr`: otherwise OPA serves plain HTTP and checks no certificate. When OPA serves TLS, OPAL client needs an `https://` address in `OPAL_POLICY_STORE_URL`, `OPAL_POLICY_STORE_TLS_CA` for a certificate from a private CA, and, for `"authentication": "tls"`, `OPAL_POLICY_STORE_TLS_CLIENT_CERT` and `OPAL_POLICY_STORE_TLS_CLIENT_KEY` too.
 
 OPAL client refuses a data source entry that would reach OPA on its port: by `OPAL_POLICY_STORE_URL`'s host, by an address that host resolves to, or, when OPA runs on the client's machine, by a local address or one of the machine's own, such as the container's; it cannot recognise an address that forwards to OPA from elsewhere, such as a Kubernetes Service, a load balancer or a port published on the host, so turn on the token check whenever OPA listens on more than `127.0.0.1`.
 
@@ -64,7 +63,36 @@ OPA runs with OPAL client's environment without the `OPAL_*` variables and witho
 
 If OPA needs a withheld variable, list its name in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH` (comma-separated): for example a `${VAR}` that your OPA config file (`config_file`) substitutes from the environment, or `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` when OPA signs S3 requests with environment credentials. Anyone who can query OPA can then read those values, unless OPA's token check is on.
 
-The inline Cedar agent gets the same environment. It listens on `127.0.0.1:8180` by default (up to 0.9.9, on `0.0.0.0:8180`); `"addr": "0.0.0.0:8180"` in `OPAL_INLINE_CEDAR_CONFIG` makes it listen on every interface, and OPAL client logs the same WARNING when it does so with `"authentication": "off"`.
+The inline Cedar agent gets the same environment. It listens on `127.0.0.1:8180` by default; `"addr": "0.0.0.0:8180"` in `OPAL_INLINE_CEDAR_CONFIG` makes it listen on every interface, and OPAL client logs the same WARNING when it does so with `"authentication": "off"`.
+
+#### Policy modules in a `system` package {#policy-modules-in-a-system-package}
+
+OPA 1.23.3, which the client images ship, refuses to write or delete a policy module through its API when the module's package is `system` or one below it, such as `system.authz` or `system.log`. OPAL client uses that API. While the policy repository has such a module, each policy update fails: the client writes the other modules to OPA, and logs an ERROR that names the refused one.
+
+- A client that starts on such a repository never becomes ready: `/ready` and `/healthy` answer 503, though OPA answers with the other modules. With `/healthy` as the liveness probe, Kubernetes also keeps restarting the client.
+- Two clients go on reporting ready without the module, and only the ERROR says so: one that starts in [offline mode](/getting-started/configuration#opal_offline_mode_enabled) with a saved backup, and one that was already running when the module arrived.
+
+So search the policy repository for `package system` before you upgrade to an image with OPA 1.23.3, above all for `system.log`: without that module, OPA's decision logs are not masked.
+
+A client becomes ready with a commit that takes the module out of the repository, or once you load the module in one of the two ways below. Clients on 0.9 still take the module from the repository, and drop it with such a commit: upgrade them first.
+
+- **Load the module when OPA starts**, with `files`, and have the client ignore the repository's copy. OPA reads the file only at its start, so restart the client after you change it.
+
+  ```sh
+  OPAL_INLINE_OPA_CONFIG='{"files": ["/opal/mask.rego"]}'
+  OPAL_POLICY_STORE_POLICY_PATHS_TO_IGNORE='["logs/mask.rego"]'
+  ```
+
+- **Let the module follow the policy repository**: allow its package in OPA's configuration file (`config_file` in `OPAL_INLINE_OPA_CONFIG`), and restart OPA. This also allows the packages below it. Anyone who can write policies to the repository or to OPA can then change the module.
+
+  ```yaml
+  server:
+    apis:
+      policy:
+        allowed_packages: ["system.log"]
+  ```
+
+With [`OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED`](/getting-started/configuration#opal_opa_health_check_policy_enabled) on, OPAL client allows the package of its [healthcheck policy](/tutorials/healthcheck_policy_and_update_callbacks#healthcheck), `system.opal`, in the OPA it starts: it adds the setting to OPA's `OPA_RUN_SET` environment variable. It does not change an `allowed_packages` list of your own, in OPA's configuration file or in `OPA_RUN_SET`: add `system.opal` to that list.
 
 #### Control how OPAL interacts with the policy store
 
@@ -78,6 +106,8 @@ Opal client can be configured to maintain a local backup file, enabling to resto
 
 - Use `OPAL_OFFLINE_MODE_ENABLED=true` to enable storing and loading from backup file.
 - The backup file is stored to `OPAL_STORE_BACKUP_PATH` (default value is `/opal/backup/opa.json`) - make sure its directory is mapped to a meaningful mount point
-- The backup is exported on SIGTERM (on container graceful shutdown), and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s). While an OPA that restarted does not have its policies back yet, from the backup or from the server, the last backup is kept, with a WARNING.
+- The backup is exported on SIGTERM (on container graceful shutdown), after the update that is being written, and every `OPAL_STORE_BACKUP_INTERVAL` seconds (default is 60s). Only a whole policy replaces it. The last backup is kept, with a WARNING, while OPA has no policy yet after it started or restarted, neither from the backup nor from the server, and while it has only a part of a commit: one that is being written, or one with a file that OPA refused, until it takes a newer commit whole.
+- When only OPA restarts, the client takes the policies from the backup file and the data from its own memory, which also has what was written since the last backup. When the client restarts, both come from the file.
+- The backup leaves out policy modules in a package below `system`, such as `system.log`. To have them while the server is unavailable, load them when OPA starts: see [Policy modules in a `system` package](#policy-modules-in-a-system-package).
 
 When the client successfully loads the backup, it would report being ready even if server connection isn't established (thus considered operating at "offline mode")

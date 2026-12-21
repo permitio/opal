@@ -1,14 +1,15 @@
-import asyncio
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Generator  # noqa: TC003  # inspect.signature evaluates annotations
 from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar
 
-from git import GitCommandError, GitError, Repo
+from git import Git, GitError, Repo
 from opal_common.git_utils.branch_tracker import record_fetch
+from opal_common.git_utils.clone_git import CloneGit, GitStoppedError
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.url_credentials import (
@@ -18,7 +19,25 @@ from opal_common.git_utils.url_credentials import (
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.utils import get_filepaths_with_glob
-from tenacity import RetryError, retry, stop, wait
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    sleep_using_event,
+    stop,
+    wait,
+)
+
+# Where git makes a clone, in the folder it is for, until it is complete.
+PARTIAL_CLONE_DIR = ".opal-clone"
+_CLONE_TIMEOUT_SETTING = "OPAL_POLICY_REPO_CLONE_TIMEOUT"
+#: A try of the first clone gets this many times a fetch's limit, unless told otherwise.
+TRY_TIMEOUT_FETCH_TIMEOUTS = 5
+_TRY_TIMEOUT_SETTING = (
+    f"{TRY_TIMEOUT_FETCH_TIMEOUTS} times OPAL_POLICY_REPO_FETCH_TIMEOUT, as "
+    f"{_CLONE_TIMEOUT_SETTING} is unset,"
+)
+# What a try gets that starts as the clone's time runs out: 0 would be no limit.
+_LEAST_TRY_SECONDS = 0.1
 
 
 class CloneResult:
@@ -147,6 +166,10 @@ class RepoCloner:
     It deals with the case where a repo must be cloned from url *only if* the
     repo does not already exists locally, and otherwise initialize the repo
     instance from the repo already existing on the filesystem.
+
+    git makes the clone in a folder of its own inside the target path, whose
+    .git then moves into place in one rename: the target holds a whole clone
+    or none, also after a clone that was stopped, or whose server was killed.
     """
 
     # wait indefinitely until successful
@@ -162,7 +185,9 @@ class RepoCloner:
         branch_name: str = "master",
         retry_config: dict[str, Any] | None = None,
         ssh_key: str | None = None,
-        clone_timeout: int = 0,
+        clone_timeout: float = 0,
+        try_timeout: float = 0,
+        git: CloneGit | None = None,
     ) -> None:
         """Inits the repo cloner.
 
@@ -175,9 +200,14 @@ class RepoCloner:
             retry_config (dict): Tenacity.retry config
                 (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
             ssh_key (str, optional): private ssh key used to gain access to the cloned repo
-            clone_timeout (int): when above 0, the seconds after which this cloner
-                stops retrying (it replaces the stop of retry_config); 0 keeps
+            clone_timeout (float): when above 0, the seconds the clone gets, its
+                retries included: git is stopped once they are over, and no try starts
+                after them (it replaces the stop of retry_config); 0 keeps
                 retry_config's stop, which by default retries until the clone succeeds
+            try_timeout (float): when above 0, the seconds after which git is stopped
+                in one try, which is then retried
+            git (CloneGit, optional): what runs git for the clone, to stop it with;
+                by default, one of the cloner's own
         """
         if repo_url is None or repo_url == "":
             msg = "must provide repo url!"
@@ -188,20 +218,31 @@ class RepoCloner:
         self.path = os.path.expanduser(clone_path)  # noqa: PTH111  # see above
         self.branch_name = branch_name
         self._ssh_key = ssh_key
+        self._git = git if git is not None else CloneGit(self.path)
+        self._clone_timeout = clone_timeout
+        self._try_timeout = try_timeout
         # A copy: the timeout below is this cloner's own, not the class
         # default's or the caller's config's.
-        self._retry_config: dict[str, Any] = dict(
-            retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
-        )
+        self._retry_config: dict[str, Any] = {
+            "retry": retry_if_not_exception_type(GitStoppedError),
+            "sleep": sleep_using_event(self._git.stopping),
+            **(retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG),
+            # A clone that gives up fails with git's error, not with a RetryError.
+            "reraise": True,
+        }
         if clone_timeout > 0:
-            self._retry_config.update({"stop": stop.stop_after_delay(clone_timeout)})
+            self._retry_config.update({"stop": stop.stop_before_delay(clone_timeout)})
 
     async def clone(self) -> CloneResult:
-        """Initializes a git.Repo and returns the clone result.
+        """Clone the repository, off the event loop, and return the clone.
 
-        It either:
-        - does not found a cloned repo locally and clones from remote url
-        - finds a cloned repo locally and does not clone from remote.
+        Its working tree is empty: BranchTracker checks the branch out.
+
+        A cancelled caller stops git, and ends once git has.
+
+        Raises:
+            GitFailedError: the clone failed on its last try, or git cannot be
+                given the SSH settings or the URL's user and password.
         """
         logger.info(
             "Cloning repo from '{url}' to '{to_path}' (branch: '{branch}')",
@@ -209,8 +250,7 @@ class RepoCloner:
             to_path=self.path,
             branch=self.branch_name,
         )
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._attempt_clone_from_url)
+        return await self._git.in_thread(self._attempt_clone_from_url)
 
     def _attempt_clone_from_url(self) -> CloneResult:
         """Clones the repo from url or throws GitFailedError.
@@ -227,36 +267,94 @@ class RepoCloner:
             # fix them. One line, no traceback: it could show the credentials.
             logger.error("cannot clone policy repo: {error}", error=str(e))  # noqa: TRY400
             raise GitFailedError(e) from e
-        _clone_func = partial(self._clone, env=env)
+        started = time.monotonic()
+        _clone_func = partial(self._clone, env=env, started=started)
         _clone_with_retries = retry(**self._retry_config)(_clone_func)
         try:
             repo = _clone_with_retries()
-        except (GitError, GitCommandError) as e:
-            raise GitFailedError(e) from e
-        except RetryError as e:
-            logger.exception(
-                "cannot clone policy repo: {error}",
-                error=redact_url_in_text(str(e), self.url),
-            )
+        except GitStoppedError:
+            raise
+        except (GitError, OSError) as e:
             raise GitFailedError(e) from e
         else:
             logger.info("Clone succeeded", repo_path=self.path)
-            # A clone is a fetch of every branch.
-            record_fetch(repo.git_dir)
             return CloneResult(repo)
 
-    def _clone(self, env: dict[str, str]) -> Repo:
+    def _clone(self, env: dict[str, str], started: float) -> Repo:
+        """One try of the clone, which logs its failure."""
+        partial_clone = Path(self.path) / PARTIAL_CLONE_DIR
         try:
-            return Repo.clone_from(
-                url=remote_url_for_git(self.url),
-                to_path=self.path,
-                branch=self.branch_name,
+            Path(self.path).mkdir(parents=True, exist_ok=True)
+            self._remove_partial_clone()
+            self._refuse_beside_other_files()
+            # As GitPython's clone_from reads a URL.
+            url = Git.polish_url(remote_url_for_git(self.url), expand_vars=False)
+            Git.check_unsafe_protocols(url)
+            fetch_started = time.time()
+            self._git.run(
+                "clone",
+                "--quiet",
+                # BranchTracker checks the branch out.
+                "--no-checkout",
+                "--branch",
+                self.branch_name,
+                "--",
+                url,
+                str(partial_clone.absolute()),
                 env=env,
+                # A relative URL is a path from where the server runs.
+                cwd=Path.cwd(),
+                timeout=self._time_left(started),
+                timeout_setting=(
+                    _CLONE_TIMEOUT_SETTING if self._clone_timeout > 0 else _TRY_TIMEOUT_SETTING
+                ),
             )
-        except (GitError, GitCommandError) as e:
-            # One line, no traceback: GitPython's error holds the unredacted URL.
+            # A clone is a fetch of every branch.
+            record_fetch(partial_clone / ".git", fetch_started)
+            (partial_clone / ".git").rename(Path(self.path) / ".git")
+        except GitStoppedError:
+            raise
+        except (GitError, OSError) as e:
+            # One line, no traceback: git's error holds the unredacted URL.
             logger.error(  # noqa: TRY400
                 "cannot clone policy repo: {error}",
                 error=redact_url_in_text(str(e), self.url),
             )
             raise
+        finally:
+            self._remove_partial_clone()
+        return Repo(self.path)
+
+    def _time_left(self, started: float) -> float:
+        """Seconds the try that starts now gets; 0 for no limit."""
+        if self._clone_timeout <= 0:
+            return self._try_timeout
+        left = started + self._clone_timeout - time.monotonic()
+        return max(left, _LEAST_TRY_SECONDS)
+
+    def _refuse_beside_other_files(self) -> None:
+        """Refuse to clone into a folder that holds anything, as git does.
+
+        Raises:
+            GitError: it does.
+        """
+        if any(Path(self.path).iterdir()):
+            msg = (
+                f"destination path '{self.path}' already exists, is not an empty directory, "
+                "and holds no git repository that can be opened: empty it"
+            )
+            raise GitError(msg)
+
+    def _remove_partial_clone(self) -> None:
+        partial_clone = Path(self.path) / PARTIAL_CLONE_DIR
+        try:
+            shutil.rmtree(partial_clone)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning(
+                "Could not remove {path}, which holds an unfinished clone of the policy "
+                "repository: {error}",
+                path=str(partial_clone),
+                error=str(e),
+            )

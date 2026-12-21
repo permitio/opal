@@ -2,6 +2,8 @@
 
 The line says what the setting takes. It shows the value of an enum setting,
 but never that of a key or of a JSON setting, which can hold a credential.
+OPAL_CONFIG_FILE_DIR, which names the folder the other settings may be read
+from, ends the process the same way.
 """
 
 import json
@@ -212,6 +214,13 @@ _POLICY_SOURCE = pytest.param(
 _POLICY_STORE = pytest.param(
     "opal_client", "OPAL_POLICY_STORE_TYPE", "opa", "is not one of OPA, CEDAR", id="policy store"
 )
+_SETTINGS_FOLDER = pytest.param(
+    "opal_server",
+    "OPAL_CONFIG_FILE_DIR",
+    "/no/such/folder",
+    "is not a folder",
+    id="settings folder",
+)
 
 
 def _environment(variable: str, raw: str) -> dict[str, str]:
@@ -237,6 +246,8 @@ def _assert_refused_once_in_one_line(
         _DATA_SOURCES,
         _POLICY_SOURCE,
         _POLICY_STORE,
+        _SETTINGS_FOLDER,
+        ("opal_client", "OPAL_CONFIG_FILE_DIR", "/no/such/folder", "is not a folder"),
         ("opal_client", "OPAL_AUTH_PUBLIC_KEY", FAKE_KEY, _NOT_A_PUBLIC_KEY),
         ("opal_server", "OPAL_AUTH_PUBLIC_KEY_FORMAT", "SSH", _KEY_FORMATS),
         ("opal_server", "OPAL_AUTH_PRIVATE_KEY_FORMAT", "PEM", _KEY_FORMATS),
@@ -252,8 +263,10 @@ def test_importing_the_app_ends_with_the_refusal_s_exit_code(
 ) -> None:
     """Uvicorn and gunicorn start a worker again that ends with another code.
 
-    Mutation: with the settings' own ValueError, configuring the log for it
-    reads the broken setting again, and the import ends in two Tracebacks.
+    Mutations: with the settings' own ValueError, configuring the log for it
+    reads the broken setting again, and the import ends in two Tracebacks;
+    with the settings' folder looked up when opal_common.confi is imported,
+    a wrong one ends the import with status 1.
     """
     result = run(["-c", f"import {package}.main"], _environment(variable, raw), tmp_path)
 
@@ -263,7 +276,7 @@ def test_importing_the_app_ends_with_the_refusal_s_exit_code(
 
 @pytest.mark.parametrize(
     ("package", "variable", "raw", "problem"),
-    [_PUBLIC_KEY, _PRIVATE_KEY, _DATA_SOURCES, _POLICY_SOURCE, _POLICY_STORE],
+    [_PUBLIC_KEY, _PRIVATE_KEY, _DATA_SOURCES, _POLICY_SOURCE, _POLICY_STORE, _SETTINGS_FOLDER],
 )
 def test_the_run_command_ends_with_the_one_line_error(
     package: str, variable: str, raw: str, problem: str, tmp_path: Path
@@ -279,7 +292,7 @@ def test_the_run_command_ends_with_the_one_line_error(
 
 @pytest.mark.parametrize(
     ("package", "variable", "raw", "problem"),
-    [_PUBLIC_KEY, _DATA_SOURCES, _POLICY_SOURCE, _POLICY_STORE],
+    [_PUBLIC_KEY, _DATA_SOURCES, _POLICY_SOURCE, _POLICY_STORE, _SETTINGS_FOLDER],
 )
 def test_uvicorn_with_two_workers_stops_instead_of_starting_them_again(
     package: str, variable: str, raw: str, problem: str, tmp_path: Path
@@ -298,7 +311,7 @@ def test_uvicorn_with_two_workers_stops_instead_of_starting_them_again(
 
 @pytest.mark.parametrize(
     ("package", "variable", "raw", "problem"),
-    [_PUBLIC_KEY, _PRIVATE_KEY, _POLICY_SOURCE, _POLICY_STORE],
+    [_PUBLIC_KEY, _PRIVATE_KEY, _POLICY_SOURCE, _POLICY_STORE, _SETTINGS_FOLDER],
 )
 def test_gunicorn_s_master_stops_before_any_worker(
     package: str, variable: str, raw: str, problem: str, tmp_path: Path

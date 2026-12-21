@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, override
 
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
@@ -89,8 +89,8 @@ class OpalClientConfig(Confi):
     POLICY_STORE_AUTH_TOKEN = confi.str(
         "POLICY_STORE_AUTH_TOKEN",
         None,
-        description="The authentication (bearer) token OPAL client will use to "
-        "authenticate against the policy store (i.e: OPA agent).",
+        description="The token OPAL client will use to authenticate against the policy store: "
+        "sent to OPA as a bearer token, and to the Cedar agent as it is.",
         sensitive=True,
     )
     POLICY_STORE_AUTH_OAUTH_SERVER = confi.str(
@@ -369,9 +369,6 @@ class OpalClientConfig(Confi):
         "are logged only when it exits with an error code",
     )
 
-    # configuration for fastapi routes
-    ALLOWED_ORIGINS: ClassVar[list[str]] = ["*"]
-
     # general configuration for pub/sub clients
     KEEP_ALIVE_INTERVAL = confi.int(
         "KEEP_ALIVE_INTERVAL",
@@ -506,7 +503,7 @@ class OpalClientConfig(Confi):
         "included, has been fetched and saved, and a policy update has been saved. "
         "Once ready, the client stays ready through later reloads. Off (the "
         "default), /ready answers 200 once a policy update and one data update "
-        "have been saved.",
+        "have been saved. A restart of the inline engine starts the wait anew.",
     )
 
     SHOULD_REPORT_ON_DATA_UPDATES = confi.bool(
@@ -605,6 +602,8 @@ class OpalClientConfig(Confi):
     SPLIT_ROOT_DATA = confi.bool(
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )
+
+    _deprecated_names = (("DATA_UPDATER_CONN_RETRY", "DATA_STORE_CONN_RETRY"),)
 
     @override
     def on_load(self) -> None:

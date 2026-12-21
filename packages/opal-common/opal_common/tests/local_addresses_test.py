@@ -38,7 +38,12 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetchEvent,
     HttpFetchProvider,
 )
-from opal_common.local_addresses import is_local_host, is_own_address
+from opal_common.local_addresses import (
+    host_address,
+    is_local_host,
+    is_own_address,
+    is_private_address,
+)
 from tenacity import stop_after_attempt
 
 SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
@@ -90,6 +95,7 @@ _AddressInfo = tuple[
         # A local IPv4 address in an IPv6 address that carries it: NAT64's
         # well-known prefix (RFC 6052), 6to4 and IPv4-compatible.
         "64:ff9b::7f00:1",
+        "::ffff:0:7f00:1",
         "64:ff9b::a9fe:a9fe",
         "64:ff9b::6464:64c8",
         "2002:7f00:1::",
@@ -127,6 +133,127 @@ def test_a_host_on_this_machine_or_its_link_is_local(host: str) -> None:
 )
 def test_private_and_public_hosts_are_not_local(host: str) -> None:
     assert not is_local_host(host)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # The first and last address of each range.
+        "10.0.0.0",
+        "10.255.255.255",
+        "172.16.0.0",
+        "172.31.255.255",
+        "192.168.0.0",
+        "192.168.255.255",
+        "100.64.0.0",
+        "100.127.255.255",
+        "192.0.0.0",
+        "192.0.0.255",
+        "192.0.2.0",
+        "192.0.2.255",
+        "192.88.99.0",
+        "192.88.99.255",
+        "198.18.0.0",
+        "198.19.255.255",
+        "198.51.100.0",
+        "198.51.100.255",
+        "203.0.113.0",
+        "203.0.113.255",
+        "224.0.0.0",
+        "239.255.255.255",
+        "240.0.0.0",
+        "255.255.255.255",
+        # IPv6: what is before 2000::/3 and after it, and the ranges in it.
+        "64:ff9b:1::",
+        "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "4000::",
+        "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "2001::",
+        "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "2001:db8::",
+        "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+        "3fff::",
+        "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
+        # Some that the standard library takes for global.
+        "192.0.0.9",
+        "224.0.0.1",
+        "2001:1::1",
+        "5f00::1",
+        "fc00::1",
+        "fec0::1",
+        "ff02::1",
+        "ff0e::1",
+        # inet_aton's forms of 10.0.0.5.
+        "10.5",
+        "167772165",
+        "0x0a000005",
+        "012.0.0.5",
+        # A private IPv4 address in an IPv6 address that carries it.
+        "::ffff:10.0.0.5",
+        "::ffff:c0a8:102",
+        "64:ff9b::a00:5",
+        "2002:a00:5::",
+        "::10.0.0.5",
+        "::ffff:0:10.0.0.5",
+    ],
+)
+def test_a_host_on_a_private_network_is_private(host: str) -> None:
+    address = host_address(host)
+
+    assert address is not None
+    assert is_private_address(address)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # Next to each range.
+        "9.255.255.255",
+        "11.0.0.0",
+        "172.15.255.255",
+        "172.32.0.0",
+        "192.167.255.255",
+        "192.169.0.0",
+        "100.63.255.255",
+        "100.128.0.0",
+        "191.255.255.255",
+        "192.0.1.0",
+        "192.0.1.255",
+        "192.0.3.0",
+        "192.88.98.255",
+        "192.88.100.0",
+        "198.17.255.255",
+        "198.20.0.0",
+        "198.51.99.255",
+        "198.51.101.0",
+        "203.0.112.255",
+        "203.0.114.0",
+        "223.255.255.255",
+        "2000::",
+        "2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "2001:200::",
+        "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
+        "2001:db9::",
+        "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "3fff:1000::",
+        "8.8.8.8",
+        "2001:4860:4860::8888",
+        "::ffff:8.8.8.8",
+        "::ffff:0:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::",
+    ],
+)
+def test_a_public_address_is_not_private(host: str) -> None:
+    address = host_address(host)
+
+    assert address is not None
+    assert not is_private_address(address)
+
+
+@pytest.mark.parametrize("host", ["example.com", "localhost", "10.example.com", "1.2.3.4.5", ""])
+def test_a_host_name_is_no_address(host: str) -> None:
+    assert host_address(host) is None
 
 
 def test_an_address_a_socket_here_can_bind_to_is_this_machines_own() -> None:

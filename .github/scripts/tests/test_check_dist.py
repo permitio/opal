@@ -23,7 +23,7 @@ MODULES = [
     "opal_common/config.py",
     "opal_common/fetcher/__init__.py",
     "opal_common/fetcher/fetcher_register.py",
-    "opal_common/engine/py.typed",
+    "opal_common/py.typed",
 ]
 WHEEL_METADATA = [
     "opal_common-0.0.0.dist-info/METADATA",
@@ -181,6 +181,32 @@ def test_a_file_outside_the_package_and_its_metadata_fails_the_dist(
     assert f"check-dist: {dist.name}: {reported}: outside" in run.stdout
 
 
+@pytest.mark.parametrize("kind", ["wheel", "sdist"])
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        pytest.param((), id="no-marker"),
+        pytest.param(("opal_common/fetcher/py.typed",), id="marker-of-a-subpackage"),
+    ],
+)
+def test_a_package_without_its_type_marker_fails_the_dist(
+    repo: ThrowawayRepo, dists: Path, kind: str, elsewhere: tuple[str, ...]
+) -> None:
+    """A marker in a subpackage covers that subpackage alone."""
+    names = [name for name in MODULES if name != "opal_common/py.typed"]
+    if kind == "wheel":
+        dist = write_wheel(dists, [*names, *WHEEL_METADATA, *elsewhere])
+    else:
+        dist = write_sdist(dists, [*names, *SDIST_METADATA, *elsewhere])
+
+    run = repo.run(SCRIPT, str(dist))
+
+    assert run.returncode == 1, run.output
+    marker = member(kind, "opal_common/py.typed")
+    assert f"check-dist: {dist.name}: {marker}: missing" in run.stdout
+    assert f"check-dist: {dist.name}: FAIL" in run.stdout
+
+
 def test_an_empty_tests_directory_fails_the_sdist(repo: ThrowawayRepo, dists: Path) -> None:
     """Hatchling writes a directory entry for each directory of an sdist."""
     sdist = write_sdist(
@@ -200,7 +226,7 @@ def test_an_empty_tests_directory_fails_the_sdist(repo: ThrowawayRepo, dists: Pa
     [
         pytest.param("wheel", [], id="empty-wheel"),
         pytest.param("wheel", WHEEL_METADATA, id="wheel-of-metadata"),
-        pytest.param("wheel", ["opal_common/engine/py.typed"], id="wheel-without-a-module"),
+        pytest.param("wheel", ["opal_common/py.typed"], id="wheel-without-a-module"),
         pytest.param("sdist", [], id="empty-sdist"),
         pytest.param("sdist", SDIST_METADATA, id="sdist-of-metadata"),
     ],

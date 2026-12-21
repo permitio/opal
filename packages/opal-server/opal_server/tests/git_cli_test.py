@@ -27,6 +27,8 @@ from urllib.parse import unquote, urlsplit
 
 import pygit2
 import pytest
+from opal_common.git_utils import process_group
+from opal_common.git_utils.kill_leftovers import killed_by_signal
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
@@ -917,7 +919,7 @@ async def test_a_clone_that_never_runs_git_leaves_no_directory_behind(
 
         monkeypatch.setattr(git_cli.os, "pipe", _no_pipe)
     else:
-        monkeypatch.setattr(git_cli, "_SH", str(tmp_path / "no-sh"))
+        monkeypatch.setattr(git_cli, "SH", str(tmp_path / "no-sh"))
     dest = tmp_path / "clones" / "cli"
     gone = _Gone()
 
@@ -1151,7 +1153,7 @@ async def test_what_cannot_be_started_or_set_up_is_a_local_error(
     await _clone(git_origin.url, cli)
     source = _source(git_origin.url)
     if what == "sh":
-        monkeypatch.setattr(git_cli, "_SH", str(tmp_path / "no-sh"))
+        monkeypatch.setattr(git_cli, "SH", str(tmp_path / "no-sh"))
         returncode = 127
     else:
         source = _source(git_origin.url, SSHAuthData(username="git", private_key=_FAKE_KEY))
@@ -1246,8 +1248,8 @@ async def test_what_a_git_killed_by_a_signal_opal_did_not_send_left_is_removed(
 def test_a_death_by_signal_is_sh_s_128_plus_a_signal_number_or_no_status() -> None:
     killed = [None, -9, 129, 137, 143, 192]
     exited = [0, 1, 128, 193, 255]
-    assert [git_cli.killed_by_signal(s) for s in killed] == [True] * len(killed)
-    assert [git_cli.killed_by_signal(s) for s in exited] == [False] * len(exited)
+    assert [killed_by_signal(s) for s in killed] == [True] * len(killed)
+    assert [killed_by_signal(s) for s in exited] == [False] * len(exited)
 
 
 @pytest.mark.asyncio
@@ -2076,8 +2078,8 @@ def test_a_group_whose_processes_cannot_be_listed_counts_as_having_members(
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(git_cli, "_proc_names", _emfile)
-            members = git_cli.live_members(live.pid)
+            patched.setattr(process_group, "_proc_names", _emfile)
+            members = process_group.live_members(live.pid)
     finally:
         live.kill()
         live.wait()
@@ -2112,8 +2114,8 @@ def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(git_cli, "_read_proc_stat", _unreadable)
-            found = git_cli.live_members(live.pid)
+            patched.setattr(process_group, "_read_proc_stat", _unreadable)
+            found = process_group.live_members(live.pid)
     finally:
         live.kill()
         live.wait()
@@ -2146,11 +2148,11 @@ def test_a_member_listed_after_another_user_s_process_still_counts(
         pass
 
     with monkeypatch.context() as patched:
-        patched.setattr(git_cli.os, "killpg", _killpg)
-        patched.setattr(git_cli, "_proc_mounted", lambda: True)
-        patched.setattr(git_cli, "_proc_names", lambda: ["self", "100", "200"])
-        patched.setattr(git_cli, "_read_proc_stat", _read_proc_stat)
-        found = git_cli.live_members(pgid)
+        patched.setattr(process_group.os, "killpg", _killpg)
+        patched.setattr(process_group, "_proc_mounted", lambda: True)
+        patched.setattr(process_group, "_proc_names", lambda: ["self", "100", "200"])
+        patched.setattr(process_group, "_read_proc_stat", _read_proc_stat)
+        found = process_group.live_members(pgid)
 
     assert found is True
 
@@ -2266,12 +2268,12 @@ def test_a_group_whose_only_member_left_is_a_zombie_is_gone() -> None:
             assert time.monotonic() < deadline, "true never exited"
             time.sleep(0.01)
         os.killpg(zombie.pid, 0)  # the group is still there
-        assert git_cli.live_members(zombie.pid) is False
+        assert process_group.live_members(zombie.pid) is False
     finally:
         zombie.wait()
     live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
     try:
-        assert git_cli.live_members(live.pid) is True
+        assert process_group.live_members(live.pid) is True
     finally:
         live.kill()
         live.wait()
@@ -2297,12 +2299,12 @@ def test_on_macos_a_group_of_zombies_kill_refuses_is_gone() -> None:
                 break
             assert time.monotonic() < deadline, "true never exited"
             time.sleep(0.01)
-        assert git_cli.live_members(zombie.pid) is False
+        assert process_group.live_members(zombie.pid) is False
     finally:
         zombie.wait()
     live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
     try:
-        assert git_cli.live_members(live.pid) is True
+        assert process_group.live_members(live.pid) is True
     finally:
         live.kill()
         live.wait()
@@ -3861,7 +3863,7 @@ def test_scopes_mode_does_not_start_with_no_git_or_no_sh(
 ) -> None:
     not_executable = tmp_path / "sh"
     not_executable.write_text("")
-    monkeypatch.setattr(git_cli, "_SH", str(not_executable))
+    monkeypatch.setattr(git_cli, "SH", str(not_executable))
     with pytest.raises(ValueError, match="not executable"):
         validate_git_cli_settings()
 

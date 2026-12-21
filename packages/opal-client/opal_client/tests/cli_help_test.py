@@ -13,11 +13,13 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import uvicorn
 from opal_client import cli
 from opal_common import corn_utils
+from opal_common.tests.keyless_start import keyless_env, run
 from typer.testing import CliRunner
 
 #: The escapes that colour text: typer colours its help where it forces a
@@ -64,6 +66,54 @@ def test_no_engine_type_starts_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "-- Starting OPAL client (with uvicorn) --" in result.output
     assert uvicorn_apps == ["opal_client.main:app"]
     assert gunicorn_starts == []
+
+
+def test_gunicorn_workers_import_the_client_themselves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: a client made in the command would be one that its workers share."""
+    started: list[tuple[object, ...]] = []
+    monkeypatch.setattr(corn_utils, "run_gunicorn", lambda *args, **_kwargs: started.append(args))
+
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", "gunicorn"])
+
+    assert result.exit_code == 0, result.output
+    assert [app for app, *_options in started] == ["opal_client.main:app"]
+
+
+def test_an_unknown_engine_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: any name but gunicorn's, such as a misspelled one, started uvicorn."""
+    started: list[tuple[object, ...]] = []
+    for engine in ("run_uvicorn", "run_gunicorn"):
+        monkeypatch.setattr(corn_utils, engine, lambda *args, **_kwargs: started.append(args))
+
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", "gunicron"])
+
+    assert result.exit_code == 2, result.output
+    assert "gunicron" in result.stderr
+    assert started == []
+
+
+_PRINT_TOKEN = """
+import os
+from opal_client import cli
+from opal_common import corn_utils
+
+corn_utils.run_uvicorn = lambda *_args, **_kwargs: print(os.environ.get("OPAL_CLIENT_TOKEN"))
+cli.cli()
+"""
+
+
+@pytest.mark.parametrize(("count", "token"), [("1", "None"), ("2", "client-token-option")])
+def test_the_options_are_in_the_environment_only_for_workers_that_read_them_there(
+    tmp_path: Path, count: str, token: str
+) -> None:
+    """Uvicorn runs one worker in the command's process, which has the options."""
+    options = ["--client-token", "client-token-option", "--client-api-server-worker-count", count]
+    env = keyless_env(OPAL_AUTH_DISABLED="true")
+
+    result = run(["-c", _PRINT_TOKEN, *options, "run"], env, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == token
 
 
 @pytest.mark.parametrize("variable", REMOVED)

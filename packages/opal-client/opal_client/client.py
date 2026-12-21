@@ -39,9 +39,11 @@ from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import configure_logs, logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.middleware import configure_middleware
 from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
+from tenacity import RetryError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -68,6 +70,13 @@ def configure_rpc_library_logs() -> None:
     """
     if opal_client_config.NO_RPC_LOGS:
         logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
+
+
+# How long a stop waits for the updates that are being written and the reports that are being sent,
+# and in offline mode for the last backup. The engine is stopped after that, for up to
+# _LONGEST_STOP_SECONDS of engine/runner.py: together they have to end before gunicorn kills the
+# client, GUNICORN_GRACEFUL_TIMEOUT seconds (20 by default) after its SIGTERM.
+_LONGEST_LAST_WRITES_SECONDS = 10
 
 
 class OpalClient:
@@ -177,9 +186,9 @@ class OpalClient:
             built_in=built_in_callback == opal_client_config.DEFAULT_UPDATE_CALLBACKS,
         )
 
-        self._startup_wait = None
-        if opal_client_config.WAIT_ON_SERVER_LOAD:
-            self._startup_wait = StartupLoadLimiter()
+        self._startup_wait = (
+            StartupLoadLimiter() if opal_client_config.WAIT_ON_SERVER_LOAD else None
+        )
 
         self.policy_updater = self._init_policy_updater(
             policy_updater,
@@ -234,11 +243,16 @@ class OpalClient:
         self.store_backup_interval = (
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
         )
+        # Set when the client is to stop, which ends a start that still runs
+        self._stop_requested = asyncio.Event()
+        # Whether the backup was loaded into the inline engine since that started
         self._backup_loaded = False
+        # Whether the client was ready before a restart of the inline engine
+        self._was_ready = False
         # How often the inline engine restarted, which leaves it empty
         self._engine_restarts = 0
-        # Whether the engine lost its policies, and no backup was loaded into it since
-        self._engine_lost_policies = False
+        # Whether the inline engine started empty, and may lack what the backup has since
+        self._awaits_refill = False
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
@@ -318,38 +332,72 @@ class OpalClient:
         updater = self.data_updater
         if updater is None or not updater or self.opal_server_connectivity_disabled:
             return
-        await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
+        try:
+            await updater.get_base_policy_data(data_fetch_reason="policy store rehydration")
+        except Exception:  # noqa: BLE001  # the updater has logged it
+            # Nothing else loads the data again while the connection to the server is up
+            updater.schedule_reload("The data was not loaded after the policy engine restarted")
 
     def _on_engine_restart(self) -> None:
         self._engine_restarts += 1
+        was_ready = self.policy_store.forget_ready() or self._backup_loaded
+        self._was_ready = self._was_ready or was_ready
+        self._backup_loaded = False
+        if self.data_updater is not None and self.data_updater:
+            self.data_updater.forget_loaded_data()
         self._expect_refill()
 
     def _expect_refill(self) -> None:
         """Notes that the engine has no policies until the backup or a full bundle is in it."""
-        self._engine_lost_policies = True
+        self._awaits_refill = True
         if self.policy_updater is not None and self.policy_updater:
             self.policy_updater.require_full_update()
 
-    def _backup_holds_more_than_the_engine(self) -> bool:
-        """Whether there is a backup, and the engine lost its policies and was not refilled.
+    def _updaters_refilled_the_engine(self) -> bool:
+        """Whether the server's policy is in the engine, and what else a backup may hold.
 
-        Without policy updates, the data sources are what refills it.
+        That is the data of every data source. With no backup to lose, the policy is enough: a
+        source that never answers must not keep the client without one.
         """
-        if self._engine_lost_policies:
-            if self.policy_updater is not None and self.policy_updater:
-                self._engine_lost_policies = self.policy_updater.needs_full_update
-            elif self.data_updater is not None and self.data_updater:
-                self._engine_lost_policies = not self.data_updater.data_sources_loaded
-            else:
-                self._engine_lost_policies = False
-        return self._engine_lost_policies and Path(self.store_backup_path).is_file()
+        policy_updater, data_updater = self.policy_updater or None, self.data_updater or None
+        if policy_updater is not None and policy_updater.needs_full_update:
+            return False
+        if not Path(self.store_backup_path).is_file():
+            return True
+        if data_updater is not None:
+            return data_updater.data_sources_loaded
+        return policy_updater is not None
+
+    def _may_back_up_the_engine(self) -> bool:
+        """Whether the engine holds one whole version of the policy, and no less than the backup.
+
+        It holds a part of a commit while a bundle is written, and after one it did not take
+        whole.
+        """
+        policy_updater = self.policy_updater or None
+        if policy_updater is not None and policy_updater.has_half_stored_bundle:
+            return False
+        if self._awaits_refill:
+            self._awaits_refill = not self._updaters_refilled_the_engine()
+        return not self._awaits_refill
 
     async def _rehydrate_store(self) -> None:
         """Refills the inline engine after it restarts, which leaves it empty.
 
-        The backup replaces all data in the engine and can be older than what the server
-        has, so policy and data are fetched only once it is loaded, or could not be.
+        Loading the backup replaces all data in the engine, by what can be older than what
+        the server has, so policy and data are fetched only once it is loaded, or could not be.
+
+        The health check policy comes first: without it, a query of its ``ready`` rule gets an
+        empty answer with status 200, which a probe can take for an engine that is ready.
         """
+        try:
+            await self.maybe_init_healthcheck_policy()
+        except Exception as err:  # noqa: BLE001  # logged: the engine needs policy and data still
+            logger.error(  # noqa: TRY400  # no traceback: it can have what describe_error redacts
+                "Could not write the health check policy after the policy engine restarted: "
+                "{err}. The next update writes it again.",
+                err=describe_error(err),
+            )
         if self.offline_mode_enabled:
             await self.load_store_from_backup()
         await asyncio.gather(self._rehydrate_policy(), self._rehydrate_data())
@@ -487,9 +535,10 @@ class OpalClient:
                     status_code=status.HTTP_200_OK,
                     content={"status": "ok", "online": True},
                 )
-            if self.offline_mode_enabled and await self._is_ready():
+            if self.offline_mode_enabled and (self._was_ready or await self._is_ready()):
                 # Offline Mode is active. That is enabled, client is "ready" (data loaded) but not
-                # "healthy" (latest updates failed).
+                # "healthy" (latest updates failed). It stays so while an engine that restarted is
+                # refilled: a liveness probe must not restart the client for that.
                 # Open question: if updates were fetched from server, but storing them to OPA
                 # wasn't successful, maybe we should return 503 even with offline mode enabled
                 return JSONResponse(
@@ -503,7 +552,10 @@ class OpalClient:
 
         @app.get("/ready", include_in_schema=False)
         async def ready() -> JSONResponse:
-            """Returns 200 if the policy store is ready to serve requests."""
+            """Returns 200 if the policy store is ready to serve requests.
+
+            An inline engine that restarted is not, until its policy and data are loaded again.
+            """
             if await self._answers_ready():
                 return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ok"})
             return JSONResponse(
@@ -522,26 +574,22 @@ class OpalClient:
         """
 
         async def startup_event() -> None:
+            self._stop_requested.clear()
             self._start_background_task(self.start_client_background_tasks())
-
-        async def shutdown_event() -> None:
-            if self.offline_mode_enabled:
-                await self.backup_store()
-
-            await self.stop_client_background_tasks()
 
         # Event handlers, not a lifespan: FastAPI skips event handlers once an app has a
         # lifespan, and the PDP adds its own to this app. add_event_handler is what the
         # deprecated on_event decorator calls.
         app.router.add_event_handler("startup", startup_event)
-        app.router.add_event_handler("shutdown", shutdown_event)
+        app.router.add_event_handler("shutdown", self.stop_client_background_tasks)
         return app
 
-    def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> None:
+    def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Runs the coroutine in a task the client keeps a reference to until it is done."""
         task = asyncio.create_task(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _run_or_delay_for_engine_runner(
         self, callback: Callable[[], Awaitable[None]]
@@ -566,6 +614,8 @@ class OpalClient:
 
         If there is a policy store to run, we wait until its up before launching dependent tasks.
         """
+        if self.offline_mode_enabled:
+            self._expect_refill()
         if self._startup_wait and not (
             self.opal_server_connectivity_disabled and Path(self.store_backup_path).is_file()  # noqa: ASYNC240  # a local check, inline
         ):
@@ -574,18 +624,19 @@ class OpalClient:
         await self._run_or_delay_for_engine_runner(self.launch_policy_store_dependent_tasks)
 
     async def stop_client_background_tasks(self) -> None:
-        """Stops all background tasks (called on shutdown event)."""
+        """Stops all background tasks (called on shutdown event), in offline mode with a backup.
+
+        The engine is stopped last: it still takes the updates that are being written, and the
+        backup has them.
+        """
         logger.info("stopping background tasks...")
+        self._stop_requested.set()
 
         # stop the policy store's background liveness probe, if any
         try:
             await self.policy_store.stop_liveness_probe()
         except Exception:
             logger.exception("error while stopping policy store liveness probe")
-
-        # stopping opa runner
-        if self.engine_runner:
-            await self.engine_runner.stop()
 
         # cancel pending enable task if any
         if self._enable_task and not self._enable_task.done():
@@ -596,10 +647,25 @@ class OpalClient:
 
         # stopping updater tasks (each updater runs a pub/sub client)
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
-        await self._stop_updaters()
+        await self._finish_updates()
 
-    async def load_store_from_backup(self) -> None:
-        """Imports the backup file, if exists, to the policy store."""
+        # stopping opa runner
+        if self.engine_runner:
+            await self.engine_runner.stop()
+
+        # what is left: the periodic backup, and a start or last updates that did not get to
+        # their end
+        for task in self._background_tasks:
+            task.cancel()
+        await asyncio.gather(*self._background_tasks, return_exceptions=True)
+
+    async def load_store_from_backup(self) -> bool:
+        """Imports the backup file, if exists, to the policy store.
+
+        Returns:
+            Whether it was imported. An engine that restarted meanwhile lost a part of it, and
+            gets it again once it is up.
+        """
         restarts = self._engine_restarts
         try:
             if Path(self.store_backup_path).is_file():  # noqa: ASYNC240  # a local check, inline
@@ -607,28 +673,29 @@ class OpalClient:
                     logger.info("importing policy store from backup file...")
                     await self.policy_store.full_import(backup_file)
                     logger.debug("import completed")
-                    self._backup_loaded = True
                     if self._engine_restarts == restarts:
-                        self._engine_lost_policies = False
-            else:
-                logger.warning("policy store backup file wasn't found")
+                        self._backup_loaded = True
+                        self._awaits_refill = False
+                    return True
+            logger.warning("policy store backup file wasn't found")
         except Exception:
             logger.exception("failed to load backup data to policy store")
             self._expect_refill()
+        return False
 
     async def backup_store(self) -> None:
         """Exports the policy store's data to a backup file.
 
-        While the engine lacks the policies the last backup holds, that backup is kept:
-        the engine restarted, or the backup could not be loaded into it, and neither the
-        backup nor the server's policy is in it yet.
+        The last backup is kept while the engine has less than one whole policy: it started or
+        restarted, and neither the backup nor the server's policy is in it yet, or it has only
+        a part of the last commit.
         """
         try:
             async with self._backup_lock:
-                if self._backup_holds_more_than_the_engine():
+                if not self._may_back_up_the_engine():
                     logger.warning(
-                        "keeping the last policy store backup: the policy engine does not "
-                        "have its policies back yet"
+                        "not backing up the policy store, and keeping the last backup if there "
+                        "is one: the policy engine does not have the whole policy and data yet"
                     )
                     return
                 await self._replace_backup()
@@ -654,10 +721,10 @@ class OpalClient:
                 await self.policy_store.full_export(backup_file)
                 logger.debug("export completed")
 
-            if self._engine_restarts != restarts:
+            if self._engine_restarts != restarts or not self._may_back_up_the_engine():
                 logger.warning(
-                    "keeping the last policy store backup: the policy engine restarted "
-                    "while a new one was written"
+                    "keeping the last policy store backup: the policy engine restarted, or "
+                    "its policy changed, while a new one was written"
                 )
                 return
             # Atomically replace the previous backup (only after the new one is ready)
@@ -731,6 +798,30 @@ class OpalClient:
                     await task
         self._updater_tasks = []
 
+    async def _finish_updates(self) -> asyncio.Task[None]:
+        """Stops the updaters, and in offline mode backs up what they stored.
+
+        Returns:
+            The task that does it. It is cancelled, but may not have ended yet, when it took
+            longer than _LONGEST_LAST_WRITES_SECONDS, as with an engine that does not answer.
+        """
+
+        async def stop_and_back_up() -> None:
+            await self._stop_updaters()
+            if self.offline_mode_enabled:
+                await self.backup_store()
+
+        finishing = self._start_background_task(stop_and_back_up())
+        _, late = await asyncio.wait({finishing}, timeout=_LONGEST_LAST_WRITES_SECONDS)
+        if late:
+            logger.warning(
+                "The updates, reports and backup that were being written did not end within "
+                "{seconds} seconds: cancelling them",
+                seconds=_LONGEST_LAST_WRITES_SECONDS,
+            )
+            finishing.cancel()
+        return finishing
+
     async def disable_opal_server_connectivity(self) -> bool:
         """Runtime disable: stop updaters, enter isolated mode.
 
@@ -747,9 +838,7 @@ class OpalClient:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._enable_task
                 self._enable_task = None
-            await self._stop_updaters()
-            if self.offline_mode_enabled:
-                await self.backup_store()
+            await asyncio.wait({await self._finish_updates()})
             return True
 
     async def enable_opal_server_connectivity(self) -> bool:
@@ -797,14 +886,20 @@ class OpalClient:
             )
             logger.exception("liveness probe start failure detail")
 
+        if self._stop_requested.is_set():
+            await self.policy_store.stop_liveness_probe()
+            return
+
         if self.offline_mode_enabled:
             # Immediately attempt loading from backup (waiting for failure loading from server
             # would delay availability)
-            await self.load_store_from_backup()
+            imported = await self.load_store_from_backup()
+            if self._stop_requested.is_set():
+                return
             self._start_background_task(self.periodically_backup_store())
 
             if self.opal_server_connectivity_disabled:
-                if self._backup_loaded:
+                if imported:
                     logger.warning(
                         "Offline mode: OPAL server connectivity disabled and backup loaded, "
                         "the client will not receive any updates and is in complete isolated mode"
@@ -823,8 +918,8 @@ class OpalClient:
         """This function only runs if OPA_HEALTH_CHECK_POLICY_ENABLED is true.
 
         Puts the healthcheck policy in opa cache and inits the
-        transaction log used by the policy. If any action fails, opal
-        client will shutdown.
+        transaction log used by the policy. If any action fails as the
+        client starts, opal client will shutdown.
         """
         if not opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED:
             return  # skip
@@ -855,10 +950,10 @@ class OpalClient:
                 policy_id=healthcheck_policy_relpath,
                 policy_code=healthcheck_policy_code,
             )
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, RetryError) as err:
             logger.error(  # noqa: TRY400  # re-raised: the caller logs and shuts down
                 "Failed to connect to OPA agent while init healthcheck policy -- {err}",
-                err=repr(err),
+                err=describe_error(err),
             )
             raise
 

@@ -30,7 +30,7 @@ from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
+from opal_server.pubsub_resilience import ReconnectingBroadcaster, StockBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 TIMEOUT = 5.0
@@ -50,6 +50,10 @@ class _Backbone:
         self.published: list[dict[str, Any]] = []
         # One entry for each subscription made on a channel, in order.
         self.subscriptions: asyncio.Queue[str] = asyncio.Queue()
+        # While this is clear, a channel that disconnects waits; disconnecting is set then.
+        self.may_disconnect = asyncio.Event()
+        self.may_disconnect.set()
+        self.disconnecting = asyncio.Event()
 
     def channel(self, _url: str) -> _Channel:
         return _Channel(self)
@@ -81,6 +85,8 @@ class _Connection(BroadcastBackend):
 
     @override
     async def disconnect(self) -> None:
+        self._backbone.disconnecting.set()
+        await self._backbone.may_disconnect.wait()
         self._backbone.connections.discard(self)
 
     @override
@@ -288,3 +294,44 @@ async def test_a_publish_of_the_worker_goes_out_and_is_not_held(
 
         assert [note["data"] for note in backbone.published] == [{"n": 2}]
         assert list(broadcaster._outbound_buffer) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one_gives_up", [False, True], ids=["next listener", "the one after it"])
+async def test_the_stock_broadcasters_next_listener_gets_broadcasts_too(
+    monkeypatch: pytest.MonkeyPatch, *, one_gives_up: bool
+) -> None:
+    """With ``OPAL_BROADCAST_RECONNECT_ENABLED`` off, where one reader follows another.
+
+    The library's reader closes whichever channel the broadcaster has when it
+    ends, so the next reader starts once the old one has ended. A listener
+    that leaves while it waits for that takes nothing from the one after it.
+    """
+    backbone = _Backbone()
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
+    pubsub = _pubsub(broadcaster_uri="memory://")
+    broadcaster = pubsub.broadcaster
+    assert isinstance(broadcaster, StockBroadcaster)
+    broadcaster._broadcast_type = backbone.channel
+    received: asyncio.Queue[object] = asyncio.Queue()
+
+    async def on_update(_subscription: Subscription, data: object) -> None:
+        received.put_nowait(data)
+
+    await pubsub.endpoint.subscribe([TOPIC], on_update)
+    async with broadcaster.get_listening_context():
+        await backbone.next_subscription()
+        old_reader = broadcaster.get_reader_task()
+        backbone.may_disconnect.clear()
+    await asyncio.wait_for(backbone.disconnecting.wait(), TIMEOUT)
+
+    if one_gives_up:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0):
+                await broadcaster.get_listening_context().__aenter__()
+    asyncio.get_running_loop().call_soon(backbone.may_disconnect.set)
+    async with broadcaster.get_listening_context():
+        await asyncio.wait({old_reader}, timeout=TIMEOUT)
+        await backbone.next_subscription()
+        backbone.broadcast_from_another_worker(broadcaster._channel, {"n": 1})
+        assert await asyncio.wait_for(received.get(), TIMEOUT) == {"n": 1}

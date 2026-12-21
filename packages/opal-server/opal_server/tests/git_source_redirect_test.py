@@ -1,6 +1,7 @@
 """The HTTP redirects of an http(s) scope source, followed by OPAL itself.
 
-With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off and SCOPES_GIT_ALLOWED_HOSTS
+With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES
+off and SCOPES_GIT_ALLOWED_HOSTS
 empty, before git runs OPAL asks the source for its refs (info/refs)
 with redirects off, connected to the checked address, its credentials
 sent only to the source's own host and port, and follows at most 5
@@ -31,19 +32,25 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     NoAuthData,
 )
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import ResolvedHosts
 from opal_server.tests.conftest import GitHttpServer, GitOrigin
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, remote_refs
+from opal_server.tests.scope_fakes import RecordingPubSub, ScopeStore
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -76,11 +83,13 @@ def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     elsewhere: dict[str, str] = {}
     check = git_fetcher_module._check_before_op
 
-    def _check_before_op(url: str, clones_dir: Path | None) -> ResolvedHosts:
+    def _check_before_op(
+        url: str, clones_dir: Path | None, *, redirected: bool = False
+    ) -> ResolvedHosts:
         host = source_url.source_host(url)
         if host in ours:
             return ResolvedHosts({host: ("127.0.0.1",)})
-        return check(url, clones_dir)
+        return check(url, clones_dir, redirected=redirected)
 
     def _getaddrinfo(
         host: str, port: int | None, *args: Any, **kwargs: Any
@@ -239,6 +248,217 @@ async def test_a_redirect_to_a_local_address_is_refused(
     assert "/repo.git" not in message
     assert git_http.requests == []
     assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_the_second_fetch_past_a_renamed_branch_is_checked_as_the_first(
+    *,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source that redirects to a local address by the second fetch is refused there.
+
+    The remote made its branch ``release`` into ``release/1.0``, so that the
+    server fetches twice (git_cli_ref_clash_test). The source redirects the
+    first fetch to a host the settings take.
+    """
+    origin = make_origin(git_http.root / "repo.git")
+    origin.branch("release")
+    path, port = "/repo.git" + _SUFFIX, git_http.server_address[1]
+    redirector.routes[path] = f"http://other.example.test:{port}{path}"
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+    repo = await fetcher._clone_measured()
+    before = remote_refs(fetcher._repo_path)
+    origin.delete("release")
+    origin.branch("release/1.0")
+    runs = 0
+    run_git = git_cli._run_git
+
+    async def _run_git_then_redirect_elsewhere(args: list[str], **kwargs: Any) -> None:
+        nonlocal runs
+        runs += 1
+        redirector.routes[path] = f"http://127.0.0.1:{port}{path}"
+        await run_git(args, **kwargs)
+
+    monkeypatch.setattr(git_cli, "_run_git", _run_git_then_redirect_elsewhere)
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match=r"127\.0\.0\.1"):
+        await fetcher._fetch(repo)
+
+    assert runs == 1
+    assert remote_refs(fetcher._repo_path) == before
+
+
+@pytest.mark.parametrize("allow_local", [False, True])
+@pytest.mark.parametrize("host", ["10.0.0.5", "[::ffff:192.168.1.2]", "inside.example.test"])
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_private_address_is_refused(
+    *,
+    allow_local: bool,
+    host: str,
+    names: dict[str, str],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether or not local addresses are allowed: each of the two settings is checked alone."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    names["inside.example.test"] = "172.16.0.9"
+    redirector.routes["/repo.git" + _SUFFIX] = f"http://{host}/repo.git" + _SUFFIX
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError) as refused:
+        await fetcher._clone_measured()
+
+    message = str(refused.value)
+    assert host.strip("[]") in message
+    assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true" in message
+    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in message
+    assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.parametrize("host", ["10.0.0.5", "inside.example.test"])
+@pytest.mark.parametrize("checked_by", ["the fetcher", "git_cli"])
+@pytest.mark.asyncio
+async def test_a_redirect_to_the_policy_repo_is_refused_as_to_any_private_address(
+    *,
+    checked_by: str,
+    host: str,
+    names: dict[str, str],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operator's own URL is taken for a source that names it, not for one led to it."""
+    policy_repo_url = f"http://{host}/policy.git"
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo_url)
+    names["inside.example.test"] = "172.16.0.9"
+    redirector.routes["/repo.git" + _SUFFIX] = policy_repo_url + _SUFFIX
+    url = f"http://src.example.test:{redirector.port}/repo.git"
+    clone = tmp_path / "clone"
+    ask = git_cli._ask
+
+    async def _ask_the_redirector_only(addresses: list[str], *args: Any) -> bytes:
+        assert addresses == ["127.0.0.1"], "OPAL followed the redirect"
+        return await ask(addresses, *args)
+
+    monkeypatch.setattr(git_cli, "_ask", _ask_the_redirector_only)
+
+    if checked_by == "the fetcher":
+        cloning = _fetcher(tmp_path, url)._clone_measured()
+    else:
+        cloning = git_cli.cli_clone(
+            url,
+            clone,
+            _source(url),
+            remote="origin",
+            timeout=30.0,
+            resolved=ResolvedHosts({"src.example.test": ("127.0.0.1",)}),
+        )
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match=host) as refused:
+        await cloning
+
+    assert "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true" in str(refused.value)
+    assert not clone.exists()
+
+
+@pytest.mark.parametrize("to", ["the same port", "another port"])
+@pytest.mark.asyncio
+async def test_the_policy_repo_s_own_redirect_is_followed_on_a_host_refused_to_other_sources(
+    *,
+    to: str,
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As a git host redirects ``/group/repo`` to ``/group/repo.git``, or http to https."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    origin = make_origin(git_http.root / "group" / "repo.git")
+    port = git_http.server_address[1]
+    if to == "the same port":
+        git_http.renames["/group/repo/"] = "/group/repo.git/"
+        git_http.authorization = _basic("git", _TOKEN)
+    else:
+        there = f"http://127.0.0.1:{port}/group/repo.git{_SUFFIX}"
+        redirector.routes["/group/repo" + _SUFFIX] = there
+        port = redirector.port
+    url = f"http://127.0.0.1:{port}/group/repo"
+    with pytest.raises(source_url.ScopeSourceRefusedError):
+        await _fetcher(tmp_path, url, token=True)._clone_measured()
+
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
+    fetcher = _fetcher(tmp_path, url, token=True)
+    repo = await fetcher._clone_measured()
+    new = origin.commit()
+    await fetcher._fetch(repo)
+
+    assert remote_refs(fetcher._repo_path)["refs/remotes/origin/master"] == new
+
+
+@pytest.mark.parametrize(
+    ("location", "lifted_by"),
+    [
+        ("http://10.0.0.5/repo.git", "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES=true"),
+        ("http://127.0.0.1/repo.git", "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true"),
+        ("ftp://other.example.test/repo.git", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_refused_redirect_s_log_line_says_what_can_fix_it(
+    location: str,
+    lifted_by: str | None,
+    redirector: _Redirector,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not that only the scope's source can, where the refusal names a setting that does."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    redirector.routes["/repo.git" + _SUFFIX] = location + _SUFFIX
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    [line] = [r["message"] for r in logs.emitted if r["message"].startswith("Refused to clone ")]
+    if lifted_by is None:
+        assert line.endswith(" Only a change to the scope's source fixes this.")
+    else:
+        assert lifted_by in line
+        assert "Only a change" not in line
+
+
+@pytest.mark.asyncio
+async def test_a_scope_redirected_to_a_private_address_is_in_the_start_count(
+    redirector: _Redirector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the scope redirected to a local address, which the setting would not allow."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
+    redirector.routes["/private.git" + _SUFFIX] = "http://10.0.0.5/repo.git" + _SUFFIX
+    redirector.routes["/local.git" + _SUFFIX] = "http://169.254.169.254/repo.git" + _SUFFIX
+    base = f"http://src.example.test:{redirector.port}"
+    scopes = [
+        Scope(scope_id=name, policy=_source(f"{base}/{name}.git")) for name in ("private", "local")
+    ]
+    service = ScopesService(
+        base_dir=tmp_path / "base",
+        scopes=cast(ScopeRepository, ScopeStore(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+
+    with capture_records() as logs:
+        await service.sync_scopes(run_due_repacks=False)
+
+    counts = [r for r in logs.emitted if "stored scopes are not cloned" in r["message"]]
+    assert [r["level"].name for r in counts] == ["ERROR"]
+    assert counts[0]["message"].startswith("1 of 2 stored scopes ")
 
 
 @pytest.mark.parametrize(

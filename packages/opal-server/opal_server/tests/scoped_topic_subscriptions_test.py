@@ -132,14 +132,14 @@ def _assert_names(text: str, topics: list[str], shown: int, suffix: str) -> None
 
 
 def _token(**claims: Any) -> str:
-    """A token the server accepts, signed when the test runs."""
+    """A token the server accepts for an hour, longer than a run of all the tests."""
     now = int(time.time())
     payload = {
         "sub": uuid4().hex,
         "aud": AUDIENCE,
         "iss": ISSUER,
         "iat": now,
-        "exp": now + 300,
+        "exp": now + 3600,
         **claims,
     }
     return jwt.encode(payload, PRIVATE_KEY, algorithm="RS256")
@@ -438,22 +438,6 @@ PUBSUB_SERVER_LOGGER = "fastapi_ws_rpc.pubsub.PubSubServer"
 
 
 @pytest.fixture
-def refusals_are_answered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Have the server answer a refused call False instead of dropping the peer.
-
-    Then a test can go on with the same connection.
-
-    fastapi_websocket_pubsub logs a refused subscribe or publish with a
-    message that fails to format. Where that error raises (pytest's log
-    capture, the log intercept of a running server), the server closes
-    the peer's connection instead of answering; see
-    test_a_running_server_drops_a_peer_whose_call_is_refused. With that
-    logger off, nothing formats the message.
-    """
-    monkeypatch.setattr(logging.getLogger(PUBSUB_SERVER_LOGGER), "disabled", True)
-
-
-@pytest.fixture
 def scopes_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """A server with scopes (``OPAL_SCOPES``)."""
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -552,27 +536,27 @@ async def _publish(pubsub: PubSub, *topics: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_a_subscribe_to_another_scopes_topics_is_refused() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         token = _token(allowed_scopes=["tenant-a"])
         async with _peer(host, token) as peer:
-            assert await peer.subscribe(B_POLICY) is False
-            assert await peer.subscribe(B_DATA) is False
+            await _refused_subscribe(peer, [B_POLICY])
+            await _refused_subscribe(peer, [B_DATA])
             assert await peer.subscribe(A_DATA) is True
             await _publish(pubsub, B_POLICY, B_DATA, A_DATA)
             assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_one_foreign_topic_refuses_the_whole_subscription() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         token = _token(allowed_scopes=["tenant-a"])
-        # A client sends its topics in one subscribe call when it connects.
-        async with _peer(host, token, [A_POLICY, A_DATA, B_DATA]) as peer:
+        async with _peer(host, token) as peer:
+            # A client sends its topics in one subscribe call when it connects.
+            await _refused_subscribe(peer, [A_POLICY, A_DATA, B_DATA])
+            assert not {A_POLICY, A_DATA, B_DATA} & _subscribed(pubsub)
             sentinel = "tenant-a:data:sentinel"
             assert await peer.subscribe(sentinel) is True
             await _publish(pubsub, A_POLICY, A_DATA, B_DATA, sentinel)
@@ -580,6 +564,7 @@ async def test_one_foreign_topic_refuses_the_whole_subscription() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_publish_on_another_scopes_topics_is_refused() -> None:
     """The server closes the publishing peer's connection; the peer connects again by itself."""
     pubsub = _pubsub()
@@ -622,7 +607,7 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered", "scopes_on")
+@pytest.mark.usefixtures("scopes_on")
 @pytest.mark.parametrize(
     "claims",
     [{"peer_type": "client"}, {"client_id": "client-1"}],
@@ -632,8 +617,8 @@ async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims: JW
     """A listener token cannot connect to /ws at all (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
-        assert await peer.subscribe(A_POLICY) is False
-        assert await peer.subscribe(B_DATA) is False
+        await _refused_subscribe(peer, [A_POLICY])
+        await _refused_subscribe(peer, [B_DATA])
         assert await peer.subscribe("policy_data") is True
         assert await peer.subscribe("policy:.") is True
         await _publish(pubsub, A_POLICY, B_DATA, "policy:.", "policy_data")
@@ -803,7 +788,6 @@ BOTH_MODES = pytest.mark.parametrize("scopes", [False, True], ids=["without scop
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 @BOTH_MODES
 async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(
     monkeypatch: pytest.MonkeyPatch, *, scopes: bool
@@ -815,8 +799,8 @@ async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(
         _peer(host, _token(allowed_scopes=["tenant-a"])) as peer,
     ):
         await _refused_subscribe(peer, ["policy_data"])
-        assert await peer.subscribe(B_DATA) is False
-        assert await peer.subscribe("tenant:data:users") is False
+        await _refused_subscribe(peer, [B_DATA])
+        await _refused_subscribe(peer, ["tenant:data:users"])
         assert await peer.subscribe(A_DATA) is True
         await _publish(pubsub, B_DATA, "tenant:data:users", "policy_data", A_DATA)
         assert await peer.topics_up_to(A_DATA) == [A_DATA]
@@ -879,7 +863,7 @@ async def test_without_scopes_an_unscoped_token_still_may_not_publish(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered", "scopes_on")
+@pytest.mark.usefixtures("scopes_on")
 @pytest.mark.parametrize(
     "token", [_token(peer_type="client"), "not-a-token"], ids=["client", "garbage"]
 )
@@ -900,20 +884,18 @@ async def test_with_authentication_off_any_peer_may_subscribe_to_a_scopes_topics
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_permitted_topics_still_applies_to_a_scoped_token() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         token = _token(allowed_scopes=["tenant-a"], permitted_topics=[A_DATA])
         async with _peer(host, token) as peer:
-            assert await peer.subscribe(A_POLICY) is False
+            await _refused_subscribe(peer, [A_POLICY])
             assert await peer.subscribe(A_DATA) is True
             await _publish(pubsub, A_POLICY, A_DATA)
             assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_a_subscribe_to_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
     """The notifier's own restriction refuses a datasource token the purge channel.
 
@@ -925,7 +907,7 @@ async def test_a_subscribe_to_the_purge_channel_stays_refused_to_a_datasource_to
     async with _serving(_app(pubsub)) as host:
         purge_channel = opal_server_config.SCOPES_PURGE_CHANNEL
         async with _peer(host, _token(peer_type="datasource")) as peer:
-            assert await peer.subscribe(purge_channel) is False
+            await _refused_subscribe(peer, [purge_channel])
             assert purge_channel not in _subscribed(pubsub)
 
 
@@ -935,9 +917,10 @@ async def test_a_running_server_drops_a_peer_whose_call_is_refused(
 ) -> None:
     """A running server closes the connection of a peer whose call it refuses.
 
-    Under the log intercept a running server installs, the library's log
-    line for the refusal raises. The peer gets no subscription, and the
-    server's warning names the topic.
+    The log intercept a running server installs is on. The peer gets no
+    subscription, and the server's warning names the topic.
+    ws_refusal_reasons_test closes such a peer under the library's other
+    logging modes too.
     """
     # Errors in the other handlers print, as in a running server.
     monkeypatch.setattr(logging, "raiseExceptions", False)
@@ -957,7 +940,6 @@ async def test_a_running_server_drops_a_peer_whose_call_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_the_broadcaster_relays_scope_updates_between_workers() -> None:
     """Worker 2's publish reaches a scoped client on worker 1 through the broadcaster.
 
@@ -972,7 +954,6 @@ async def test_the_broadcaster_relays_scope_updates_between_workers() -> None:
     async with _serving(_app(worker_1)) as host:
         token = _token(allowed_scopes=["tenant-a"])
         async with _peer(host, token, [A_POLICY, A_DATA]) as peer:
-            assert await peer.subscribe(B_DATA) is False
             await _wait_for(lambda: bus.subscriber_count() >= 1)
             async with ScopedServerSideTopicPublisher(worker_2.endpoint, "tenant-b") as publisher:
                 await publisher.publish(["data:policy_data"], {})

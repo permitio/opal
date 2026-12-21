@@ -66,6 +66,7 @@ from opal_server.git_cli import (
     take_clone_lock,
 )
 from opal_server.git_fetcher import (
+    HELD_COMMIT_SECONDS,
     BranchHeadNotFoundError,
     BranchHeadObjectMissingError,
     CloneNotPopulatedError,
@@ -232,7 +233,7 @@ _FreshClaimKey = tuple[str, str, str]
 # other's out.
 _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # When a request on this worker first sent a base_hash the clone had not
-# reached, within the wait before (its _FreshClaimKey and the base_hash ->
+# reached, within HELD_COMMIT_SECONDS before (its _FreshClaimKey and the base_hash ->
 # epoch seconds), for _first_held: a fetch of the branch that started after it
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
@@ -881,12 +882,14 @@ async def _fresh_fetch_outcome(
             return "disconnected"
 
 
-def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: float) -> float:
+def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float) -> float:
     """When a request on this worker first sent ``base_hash`` for ``key``.
 
     When a request on this worker first sent ``base_hash`` for ``key``,
-    within ``wait`` seconds before ``asked_at`` (this request's time, epoch
-    seconds): a client held that commit then.
+    within HELD_COMMIT_SECONDS before ``asked_at`` (this request's time,
+    epoch seconds): a client held that commit then. Longer than a request
+    waits for a fetch, so that a fetch which outlasts that wait counts for
+    the client's retry.
 
     So a fetch of the branch that started after it, and did not bring the
     commit, shows that the branch does not hold it (a force push took it
@@ -898,7 +901,7 @@ def _first_held(key: _FreshClaimKey, base_hash: str, asked_at: float, wait: floa
     """
     entry = (key, base_hash)
     first = _ahead_first_held.get(entry)
-    if first is None or not (0 <= asked_at - first < wait):
+    if first is None or not (0 <= asked_at - first < HELD_COMMIT_SECONDS):
         first = asked_at
     _ahead_first_held[entry] = first
     _ahead_first_held.move_to_end(entry)
@@ -1644,8 +1647,11 @@ def verify_source_url_or_throw(scope_in: Scope) -> None:
 
     Refuse a policy source URL this server's settings refuse (see
     scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
-    a host not in SCOPES_GIT_ALLOWED_HOSTS when that is set, or a URL git would
-    not fetch as a remote.
+    an address on this server or its link without
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, a host not in SCOPES_GIT_ALLOWED_HOSTS
+    when that is set, a private address when it is not, without
+    SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES, or a URL git would not fetch as a
+    remote.
 
     The 422 names the setting, never the URL, which can carry a
     credential.
@@ -2293,7 +2299,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 (scope_id, fetcher.clone_source_id, fetcher.branch),
                 cast("str", base_hash),
                 asked_at,
-                _bounded_fresh_fetch_wait(),
             )
         if base_hash is None or base_hash == "" or ahead:
             fresh = await _fresh_fetch_wait(
@@ -2362,7 +2367,6 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                         (scope_id, fetcher.clone_source_id, fetcher.branch),
                         base_hash,
                         asked_at,
-                        _bounded_fresh_fetch_wait(),
                     ),
                 )
         except CloneNotPopulatedError as exc:
@@ -2636,15 +2640,15 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             307: {
                 "description": (
                     f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, and "
-                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the caller is "
-                    "redirected to that URL, with its token, when it sent one, in "
-                    "the URL's token query parameter"
+                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false, the default: the "
+                    "caller is redirected to that URL, with its token, when it sent "
+                    "one, in the URL's token query parameter"
                 )
             },
             502: {
                 "description": (
                     f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, which the server fetches "
-                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, the default), and "
+                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true), and "
                     "it could not get the data source configuration there: the "
                     "source failed, or its answer is larger than "
                     "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
@@ -2683,11 +2687,10 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                         "external_source_url of OPAL_DATA_CONFIG_SOURCES",
                         scope_id=scope_id,
                     )
-                    # As GET /data/config answers: the config the server
-                    # fetched with the token in a header, or, with
-                    # OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, a redirect with
-                    # it in the URL. With authentication off a request can carry
-                    # no token.
+                    # As GET /data/config answers: a redirect with the token in
+                    # the URL, or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on,
+                    # the config the server fetched with it in a header. With
+                    # authentication off a request can carry no token.
                     return await external_source_answer(
                         str(config.external_source_url),
                         get_token_from_header(authorization),

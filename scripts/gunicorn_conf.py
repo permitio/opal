@@ -3,6 +3,7 @@ import importlib
 # gunicorn's get_arity runs inspect.signature on each hook, which evaluates its annotations.
 from gunicorn.arbiter import Arbiter  # noqa: TC002  # see above
 from gunicorn.workers.base import Worker  # noqa: TC002  # see above
+from opal_common.authentication.revoked_token_ids import revoked_token_ids_refusal
 from opal_common.authentication.startup_check import (
     CLIENT_KEY_SETTINGS,
     auth_settings_refusal,
@@ -46,12 +47,16 @@ def _check_client_settings() -> None:
         ValueError: a setting stops the client's start.
     """
     try:
-        # Imported for what it does: it reads the client's settings.
-        importlib.import_module("opal_client.config")
+        # The import reads the client's settings.
+        settings = importlib.import_module("opal_client.config").opal_client_config
     except ImportError:
         # Not opal client
         return
-    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
+    refusal = (
+        auth_settings_refusal(CLIENT_KEY_SETTINGS)
+        or public_key_refusal()
+        or revoked_token_ids_refusal(settings.AUTH_REVOKED_TOKEN_IDS)
+    )
     if refusal is not None:
         refuse_to_start(refusal)
 

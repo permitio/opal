@@ -5,6 +5,7 @@ come last, after the checks that need a fleet that has not been through one.
 Each test waits for the state it needs, so any one of them also runs alone.
 """
 
+import json
 from typing import Any
 
 import pytest
@@ -27,10 +28,20 @@ DISCONNECT_ERROR = "list.remove(x): x not in list"
 # How many CA certificates the default SSL context loads, the context a client's HTTPS
 # fetches use. It reads the image's trust store and needs no network.
 CA_CERTIFICATES = "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
+# What a client's own OPA, which listens inside its container, answers for the health check
+# policy (OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED).
+OPA_HEALTH = (
+    "import urllib.request; "
+    "print(urllib.request.urlopen('http://localhost:8181/v1/data/system/opal').read().decode())"
+)
 
 
 def data_applied(user: str) -> str:
     return f"PUT /v1/data/users/{user}/location -> 204"
+
+
+def python_in_client(fleet: Fleet, replica: int, code: str) -> str:
+    return fleet.compose("exec", "-T", "--index", str(replica), "opal_client", "python", "-c", code)
 
 
 def publish_and_expect(fleet: Fleet, user: str) -> None:
@@ -55,18 +66,24 @@ def test_no_client_logs_an_error_at_startup(fleet: Fleet) -> None:
 
 def test_each_client_trusts_a_full_ca_bundle(fleet: Fleet) -> None:
     for replica in REPLICAS:
-        loaded = fleet.compose(
-            "exec",
-            "-T",
-            "--index",
-            str(replica),
-            "opal_client",
-            "python",
-            "-c",
-            CA_CERTIFICATES,
-        )
+        loaded = python_in_client(fleet, replica, CA_CERTIFICATES)
         # A full public bundle holds over 100 roots; an empty or unreadable one, none.
         assert int(loaded) >= 100, f"client {replica} loads {loaded.strip()} CAs"
+
+
+def test_each_opa_answers_that_its_client_is_ready_and_healthy(fleet: Fleet) -> None:
+    for replica in REPLICAS:
+        answers: list[dict[str, Any]] = []
+
+        def ready_and_healthy(
+            answers: list[dict[str, Any]] = answers, replica: int = replica
+        ) -> bool:
+            # OPA leaves "result" out while it does not have the policy.
+            answers[:] = [json.loads(python_in_client(fleet, replica, OPA_HEALTH))]
+            health = answers[0].get("result", {})
+            return health.get("ready") is True and health.get("healthy") is True
+
+        assert wait_until(ready_and_healthy, timeout=30), (replica, answers)
 
 
 def test_a_data_update_reaches_every_client(fleet: Fleet) -> None:

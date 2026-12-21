@@ -189,8 +189,8 @@ def redirect_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """GET /data/config redirects to the external source.
 
     GET /data/config redirects to the external source, as it does with
-    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
-    fetches the config instead (data_config_external_fetch_test.py).
+    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, the default; with it true
+    the server fetches the config instead (data_config_external_fetch_test.py).
     """
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
 

@@ -1,22 +1,24 @@
 """How GET /data/config answers a caller when the data config is at an external source.
 
 The external source is ``OPAL_DATA_CONFIG_SOURCES.external_source_url``. By
-default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on) the server fetches
-the config itself, with the caller's token in an ``Authorization: Bearer``
-header, and serves it: the token never goes into a URL that proxies and
-access logs on the way record. The request comes from the server, so the
-external source must be reachable from it and read the header. As
-opal-client's fetch of the same config does, the request goes through the
-proxy the server's environment names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) and
-trusts the CA in ``OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE`` (with
+default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` off) the caller is
+redirected there, its token in the URL's ``token`` query parameter, which the
+external source reads, as in 0.9.
+
+With the setting on, the server fetches the config itself, with the caller's
+token in an ``Authorization: Bearer`` header, and serves it: the token never
+goes into a URL that proxies and access logs on the way record. The request
+comes from the server, so the external source must be reachable from it and
+read the header. As opal-client's fetch of the same config does, the request
+goes through the proxy the server's environment names (HTTP_PROXY,
+HTTPS_PROXY, NO_PROXY) and trusts the CA in
+``OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE`` (with
 ``OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED`` on). It sends no ~/.netrc
-credentials. With the setting off, the caller is redirected there, its
-token in the URL's ``token`` query parameter, which the external source
-reads.
+credentials.
 
 The server reads the source's answer under
-``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``, as the client reads it with the
-setting off. The limit bounds each answer on its own: each GET /data/config
+``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``, as the client reads it after a
+redirect. The limit bounds each answer on its own: each GET /data/config
 makes one such read.
 """
 
@@ -62,8 +64,9 @@ async def external_source_answer(
 ) -> RedirectResponse | DataSourceConfig:
     """Return the answer to a caller whose data config is at ``url``.
 
-    The answer is the config the server fetched from it, or, with
-    ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` off, a redirect there.
+    The answer is a redirect there, or, with
+    ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on, the config the server
+    fetched from it.
 
     Args:
         url: the external source's URL.

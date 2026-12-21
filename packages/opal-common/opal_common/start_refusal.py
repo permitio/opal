@@ -5,8 +5,8 @@ Where uvicorn or gunicorn imports the app (``opal_server.main``,
 ``opal_client.main``), a setting OPAL cannot read or a ``ValueError`` while
 the app is imported or created ends the process with
 ``START_REFUSED_EXIT_CODE``, the error written once and no Traceback:
-uvicorn's supervisor (0.54 and later) and gunicorn's arbiter then stop
-instead of starting the worker again, which would only refuse again.
+uvicorn's supervisor and gunicorn's arbiter then stop instead of starting the
+worker again, which would only refuse again.
 gunicorn's master ends the same way on what it checks before any worker
 exists (``scripts/gunicorn_conf.py``).
 

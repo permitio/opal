@@ -1,15 +1,15 @@
 """Failed webhook authentications are limited, per address and in all.
 
-With a webhook secret, ``POST /webhook`` answers 401 to a wrong secret and
-200 to the right one, so the secret could be guessed online. A server worker
-now counts the failed checks of the last 60 seconds: once an address has
-``OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`` of them (10 by
+With a webhook secret, ``POST /webhook`` answers 401 to a wrong secret. A
+server worker counts the failed checks of the last 60 seconds: once an address
+has ``OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`` of them (10 by
 default), or all addresses together
-``OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL`` (100 by default), webhooks
-from that address (or from every address) get 429 with Retry-After, the
-secret unchecked, until the oldest failure is a minute old. A WARNING says
-when a limit is reached. Requests with the right secret do not count, and a
-server without a secret takes every webhook as before. 0 turns a limit off.
+``OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL`` (100 by default), another
+failed check from that address (or from any address) gets 429 with Retry-After,
+until the oldest failure is a minute old. A WARNING says when a limit is
+reached. The secret is checked first: a webhook with the right one is taken
+however many fail, also from the same address, as behind a proxy. A server
+without a secret takes every webhook. 0 turns a limit off.
 
 Each 401 is a WARNING too, at most one a minute for an address and ten a
 minute for all.
@@ -102,15 +102,17 @@ class _Server:
         return response.status_code
 
 
-def test_an_address_past_its_failures_gets_429_even_with_the_right_secret(
+def test_an_address_past_its_failures_gets_429_and_the_right_secret_is_still_taken(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = _Server(monkeypatch, per_address=3)
     with capture_records() as logs:
         assert [server.post("10.0.0.1", "guess") for _ in range(3)] == [401] * 3
-        assert server.post("10.0.0.1", SECRET) == 429
+        assert server.post("10.0.0.1", SECRET) == 200
         assert server.post("10.0.0.1", "guess") == 429
-    assert 0 < int(server.last.headers["Retry-After"]) <= 60
+        assert 0 < int(server.last.headers["Retry-After"]) <= 60
+        assert server.post("10.0.0.1", None) == 429
+    assert server.published == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
     [line] = starting_with(logs.emitted, "Webhook authentication failed")
     assert line["level"].name == "WARNING"
     assert "10.0.0.1" in line["message"]
@@ -130,13 +132,14 @@ def test_other_addresses_are_not_affected(monkeypatch: pytest.MonkeyPatch) -> No
 def test_the_limit_lifts_once_the_failures_are_a_minute_old(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The failures that got 429 do not count: they do not keep the limit up."""
     server = _Server(monkeypatch, per_address=3)
     for _ in range(3):
         server.post("10.0.0.1", "guess")
     server.clock.now += 59
-    assert server.post("10.0.0.1", SECRET) == 429
+    assert [server.post("10.0.0.1", "guess") for _ in range(3)] == [429] * 3
     server.clock.now += 2
-    assert server.post("10.0.0.1", SECRET) == 200
+    assert server.post("10.0.0.1", "guess") == 401
 
 
 def test_the_right_secret_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,14 +152,20 @@ def test_all_addresses_together_are_limited(monkeypatch: pytest.MonkeyPatch) -> 
     with capture_records() as logs:
         for number in range(4):
             assert server.post(f"10.0.1.{number}", "guess") == 401
-        assert server.post("10.0.2.1", SECRET) == 429
+        assert server.post("10.0.2.1", "guess") == 429
+        assert server.post("10.0.2.1", SECRET) == 200
     [line] = starting_with(logs.emitted, "Webhook authentication failed")
     assert "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL" in line["message"]
 
 
-def test_without_a_secret_every_webhook_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
-    server = _Server(monkeypatch, secret=None, per_address=1, total=1)
-    assert [server.post("10.0.0.1", "anything") for _ in range(5)] == [200] * 5
+@pytest.mark.parametrize("unset", [None, ""])
+def test_without_a_secret_every_webhook_is_taken(
+    monkeypatch: pytest.MonkeyPatch, unset: str | None
+) -> None:
+    """A variable set to nothing is an unset one, as the server's check at its start takes it."""
+    server = _Server(monkeypatch, secret=unset, per_address=1, total=1)
+    assert [server.post("10.0.0.1", "anything") for _ in range(3)] == [200] * 3
+    assert server.post("10.0.0.1", None) == 200
 
 
 def test_zero_turns_the_limits_off(monkeypatch: pytest.MonkeyPatch) -> None:

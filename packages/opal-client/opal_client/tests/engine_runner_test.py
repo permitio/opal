@@ -1,12 +1,17 @@
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import time
-from collections.abc import Callable
-from datetime import timedelta
+from collections.abc import Callable, Generator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.logger import log_engine_output_opa
 from opal_client.engine.options import (
@@ -16,6 +21,7 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.engine.runner import CedarRunner, OpaRunner, PolicyEngineRunner
+from opal_common.tests.keyless_start import free_port
 from opal_common.tests.log_capture import (
     CapturedRecords,
     capture_records,
@@ -150,6 +156,46 @@ async def test_an_engine_that_is_slow_to_start_is_checked_until_it_is_healthy(
     assert late["message"].startswith("The policy engine is not healthy after 30 checks")
 
 
+@pytest.mark.parametrize("runner_class", [OpaRunner, CedarRunner])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(503, "answered 503"), (None, "ClientConnectorError: Cannot connect to host 127.0.0.1")],
+)
+@pytest.mark.asyncio
+async def test_the_error_for_an_engine_that_is_not_healthy_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runner_class: type[OpaRunner | CedarRunner],
+    status: int | None,
+    reason: str,
+) -> None:
+    _engine(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_CEDAR_EXEC_PATH", opal_client_config.INLINE_OPA_EXEC_PATH
+    )
+    monkeypatch.setattr("opal_client.engine.runner._HEALTH_CHECKS_BEFORE_ERROR", 1)
+
+    async def answer(_request: web.Request) -> web.Response:
+        return web.Response(status=200 if status is None else status)
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", answer)
+    async with TestServer(app) as server:
+        port = free_port() if status is None else server.port
+        monkeypatch.setattr(
+            opal_client_config, "POLICY_STORE_URL", f"http://user:a-password@127.0.0.1:{port}"
+        )
+        with capture_records() as records:
+            [(level, message), *_] = await _run_until(
+                runner_class(), records, "The policy engine is not healthy", count=1
+            )
+
+    assert level == "ERROR"
+    assert reason in message
+    assert f"127.0.0.1:{port}/" in message
+    assert "a-password" not in message
+
+
 def _never_healthy(runner: PolicyEngineRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     async def unhealthy() -> bool:
         return False
@@ -169,13 +215,14 @@ async def _wait_for(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0.01)
 
 
-def _signals(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The process groups that are signalled from now on; each signal finds its group gone."""
+def _stopped_groups(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The process groups that get a SIGTERM from now on; each signal finds its group gone."""
     groups: list[int] = []
     send = os.killpg
 
     def signal_a_group_that_is_gone(group: int, number: int) -> None:
-        groups.append(group)
+        if number == signal.SIGTERM:
+            groups.append(group)
         send(group, number)
         raise ProcessLookupError
 
@@ -193,7 +240,7 @@ async def test_the_stop_just_after_the_engine_ended_leaves_no_task(
     tasks = asyncio.all_tasks()
     runner.start()
     await _wait_for(lambda: runner._process is not None and runner._process.returncode is not None)
-    signalled = _signals(monkeypatch)
+    signalled = _stopped_groups(monkeypatch)
 
     await runner.stop()
 
@@ -214,7 +261,7 @@ async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
     tasks = asyncio.all_tasks()
     runner.start()
     await _wait_for(lambda: _starts(tmp_path) == 1)
-    signalled = _signals(monkeypatch)
+    signalled = _stopped_groups(monkeypatch)
 
     await runner.stop()
     await _wait_for(lambda: asyncio.all_tasks() == tasks)
@@ -223,6 +270,171 @@ async def test_an_engine_that_fails_when_it_is_stopped_is_not_started_again(
     assert signalled == [runner._process.pid]
     assert runner._process.returncode == 3
     assert _starts(tmp_path) == 1
+
+
+@contextlib.contextmanager
+def _engine_processes(tmp_path: Path) -> Generator[Callable[[], bool]]:
+    """Whether a process runs of an engine whose script opens the pipe ``alive`` first.
+
+    Each process that the script starts holds the pipe open too.
+    """
+    os.mkfifo(tmp_path / "alive")
+    reader = os.open(tmp_path / "alive", os.O_RDONLY | os.O_NONBLOCK)
+
+    def run() -> bool:
+        try:
+            return os.read(reader, 1) != b""
+        except BlockingIOError:
+            return True
+
+    try:
+        yield run
+    finally:
+        os.close(reader)
+
+
+_IGNORE_SIGTERM = "trap '' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "limit", "code"),
+    [
+        ("trap 'sleep 1.5; exit 3' TERM; echo >> {dir}/ready; while :; do sleep 0.1; done", 60, 3),
+        (_IGNORE_SIGTERM, 0.1, -9),
+        # a start script that ends at once, and what it runs does not
+        (f"({_IGNORE_SIGTERM}) & wait", 0.1, -15),
+        (f"({_IGNORE_SIGTERM}) >/dev/null 2>&1 & wait", 0.1, -15),
+    ],
+    ids=["slow", "ignores", "child-ignores", "silent-child-ignores"],
+)
+async def test_no_process_of_the_engine_runs_once_the_runner_is_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, limit: float, code: int
+) -> None:
+    monkeypatch.setattr("opal_client.engine.runner._LONGEST_STOP_SECONDS", limit)
+    script = f"exec 3> {tmp_path}/alive\n{command.format(dir=tmp_path)}"
+    runner = _engine(tmp_path, monkeypatch, script)
+    _never_healthy(runner, monkeypatch)
+
+    with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
+        runner.start()
+        await _wait_for((tmp_path / "ready").exists)
+        assert engine_runs()
+        await runner.stop()
+        assert _lines(records, "Policy engine exited") == [
+            ("INFO", f"Policy engine exited with return code: {code}")
+        ]
+        await _wait_for(lambda: not engine_runs())
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_engine_is_started_leaves_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Whatever the runner had done of the start, one step of the event loop after the other."""
+    engines: list[asyncio.subprocess.Process] = []
+    create = asyncio.create_subprocess_exec
+
+    async def create_and_note(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        engine = await create(*args, **kwargs)
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_and_note)
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    tasks = asyncio.all_tasks()
+
+    for steps in range(20):
+        runner = OpaRunner(options=OpaServerOptions())
+        _never_healthy(runner, monkeypatch)
+        runner.start()
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        await runner.stop()
+
+        assert [engine for engine in engines if engine.returncode is None] == []
+        assert asyncio.all_tasks() == tasks
+    assert engines
+
+
+@pytest.mark.asyncio
+async def test_the_engine_is_started_again_though_a_process_of_the_last_one_holds_its_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = f"exec 3> {tmp_path}/alive\necho >> {tmp_path}/starts\nsleep 60 &\nexit 3"
+    runner = _engine(tmp_path, monkeypatch, script)
+    _never_healthy(runner, monkeypatch)
+
+    with _engine_processes(tmp_path) as engine_runs, capture_records() as records:
+        exits = await _run_until(runner, records, "Policy engine exited", count=2)
+        await _wait_for(lambda: not engine_runs())
+
+    assert exits[:2] == [("WARNING", "Policy engine exited with return code: 3")] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_output_cannot_be_read_is_stopped_before_the_next_one_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, "exec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    codes_at_start: list[int | None] = []
+
+    async def cannot_read() -> None:
+        msg = "no more output"
+        raise OSError(msg)
+
+    def note_the_last_engine() -> str:
+        if runner._process is not None:
+            codes_at_start.append(runner._process.returncode)
+        return opal_client_config.INLINE_OPA_EXEC_PATH or ""
+
+    monkeypatch.setattr(runner, "pipe_logs", cannot_read)
+    monkeypatch.setattr(runner, "get_executable_path", note_the_last_engine)
+
+    with capture_records() as records:
+        failures = await _run_until(runner, records, "Could not run the policy engine", count=2)
+
+    assert failures[0][1].startswith("Could not run the policy engine: OSError: no more output")
+    assert codes_at_start == [-9]
+
+
+@pytest.mark.asyncio
+async def test_the_engine_ends_with_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Which cancels each task, as ``asyncio.run`` does, whether the runner was stopped or not."""
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    others = asyncio.all_tasks()
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+
+    tasks = asyncio.all_tasks() - others
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks, timeout=20)
+
+    assert asyncio.all_tasks() == others
+    assert runner._process is not None
+    assert runner._process.returncode == -9
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wait_for_the_runner_leaves_it_to_the_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(tmp_path, monkeypatch, f"echo >> {tmp_path}/starts\nexec sleep 60")
+    _never_healthy(runner, monkeypatch)
+    runner.start()
+    await _wait_for(lambda: _starts(tmp_path) == 1)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(runner.wait_until_done(), timeout=0.01)
+    await runner.stop()
+
+    assert runner._process is not None
+    assert runner._process.returncode == -15
 
 
 @pytest.mark.asyncio
@@ -282,6 +494,23 @@ async def test_an_engine_that_ends_by_itself_is_one_warning_and_starts_again_aft
     assert _lines(records, "Could not run the policy engine") == []
     [first, second] = starting_with(records.deployed, "Policy engine exited")
     assert second["time"] - first["time"] >= timedelta(seconds=0.5)
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_an_engine_that_was_up_is_told_before_the_wait_to_start_it_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client says from then on that it is not ready, and not only once the wait is over."""
+    runner = _engine(tmp_path, monkeypatch, "exit 3")
+    _never_healthy(runner, monkeypatch)
+    runner._process_was_never_up_before = False
+    told: list[datetime] = []
+    runner.register_before_process_restart_callbacks([lambda: told.append(datetime.now(UTC))])
+
+    with capture_records() as records:
+        await _run_until(runner, records, "Policy engine exited")
+
+    assert told[-1] >= starting_with(records.deployed, "Policy engine exited")[0]["time"]
 
 
 @pytest.mark.asyncio
@@ -378,6 +607,15 @@ def _opa_log_line(level: str, message: str) -> str:
     return json.dumps({"level": level, "msg": message, "time": "2026-12-20T03:47:49Z"})
 
 
+def _decision_log_line(value: str) -> str:
+    """OPA's log of a query whose input holds ``value``, which is JSON."""
+    return f'{{"input":{{"value":{value}}},"level":"info","msg":"Decision Log"}}'
+
+
+# An integer that int() refuses, and a nesting that overflows the stack of json.loads.
+_LONG_INTEGER = _decision_log_line("1" * 5000)
+_DEEP_LIST = _decision_log_line("[" * 200_000 + "]" * 200_000)
+
 # What OPA 1.x and cedar-agent 0.2 print when they end with an error code.
 _OPA_POLICY_ERROR = (
     "error: load error: 1 error occurred during loading: /in/authz.rego:5: rego_parse_error: "
@@ -416,6 +654,20 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
             ],
             [_OPA_LISTEN_ERROR],
         ),
+        # the same error in OPA's log, where the source line follows it in the message
+        (
+            ">&2",
+            [_opa_log_line("error", f'{_OPA_POLICY_ERROR}\n\tinput.identity == "a-token"\n\t ^')],
+            [_opa_log_line("error", _OPA_POLICY_ERROR)],
+        ),
+        # a backslash and an n that are no new line
+        (
+            ">&2",
+            [_opa_log_line("error", "no such file: C:\\new\nnext")],
+            [_opa_log_line("error", "no such file: C:\\new")],
+        ),
+        (">&2", [_LONG_INTEGER, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
+        (">&2", [_DEEP_LIST, _OPA_LISTEN_ERROR], [_OPA_LISTEN_ERROR]),
         (">&2", [_CEDAR_INFO, _CEDAR_LISTEN_ERROR], [_CEDAR_LISTEN_ERROR]),
         # a crash after many errors that did not end the engine
         (
@@ -433,7 +685,20 @@ _CEDAR_INFO = "2026-12-20T03:47:58.301840675+00:00 INFO rocket::launch::_ - Init
         ("", ["error: " + "x" * 200_000], ["error: " + "x" * 993]),
         ("", ["{not json"], ["{not json"]),
     ],
-    ids=["policy", "flag", "listen", "cedar", "crash", "trace", "long", "braces"],
+    ids=[
+        "policy",
+        "flag",
+        "listen",
+        "bundle",
+        "backslash",
+        "long-integer",
+        "deep-list",
+        "cedar",
+        "crash",
+        "trace",
+        "long",
+        "braces",
+    ],
 )
 async def test_the_warning_of_an_exit_with_an_error_code_shows_the_engines_errors(
     monkeypatch: pytest.MonkeyPatch,
@@ -474,6 +739,64 @@ async def test_a_logged_output_stays_at_info_beside_the_warning_of_the_exit(
     assert exited[1].endswith(f"Its errors: reading /in | {_OPA_POLICY_ERROR}")
     assert _lines(records, "reading /in")[0] == ("INFO", "reading /in")
     assert _lines(records, "error: ")[0] == ("INFO", _OPA_POLICY_ERROR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "line",
+    [_LONG_INTEGER, _DEEP_LIST, '{"level": 30, "msg": "from a wrapper"}'],
+    ids=["long-integer", "deep-list", "numeric-level"],
+)
+async def test_an_engine_runs_on_whatever_line_it_prints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str
+) -> None:
+    (tmp_path / "output").write_text(f"{line}\nthe next line\n")
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"echo >> {tmp_path}/starts\ncat {tmp_path}/output\nexec sleep 60",
+        EngineLogFormat.FULL,
+    )
+    _never_healthy(runner, monkeypatch)
+
+    with capture_records() as records:
+        await _run_until(runner, records, "the next line")
+
+    assert _starts(tmp_path) == 1
+    assert [level for level, _ in _lines(records, "") if level == "ERROR"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_cannot_be_handled_is_an_error_and_the_next_one_is_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _engine(
+        tmp_path,
+        monkeypatch,
+        f"echo >> {tmp_path}/starts\necho odd\necho even\nexec sleep 60",
+        EngineLogFormat.FULL,
+    )
+    _never_healthy(runner, monkeypatch)
+    handle = runner.handle_log_line
+
+    async def fail_on_odd(line: bytes) -> bool:
+        if line == b"odd\n":
+            msg = "cannot handle it"
+            raise RuntimeError(msg)
+        return await handle(line)
+
+    monkeypatch.setattr(runner, "handle_log_line", fail_on_odd)
+
+    with capture_records() as records:
+        await _run_until(runner, records, "even")
+
+    assert _lines(records, "Could not") == [
+        (
+            "ERROR",
+            "Could not handle a line of the policy engine's output: RuntimeError: cannot handle it",
+        )
+    ]
+    assert _starts(tmp_path) == 1
 
 
 def test_opa_writes_only_its_errors_when_its_log_is_not_shown() -> None:

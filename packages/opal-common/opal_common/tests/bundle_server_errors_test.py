@@ -14,7 +14,7 @@ import tracemalloc
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING
 
 import aiohttp
 import pytest
@@ -22,9 +22,11 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from loguru import logger
 from opal_common.config import opal_common_config
-from opal_common.sources.api_policy_source import ApiPolicySource
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import throw_if_bad_status_code
+
+if TYPE_CHECKING:
+    from opal_common.sources.api_policy_source import ApiPolicySource
 
 _Handler = Callable[[web.Request], Awaitable[web.Response]]
 
@@ -200,17 +202,15 @@ async def test_bad_status_body_is_decoded_with_its_charset(
 
 def _bundle_source(server: BaseTestServer, tmp_path: Path) -> ApiPolicySource:
     # ApiPolicySource imports opal-server's config, which a client-only install lacks
-    api_policy_source = pytest.importorskip("opal_common.sources.api_policy_source")
-    # importorskip returns the module untyped; the class is ApiPolicySource.
-    return cast(
-        ApiPolicySource,
-        api_policy_source.ApiPolicySource(
-            remote_source_url=str(server.make_url("")),
-            local_clone_path=str(tmp_path / "clone"),
-            token=FAKE_KEY,
-            bundle_server_type=api_policy_source.PolicyBundleServerType.HTTP,
-            policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
-        ),
+    pytest.importorskip("opal_common.sources.api_policy_source")
+    from opal_common.sources import api_policy_source  # noqa: PLC0415  # see above
+
+    return api_policy_source.ApiPolicySource(
+        remote_source_url=str(server.make_url("")),
+        local_clone_path=str(tmp_path / "clone"),
+        token=FAKE_KEY,
+        bundle_server_type=api_policy_source.PolicyBundleServerType.HTTP,
+        policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
     )
 
 
@@ -223,12 +223,10 @@ async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path: Pat
     async with _server(_redirect_loop) as server:
         source = _bundle_source(server, tmp_path)
         with capture_logs() as logs, pytest.raises(aiohttp.TooManyRedirects) as exc_info:
-            await source.fetch_policy_bundle_from_api_source(
-                str(server.make_url("")).rstrip("/"), FAKE_KEY
-            )
+            await source.check_for_changes()
 
     assert FAKE_KEY in repr(exc_info.value)  # what the log line must not render
-    assert "server connection error: TooManyRedirects" in logs.combined
+    assert "is made again until it works: TooManyRedirects" in logs.combined
     assert FAKE_KEY not in logs.combined
 
 
@@ -245,11 +243,9 @@ async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
             capture_logs() as logs,
             pytest.raises(ValueError, match="unexpected response code"),
         ):
-            await source.fetch_policy_bundle_from_api_source(
-                str(server.make_url("")).rstrip("/"), FAKE_KEY
-            )
+            await source.check_for_changes()
 
-    assert "unexpected server connection error: ValueError" in logs.combined
+    assert "is made again until it works: UnexpectedStatusError" in logs.combined
     assert FAKE_KEY not in logs.combined
     warnings = [line for line in logs.text if "Unexpected response code 500" in line]
     assert len(warnings) == 1

@@ -1,0 +1,240 @@
+"""Stopping the client, or only its updaters, ends all that they started.
+
+A stop can come while the client still starts, when the updaters were stopped before, as by turning
+the server connection off, or after the connection to the server failed for good. The server here is
+not reachable, so the pub/sub clients keep trying to connect.
+"""
+
+import asyncio
+import re
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, override
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from opal_client.callbacks.register import CallbacksRegister
+from opal_client.client import _LONGEST_LAST_WRITES_SECONDS, OpalClient
+from opal_client.config import opal_client_config
+from opal_client.data.updater import DataUpdater
+from opal_client.engine.runner import _LONGEST_STOP_SECONDS
+from opal_client.policy.updater import PolicyUpdater
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.data import DataUpdateReport
+
+if TYPE_CHECKING:
+    from aiofiles.threadpool.text import AsyncTextIOWrapper
+
+START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
+STUCK = 30
+NO_SERVER = "ws://127.0.0.1:1/ws"
+
+
+class _Store(MockPolicyStoreClient):
+    """A store that can hold the start of its liveness probe, or the load of the backup."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.holds = ""
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self.probes = False
+
+    async def _hold(self, step: str) -> None:
+        if self.holds == step:
+            self.held.set()
+            await self.release.wait()
+
+    @override
+    async def start_liveness_probe(self) -> None:
+        await self._hold("probe")
+        self.probes = True
+
+    @override
+    async def stop_liveness_probe(self) -> None:
+        self.probes = False
+
+    @override
+    async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+        await self._hold("load")
+
+
+def _updater(
+    kind: type[PolicyUpdater | DataUpdater], register: CallbacksRegister | None = None
+) -> PolicyUpdater | DataUpdater:
+    return kind(
+        token="client-token",
+        pubsub_url=NO_SERVER,
+        policy_store=MockPolicyStoreClient(),
+        callbacks_register=register,
+    )
+
+
+def _policy_updater(client: OpalClient) -> PolicyUpdater:
+    policy_updater = client.policy_updater or None
+    assert policy_updater is not None
+    return policy_updater
+
+
+def _runs_nothing(client: OpalClient) -> bool:
+    policy_updater, data_updater = _policy_updater(client), client.data_updater or None
+    assert data_updater is not None
+    return (
+        policy_updater._subscriber_task is None
+        and policy_updater._policy_update_task is None
+        and data_updater._subscriber_task is None
+        and not client._background_tasks
+    )
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> OpalClient:
+    monkeypatch.setattr(opal_client_config, "SERVER_PUBSUB_URL", NO_SERVER)
+    monkeypatch.setattr(opal_client_config, "INLINE_OPA_ENABLED", False)
+    return OpalClient(policy_store=_Store())
+
+
+def test_a_stop_ends_before_gunicorn_kills_the_client() -> None:
+    """The image's gunicorn kills a worker that takes longer, and the engine would run on."""
+    [graceful_timeout] = re.findall(r"GUNICORN_GRACEFUL_TIMEOUT:-(\d+)", START_SH.read_text())
+
+    longest_stop = _LONGEST_LAST_WRITES_SECONDS + _LONGEST_STOP_SECONDS
+    assert longest_stop <= int(graceful_timeout) - 2
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_client_waits_to_start_ends_the_start(
+    client: OpalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client, "_startup_wait", asyncio.Event().wait)
+
+    async with client.app.router.lifespan_context(client.app):
+        assert client._background_tasks
+
+    assert _runs_nothing(client)
+
+
+@pytest.mark.parametrize("held_step", ["probe", "load"])
+@pytest.mark.asyncio
+async def test_a_stop_before_the_updaters_start_keeps_them_from_starting(
+    client: OpalClient, tmp_path: Path, held_step: str
+) -> None:
+    """With an inline engine, its runner runs this step, in a task that the stop does not end."""
+    backup = tmp_path / "backup.json"
+    backup.write_text("{}")
+    client.offline_mode_enabled = True
+    client.store_backup_path = str(backup)
+    store = client.policy_store
+    assert isinstance(store, _Store)
+    store.holds = held_step
+    starting = asyncio.create_task(client.launch_policy_store_dependent_tasks())
+    async with asyncio.timeout(STUCK):
+        await store.held.wait()
+
+        await client.stop_client_background_tasks()
+        store.release.set()
+        await asyncio.wait({starting}, timeout=1)  # it ends at once, or runs the updaters
+
+    assert starting.done()
+    assert not store.probes
+    assert _runs_nothing(client)
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_starts_again_starts_its_updaters_again(client: OpalClient) -> None:
+    policy_updater = _policy_updater(client)
+    for _ in range(2):
+        async with asyncio.timeout(STUCK), client.app.router.lifespan_context(client.app):
+            while policy_updater._subscriber_task is None:  # noqa: ASYNC110  # no event is set
+                await asyncio.sleep(0.005)
+        assert _runs_nothing(client)
+
+
+@pytest.mark.asyncio
+async def test_the_connection_turned_off_while_it_is_turned_on_stops_the_updaters(
+    client: OpalClient,
+) -> None:
+    client.opal_server_connectivity_disabled = True
+    policy_updater = _policy_updater(client)
+    async with asyncio.timeout(STUCK):
+        await client.enable_opal_server_connectivity()
+        while policy_updater._client is None:  # noqa: ASYNC110  # the updater sets no event
+            await asyncio.sleep(0.005)
+
+        await client.disable_opal_server_connectivity()
+        assert _runs_nothing(client)
+
+        await client.stop_client_background_tasks()
+    assert _runs_nothing(client)
+
+
+@pytest.mark.parametrize("kind", [PolicyUpdater, DataUpdater])
+@pytest.mark.asyncio
+async def test_a_subscriber_that_failed_does_not_cut_the_stop_short(
+    monkeypatch: pytest.MonkeyPatch, kind: type[PolicyUpdater | DataUpdater]
+) -> None:
+    updater = _updater(kind)
+
+    async def failing() -> None:
+        msg = "the server cannot be used"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(updater, "_subscriber", failing)
+    await updater.start()
+    with pytest.raises(RuntimeError, match="cannot be used"):
+        await updater.wait_until_done()
+
+    await updater.stop()
+
+    assert updater._subscriber_task is None
+    assert not updater._tasks._running
+    if isinstance(updater, PolicyUpdater):
+        assert updater._policy_update_task is None
+
+
+@pytest_asyncio.fixture
+async def receiver() -> AsyncIterator[tuple[str, list[dict[str, Any]]]]:
+    """The url of a callback receiver, and the reports it got."""
+    reports: list[dict[str, Any]] = []
+
+    async def receive(request: web.Request) -> web.Response:
+        reports.append(await request.json())
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_post("/report", receive)
+    async with TestServer(app) as server:
+        yield str(server.make_url("/report")), reports
+
+
+@pytest.mark.parametrize("kind", [PolicyUpdater, DataUpdater])
+@pytest.mark.asyncio
+async def test_a_stop_waits_for_the_reports_that_are_sent(
+    kind: type[PolicyUpdater | DataUpdater], receiver: tuple[str, list[dict[str, Any]]]
+) -> None:
+    url, reports = receiver
+    updater = _updater(kind, CallbacksRegister([url]))
+    preparing, release = asyncio.Event(), asyncio.Event()
+
+    async def user_data(_report: DataUpdateReport) -> dict[str, Any]:
+        preparing.set()
+        await release.wait()
+        return {}
+
+    updater.callbacks_reporter.set_user_data_handler(user_data)
+    await updater.callbacks_reporter.start()
+    updater._tasks.add_task(
+        updater.callbacks_reporter.report_update_results(
+            DataUpdateReport(policy_hash="b" * 40, reports=[])
+        )
+    )
+    async with asyncio.timeout(STUCK):
+        await preparing.wait()
+        stop = asyncio.create_task(updater.stop())
+        await asyncio.wait({stop}, timeout=0.3)  # enough to get to the wait for the report
+        release.set()
+        await stop
+
+    assert [report["policy_hash"] for report in reports] == ["b" * 40]

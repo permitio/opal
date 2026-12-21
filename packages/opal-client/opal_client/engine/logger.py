@@ -30,13 +30,13 @@ async def log_engine_output_opa(
         return
     try:
         log_line = json.loads(line)
-    except ValueError:  # not JSON, or not UTF-8
+    except ValueError, RecursionError:  # not JSON, not UTF-8, or more than Python reads
         log_line = None
     if not isinstance(log_line, dict):
         await log_engine_output_simple(line)
         return
 
-    level = logging.getLevelName(logging_level_from_string(log_line.pop("level", "info")))
+    level = logging.getLevelName(logging_level_from_string(str(log_line.pop("level", "info"))))
     msg = log_line.pop("msg", None)
 
     logged = False

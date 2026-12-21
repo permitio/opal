@@ -74,15 +74,10 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.14'
-    - name: Read the pinned uv version
-      id: uv-version
-      run: |
-        version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-        echo "version=$version" >>"$GITHUB_OUTPUT"
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
-        version: ${{ steps.uv-version.outputs.version }}
+        version: latest-known
         require-checksums: true
         enable-cache: false
     # The workspace installs from uv.lock: the three packages editable, with the dev group's tools.
@@ -114,9 +109,10 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
     # The release builds the three packages and refuses a wheel or an sdist that carries a test
-    # module, a conftest.py, a key or a file outside the package (.github/scripts/check_dist.py).
-    # The same build, from the committed files as the release's checkout has them, runs on every
-    # pull request, so such a file fails the pull request that adds it, not the release.
+    # module, a conftest.py, a key or a file outside the package, or lacks the package's py.typed
+    # marker (.github/scripts/check_dist.py). The same build, from the committed files as the
+    # release's checkout has them, runs on every pull request, so a mistake fails the pull request
+    # that makes it, not the release.
     - name: Check what the packages would publish
       run: |
         build=$RUNNER_TEMP/release-build
@@ -318,17 +314,11 @@ jobs:
           docker buildx build --builder default --load -t opal-client:derived "$dir"
           docker run --rm --entrypoint python opal-client:derived -c 'import opal_fetcher_ci'
 
-      - name: Read the pinned uv version
-        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
 
@@ -408,6 +398,7 @@ jobs:
           packages/opal-server/opal_server/tests/git_cli_lifecycle_test.py
           packages/opal-server/opal_server/tests/git_cli_pass_test.py
           packages/opal-server/opal_server/tests/git_cli_narrow_fetch_test.py
+          packages/opal-server/opal_server/tests/git_cli_ref_clash_test.py
           packages/opal-server/opal_server/tests/git_cli_spawn_test.py
           packages/opal-server/opal_server/tests/git_cli_timeout_start_test.py
           packages/opal-server/opal_server/tests/git_config_isolation_test.py
@@ -435,15 +426,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Read the pinned uv version
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
 
@@ -595,15 +581,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.14'
-      - name: Read the pinned uv version
-        id: uv-version
-        run: |
-          version=$(python3 .github/scripts/uv_version.py pyproject.toml)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: ${{ steps.uv-version.outputs.version }}
+          version: latest-known
           require-checksums: true
           enable-cache: false
       - name: Install prek

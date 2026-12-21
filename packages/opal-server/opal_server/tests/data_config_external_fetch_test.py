@@ -3,14 +3,17 @@
 It sends the caller's token in a header, instead of redirecting the
 caller with the token in the URL.
 
-By default (and with the setting true) GET /data/config makes the server
-send GET ``external_source_url`` with the caller's token as
-``Authorization: Bearer <token>`` (none with authentication off and no
-token), follow no redirect, and serve the data config the external source
-answers. An answer it cannot use is a 502, with a WARNING that names the
-source's URL with credentials masked. With the setting false the caller is
-redirected (307) to ``external_source_url`` with its token in the ``token``
-query parameter, where proxies and access logs on the way record it.
+By default (and with the setting false) the caller is redirected (307) to
+``external_source_url`` with its token in the ``token`` query parameter,
+where proxies and access logs on the way record it, as in 0.9: a source
+written for 0.9 reads the token there, and refuses a request without it.
+With the setting true GET /data/config makes the server send GET
+``external_source_url`` with the caller's token as ``Authorization: Bearer
+<token>`` (none with authentication off and no token), follow no redirect,
+and serve the data config the external source answers. An answer it cannot
+use is a 502, with a WARNING that names the source's URL with credentials
+masked. GET /scopes/{scope_id}/data of a scope that is not stored answers
+the same way.
 
 The server's request goes through the proxy its environment names
 (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) and trusts the CA in
@@ -41,7 +44,15 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data import api as data_api
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.tests.conftest import TlsCert
+from opal_server.tests.scope_fakes import (
+    NO_PUBSUB_ENDPOINT,
+    UNUSED_SCOPES_SERVICE,
+    DisabledAuthenticator,
+    EmptyScopeStore,
+)
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -118,9 +129,9 @@ def _fetch_setting(monkeypatch: pytest.MonkeyPatch, written: str | None) -> None
 
 
 @pytest.fixture
-def fetch_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The server reads the setting with nothing set."""
-    _fetch_setting(monkeypatch, None)
+def fetch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server reads the setting written ``true``."""
+    _fetch_setting(monkeypatch, "true")
 
 
 async def _get(opal: httpx.AsyncClient, token: str | None = None) -> httpx.Response:
@@ -128,12 +139,95 @@ async def _get(opal: httpx.AsyncClient, token: str | None = None) -> httpx.Respo
     return await opal.get(opal_server_config.DATA_CONFIG_ROUTE, headers=headers)
 
 
+class _TokenInQuerySource:
+    """An external source written for 0.9: it reads the caller's token from ``?token=`` only.
+
+    It answers the config to a request whose ``token`` query parameter is
+    ``token``, and 401 to any other, one with the token in an
+    ``Authorization`` header included.
+    """
+
+    def __init__(self, token: str) -> None:
+        self.app = FastAPI()
+
+        @self.app.get("/config", response_model=None)
+        async def config(request: Request) -> Response:
+            if request.query_params.get("token") == token:
+                return JSONResponse(CONFIG)
+            return JSONResponse({"detail": "no token in the URL"}, status_code=401)
+
+
+def _opal_scopes(monkeypatch: pytest.MonkeyPatch, url: str) -> httpx.AsyncClient:
+    """The scopes routes, with no scope stored and ``url`` as the external source."""
+    monkeypatch.setattr(
+        opal_server_config, "DATA_CONFIG_SOURCES", ServerDataSourceConfig(external_source_url=url)
+    )
+    router = init_scope_router(
+        cast(ScopeRepository, EmptyScopeStore()),
+        cast(JWTAuthenticator, DisabledAuthenticator()),
+        NO_PUBSUB_ENDPOINT,
+        UNUSED_SCOPES_SERVICE,
+    )
+    app = FastAPI()
+    app.include_router(router, prefix="/scopes")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal-server")
+
+
+async def _ask_for_the_config(
+    monkeypatch: pytest.MonkeyPatch, route: str, url: str, token: str
+) -> httpx.Response:
+    """GET ``route``'s config, its external source at ``url``, with ``token``."""
+    if route == "data-config":
+        async with _opal(url) as opal:
+            return await _get(opal, token)
+    async with _opal_scopes(monkeypatch, url) as opal:
+        return await opal.get(
+            "/scopes/not-stored/data", headers={"Authorization": f"Bearer {token}"}
+        )
+
+
+_ROUTES = pytest.mark.parametrize("route", ["data-config", "scope-not-stored"])
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
-async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_config(
-    monkeypatch: pytest.MonkeyPatch, written: str | None
+@_ROUTES
+async def test_by_default_a_source_that_reads_the_token_from_the_url_serves_the_client(
+    monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    _fetch_setting(monkeypatch, written)
+    """The caller is redirected, and the redirect, followed as opal-client does, gets the config."""
+    _fetch_setting(monkeypatch, None)
+    token = _token()
+    source = _TokenInQuerySource(token)
+    async with _serving(source.app) as host:
+        response = await _ask_for_the_config(monkeypatch, route, f"http://{host}/config", token)
+        assert response.status_code == 307
+        async with httpx.AsyncClient() as client:
+            followed = await client.get(
+                response.headers["location"], headers={"Authorization": f"Bearer {token}"}
+            )
+    assert followed.status_code == 200
+    assert DataSourceConfig.model_validate(followed.json()) == (
+        DataSourceConfig.model_validate(CONFIG)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fetch_on")
+@_ROUTES
+async def test_with_true_a_source_that_reads_the_token_from_the_url_is_a_502(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    token = _token()
+    source = _TokenInQuerySource(token)
+    async with _serving(source.app) as host:
+        response = await _ask_for_the_config(monkeypatch, route, f"http://{host}/config", token)
+    assert response.status_code == 502
+    assert "answered 401" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fetch_on")
+async def test_with_true_the_server_fetches_the_config_with_the_token_in_a_header() -> None:
     source = _ExternalSource()
     token = _token()
     async with _serving(source.app) as host, _opal(f"http://{host}/config?tenant=a") as opal:
@@ -150,7 +244,7 @@ async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_conf
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
+@pytest.mark.usefixtures("fetch_on")
 async def test_with_authentication_off_and_no_token_no_header_is_sent() -> None:
     source = _ExternalSource()
     async with (
@@ -163,7 +257,7 @@ async def test_with_authentication_off_and_no_token_no_header_is_sent() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
+@pytest.mark.usefixtures("fetch_on")
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [
@@ -193,7 +287,7 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer: Response, reason
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
+@pytest.mark.usefixtures("fetch_on")
 async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token() -> None:
     """A source URL's user and password beside a token is a 502, as one header cannot carry both.
 
@@ -220,10 +314,11 @@ async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("written", [None, "false"], ids=["unset", "false"])
+async def test_the_caller_is_redirected_with_the_token_in_the_url(
+    monkeypatch: pytest.MonkeyPatch, written: str | None
 ) -> None:
-    _fetch_setting(monkeypatch, "false")
+    _fetch_setting(monkeypatch, written)
     token = _token()
     async with _opal("http://config.example.com/config") as opal:
         response = await _get(opal, token)
@@ -279,7 +374,7 @@ async def env_proxy(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Proxy]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
+@pytest.mark.usefixtures("fetch_on")
 async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy: _Proxy) -> None:
     """The server's fetch goes through the proxy its environment names.
 
@@ -303,7 +398,7 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy: _Proxy)
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default", "no_env_proxy")
+@pytest.mark.usefixtures("fetch_on", "no_env_proxy")
 @pytest.mark.parametrize("with_keys", [True, False], ids=["token", "auth off"])
 async def test_no_netrc_credentials_go_to_the_source(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, with_keys: bool
@@ -347,7 +442,7 @@ async def tls_source(tls_cert: TlsCert) -> AsyncIterator[TestServer]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
+@pytest.mark.usefixtures("fetch_on")
 async def test_the_fetch_trusts_the_custom_ca(
     tls_source: TestServer, tls_cert: TlsCert, monkeypatch: pytest.MonkeyPatch
 ) -> None:

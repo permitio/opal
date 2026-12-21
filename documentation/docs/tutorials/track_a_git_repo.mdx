@@ -87,9 +87,13 @@ In general `data.json` files are mostly meant for backward as a backward compati
 We recommend you use dynamic updates with data-sources-config for a more efficient and up-to-date approach.
 However, if you choose to utilize data.json files, here are a few important points to consider:
 
-- The OPAL server looks for any file matching `.*data.json` and not just `data.json`
+- The OPAL server takes only files named exactly `data.json`
 - The data from the files will be nested in the policy-store under the path of it's folder (i.e. `/foldername/data.json` in the repo will be loaded under ` /v1/data/foldername`)
-- When loaded into a path the data will override all in that path (it won't merge) - use different folders to avoid overrides
+- The files of nested folders go together: `foldername/sub/data.json` is loaded under `/v1/data/foldername/sub`, next to the data of `foldername/data.json`, and in place of a `sub` key that `foldername/data.json` may have
+- When a commit changes a file, the client writes what changed, and leaves what data sources and data updates wrote elsewhere under the same folder. Where a file and a data update have the same key, the last write wins, and a full policy bundle writes all keys of the files again - use different folders to avoid that
+- In a folder that data updates wrote to, a commit that changes more than 1,000 values is written in several requests, so a decision between two of them sees a part of the commit
+- When the client starts while OPA kept running (or loads an offline backup), it cannot tell the data of older files from data that others wrote. Its first policy bundle removes everything under the folder of a data file that is neither in the files nor written by a data update since the client started. So data that a one-off update wrote there before has to be sent again, while the client fetches its data sources again by itself. If OPA cannot list the folder's keys, for example because a rule in it fails, the client logs a WARNING and leaves the older data
+- When a file is deleted from the repo, the client removes its data with the next policy update. Only a file that was deleted while the client was not running, and whose folder is under no other data file's, leaves its data in an OPA that kept running: delete it from OPA, or restart OPA
 
 ### 3) OPAL Server notifies its OPAL clients about policy updates {#policy-update-message}
 
@@ -164,7 +168,7 @@ The [policy bundle endpoint](https://opal.permit.io/redoc#operation/get_policy_p
 
 - **path** - path to a directory inside the repo, the server will include only policy files under this directory. You can pass the **path** parameter multiple times (i.e: to include files under several directories).
 - **base_hash** - include only policy files that were changed (added, updated, deleted or renamed) after the commit with the **base hash**. If this parameter is included, the server will return a **delta bundle**, otherwise the server will return a **complete bundle**.
-  Each server keeps its own clone of the repo, fetched on its own schedule, so a client may hold a newer commit than the server it asks. When the **base hash** is the full hash of a commit that server's clone has not reached, and no fetch of the clone has ended since a request with that base hash first reached that server worker (in the last 60 seconds), the server asks for a pull (as a push webhook does) and answers `503` with `Retry-After`: the client keeps the policy it has, and its next try, once the pull has brought that commit, gets the delta bundle. A fetch that ended earlier, however recent, may have started before the commit was pushed. A commit that a fetch ending after that first request still did not bring is not on the branch (a force push took it off), and the server returns the complete bundle. A policy source of type API answers as before, and so does a clone an earlier release made, until its first pull.
+  Each server keeps its own clone of the repo, fetched on its own schedule, so a client may hold a newer commit than the server it asks. When the **base hash** is the full hash of a commit that server's clone has not reached, and no fetch of the clone has started and ended since a request with that base hash first reached that server worker (in the last 10 minutes), the server asks for a pull (as a push webhook does) and answers `503` with `Retry-After`: the client keeps the policy it has, and its next try, once the pull has brought that commit, gets the delta bundle. A fetch that started earlier, however recent, may have read the branch before the commit was pushed. A commit that a fetch started after that first request still did not bring is not on the branch (a force push took it off), and the server returns the complete bundle. A policy source of type API answers as before, and so does a clone an earlier release made, until its first pull.
 
 Let's look at some real API call examples. The opal server in these example track [our example repo](https://github.com/permitio/opal-example-policy-repo).
 With authentication on, the endpoint needs a `client` or `datasource` token, here in
@@ -248,6 +252,15 @@ You may use polling by defining the following environment variable to a value di
 | :-------------------------------- | :--------------------------------------------------------- |
 | OPAL_POLICY_REPO_POLLING_INTERVAL | the interval in seconds to use for polling the policy repo |
 
+A fetch that takes longer than
+[`OPAL_POLICY_REPO_FETCH_TIMEOUT`](/getting-started/configuration#opal_policy_repo_fetch_timeout)
+(120 seconds by default) is stopped.
+
+With polling on or off, the server checks the repository once when it starts. After a check that
+failed it checks again by itself, after a random wait that grows up to 2 minutes, until one
+succeeds: a push made while the server or the git service was down still reaches the clients.
+While the checks fail, the server logs an ERROR every 10 minutes, with the reason and since when.
+
 A server that only polls still takes webhooks on `POST /webhook`, so it needs
 `OPAL_POLICY_REPO_WEBHOOK_SECRET` too: set any random secret of at least 16 characters
 (`opal-server generate-secret` makes one), with no webhook to set up. See
@@ -321,6 +334,7 @@ The variable is a model with the following members:
   - event_header_name: The HTTP header holding the event information (used instead of event_request_key)
   - event_request_key: The JSON object key holding the event information (used instead of event_header_name)
 - push_event_value : The event value indicating a Git push
+- match_sender_url : Whether to ignore a webhook that names another repository than `OPAL_POLICY_REPO_URL` (`true` by default)
 
 ##### Example configuration values for common services:
 

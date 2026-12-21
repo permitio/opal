@@ -1,4 +1,4 @@
-"""Client info lists the open connections, and masks sensitive query param values.
+"""Client info lists open connections and their own topics, and masks sensitive query values.
 
 ``/pubsub_client_info`` reports each connected client's websocket query
 params. Values of keys OPAL's log redaction masks (``is_sensitive_name``,
@@ -9,7 +9,8 @@ masked; other params and the key names are reported as before.
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
+from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker, current_client
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub_without_auth
 from starlette.datastructures import QueryParams
 
@@ -75,6 +76,24 @@ def _fail_a_connection(tracker: ClientTracker) -> None:
     with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)):
         msg = "the broadcast backbone is down"
         raise ConnectionError(msg)
+
+
+@pytest.mark.asyncio
+async def test_the_broadcasters_subscription_is_not_listed_as_a_clients_topic() -> None:
+    """The broadcaster subscribes to ALL_TOPICS in the task of a worker's first client."""
+    tracker = ClientTracker()
+
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)) as client_info:
+        mark = current_client.set(client_info)
+        try:
+            await tracker.on_subscribe("client", ["policy_data", "k1"])
+            await tracker.on_subscribe("broadcaster", ALL_TOPICS)
+            await tracker.on_unsubscribe("client", "k1")
+            await tracker.on_unsubscribe("broadcaster", ALL_TOPICS)
+        finally:
+            current_client.reset(mark)
+
+        assert client_info.subscribed_topics == {"policy_data"}
 
 
 def test_a_connection_that_fails_is_not_listed() -> None:

@@ -273,7 +273,9 @@ class OpalServer:
                 )
 
         self.opal_statistics: OpalStatistics | None = (
-            OpalStatistics(self.pubsub.endpoint) if opal_common_config.STATISTICS_ENABLED else None
+            OpalStatistics(self.pubsub.endpoint, self.pubsub.worker_id)
+            if opal_common_config.STATISTICS_ENABLED
+            else None
         )
 
         # A worker's backbone READER (EventBroadcaster listening context) is
@@ -415,8 +417,9 @@ class OpalServer:
         self._redis_db = RedisDB(opal_server_config.REDIS_URL)
         self._scopes = ScopeRepository(self._redis_db)
         logger.info("OPAL Scopes: server is connected to scopes repository")
-        if allowed_hosts() is None:
+        if opal_server_config.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES and allowed_hosts() is None:
             logger.warning(
+                "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on and "
                 "OPAL_SCOPES_GIT_ALLOWED_HOSTS is empty: a scope's source may be "
                 "on any host the server can reach, private addresses included "
                 "(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), so "
@@ -673,19 +676,8 @@ class OpalServer:
 
                     if self.broadcast_keepalive is not None:
                         self.broadcast_keepalive.start()
-                        if not self._init_policy_watcher:
-                            # Wait on keepalive instead to keep leadership lock acquired
-                            await self.broadcast_keepalive.wait_until_done()
 
-                    if self._init_policy_watcher:
-                        self.watcher = setup_watcher_task(self.publisher, self.pubsub.endpoint)
-                        # running the watcher, and waiting until it stops (until
-                        # self.watcher.signal_stop() is called)
-                        async with self.watcher:
-                            await self.watcher.wait_until_should_stop()
-
-                            # Worker should restart when watcher stops
-                            self._graceful_shutdown()
+                    await self._run_policy_watcher(self.publisher)
 
                 if self.broadcast_listening_context is not None:
                     # __aexit__(exc_type, exc, tb): the real
@@ -697,6 +689,26 @@ class OpalServer:
         else:
             # Nothing else starts on a worker with no publisher.
             self.health.started_at = time.time()
+
+    async def _run_policy_watcher(self, publisher: TopicPublisher) -> None:
+        """Run the leader's policy watcher until it stops, or wait if there is none to run.
+
+        Args:
+            publisher: What the watcher tells the clients of an update with.
+        """
+        if self._init_policy_watcher:
+            self.watcher = setup_watcher_task(publisher, self.pubsub.endpoint)
+        if self.watcher is not None:
+            # running the watcher, and waiting until it stops (until
+            # self.watcher.signal_stop() is called)
+            async with self.watcher:
+                await self.watcher.wait_until_should_stop()
+
+                # Worker should restart when watcher stops
+                self._graceful_shutdown()
+        elif self.broadcast_keepalive is not None:
+            # Wait on keepalive instead to keep leadership lock acquired
+            await self.broadcast_keepalive.wait_until_done()
 
     async def stop_server_background_tasks(self) -> None:
         """Stop this worker's background tasks, and wait for them to end."""

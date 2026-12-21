@@ -26,14 +26,14 @@ def setup_watcher_task(
     branch_name: str | None = None,
     ssh_key: str | None = None,
     polling_interval: int | None = None,
-    request_timeout: int | None = None,
+    request_timeout: float | None = None,
     policy_bundle_token: str | None = None,
     policy_bundle_token_id: str | None = None,
     policy_bundle_server_type: PolicyBundleServerType | None = None,
     policy_bundle_aws_region: str | None = None,
     extensions: list[str] | None = None,
     bundle_ignore: list[str] | None = None,
-) -> BasePolicyWatcherTask:
+) -> BasePolicyWatcherTask | None:
     """Create a PolicyWatcherTask with Git / API policy source defined by env vars.
 
     Load all the defaults from config if called without params.
@@ -49,7 +49,9 @@ def setup_watcher_task(
         branch_name(str):  name of remote branch in git to pull
         ssh_key (str, optional): private ssh key used to gain access to the cloned repo
         polling_interval(int):  how many seconds need to wait between polling
-        request_timeout(int):  how many seconds need to wait until timeout
+        request_timeout(float):  the seconds the first clone of a Git source gets, its
+            retries included; 0 for no limit. Defaults to POLICY_REPO_CLONE_TIMEOUT, which
+            is unset by default: then each try gets 5 times POLICY_REPO_FETCH_TIMEOUT
         policy_bundle_token(int):  auth token to include in connections to OPAL server.
             Defaults to POLICY_BUNDLE_SERVER_TOKEN.
         policy_bundle_token_id(int):  id token to include in connections to OPAL server.
@@ -64,7 +66,8 @@ def setup_watcher_task(
             files from bundle default is OPA_BUNDLE_IGNORE
 
     Returns:
-        The scopes watcher task in scopes mode, else a PolicyWatcherTask.
+        The scopes watcher task in scopes mode, else a PolicyWatcherTask; None, after a
+        WARNING, when the policy source has no address: there is nothing to watch.
 
     Raises:
         ValueError: OPAL_POLICY_SOURCE_TYPE is neither GIT nor API.
@@ -106,6 +109,7 @@ def setup_watcher_task(
             logger.warning(
                 "POLICY_REPO_URL is unset but repo watcher is enabled! disabling watcher."
             )
+            return None
         watcher = GitPolicySource(
             remote_source_url=remote_source_url,
             local_clone_path=clone_path,
@@ -113,15 +117,17 @@ def setup_watcher_task(
             ssh_key=ssh_key,
             polling_interval=polling_interval,
             request_timeout=request_timeout,
+            fetch_timeout=opal_server_config.POLICY_REPO_FETCH_TIMEOUT,
         )
     elif source_type == PolicySourceTypes.Api:
         remote_source_url = load_conf_if_none(
             remote_source_url, opal_server_config.POLICY_BUNDLE_URL
         )
-        if remote_source_url is None:
+        if remote_source_url in (None, ""):
             logger.warning(
                 "POLICY_BUNDLE_URL is unset but policy watcher is enabled! disabling watcher."
             )
+            return None
         policy_bundle_token_id = load_conf_if_none(
             policy_bundle_token_id, opal_server_config.POLICY_BUNDLE_SERVER_TOKEN_ID
         )
@@ -141,6 +147,8 @@ def setup_watcher_task(
             policy_bundle_path=opal_server_config.POLICY_BUNDLE_TMP_PATH,
             policy_bundle_git_add_pattern=opal_server_config.POLICY_BUNDLE_GIT_ADD_PATTERN,
             max_bundle_bytes=opal_server_config.POLICY_BUNDLE_MAX_BYTES,
+            max_unpacked_bytes=opal_server_config.POLICY_BUNDLE_MAX_UNPACKED_BYTES,
+            max_files=opal_server_config.POLICY_BUNDLE_MAX_FILES,
             region=policy_bundle_aws_region,
         )
     else:

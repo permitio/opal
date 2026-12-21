@@ -12,7 +12,7 @@ A peer that does not acknowledge within ``OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT``
 seconds, or that has ``OPAL_PUBSUB_CLIENT_MAX_PENDING`` messages it has not
 acknowledged, gets a WARNING and its connection closed
 (``pubsub_close_once_test``); a client connects again and fetches its
-policy and data. 0 disables either limit.
+policy and data. 0 disables either limit; the count limit is 0 by default.
 """
 
 import asyncio
@@ -92,6 +92,27 @@ class _Acknowledges(RpcMethodsBase):
         del subscription, data  # the server passes them by keyword; acknowledged at once
 
 
+class _AcknowledgesOnceReleased(RpcMethodsBase):
+    """A peer that acknowledges nothing until ``release`` is set, then everything.
+
+    The RPC library reads a peer's messages one at a time, so while the
+    first waits the rest stay unread, as with an opal-client 0.9 that
+    takes a burst of updates slower than they come. The channel shares
+    ``release`` and ``received`` with this object: it holds a shallow copy.
+    ``received`` keeps each message's ``n``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.received: list[int] = []
+
+    async def notify(self, subscription: object = None, data: object = None) -> None:
+        del subscription  # the server passes it by keyword; only the data is kept
+        await self.release.wait()
+        self.received.append(cast(dict[str, int], data)["n"])
+
+
 @contextlib.asynccontextmanager
 async def _scoped_peer(
     host: str, methods: RpcMethodsBase, topics: tuple[str, ...] = (A_DATA,)
@@ -161,6 +182,7 @@ async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection() -> None:
     pubsub = _pubsub()
     async with (
@@ -240,7 +262,28 @@ def test_the_limits_come_from_the_config(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_the_default_limits() -> None:
     assert opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT == 60
-    assert opal_server_config.PUBSUB_CLIENT_MAX_PENDING == 1000
+    assert opal_server_config.PUBSUB_CLIENT_MAX_PENDING == 0
+
+
+@pytest.mark.asyncio
+async def test_by_default_a_peer_that_acknowledges_a_burst_late_stays_and_gets_it_all() -> None:
+    """1,500 messages left unacknowledged do not close a peer under the default limits.
+
+    A burst of data updates on one scope comes faster than opal-client 0.9
+    acknowledges it; once the burst is sent, the peer acknowledges every
+    message, well within the reply timeout.
+    """
+    burst = 1500
+    pubsub = PubSub(signer=_signer())
+    peer = _AcknowledgesOnceReleased()
+    async with _serving(_app(pubsub)) as host, _scoped_peer(host, peer):
+        for n in range(burst):
+            await pubsub.endpoint.publish([A_DATA], {"n": n})
+        assert list(pubsub.notifier._pending.values()) == [burst]
+        peer.release.set()
+        await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
+        assert sorted(peer.received) == list(range(burst))
+        assert A_DATA in _subscribed(pubsub)
 
 
 # --- end to end: POST /data/config with the shared publisher and the keepalive ------

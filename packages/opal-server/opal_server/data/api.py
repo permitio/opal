@@ -194,16 +194,18 @@ def init_data_updates_router(
         responses={
             307: {
                 "description": (
-                    "Only with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the data "
-                    "source configuration is at an external source, and the caller is "
-                    "redirected there"
+                    "With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false, the default: the "
+                    "data source configuration is at an external source, and the caller "
+                    "is redirected there, with its token in the URL's token query "
+                    "parameter"
                 )
             },
             502: {
                 "description": (
-                    "The data source configuration is at an external source, and the "
-                    "server could not get it: the source failed, or its answer is "
-                    "larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
+                    "With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=true: the data source "
+                    "configuration is at an external source, and the server could not "
+                    "get it: the source failed, or its answer is larger than "
+                    "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
                 )
             },
         },

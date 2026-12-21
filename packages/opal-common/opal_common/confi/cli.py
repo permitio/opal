@@ -2,19 +2,55 @@
 # only: the annotations stay strings.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 import click
 import typer
+from opal_common.http_utils import redact_sensitive_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
+    from click.types import OptionHelpExtra
     from opal_common.confi.confi import Confi
     from opal_common.confi.types import ConfiEntry
     from typer._click.core import Command as TyperClickCommand
     from typer.core import TyperGroup
     from typer.main import Typer
+
+#: Where a context keeps the text of each option that the command line gives, by name.
+_OPTION_TEXTS = "opal_common.confi.option_texts"
+
+
+class SettingOption(click.Option):
+    """A setting's option, which keeps the text that the command line gives it."""
+
+    @override
+    def handle_parse_result(
+        self, ctx: click.Context, opts: Mapping[str, Any], args: list[str]
+    ) -> tuple[Any, list[str]]:
+        """Keep the option's text in the context, then read it as click does.
+
+        An empty text of a boolean counts as not given, as an empty variable
+        does: click would read it as false.
+        """
+        if self.type.name == click.BOOL.name and not opts.get(self.name, "").strip():
+            opts = {name: text for name, text in opts.items() if name != self.name}
+        if self.name in opts:
+            ctx.meta.setdefault(_OPTION_TEXTS, {})[self.name] = opts[self.name]
+        return super().handle_parse_result(ctx, opts, args)
+
+    @override
+    def get_help_extra(self, ctx: click.Context) -> OptionHelpExtra:
+        """What ``--help`` shows after the option's text, its default without credentials.
+
+        For a default that is computed, or is not text, click shows the
+        setting's value: the environment may have set it.
+        """
+        extra = super().get_help_extra(ctx)
+        if "default" in extra:
+            extra["default"] = redact_sensitive_text(extra["default"])
+        return extra
 
 
 def create_click_cli(
@@ -30,8 +66,16 @@ def create_click_cli(
         The click group.
     """
     cli = callback
-    for entry in confi_entries.values():
+    # click reads eager options first: a key is read after its format, in any order of the two.
+    read_by_others = {
+        name
+        for entry in confi_entries.values()
+        if entry.delay is not None
+        for name in entry.delay.reads
+    }
+    for name, entry in confi_entries.items():
         option_kwargs = entry.get_cli_option_kwargs()
+        option_kwargs["is_eager"] = name in read_by_others
         # make the key fit cmd-style (i.e. kebab-case)
         adjusted_key = entry.key.lower().replace("_", "-")
         keys = [f"--{adjusted_key}", entry.key]
@@ -40,7 +84,7 @@ def create_click_cli(
             keys.extend(entry.flags)
         # use lower case as the key, and as is (no prefix, and no case altering) as the name
         # see https://click.palletsprojects.com/en/7.x/options/#name-your-options
-        cli = click.option(*keys, **option_kwargs)(cli)
+        cli = click.option(*keys, cls=SettingOption, **option_kwargs)(cli)
     # pass context
     cli = click.pass_context(cli)
     # wrap in group
@@ -71,13 +115,12 @@ def get_cli_object_for_config_objects(
         if callable(on_start):
             on_start(ctx, **kwargs)
 
-        for key, value in kwargs.items():
-            # find the confi-object which the key belongs to and ...
-            for config_obj in config_objects:
-                if key in config_obj.entries:
-                    # ... update that object with the new value
-                    setattr(config_obj, key, value)
-                    config_obj.entries[key].value = value
+        # The value of an option that is not given is the setting's own: saved, it would count
+        # as set, and no longer follow the settings it is computed from.
+        texts = cast("dict[str, str]", ctx.meta.get(_OPTION_TEXTS, {}))
+        given = {name: kwargs[name] for name in texts}
+        for config_obj in config_objects:
+            config_obj.apply_options(given, texts)
 
     if help is not None:
         callback.__doc__ = help

@@ -4,7 +4,7 @@ import time
 from collections import OrderedDict
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import (
     APIRouter,
@@ -15,7 +15,7 @@ from fastapi import (
     status,
 )
 from git.repo import Repo
-from opal_common.async_utils import run_sync
+from opal_common.async_utils import run_sync, run_to_its_end
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it at runtime
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.git_utils.bundle_maker import BundleMaker
@@ -26,7 +26,11 @@ from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.security import PeerType
 from opal_server.config import PolicySourceTypes, opal_server_config
-from opal_server.git_fetcher import base_hash_not_reached, diff_base_commit
+from opal_server.git_fetcher import (
+    HELD_COMMIT_SECONDS,
+    base_hash_not_reached,
+    diff_base_commit,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -40,18 +44,17 @@ router = APIRouter()
 # reached its base_hash, and how long a worker waits before it asks for another
 # pull for such clients: the pull it asked for is on its way.
 _RETRY_AFTER_SECONDS = 5
-# How long a worker counts a base_hash the clone has not reached as held since a
-# request first sent it (_first_held): longer than opal-client's five tries of
-# a bundle take by default (random waits of at most 2, 4, 8 and 10 seconds), so
-# that the pull its first try was told to wait for counts for every later try.
-# Not for good: a commit a force push took off the branch can be pushed again.
-_FIRST_HELD_SECONDS = 60.0
 # How many base_hashes a worker keeps (_first_held): the oldest go first.
 _FIRST_HELD_MAX = 10_000
 # When a request on this worker first sent a base_hash the clone had not
-# reached, within _FIRST_HELD_SECONDS before (epoch seconds, as the clone's
+# reached, within HELD_COMMIT_SECONDS before (epoch seconds, as the clone's
 # fetch record is dated). Event-loop only.
 _first_held_at: OrderedDict[str, float] = OrderedDict()
+# How many requests of a worker read the clone at once (get_repo); the others
+# wait on the event loop. Each reads it through git processes of its own, and
+# in a thread of the default pool, which has at least 5. Event-loop only.
+_MAX_CLONE_READERS = 4
+_clone_readers = asyncio.Semaphore(_MAX_CLONE_READERS)
 
 
 class PolicyPullAsker:
@@ -201,8 +204,13 @@ def _policy_repo_clone_path() -> str | None:
 async def get_repo() -> AsyncIterator[Repo]:
     """Yield the policy repo's clone, at the location the server's configuration gives.
 
-    It is closed once the request is answered: an open git.Repo keeps `git
-    cat-file` processes, and the packs they read, until it is closed.
+    At most _MAX_CLONE_READERS requests have it open: an open git.Repo keeps
+    `git cat-file` processes, and the packs they read, until it is closed. The
+    others wait for their turn with nothing open.
+
+    Whatever depends on it takes it with ``scope="function"``: it is closed
+    once the answer is made, before it is sent, however slowly the client reads
+    it. Two scopes in one route would open it twice for a request.
 
     It takes no parameters: FastAPI would make each a query parameter of
     the routes that depend on it. The routes of a request share one
@@ -220,11 +228,9 @@ async def get_repo() -> AsyncIterator[Repo]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="policy repo was not found",
         )
-    repo = Repo(repo_path)
-    try:
-        yield repo
-    finally:
-        repo.close()
+    async with _clone_readers:
+        with Repo(repo_path) as repo:
+            yield repo
 
 
 def normalize_path(path: str) -> Path:
@@ -240,7 +246,7 @@ def normalize_path(path: str) -> Path:
 
 
 async def get_input_paths_or_throw(
-    repo: Annotated[Repo, Depends(get_repo)],
+    repo: Annotated[Repo, Depends(get_repo, scope="function")],
     paths: Annotated[list[str] | None, Query(alias="path")] = None,
 ) -> list[Path]:
     """Validates the :path query param, and return valid paths.
@@ -259,7 +265,19 @@ async def get_input_paths_or_throw(
             the clone's head does not have.
     """
     input_paths = [normalize_path(p) for p in paths or []]
+    await run_to_its_end(partial(_require_paths, repo, input_paths))
 
+    # the default of GET /policy (without path params) is to return all
+    # the (opa) files in the repo.
+    return input_paths or [Path()]
+
+
+def _require_paths(repo: Repo, input_paths: list[Path]) -> None:
+    """Refuse paths the clone's head does not have; blocking, it walks the head's whole tree.
+
+    Raises:
+        HTTPException: as get_input_paths_or_throw.
+    """
     # if the repo is currently being cloned - the repo.heads is empty
     if len(repo.heads) == 0:
         raise HTTPException(
@@ -276,15 +294,11 @@ async def get_input_paths_or_throw(
                     detail=f"requested path {path} was not found in the policy repo!",
                 )
 
-    # the default of GET /policy (without path params) is to return all
-    # the (opa) files in the repo.
-    return input_paths or [Path()]
-
 
 def _first_held(base_hash: str, now: float) -> float:
-    """When a request on this worker first sent ``base_hash``, within _FIRST_HELD_SECONDS.
+    """When a request on this worker first sent ``base_hash``, within HELD_COMMIT_SECONDS.
 
-    That is within _FIRST_HELD_SECONDS before ``now`` (this request's time,
+    That is within HELD_COMMIT_SECONDS before ``now`` (this request's time,
     epoch seconds): a client held that commit then, so it was pushed before.
 
     So a fetch dated after it, which still did not bring the commit, shows
@@ -292,7 +306,7 @@ def _first_held(base_hash: str, now: float) -> float:
     the retries of the first one included.
     """
     first = _first_held_at.get(base_hash)
-    if first is None or not (0 <= now - first < _FIRST_HELD_SECONDS):
+    if first is None or not (0 <= now - first < HELD_COMMIT_SECONDS):
         first = now
     _first_held_at[base_hash] = first
     _first_held_at.move_to_end(base_hash)
@@ -317,9 +331,9 @@ async def _refuse_a_bundle_behind_the_client(
     Every server's clone is fetched on its own schedule: a client that holds
     such a commit most likely got it from a server whose clone was fetched
     later, and keeps it rather than go back to this clone's older head. A
-    fetch dated before any request held the commit may predate its push, as
-    the pull behind this server's own notification of its older head does.
-    After a fetch dated later, a commit the clone still has not reached is
+    fetch that started before any request held the commit may predate its push,
+    as the pull behind this server's own notification of its older head does.
+    After a fetch that started later, a commit the clone still has not reached is
     not on the branch (a force push took it off, or it was never the
     repository's), and the request gets the full bundle, as before. The
     repo watcher makes the pull the 503 asks for after the ask
@@ -337,7 +351,7 @@ async def _refuse_a_bundle_behind_the_client(
     """
     if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return
-    if not await run_sync(base_hash_not_reached, repo, base_hash, head):
+    if not await run_to_its_end(partial(base_hash_not_reached, repo, base_hash, head)):
         return
     fetched = await run_sync(last_fetch_time, os.fspath(repo.git_dir))
     if fetched is None:
@@ -367,10 +381,17 @@ async def _refuse_a_bundle_behind_the_client(
     )
 
 
+def _head_and_diff_base(repo: Repo, base_hash: str | None) -> tuple[Commit, Commit | None]:
+    """The clone's head, and the commit to diff it from (diff_base_commit); blocking."""
+    # GitPython builds Head.commit with property(), which leaves it untyped.
+    head = cast("Commit", repo.head.commit)
+    return head, diff_base_commit(repo, base_hash, head)
+
+
 @router.get("/policy", response_model=PolicyBundle)
 async def get_policy(
     *,
-    repo: Annotated[Repo, Depends(get_repo)],
+    repo: Annotated[Repo, Depends(get_repo, scope="function")],
     input_paths: Annotated[list[Path], Depends(get_input_paths_or_throw)],
     base_hash: Annotated[
         str | None,
@@ -382,8 +403,8 @@ async def get_policy(
                 "clone has a fetch record, when it is the full hash of a commit the "
                 "server's clone has not reached (one the clone does not have, or one "
                 "whose history holds the clone's head: a newer commit, from a server "
-                "whose clone was fetched later) and no fetch of the clone is dated "
-                "after the first request in the last 60 seconds that sent it, the "
+                "whose clone was fetched later) and no fetch of the clone has started "
+                "since the first request in the last 10 minutes that sent it, the "
                 "server asks for a pull and answers 503 with Retry-After. Otherwise "
                 "(an API bundle source included) the full bundle."
             ),
@@ -392,6 +413,9 @@ async def get_policy(
     asker: Annotated[PolicyPullAsker | None, Depends(policy_pull_asker)],
 ) -> PolicyBundle:
     """Serve the policy bundle of the server's policy repo: in full, or a diff from base_hash."""
+    # What reads the clone runs on a thread: it reads every policy file through
+    # git processes, which takes as long as the repo is large. get_repo closes the
+    # request's repo, so a cancelled request waits for the thread to be done with it.
     maker = BundleMaker(
         repo,
         in_directories=set(input_paths),
@@ -399,8 +423,7 @@ async def get_policy(
         root_manifest_path=opal_server_config.POLICY_REPO_MANIFEST_PATH,
         bundle_ignore=opal_server_config.BUNDLE_IGNORE,
     )
-    head = repo.head.commit
-    base_commit = diff_base_commit(repo, base_hash, head)
+    head, base_commit = await run_to_its_end(partial(_head_and_diff_base, repo, base_hash))
     if base_commit is None:
         if base_hash is not None and base_hash != "":
             await _refuse_a_bundle_behind_the_client(repo, base_hash, head, asker)
@@ -408,5 +431,5 @@ async def get_policy(
                 "base_hash is not the full hash of a commit in the history of the "
                 "policy repo's tracked branch; serving the full policy bundle"
             )
-        return maker.make_bundle(head)
-    return maker.make_diff_bundle(base_commit, head)
+        return await run_to_its_end(partial(maker.make_bundle, head))
+    return await run_to_its_end(partial(maker.make_diff_bundle, base_commit, head))

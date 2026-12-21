@@ -371,7 +371,7 @@ async def _delivered(pubsub: PubSub, listener: RpcEventServerMethods) -> list[ob
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("backbone")
+@pytest.mark.usefixtures("backbone", "client_publishes_on")
 @pytest.mark.parametrize(
     ("auth", "claims", "topic"),
     [

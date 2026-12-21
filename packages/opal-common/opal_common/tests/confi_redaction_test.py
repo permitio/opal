@@ -63,6 +63,13 @@ class _SampleConfig(Confi):
     LOG_LEVEL = confi.str("LOG_LEVEL", "INFO")
 
 
+class _ComputedConfig(Confi):
+    REPO_URL = confi.str("REPO_URL", "https://example.com/repo.git")
+    REPO_MIRROR = confi.str("REPO_MIRROR", confi.delay("{REPO_URL}/mirror"))
+    SOURCE_MIRROR = confi.str("SOURCE_MIRROR", confi.delay("{REPO_URL}/mirror"))
+    SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})
+
+
 def _load_error(monkeypatch: pytest.MonkeyPatch, raw_value: str) -> UnreadableSettingError:
     monkeypatch.setenv("SAMPLE_SOURCE", raw_value)
     with pytest.raises(UnreadableSettingError, match="SAMPLE_SOURCE") as exc_info:
@@ -108,10 +115,7 @@ def _invoke_cli(*args: str) -> Result:
 
 
 def test_invalid_model_cli_option_error_omits_the_value() -> None:
-    """For a bad option value, click prints the value (< 8.2) or str() of the error.
-
-    For a pydantic error, that str() embeds the input.
-    """
+    """For a bad option value, click prints str() of the error: pydantic's embeds the input."""
     result = _invoke_cli("--source", json.dumps(SOURCES_WITH_AUTH)[:-2])
 
     assert result.exit_code != 0
@@ -124,7 +128,7 @@ def test_invalid_sensitive_cli_option_error_omits_the_value() -> None:
 
     assert result.exit_code != 0
     assert FAKE_KEY not in result.output
-    assert "could not be parsed (NotAKeyError)" in result.output
+    assert "is not a private key in the pem format. Set it to " in " ".join(result.output.split())
 
 
 def _sample_config(monkeypatch: pytest.MonkeyPatch, **env: str) -> _SampleConfig:
@@ -210,6 +214,26 @@ def test_help_does_not_show_sensitive_defaults(monkeypatch: pytest.MonkeyPatch) 
     # credential holds none (rendered "pem" or "_KeyFormat.pem" by Python version)
     assert result.output.count("<redacted>") == 2
     assert "pem)]" in result.output
+
+
+def test_help_masks_the_credentials_in_a_computed_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Click shows the loaded value of a setting whose default is computed, or is not text."""
+    for key in ("REPO_URL", "SOURCE_MIRROR"):
+        monkeypatch.setenv(
+            f"SAMPLE_{key}", f"https://user:{FAKE_KEY}@{key.lower()}/x?token={FAKE_KEY}"
+        )
+    monkeypatch.setenv("SAMPLE_SOURCE", json.dumps(SOURCES_WITH_AUTH))
+    cli = _ComputedConfig(prefix="SAMPLE_").get_cli_object()
+
+    result = CliRunner().invoke(cli, ["--help"], terminal_width=200)
+
+    assert result.exit_code == 0, result.output
+    assert FAKE_KEY not in result.output
+    assert "[default: https://***@repo_url/x?token=***]" in result.output
+    assert "[default: https://***@source_mirror/x?token=***]" in result.output
+    assert "http://h" in result.output
 
 
 def test_sensitive_is_not_passed_to_the_value_lookup() -> None:

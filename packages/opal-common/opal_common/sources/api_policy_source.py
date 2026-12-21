@@ -1,7 +1,11 @@
 import asyncio
 import contextlib
+import gzip
+import tarfile
+import zlib
 from collections.abc import Callable  # noqa: TC003  # module_annotations_test evaluates annotations
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import IO, Literal, override
 from urllib.parse import urlparse
@@ -10,13 +14,20 @@ import aiohttp
 from fastapi import status
 from fastapi.exceptions import HTTPException
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
-from opal_common.async_utils import run_sync
+from opal_common.async_utils import run_sync, run_to_its_end
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
+    EmptyBundleError,
     TarFileToLocalGitExtractor,
 )
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
+from opal_common.security.bundle_limits import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_UNPACKED_BYTES,
+    BundleOverLimitError,
+)
+from opal_common.security.tarsafe import TarSafeError
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.utils import (
     build_aws_rest_auth_headers,
@@ -26,8 +37,6 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
-from tenacity import AsyncRetrying, retry_if_exception
-from tenacity.wait import wait_fixed
 
 BundleHash = str
 #: The bundle a fetch downloaded (False when there is no new one), the hash or
@@ -38,41 +47,31 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
-#: of a bundle over the size limit.
+#: of a bundle over a limit.
 _INITIAL_RETRY_SECONDS = 5
-#: The longest the initial load waits after a bundle over the size limit.
+#: The longest the initial load waits after a bundle over a limit.
 _TOO_LARGE_MAX_WAIT_SECONDS = 300
 
+# What a bundle that is damaged, unsafe or empty fails with, whenever it is applied.
+_UNUSABLE_BUNDLE = (
+    TarSafeError,
+    EmptyBundleError,
+    tarfile.TarError,
+    gzip.BadGzipFile,
+    zlib.error,
+    EOFError,
+)
 
-class PolicyBundleTooLargeError(ValueError):
-    """The bundle server sent a bundle over the size limit.
 
-    It is refused as any bundle the server refuses: the last policy stays served.
+class PolicyBundleRefusedError(ValueError):
+    """The bundle server sent a bundle that is refused for what it holds.
+
+    It is damaged, unsafe, empty or over a limit. The last policy stays served.
     """
 
 
-def _retry_unless_refused(error: BaseException) -> bool:
-    # cancellation and interpreter exits end the retries, and a bundle over
-    # the size limit would be refused again
-    return isinstance(error, Exception) and not isinstance(error, PolicyBundleTooLargeError)
-
-
-async def _run_sync_to_its_end[**P, R](
-    func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> R:
-    """``run_sync``, but a cancelled caller ends only once ``func`` has returned.
-
-    Cancelling does not stop the thread: the caller keeps its lock until the
-    thread is done with the files the lock guards.
-    """
-    work = asyncio.ensure_future(run_sync(func, *args, **kwargs))
-    try:
-        return await asyncio.shield(work)
-    except asyncio.CancelledError:
-        while not work.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({work})
-        raise
+class PolicyBundleTooLargeError(PolicyBundleRefusedError):
+    """The bundle server sent a bundle over a limit: on its size, unpacked size or files."""
 
 
 class ApiPolicySource(BasePolicySource):
@@ -83,8 +82,11 @@ class ApiPolicySource(BasePolicySource):
     Checking for changes is done by sending an HTTP GET request to the remote bundle server.
     OPAL will check for changes either when triggered a webhook or periodically if configured
     to run a polling task. Checks run one at a time, from the download to the commit and the
-    callbacks: each downloads the bundle to the same file. A bundle is hashed, unpacked and
-    committed in a thread, and a check cancelled meanwhile ends once its commit is done.
+    callbacks: each downloads the bundle to the same file. A bundle that was refused is not
+    downloaded again while the server answers with its ETag. A bundle is hashed, unpacked and
+    committed in a thread, and a check cancelled meanwhile ends once its commit is done. The
+    callbacks are then told of that commit by the next check, or by the first load of the next
+    leader.
 
     You can read more on OPA bundles here:
     https://www.openpolicyagent.org/docs/latest/management-bundles/
@@ -102,6 +104,12 @@ class ApiPolicySource(BasePolicySource):
         max_bundle_bytes (int, optional): the largest bundle downloaded, in bytes; a bigger one
             is refused (PolicyBundleTooLargeError) and not read past the limit. 0 sets no limit.
             Defaults to 1 GiB.
+        max_unpacked_bytes (int, optional): the most a bundle may unpack to, in bytes; one that
+            unpacks to more is refused (PolicyBundleTooLargeError) before anything of it is
+            written. 0 sets no limit. Defaults to 4 GiB.
+        max_files (int, optional): the most files, folders and links a bundle may hold, the
+            folders on its files' paths included; one that holds more is refused the same way.
+            0 sets no limit. Defaults to 100,000.
     """
 
     def __init__(
@@ -117,6 +125,8 @@ class ApiPolicySource(BasePolicySource):
         policy_bundle_path: str = ".",
         policy_bundle_git_add_pattern: str = "*",
         max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
+        max_unpacked_bytes: int = DEFAULT_MAX_UNPACKED_BYTES,
+        max_files: int = DEFAULT_MAX_FILES,
     ) -> None:
         super().__init__(
             remote_source_url=remote_source_url,
@@ -129,6 +139,8 @@ class ApiPolicySource(BasePolicySource):
         self.region = region
         self.bundle_hash: BundleHash | None = None
         self.etag: BundleHash | None = None
+        # The ETag of the bundle that was refused last, and its error's type and message.
+        self._refused: tuple[BundleHash, type[PolicyBundleRefusedError], str] | None = None
         self.tmp_bundle_path = Path(policy_bundle_path)
         self.max_bundle_bytes = max_bundle_bytes
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
@@ -136,21 +148,30 @@ class ApiPolicySource(BasePolicySource):
             self.local_clone_path,
             self.tmp_bundle_path,
             self.policy_bundle_git_add_pattern,
+            max_unpacked_bytes=max_unpacked_bytes,
+            max_files=max_files,
         )
-        self._update_lock = asyncio.Lock()
 
     @override
     async def get_initial_policy_state_from_remote(self) -> None:
         """Commits the bundle to the local repo, retrying until it can; a check waits until it has.
 
-        A failed attempt is retried after 5 seconds. A bundle over the size
-        limit is fetched again after 5 seconds the first time, and after
-        twice the last such wait each time after, up to 5 minutes. A repo
+        A failed attempt is retried after 5 seconds. A bundle over a limit
+        is fetched again after 5 seconds the first time, and after twice
+        the last such wait each time after, up to 5 minutes. A repo
         that a restart finds gets a commit only if the bundle differs from
-        its last commit.
+        its last commit; the callbacks are told of what changed since the
+        commit they were last told of.
         """
         async with self._update_lock:
             await self._apply_initial_bundle()
+            try:
+                await self._tell_of_new_policy()
+            except Exception:
+                logger.exception(
+                    "Loaded the policy bundle, but could not tell the clients what changed; "
+                    "the next check tells them"
+                )
 
     async def _apply_initial_bundle(self) -> None:
         too_large_wait = 0
@@ -164,8 +185,8 @@ class ApiPolicySource(BasePolicySource):
                 ) = await self.fetch_policy_bundle_from_api_source(
                     self.remote_source_url, self.token
                 )
-                self.local_git = await _run_sync_to_its_end(
-                    self.tar_to_git.create_local_git, commit_msg=f"new version {current_hash}"
+                self.local_git = await self._commit_bundle(
+                    self.tar_to_git.create_local_git, f"new version {current_hash}"
                 )
             except PolicyBundleTooLargeError as error:
                 self.etag, self.bundle_hash = applied_versions
@@ -190,23 +211,21 @@ class ApiPolicySource(BasePolicySource):
     async def api_update_policy(
         self,
     ) -> tuple[bool, str | None, str | None, Commit | None, Commit | None]:
-        """Fetches the bundle, retrying until the bundle server answers, and commits it.
+        """Fetches the bundle, and commits it.
 
         It is committed if it is new and its files differ from the last commit's.
 
-        A bundle that is refused, or whose commit fails, raises here with no
-        retry: the ETag or hash that the fetch recorded for it is put back,
-        the last policy stays served, and the next check fetches the bundle
-        again.
+        When the fetch or the commit fails, or the bundle is refused, it
+        raises, and the ETag or hash that the fetch recorded for the bundle is
+        put back: the last policy stays served, and the next check asks for
+        the bundle again.
         """
         applied_versions = (self.etag, self.bundle_hash)
-        retrying = AsyncRetrying(
-            wait=wait_fixed(5),
-            retry=retry_if_exception(_retry_unless_refused),
-            reraise=True,
-        )
-        fetch_with_retries = retrying.wraps(self._fetch_bundle)
-        tmp_bundle_path, prev_version, current_hash = await fetch_with_retries()
+        (
+            tmp_bundle_path,
+            prev_version,
+            current_hash,
+        ) = await self.fetch_policy_bundle_from_api_source(self.remote_source_url, self.token)
         if not tmp_bundle_path:
             return False, None, current_hash, None, None
         try:
@@ -214,39 +233,44 @@ class ApiPolicySource(BasePolicySource):
                 self.local_git,
                 prev_commit,
                 new_commit,
-            ) = await _run_sync_to_its_end(
-                self.tar_to_git.extract_bundle_to_local_git,
-                commit_msg=f"new version {current_hash}",
+            ) = await self._commit_bundle(
+                self.tar_to_git.extract_bundle_to_local_git, f"new version {current_hash}"
             )
-        except asyncio.CancelledError:
+        except BaseException:  # a check that is cancelled too
             self.etag, self.bundle_hash = applied_versions
-            raise
-        except Exception:
-            self.etag, self.bundle_hash = applied_versions
-            logger.exception(
-                "Failed to apply policy bundle {version}; the last policy stays "
-                "served, and the next check fetches the bundle again",
-                version=current_hash,
-            )
             raise
         if new_commit is None:
             return False, None, current_hash, None, None
         return True, prev_version, current_hash, prev_commit, new_commit
 
-    async def _fetch_bundle(self) -> FetchResult:
-        """One try of api_update_policy's fetch, which logs its failure."""
+    async def _commit_bundle[R](self, commit: Callable[[str], R], commit_msg: str) -> R:
+        """Runs ``commit``, which unpacks the downloaded bundle and commits it, in a thread.
+
+        Raises:
+            PolicyBundleRefusedError: the bundle is damaged, unsafe or empty.
+            PolicyBundleTooLargeError: the bundle unpacks to more than ``max_unpacked_bytes``
+                or holds more than ``max_files``; nothing of it was written.
+        """
+        await self._read_told()
         try:
-            fetched = await self.fetch_policy_bundle_from_api_source(
-                self.remote_source_url, self.token
-            )
-        except PolicyBundleTooLargeError as error:
-            # An expected refusal: one line, no traceback.
-            logger.error("{error}", error=str(error))  # noqa: TRY400
-            raise
-        except Exception:
-            logger.exception("Failed to fetch policy from remote API bundle server")
-            raise
-        return fetched
+            return await run_to_its_end(partial(commit, commit_msg))
+        except BundleOverLimitError as error:
+            raise self._refuse(self.etag, PolicyBundleTooLargeError, str(error)) from error
+        except _UNUSABLE_BUNDLE as error:
+            reason = f"cannot be applied ({describe_error(error)})"
+            raise self._refuse(self.etag, PolicyBundleRefusedError, reason) from error
+
+    def _refuse(
+        self, etag: BundleHash | None, error_type: type[PolicyBundleRefusedError], reason: str
+    ) -> PolicyBundleRefusedError:
+        """The error of a refused bundle, which no later fetch downloads when it has an ETag."""
+        message = (
+            f"The policy bundle at {redact_url(str(self.remote_source_url))} {reason}: "
+            "it is refused, and the last policy stays served"
+        )
+        if etag is not None and etag:
+            self._refused = (etag, error_type, message)
+        return error_type(message)
 
     def build_auth_headers(
         self, token: str | None = None, path: str | None = None
@@ -296,10 +320,11 @@ class ApiPolicySource(BasePolicySource):
     async def fetch_policy_bundle_from_api_source(
         self, url: str | None, token: str | None
     ) -> FetchResult:
-        """Fetches the bundle. May throw, in which case we retry again.
+        """Fetches the bundle. May throw, in which case the caller logs it and tries again.
 
         Checks that the bundle file isn't the same with Etag, if server doesn't
-        have Etag it checks it with hash on the bundle file.
+        have Etag it checks it with hash on the bundle file. A bundle with the
+        Etag of the one that was refused last is refused again, not downloaded.
 
         Read more on Etag here:
         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
@@ -326,82 +351,57 @@ class ApiPolicySource(BasePolicySource):
 
         full_url = f"{url}/{path}"
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
-            try:
-                async with session.get(
-                    f"{full_url}",
-                    headers={
-                        "content-type": "application/gzip",
-                        **auth_headers,
-                        **etag_headers,
-                    },
-                ) as response:
-                    _raise_if_not_found(response, full_url)
-                    if response.status == status.HTTP_304_NOT_MODIFIED:
-                        logger.info(
-                            "Not modified at: {now}",
-                            now=datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-                        )
-                        return False, None, self.etag
-
-                    # may throw ValueError
-                    await throw_if_bad_status_code(
-                        response, expected=[status.HTTP_200_OK], logger=logger
-                    )
-                    current_etag = response.headers.get("ETag", None)
-                    tmp_file_path = self.tmp_bundle_path
-                    await self._download(response, tmp_file_path)
-
-                    if current_etag is None or not current_etag:
-                        logger.info(
-                            "Etag is turned off, you may want to turn it on at your bundle server"
-                        )
-                        current_bundle_hash = await run_sync(hash_file, tmp_file_path)
-                        logger.info("Bundle hash is {hash}", hash=current_bundle_hash)
-                        if self.bundle_hash == current_bundle_hash:
-                            logger.info(
-                                "No new bundle, hash is: {hash}",
-                                hash=current_bundle_hash,
-                            )
-                            return False, None, current_bundle_hash
-                        logger.info(
-                            "New bundle found, hash is: {hash}",
-                            hash=current_bundle_hash,
-                        )
-                        prev_bundle_hash = self.bundle_hash
-                        self.bundle_hash = current_bundle_hash
-                        # The ETag, if any, is that of an earlier bundle.
-                        self.etag = None
-                        return (
-                            tmp_file_path,
-                            prev_bundle_hash,
-                            current_bundle_hash,
-                        )
-                    if self.etag == current_etag:  # validate against bad etag implementation
-                        logger.info(
-                            "No new bundle, hash is: {hash}",
-                            hash=current_etag,
-                        )
-                        return False, None, current_etag
-                    prev_etag = self.etag
-                    self.etag = current_etag
-                    # The hash, if any, is that of an earlier bundle.
-                    self.bundle_hash = None
-                    return tmp_file_path, prev_etag, current_etag
-
-            except PolicyBundleTooLargeError:
-                raise
-            except (aiohttp.ClientError, HTTPException) as e:
-                logger.warning("server connection error: {err}", err=describe_error(e))
-                raise
-            except Exception as e:
-                # describe_error's redacted text, without a traceback that could show the URL.
-                logger.error(  # noqa: TRY400
-                    "unexpected server connection error: {err}", err=describe_error(e)
+        async with (
+            aiohttp.ClientSession(trust_env=True) as session,
+            session.get(
+                f"{full_url}",
+                headers={
+                    "content-type": "application/gzip",
+                    **auth_headers,
+                    **etag_headers,
+                },
+            ) as response,
+        ):
+            _raise_if_not_found(response, full_url)
+            if response.status == status.HTTP_304_NOT_MODIFIED:
+                logger.info(
+                    "Not modified at: {now}",
+                    now=datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
                 )
-                raise
+                return False, None, self.etag
+
+            # may throw ValueError
+            await throw_if_bad_status_code(
+                response, expected=[status.HTTP_200_OK], logger=logger, log_level="DEBUG"
+            )
+            current_etag = response.headers.get("ETag", None)
+            if self._refused is not None and current_etag == self._refused[0]:
+                _etag, error_type, message = self._refused
+                raise error_type(message)
+            tmp_file_path = self.tmp_bundle_path
+            await self._download(response, tmp_file_path)
+
+            if current_etag is None or not current_etag:
+                logger.info("Etag is turned off, you may want to turn it on at your bundle server")
+                current_bundle_hash = await run_sync(hash_file, tmp_file_path)
+                logger.info("Bundle hash is {hash}", hash=current_bundle_hash)
+                if self.bundle_hash == current_bundle_hash:
+                    logger.info("No new bundle, hash is: {hash}", hash=current_bundle_hash)
+                    return False, None, current_bundle_hash
+                logger.info("New bundle found, hash is: {hash}", hash=current_bundle_hash)
+                prev_bundle_hash = self.bundle_hash
+                self.bundle_hash = current_bundle_hash
+                # The ETag, if any, is that of an earlier bundle.
+                self.etag = None
+                return tmp_file_path, prev_bundle_hash, current_bundle_hash
+            if self.etag == current_etag:  # validate against bad etag implementation
+                logger.info("No new bundle, hash is: {hash}", hash=current_etag)
+                return False, None, current_etag
+            prev_etag = self.etag
+            self.etag = current_etag
+            # The hash, if any, is that of an earlier bundle.
+            self.bundle_hash = None
+            return tmp_file_path, prev_etag, current_etag
 
     async def _download(self, response: aiohttp.ClientResponse, path: Path) -> None:
         """Writes the response's body to ``path``, in chunks, up to ``max_bundle_bytes``.
@@ -413,7 +413,7 @@ class ApiPolicySource(BasePolicySource):
         """
         limit = self.max_bundle_bytes
         if limit and response.content_length is not None and response.content_length > limit:
-            raise self._too_large(limit)
+            raise self._over_max_bytes(response)
         try:
             with path.open("wb") as file:
                 await self._write_chunks(response, file, limit)
@@ -435,28 +435,20 @@ class ApiPolicySource(BasePolicySource):
         async for chunk in response.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
             written += len(chunk)
             if limit and written > limit:
-                raise self._too_large(limit)
+                raise self._over_max_bytes(response)
             file.write(chunk)
 
-    def _too_large(self, limit: int) -> PolicyBundleTooLargeError:
-        return PolicyBundleTooLargeError(
-            f"The policy bundle at {redact_url(str(self.remote_source_url))} is over "
-            f"{limit} bytes (POLICY_BUNDLE_MAX_BYTES): it is refused, and the last "
-            "policy stays served"
-        )
+    def _over_max_bytes(self, response: aiohttp.ClientResponse) -> PolicyBundleRefusedError:
+        reason = f"is over {self.max_bundle_bytes} bytes (POLICY_BUNDLE_MAX_BYTES)"
+        return self._refuse(response.headers.get("ETag"), PolicyBundleTooLargeError, reason)
 
     @override
-    async def check_for_changes(self) -> None:
-        """Calling this method will trigger an api check to the remote.
-
-        If after the request the watcher detects new bundle, it will
-        call the callbacks registered with _on_new_policy(). It waits
-        for the check under way, if any, to finish first.
-        """
-        async with self._update_lock:
-            await self._check_for_changes()
-
     async def _check_for_changes(self) -> None:
+        """Send an api check to the remote.
+
+        The callbacks are then told of a new bundle's commit, or of one they
+        do not know yet.
+        """
         logger.info(
             "Fetching changes from remote: '{remote}'",
             remote=redact_url(str(self.remote_source_url)),
@@ -465,8 +457,8 @@ class ApiPolicySource(BasePolicySource):
             has_changes,
             prev,
             latest,
-            prev_commit,
-            new_commit,
+            _prev_commit,
+            _new_commit,
         ) = await self.api_update_policy()
         if not has_changes:
             logger.info("No new version: current hash is: {head}", head=latest)
@@ -477,28 +469,16 @@ class ApiPolicySource(BasePolicySource):
                 prev_head=prev,
                 new_head=latest,
             )
-            if prev_commit is None or new_commit is None:
-                # The repo had no commit before this bundle's: the initial
-                # load (get_initial_policy_state_from_remote) did not commit.
-                msg = (
-                    "The policy bundle was committed to a repo with no commit "
-                    "before it: there is nothing to tell the callbacks it changed"
-                )
-                raise RuntimeError(msg)
-            await self._on_new_policy(old=prev_commit, new=new_commit)
+        await self._tell_of_new_policy()
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:
     """Raise when the bundle server answers ``full_url`` with 404 Not Found.
 
     Raises:
-        HTTPException: the server answered 404, which is logged.
+        HTTPException: the server answered 404.
     """
     if response.status == status.HTTP_404_NOT_FOUND:
-        logger.warning(
-            "requested url not found: {full_url}",
-            full_url=redact_url(full_url),
-        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"requested url not found: {redact_url(full_url)}",

@@ -51,6 +51,7 @@ import pytest
 from ddtrace.trace import Span, Tracer
 from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.async_utils import run_sync
+from opal_common.git_utils import process_group
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import (
@@ -552,7 +553,7 @@ def _free_once_a_stop_returns(probe: Callable[[], bool]) -> bool:
     before the last of them has closed its copy of the lock. Linux reads
     /proc, where a member is a zombie only once its files are closed.
     """
-    if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
+    if process_group.EPERM_MEANS_NO_LIVE_MEMBER:
         return _wait_for(probe)
     return probe()
 
@@ -3557,7 +3558,7 @@ def test_repack_argv_writes_no_oom_score_where_there_is_none(
     argv = git_fetcher._repack_argv("/usr/bin/git", "/clones/x")
     assert argv[:2] == ["/bin/sh", "-c"]
     assert "oom_score_adj" not in argv[2]
-    assert argv[2].startswith(git_cli.WATCHDOG_SCRIPT)
+    assert argv[2].startswith(process_group.WATCHDOG_SCRIPT)
 
 
 @pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")
@@ -5278,55 +5279,44 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
     assert _loose_refs(clone_path) == []
 
 
-def test_a_stopped_ref_step_removes_only_the_locks_made_since_it_started(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records: list[Record]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", ["packed-refs.lock", "refs/remotes/origin/master.lock"])
+async def test_a_ref_step_stopped_on_a_volume_with_a_late_clock_costs_no_fetch_or_repack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
 ) -> None:
-    """The locks a stopped pack-refs leaves are removed.
-
-    The locks a stopped pack-refs leaves are removed; a lock that was in the
-    clone before the step started is not the step's (another process's op
-    can be holding it) and stays.
-
-    Mutation: removing every lock whatever its age fails the kept-lock
-    asserts; keeping every lock fails the removed-lock asserts.
-    """
-    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
+    """The lock it leaves is dated long before it started."""
+    scope = _ScopeRepo(tmp_path, "s1")
+    await scope.fetched(2)
+    clone = scope.clone_path
+    lock = clone / ".git" / left
     real_git = shutil.which("git")
-    git_dir = clone_path / ".git"
-    older = [
-        git_dir / "refs" / "remotes" / "origin" / "other.lock",
-        git_dir / "FETCH_HEAD.lock",
-    ]
-    an_hour_ago = time.time() - 3600
-    for lock in older:
-        lock.write_text("held\n")
-        os.utime(lock, (an_hour_ago, an_hour_ago))
-    ref_lock = git_dir / "refs" / "remotes" / "origin" / "master.lock"
-    state = tmp_path / "state"
-    state.mkdir()
+    real_path = os.environ["PATH"]
+    ready = tmp_path / "ready"
     _install_git_shim(
         tmp_path,
         monkeypatch,
         'if [ "$3" = pack-refs ]; then\n'
-        '  : > "$2/.git/packed-refs.lock"\n'
-        f'  : > "{ref_lock}"\n'
+        f'  touch -t 200001010000 "{lock}"\n'
         "  trap '' TERM\n"
-        f'  : > "{state}/ready"\n'
+        f'  : > "{ready}"\n'
         "  while :; do /bin/sleep 1; done\n"
         "fi\n"
         f'exec "{real_git}" "$@"\n',
         refs_steps=True,
     )
+    _past_its_deadline_once(monkeypatch, "pack-refs", ready.exists)
+    assert _repack_clone(clone, timeout=_AN_HOUR, term_grace=0.5) is True
+    monkeypatch.setenv("PATH", real_path)
 
-    _past_its_deadline_once(monkeypatch, "pack-refs", (state / "ready").exists)
-    assert _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0.5) is True
+    tip = str(scope.push())
+    await scope.sync()
 
-    assert not (git_dir / "packed-refs.lock").exists()
-    assert not ref_lock.exists()
-    assert [lock for lock in older if not lock.exists()] == []
-    assert _record(clone_path) == ""
-    kept = [r["message"] for r in records if "older than the git step" in r["message"]]
-    assert len(kept) == len(older), kept
+    assert _refs(clone)["refs/remotes/origin/master"] == tip
+    assert scope.notified[-1][1] == tip
+    GitPolicyFetcher.forget_repo(str(clone))
+    assert _repack_clone(clone, timeout=60) is True
+    assert _loose_refs(clone) == []
+    assert _lock_files(clone) == []
 
 
 def test_pack_refs_that_exits_0_but_leaves_the_refs_loose_is_counted(

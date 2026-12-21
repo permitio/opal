@@ -110,7 +110,7 @@ async def _refused(publisher: _Peer, topic: str, data: object) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("limit")
+@pytest.mark.usefixtures("limit", "client_publishes_on")
 @pytest.mark.parametrize(
     ("claims", "topic"),
     [
@@ -250,6 +250,7 @@ def _data_of(size: int) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 @pytest.mark.parametrize("topic", [STATS, LONG_TOPIC], ids=["statistics", "long"])
 async def test_the_biggest_publish_the_default_allows_reaches_a_default_client(
     topic: str,

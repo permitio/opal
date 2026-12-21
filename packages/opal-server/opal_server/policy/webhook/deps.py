@@ -36,10 +36,9 @@ class _AuthFailures:
     They are counted per peer address and in all, in one server worker.
 
     Once an address has ``per_address`` of them, or all addresses together
-    ``total``, webhooks from that address (or from every address) are refused
-    until the oldest counted failure is out of the window. A refused webhook's
-    secret is not checked, so it is not a guess, and counts as no failure: no
-    more than ``total`` failures are ever held. None (or 0) turns a limit off.
+    ``total``, a failure from that address (or from any address) is past the
+    limit until the oldest counted one is out of the window. It is not counted:
+    no more than ``total`` are ever held. None (or 0) turns a limit off.
     """
 
     def __init__(
@@ -66,7 +65,7 @@ class _AuthFailures:
                 del self._by_address[address]
 
     def retry_after(self, address: str) -> int | None:
-        """Seconds until a webhook from ``address`` is checked again; None to check it now."""
+        """Seconds until a failure from ``address`` is counted again; None to count it now."""
         now = self._clock()
         self._forget_old(now)
         times = self._by_address.get(address, deque())
@@ -109,15 +108,15 @@ class _AuthFailures:
         if self._per_address is not None and len(times) == self._per_address:
             logger.warning(
                 "Webhook authentication failed {count} times in the last minute from "
-                "{address}: its webhooks get 429, unchecked, until the oldest failure "
-                "is a minute old (OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS)",
+                "{address}: its webhooks that fail get 429 until the oldest failure is a "
+                "minute old (OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS)",
                 count=len(times),
                 address=address,
             )
         if self._total is not None and len(self._all) == self._total:
             logger.warning(
                 "Webhook authentication failed {count} times in the last minute in "
-                "all: every webhook gets 429, unchecked, until the oldest failure is a "
+                "all: every webhook that fails gets 429 until the oldest failure is a "
                 "minute old (OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL)",
                 count=len(self._all),
             )
@@ -227,16 +226,16 @@ def validate_git_secret_or_throw_factory(
     """Factory function to create secret validator dependency according to config.
 
     Args:
-        webhook_secret (Optional[ str ], optional): The secret to validate. Defaults to
-            opal_server_config.POLICY_REPO_WEBHOOK_SECRET.
+        webhook_secret (Optional[ str ], optional): The secret to validate. None or ""
+            takes every webhook. Defaults to opal_server_config.POLICY_REPO_WEBHOOK_SECRET.
         webhook_params (GitWebhookRequestParams, optional):The webhook configuration -
             including how to parse the secret. Defaults to
             opal_server_config.POLICY_REPO_WEBHOOK_PARAMS.
-        failures_per_address (Optional[int]): How many failed checks of the last
-            minute refuse an address's webhooks with 429. Defaults to
+        failures_per_address (Optional[int]): After how many failed checks in a
+            minute an address's next one is answered 429, not 401. Defaults to
             POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS; 0 for no limit.
-        failures_total (Optional[int]): How many failed checks of the last
-            minute, from all addresses, refuse every webhook with 429. Defaults to
+        failures_total (Optional[int]): The same for the failed checks of all
+            addresses together. Defaults to
             POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL; 0 for no limit.
         clock (Callable[[], float]): Monotonic seconds, for the windows of
             the failures and of the accepted signed bodies.
@@ -265,18 +264,27 @@ def validate_git_secret_or_throw_factory(
         It checks that the request contains a valid signature (i.e: via the
         secret stored on github) or a valid token (as stored in Gitlab).
 
-        An address, or every address, with too many failed checks in the
-        last minute gets 429, its secret unchecked (``_AuthFailures``).
+        A check that fails is answered 401, or 429 after too many in the last
+        minute (``_AuthFailures``). The limit stops no webhook with the right
+        secret: a git service sends a push once, and may share its address, a
+        proxy's, with senders that fail.
 
         A body whose signature verified is handed to the route as a
         ``SignedDelivery`` (see ``signed_delivery``).
         """
-        if webhook_secret is None:
+        if webhook_secret is None or webhook_secret == "":
             # webhook can be configured without secret (not recommended but quite possible)
             return True
-        address = request.client.host if request.client else "unknown"
-        retry_after = failures.retry_after(address)
-        if retry_after is not None:
+        try:
+            return await _check_secret(request, webhook_secret, webhook_params, accepted)
+        except HTTPException as error:
+            if error.status_code != status.HTTP_401_UNAUTHORIZED:
+                raise
+            address = request.client.host if request.client else "unknown"
+            retry_after = failures.retry_after(address)
+            if retry_after is None:
+                failures.failed(address, error.detail)
+                raise
             logger.debug(
                 "Refused a webhook from {address}: too many failed authentications",
                 address=address,
@@ -285,13 +293,7 @@ def validate_git_secret_or_throw_factory(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many failed webhook authentications; retry later",
                 headers={"Retry-After": str(retry_after)},
-            )
-        try:
-            return await _check_secret(request, webhook_secret, webhook_params, accepted)
-        except HTTPException as error:
-            if error.status_code == status.HTTP_401_UNAUTHORIZED:
-                failures.failed(address, error.detail)
-            raise
+            ) from error
 
     return validate_git_secret_or_throw
 

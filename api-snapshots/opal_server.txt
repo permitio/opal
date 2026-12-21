@@ -34,7 +34,6 @@ opal_server.cli:print_config function ()
 opal_server.cli:run function (engine_type=...)
 opal_server.config module
 opal_server.config:OpalServerConfig class (opal_common.confi.confi.Confi)
-opal_server.config:OpalServerConfig.ALLOWED_ORIGINS attribute
 opal_server.config:OpalServerConfig.ALL_DATA_ROUTE attribute
 opal_server.config:OpalServerConfig.ALL_DATA_TOPIC attribute
 opal_server.config:OpalServerConfig.ALL_DATA_URL attribute
@@ -81,6 +80,8 @@ opal_server.config:OpalServerConfig.MAX_REQUEST_BODY_BYTES attribute
 opal_server.config:OpalServerConfig.NO_RPC_LOGS attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_GIT_ADD_PATTERN attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_BYTES attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_FILES attribute
+opal_server.config:OpalServerConfig.POLICY_BUNDLE_MAX_UNPACKED_BYTES attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_AWS_REGION attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN attribute
 opal_server.config:OpalServerConfig.POLICY_BUNDLE_SERVER_TOKEN_ID attribute
@@ -91,6 +92,7 @@ opal_server.config:OpalServerConfig.POLICY_REFRESH_INTERVAL attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_FOLDER_PREFIX attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_PATH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_CLONE_TIMEOUT attribute
+opal_server.config:OpalServerConfig.POLICY_REPO_FETCH_TIMEOUT attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_MAIN_BRANCH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_MANIFEST_PATH attribute
 opal_server.config:OpalServerConfig.POLICY_REPO_POLLING_INTERVAL attribute
@@ -119,6 +121,7 @@ opal_server.config:OpalServerConfig.SCOPES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOWED_HOSTS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_LOCAL_SOURCES attribute
+opal_server.config:OpalServerConfig.SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_BASE_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_BACKOFF_MAX_SECONDS attribute
 opal_server.config:OpalServerConfig.SCOPES_GIT_CLI_KILL_GRACE attribute
@@ -163,6 +166,7 @@ opal_server.config:OpalServerConfig.STATISTICS_SERVER_KEEPALIVE_TIMEOUT attribut
 opal_server.config:OpalServerConfig.STATISTICS_STATE_SYNC_CHANNEL attribute
 opal_server.config:OpalServerConfig.STATISTICS_WAKEUP_CHANNEL attribute
 opal_server.config:OpalServerConfig.WS_ALLOWED_ORIGINS attribute
+opal_server.config:OpalServerConfig.WS_CLIENT_PUBLISH_IN_OWN_SCOPE attribute
 opal_server.config:OpalServerConfig.on_load function ()
 opal_server.config:PolicyBundleServerType class (str, enum.Enum)
 opal_server.config:PolicyBundleServerType.AWS_S3 attribute
@@ -204,7 +208,6 @@ opal_server.git_cli module
 opal_server.git_cli:CLONE_ID_MARKER attribute
 opal_server.git_cli:CheckHop attribute
 opal_server.git_cli:CloneTooLargeError class (RuntimeError)
-opal_server.git_cli:EPERM_MEANS_NO_LIVE_MEMBER attribute
 opal_server.git_cli:GitCliBusyError class (opal_server.git_cli.GitCliLocalError)
 opal_server.git_cli:GitCliError class (RuntimeError)
 opal_server.git_cli:GitCliError.__init__ function (returncode, stderr_tail)
@@ -224,7 +227,6 @@ opal_server.git_cli:MIN_GIT_VERSION attribute
 opal_server.git_cli:OnGone attribute
 opal_server.git_cli:PIN_GIT_VERSION attribute
 opal_server.git_cli:REFLOGS_SET_ASIDE attribute
-opal_server.git_cli:WATCHDOG_SCRIPT attribute
 opal_server.git_cli:background_ops function ()
 opal_server.git_cli:cli_clone async function (url, repo_path, source, *, remote, timeout, on_gone=..., resolved=..., check_hop=..., on_started=...)
 opal_server.git_cli:cli_fetch async function (repo_path, remote, source, *, prune, timeout, on_gone=..., resolved=..., check_hop=..., refspecs=..., negotiation_tips=..., on_started=...)
@@ -241,10 +243,8 @@ opal_server.git_cli:free_bytes function (path)
 opal_server.git_cli:git_dir_bytes function (git_dir)
 opal_server.git_cli:host_key_record function (clones_dir, host, port)
 opal_server.git_cli:kill_grace_seconds function ()
-opal_server.git_cli:killed_by_signal function (status)
 opal_server.git_cli:known_hosts_file function ()
 opal_server.git_cli:known_hosts_problem function ()
-opal_server.git_cli:live_members function (pgid)
 opal_server.git_cli:low_disk_problem function (clones_dir)
 opal_server.git_cli:mark_op_finished function (fd)
 opal_server.git_cli:mark_op_started function (fd)
@@ -257,7 +257,6 @@ opal_server.git_cli:pinned_resolve function (url, resolved=...)
 opal_server.git_cli:refuse_low_disk function (clones_dir)
 opal_server.git_cli:remove_dead_key_dirs function ()
 opal_server.git_cli:remove_dead_op_leftovers function (repo_path)
-opal_server.git_cli:remove_kill_leftovers function (repo_path, made_since=...)
 opal_server.git_cli:remove_tree function (path)
 opal_server.git_cli:scope_clones_dir function ()
 opal_server.git_cli:source_auth_problem function (url, auth)
@@ -301,6 +300,7 @@ opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=...)
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
+opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute
 opal_server.git_fetcher:GitPolicyFetcher.repo_clone_path staticmethod function (base_dir, source)
 opal_server.git_fetcher:GitPolicyFetcher.repo_hash staticmethod function (url)
 opal_server.git_fetcher:GitPolicyFetcher.repo_locks attribute
@@ -322,6 +322,7 @@ opal_server.git_fetcher:GitRepackIncompleteError class (RuntimeError)
 opal_server.git_fetcher:GitRepackIncompleteError.__init__ function (packs)
 opal_server.git_fetcher:GitRepackIncompleteError.packs attribute
 opal_server.git_fetcher:GitScopeOpInFlightError class (opal_server.git_fetcher.GitConcurrencyLimitExceededError)
+opal_server.git_fetcher:HELD_COMMIT_SECONDS attribute
 opal_server.git_fetcher:HostReserveSemaphore class ()
 opal_server.git_fetcher:HostReserveSemaphore.__init__ function (slots, *, several_hosts=..., per_host=...)
 opal_server.git_fetcher:HostReserveSemaphore.acquire async function (hosts=...)
@@ -348,7 +349,7 @@ opal_server.git_fetcher:SourceBackoff.next_attempt_at attribute
 opal_server.git_fetcher:SourceLookupTimeoutError class (TimeoutError)
 opal_server.git_fetcher:base_hash_not_reached function (repo, base_hash, head)
 opal_server.git_fetcher:carry_over_libgit2_host_keys function (clones_dir, host, port)
-opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=...)
+opal_server.git_fetcher:check_source_off_loop async function (url, *, timeout, clones_dir=..., redirected=...)
 opal_server.git_fetcher:clear_hung_markers function (markers)
 opal_server.git_fetcher:cli_op_bound function (timeout)
 opal_server.git_fetcher:cli_ops_past_bound function (now=...)
@@ -526,9 +527,11 @@ opal_server.pubsub:PubSub.client_tracker attribute
 opal_server.pubsub:PubSub.endpoint attribute
 opal_server.pubsub:PubSub.notifier attribute
 opal_server.pubsub:PubSub.pubsub_router attribute
+opal_server.pubsub:PubSub.worker_id attribute
 opal_server.pubsub:current_client attribute
 opal_server.pubsub:foreign_topics_for_log function (topics, allowed_scopes)
 opal_server.pubsub_resilience module
+opal_server.pubsub_resilience:BroadcasterDownError class (ConnectionError)
 opal_server.pubsub_resilience:FIRST_SUBSCRIPTION attribute
 opal_server.pubsub_resilience:FROZEN_PUBLISHES_METRIC attribute
 opal_server.pubsub_resilience:FreezablePubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
@@ -536,6 +539,7 @@ opal_server.pubsub_resilience:FreezablePubSubEndpoint.__init__ function (*args, 
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.notify attribute
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.publish async function (topics, data=...)
 opal_server.pubsub_resilience:FreezablePubSubEndpoint.would_freeze function (topics)
+opal_server.pubsub_resilience:LISTEN_TIMEOUT_SECONDS attribute
 opal_server.pubsub_resilience:MIN_HELD_SUBSCRIPTION_SECONDS attribute
 opal_server.pubsub_resilience:NEW_BROADCAST attribute
 opal_server.pubsub_resilience:POSTGRES_NOTIFY_MAX_BYTES attribute
@@ -707,11 +711,13 @@ opal_server.scopes.source_url module
 opal_server.scopes.source_url:ALLOWED_HOSTS_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_ADDRESSES_SETTING attribute
 opal_server.scopes.source_url:ALLOW_LOCAL_SOURCES_SETTING attribute
+opal_server.scopes.source_url:ALLOW_PRIVATE_ADDRESSES_SETTING attribute
 opal_server.scopes.source_url:HOST_PATTERN_PROBLEM attribute
 opal_server.scopes.source_url:HostLookupError class (Exception)
 opal_server.scopes.source_url:HostLookupError.__init__ function (host, error)
 opal_server.scopes.source_url:HostLookupError.error attribute
 opal_server.scopes.source_url:HostLookupError.host attribute
+opal_server.scopes.source_url:PrivateAddressRefusedError class (opal_server.scopes.source_url.ScopeSourceRefusedError)
 opal_server.scopes.source_url:ResolvedHosts class ()
 opal_server.scopes.source_url:ResolvedHosts.__init__ function (addresses=...)
 opal_server.scopes.source_url:ResolvedHosts.addresses attribute
@@ -726,7 +732,8 @@ opal_server.scopes.source_url:SourceUrl.host attribute
 opal_server.scopes.source_url:SourceUrl.kind attribute
 opal_server.scopes.source_url:SourceUrl.problem attribute
 opal_server.scopes.source_url:allowed_hosts function ()
-opal_server.scopes.source_url:check_stored_source function (url)
+opal_server.scopes.source_url:check_stored_source function (url, *, redirected=...)
+opal_server.scopes.source_url:checks_addresses function ()
 opal_server.scopes.source_url:checks_redirects function (url)
 opal_server.scopes.source_url:classify_source_url function (url)
 opal_server.scopes.source_url:connect_address function (url, resolved=...)
@@ -782,9 +789,11 @@ opal_server.startup_checks:check_scopes_settings function ()
 opal_server.startup_checks:check_webhook_secret function ()
 opal_server.startup_checks:policy_repo_ssh_refusal function (*, init_policy_watcher)
 opal_server.startup_checks:refuse_to_start_on_policy_repo_ssh function (*, init_policy_watcher)
+opal_server.startup_checks:refuse_to_start_on_signer function ()
 opal_server.startup_checks:refuse_to_start_on_webhook_secret function ()
 opal_server.startup_checks:scopes_settings_refusal function ()
 opal_server.startup_checks:server_start_refusal function ()
+opal_server.startup_checks:signer_refusal function ()
 opal_server.startup_checks:webhook_secret_refusal function ()
 opal_server.statistics module
 opal_server.statistics:ChannelStats class (pydantic.BaseModel)
@@ -792,10 +801,11 @@ opal_server.statistics:ChannelStats.client_id attribute required
 opal_server.statistics:ChannelStats.reporter attribute
 opal_server.statistics:ChannelStats.rpc_id attribute required
 opal_server.statistics:ChannelStats.topics attribute required
+opal_server.statistics:ChannelStats.worker_id attribute
 opal_server.statistics:MAX_TIME_TO_WAIT attribute
 opal_server.statistics:MIN_TIME_TO_WAIT attribute
 opal_server.statistics:OpalStatistics class ()
-opal_server.statistics:OpalStatistics.__init__ function (endpoint)
+opal_server.statistics:OpalStatistics.__init__ function (endpoint, worker_id=...)
 opal_server.statistics:OpalStatistics.remove_client async function (rpc_id, _topics, *, publish=...)
 opal_server.statistics:OpalStatistics.run async function ()
 opal_server.statistics:OpalStatistics.state attribute
@@ -826,3 +836,12 @@ opal_server.statistics:WHERE_CHARS_SHOWN attribute
 opal_server.statistics:held_bytes function (stats)
 opal_server.statistics:init_statistics_router function (stats, authenticator)
 opal_server.statistics:logger attribute
+opal_server.ws_refusals module
+opal_server.ws_refusals:PeerRefusals class ()
+opal_server.ws_refusals:PeerRefusals.__init__ function (peer, of_peers)
+opal_server.ws_refusals:PeerRefusals.is_new function (reason)
+opal_server.ws_refusals:PeerRefusals.of_peers attribute
+opal_server.ws_refusals:PeerRefusals.peer attribute
+opal_server.ws_refusals:current_refusals attribute
+opal_server.ws_refusals:is_new_to function (memory, key, now, seconds)
+opal_server.ws_refusals:log_refusal function (reason, message, *, level=..., **kwargs)

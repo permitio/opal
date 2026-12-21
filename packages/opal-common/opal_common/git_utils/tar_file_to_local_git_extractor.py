@@ -6,11 +6,17 @@ import shutil
 import tarfile  # noqa: TC003  # inspect.signature evaluates annotations
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Literal, cast
+from typing import cast, override
 
 import git
+from git.db import IStream  # noqa: TC002  # inspect.signature evaluates annotations
 from git.objects import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.logger import logger
+from opal_common.security.bundle_limits import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_MAX_UNPACKED_BYTES,
+    LimitedBundle,
+)
 from opal_common.security.tarsafe import TarSafe
 
 # The paths here stay str, handled with os.path: pathlib would normalize them
@@ -18,9 +24,6 @@ from opal_common.security.tarsafe import TarSafe
 # does not, and an OSError of a Path-taking call, logged, shows the Path's repr.
 
 GIT_FOLDER = ".git"
-
-# The modes TarFile.open reads a file with.
-type _TarReadMode = Literal["r", "r:*", "r:", "r:gz", "r:bz2", "r:xz"]
 
 # Passed to each git command run on the local repo: git runs no file system
 # monitor and no hook, whatever the repo's config says.
@@ -55,8 +58,20 @@ def _paths_to_add(work_tree: str, pattern: str) -> list[str]:
     return [path for path in matched if not _names_git_folder(path)]
 
 
-def _open_repo(path: str) -> git.Repo:
-    repo = git.Repo(path)
+class _InProcessStore(git.GitCmdObjectDB):
+    """Writes each object in this process, as GitPython writes trees. git reads them.
+
+    GitPython's default store starts a git process for each file.
+    """
+
+    @override
+    def store(self, istream: IStream) -> IStream:
+        # gitdb has no type hints.
+        return cast("IStream", super(git.GitCmdObjectDB, self).store(istream))
+
+
+def _open_repo(path: str, odbt: type[git.GitCmdObjectDB] = git.GitCmdObjectDB) -> git.Repo:
+    repo = git.Repo(path, odbt=odbt)
     repo.git.set_persistent_git_options(c=GIT_COMMAND_CONFIG)
     return repo
 
@@ -158,6 +173,10 @@ def _remove_stale_index_lock(clone_path: str) -> None:
         os.remove(lock)  # noqa: PTH107  # str paths: see above
 
 
+class EmptyBundleError(ValueError):
+    """A policy bundle with no file to commit."""
+
+
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local git.
 
@@ -173,6 +192,8 @@ class TarFileToLocalGitExtractor:
     Args:
         local_clone_path(str):  path for the local git to manage policies
         tmp_bundle_path(Path):  path to download bundle from api source
+        max_unpacked_bytes(int):  the most a bundle may unpack to, in bytes (0: no limit)
+        max_files(int):  the most files, folders and links a bundle may hold (0: no limit)
     """
 
     def __init__(
@@ -180,10 +201,15 @@ class TarFileToLocalGitExtractor:
         local_clone_path: str,
         tmp_bundle_path: Path,
         policy_bundle_git_add_pattern: str = "*",
+        *,
+        max_unpacked_bytes: int = DEFAULT_MAX_UNPACKED_BYTES,
+        max_files: int = DEFAULT_MAX_FILES,
     ) -> None:
         self.local_clone_path = local_clone_path
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
+        self.max_unpacked_bytes = max_unpacked_bytes
+        self.max_files = max_files
 
     def create_local_git(self, commit_msg: str = "Init") -> git.Repo:
         """Commits the bundle to the local repo, and replaces the repo's files with the bundle's.
@@ -228,10 +254,12 @@ class TarFileToLocalGitExtractor:
             had none) and the bundle's commit (None if none was made).
 
         Raises:
+            BundleOverLimitError: the bundle unpacks to more than
+                ``max_unpacked_bytes`` or holds more than ``max_files``.
             TarSafeError: the bundle has a member, or a link target,
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
-            ValueError: the bundle has no member outside a .git folder, or the
+            EmptyBundleError: the bundle has no member outside a .git folder, or the
                 add pattern matches no file in it.
             Exception: the commit failed.
         """
@@ -262,6 +290,8 @@ class TarFileToLocalGitExtractor:
         local_git = _open_repo(clone_path)
         prev_commit = local_git.commit(prev_hash) if prev_hash is not None and prev_hash else None
         new_commit = local_git.commit(new_hash) if new_hash is not None and new_hash else None
+        # Ends the git that GitPython keeps running; a later read starts another.
+        local_git.close()
         return local_git, prev_commit, new_commit
 
     def _commit_from(
@@ -286,11 +316,11 @@ class TarFileToLocalGitExtractor:
             and that of the new commit (None if none was made).
 
         Raises:
-            ValueError: the add pattern matches no file in ``work_tree``:
+            EmptyBundleError: the add pattern matches no file in ``work_tree``:
                 nothing, or only folders that hold no file.
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))  # noqa: PTH118, PTH211  # str paths: see above
-        repo = _open_repo(work_tree)
+        repo = _open_repo(work_tree, odbt=_InProcessStore)
         try:
             # GitPython builds HEAD's commit with property(), which leaves it untyped.
             prev_commit = cast("Commit", repo.head.commit) if len(repo.heads) > 0 else None
@@ -307,7 +337,7 @@ class TarFileToLocalGitExtractor:
                     "policy bundle; set it to a glob pattern, relative to the "
                     "bundle's root, that matches the bundle's files"
                 )
-                raise ValueError(msg)
+                raise EmptyBundleError(msg)
             if prev_commit is not None and index.write_tree() == prev_commit.tree:
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
@@ -358,30 +388,35 @@ class TarFileToLocalGitExtractor:
             )
         _remove_folder(staging)
 
-    def extract_bundle_tar(self, path: str, mode: _TarReadMode = "r:gz") -> None:
+    def extract_bundle_tar(self, path: str) -> None:
         """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``.
 
         It leaves out the members in a .git folder or linking into one.
 
         Args:
             path(str): the folder to extract into
-            mode(str): mode for TarSafe default to r:gz that can open tar.gz files
 
         Raises:
+            BundleOverLimitError: the bundle unpacks to more than
+                ``max_unpacked_bytes`` or holds more than ``max_files``;
+                nothing is extracted.
             TarSafeError: a member, or a link target, is outside ``path``,
                 a member is a device, or a hard link's target is not a regular
                 file extracted before it; nothing is extracted.
-            ValueError: the bundle has no member outside a .git folder.
+            EmptyBundleError: the bundle has no member outside a .git folder.
         """
-        with TarSafe.open(self.tmp_bundle_path, mode=mode) as tar_file:
-            members = tar_file.getmembers()
+        with (
+            LimitedBundle(self.tmp_bundle_path, self.max_unpacked_bytes, self.max_files) as bundle,
+            TarSafe.open(fileobj=bundle, mode="r:") as tar_file,
+        ):
+            members = bundle.read_members(tar_file)
             kept = [member for member in members if not _in_git_folder(member)]
             if not kept:
                 msg = (
                     "The policy bundle has no file outside a .git folder; "
                     "check what the bundle server serves"
                 )
-                raise ValueError(msg)
+                raise EmptyBundleError(msg)
             if len(kept) < len(members):
                 logger.warning(
                     "Leaving out {count} policy bundle member(s) in a .git folder "

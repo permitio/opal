@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -8,26 +9,30 @@ import typer
 sys.path.append(str(Path(__file__).parent.parent.absolute()))
 
 from opal_common.cli.docs import MainTexts
-from opal_common.cli.typer_app import get_typer_app
+from opal_common.cli.typer_app import EngineType, get_typer_app
 from opal_common.config import opal_common_config
-from opal_common.corn_utils import run_gunicorn, run_uvicorn
+from opal_common.corn_utils import (
+    calc_default_number_of_workers,
+    run_gunicorn,
+    run_uvicorn,
+    uvicorn_worker_count,
+)
 from opal_common.http_utils import redact_sensitive_text
 from opal_server.config import opal_server_config
 from opal_server.startup_checks import server_start_refusal
 
 if TYPE_CHECKING:
     from click.core import Context
-    from fastapi.applications import FastAPI
 
 app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
+def run(
+    engine_type: EngineType = typer.Option(EngineType.UVICORN, help="What serves the API"),
+) -> None:
     """Run the server as a daemon."""
-    # Before an engine starts: with several workers, uvicorn starts a worker
-    # again each time it stops at startup, so the server's own refusal would not
-    # end the command.
+    # Before an engine starts: each of several workers would log the refusal.
     refusal = server_start_refusal()
     if refusal is not None:
         # As the log masks it: a check may repeat a setting's value.
@@ -35,20 +40,30 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL Server (with {engine_type}) --")
 
-    if engine_type == "gunicorn":
-        app: FastAPI
-        from opal_server.main import app  # noqa: PLC0415  # the import creates the app
+    count = opal_server_config.SERVER_WORKER_COUNT
+    if engine_type == EngineType.GUNICORN:
+        workers = count or calc_default_number_of_workers()
+    else:
+        workers = uvicorn_worker_count(count)
+    # The statistics, made with the app, divide the workers they know by it to count the servers.
+    os.environ["UVICORN_NUM_WORKERS"] = str(workers)
 
+    if engine_type == EngineType.GUNICORN:
         run_gunicorn(
-            app,
-            opal_server_config.SERVER_WORKER_COUNT,
+            "opal_server.main:app",
+            workers,
             host=opal_server_config.SERVER_HOST,
             port=opal_server_config.SERVER_BIND_PORT,
         )
     else:
+        if workers > 1:
+            # uvicorn starts each of them as a new process, which reads its settings from the
+            # environment: without the options there, it would run without them.
+            opal_server_config.export_options()
+            opal_common_config.export_options()
         run_uvicorn(
             "opal_server.main:app",
-            workers=opal_server_config.SERVER_WORKER_COUNT,
+            workers,
             host=opal_server_config.SERVER_HOST,
             port=opal_server_config.SERVER_BIND_PORT,
         )

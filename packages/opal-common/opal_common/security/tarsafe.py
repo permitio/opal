@@ -16,6 +16,20 @@ class TarSafe(tarfile.TarFile):
     """A safe subclass of the TarFile class for interacting with tar files."""
 
     @override
+    def next(self) -> tarfile.TarInfo | None:
+        """The next member, its name and a hard link's target without their leading slashes.
+
+        So each name is the one that is written, below the folder extracted into, for every
+        check: ``opa build`` names the files of its bundles from ``/``. GNU tar does the same.
+        """
+        member = super().next()
+        if member is not None:
+            member.name = member.name.lstrip("/")
+            if member.islnk():
+                member.linkname = member.linkname.lstrip("/")
+        return member
+
+    @override
     def extract(
         self,
         member: str | tarfile.TarInfo,
@@ -72,13 +86,13 @@ class TarSafe(tarfile.TarFile):
         directory = os.path.realpath(os.fsdecode(path))
         for tarinfo in self:
             if not self._is_inside(directory, tarinfo.name):
-                msg = f"Attempted directory traversal for member: {tarinfo.name}"
+                msg = f"Attempted directory traversal for member: {tarinfo.name!r}"
                 raise TarSafeError(msg)
             if self._is_unsafe_symlink(directory, tarinfo):
-                msg = f"Attempted directory traversal via symlink for member: {tarinfo.linkname}"
+                msg = f"Attempted directory traversal via symlink for member: {tarinfo.linkname!r}"
                 raise TarSafeError(msg)
             if self._is_unsafe_link(directory, tarinfo):
-                msg = f"Attempted directory traversal via link for member: {tarinfo.linkname}"
+                msg = f"Attempted directory traversal via link for member: {tarinfo.linkname!r}"
                 raise TarSafeError(msg)
             if self._is_device(tarinfo):
                 msg = "tarfile returns true for isblk() or ischr()"
@@ -105,7 +119,7 @@ class TarSafe(tarfile.TarFile):
             for end in range(1, len(parts)):
                 folder = posixpath.normpath("/".join(parts[:end])).casefold()
                 if folder in symlinks:
-                    msg = f"Member whose path goes through a symlink: {tarinfo.name}"
+                    msg = f"Member whose path goes through a symlink: {tarinfo.name!r}"
                     raise TarSafeError(msg)
 
     def _check_hard_links(self, extracted: list[tarfile.TarInfo]) -> None:
@@ -126,7 +140,7 @@ class TarSafe(tarfile.TarFile):
                 if target is None or not target.isreg() or id(target) not in extracted_ids:
                     msg = (
                         "Hard link to a member that is not a regular file "
-                        f"extracted before it: {tarinfo.name}"
+                        f"extracted before it: {tarinfo.name!r}"
                     )
                     raise TarSafeError(msg)
             last_by_name[os.path.normpath(tarinfo.name)] = tarinfo

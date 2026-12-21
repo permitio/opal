@@ -289,6 +289,87 @@ def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path: Path) -
     assert "Starting OPAL client" not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("settings", "refusal", "exit_code"),
+    [
+        (
+            {"OPAL_AUTH_REVOKED_TOKEN_IDS": "[1"},
+            "Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS starts with '['",
+            1,
+        ),
+        (
+            {"OPAL_POLICY_STORE_TYPE": "CEDAR", "OPAL_POLICY_STORE_AUTH_TYPE": "tls"},
+            _CEDAR_TLS,
+            3,
+        ),
+    ],
+    ids=["checked before the workers", "checked by the workers"],
+)
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
+def test_opal_client_run_fails_when_two_workers_would_refuse_to_start(
+    *, engine: str, settings: dict[str, str], refusal: str, exit_code: int, tmp_path: Path
+) -> None:
+    """Mutation: uvicorn.run returns once its workers stopped, and the command ends with 0."""
+    env = keyless_env(
+        **_STANDALONE,
+        **_rsa_public_key(tmp_path, "RS256"),
+        **settings,
+        OPAL_CLIENT_API_SERVER_WORKER_COUNT="2",
+        OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
+        OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run", "--engine-type", engine], env, tmp_path)
+
+    assert result.returncode == exit_code, result.stderr
+    assert refusal in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("engine", ["uvicorn", "gunicorn"])
+def test_opal_client_run_gives_its_options_to_both_workers(engine: str, tmp_path: Path) -> None:
+    """The options turn authentication on, and the store's TLS off, against the variables.
+
+    uvicorn starts each of two workers as a new process, and gunicorn's import
+    the client themselves: a route that needs a token refuses a request without
+    one, and no log shows a secret option.
+
+    Mutation: without the common settings' export in ``run``, the workers read
+    the variable alone, and the route answers 200; without the client's, they
+    refuse to start, as Cedar takes no client certificate.
+    """
+    port = free_port()
+    options = {
+        "--auth-disabled": "false",
+        "--auth-public-key": _rsa_public_key(tmp_path, "RS256")["OPAL_AUTH_PUBLIC_KEY"],
+        "--policy-store-auth-type": "none",
+        "--client-token": "client-token-option",
+        "--client-api-server-worker-count": "2",
+        "--client-api-server-host": "127.0.0.1",
+        "--client-api-server-port": str(port),
+    }
+    arguments = [text for option in options.items() for text in option]
+    env = keyless_env(
+        **_STANDALONE,
+        OPAL_AUTH_DISABLED="true",
+        OPAL_INLINE_CEDAR_ENABLED="false",
+        OPAL_POLICY_STORE_TYPE="CEDAR",
+        OPAL_POLICY_STORE_AUTH_TYPE="tls",
+        # macOS ends a forked worker that asks the system for its proxies, as the client does.
+        OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES",
+    )
+
+    status, stderr = first_answer(
+        [*_CLI, *arguments, "run", "--engine-type", engine],
+        env,
+        tmp_path,
+        f"http://127.0.0.1:{port}/policy-store/config",
+    )
+
+    assert status == 401, stderr
+    assert "client-token-option" not in stderr
+
+
 def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path: Path) -> None:
     """The app started with ``uvicorn --workers 2`` directly.
 

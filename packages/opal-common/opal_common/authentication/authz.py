@@ -74,7 +74,8 @@ def restrict_optional_topics_to_publish(
     Nothing is checked with authentication off or without that claim.
 
     Raises:
-        Unauthorized: an entry of ``update`` has a topic the claim does not list.
+        Unauthorized: an entry of ``update`` has a topic the claim does not
+            list, or the claim is not a list of topics.
     """
     if not authenticator.enabled:
         return
@@ -82,7 +83,11 @@ def restrict_optional_topics_to_publish(
     if "permitted_topics" not in claims:
         return
 
+    permitted = claims["permitted_topics"]
+    if not isinstance(permitted, list) or not all(isinstance(topic, str) for topic in permitted):
+        raise Unauthorized(description="The token's 'permitted_topics' claim is not a list")
+
     for entry in update.entries:
-        unauthorized_topics = set(entry.topics).difference(claims["permitted_topics"])
+        unauthorized_topics = set(entry.topics).difference(permitted)
         if unauthorized_topics:
             raise Unauthorized(description=f"Invalid 'topics' to publish {unauthorized_topics}")

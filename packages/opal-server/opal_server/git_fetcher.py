@@ -14,7 +14,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import socket
 import stat
 import subprocess
@@ -41,6 +40,12 @@ from git import Repo
 from git.exc import GitCommandError
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.git_utils.kill_leftovers import (
+    PACK_TEMP_PREFIXES,
+    killed_by_signal,
+    remove_kill_leftovers,
+)
+from opal_common.git_utils.process_group import stop_group, watched_argv
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -76,6 +81,7 @@ from opal_server.git_cli import (
 )
 from opal_server.scopes.source_url import (
     HostLookupError,
+    PrivateAddressRefusedError,
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
@@ -1919,10 +1925,12 @@ def _source_lookup_threads() -> ThreadPoolExecutor:
     return _source_lookups
 
 
-def _check_before_op(url: str, clones_dir: Path | None) -> ResolvedHosts:
+def _check_before_op(
+    url: str, clones_dir: Path | None, *, redirected: bool = False
+) -> ResolvedHosts:
     if clones_dir is not None:
         refuse_low_disk(clones_dir)
-    return check_stored_source(url)
+    return check_stored_source(url, redirected=redirected)
 
 
 async def check_source_off_loop(
@@ -1930,11 +1938,13 @@ async def check_source_off_loop(
     *,
     timeout: float,  # noqa: ASYNC109  # what is left of it is returned for the op itself
     clones_dir: Path | None = None,
+    redirected: bool = False,
 ) -> tuple[ResolvedHosts, float]:
     """Check a source on the lookup threads, within ``timeout``.
 
     On the lookup threads, within ``timeout`` (none when it is 0 or less, or
-    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source.
+    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source,
+    given ``redirected``.
     What it resolved, and what is left of ``timeout`` for the op itself.
 
     Raises:
@@ -1948,7 +1958,7 @@ async def check_source_off_loop(
     started = time.monotonic()
     check = asyncio.get_running_loop().run_in_executor(
         _source_lookup_threads(),
-        partial(_check_before_op, url, clones_dir),
+        partial(_check_before_op, url, clones_dir, redirected=redirected),
     )
     if not (timeout > 0 and math.isfinite(timeout)):
         return await check, timeout
@@ -2304,12 +2314,6 @@ _ORPHAN_INDEX_MIN_AGE_SECONDS = 60.0
 # outlives the process that recorded it: a new leader, a restarted worker, or a
 # container OOM-killed mid-repack. git ignores files it does not know in .git.
 _REPACK_FAILED_MARKER = "opal-repack-failed"
-# Git's temporary names in objects/pack. Measured on git 2.39 (the image's)
-# and 2.54: a signalled or failed pack-objects leaves its in-progress
-# ``tmp_pack_XXXXXX`` (also tmp_idx_/tmp_rev_/...) behind; git never removes
-# it. Repack stages the finished pack as ``.tmp-<pid>-pack-<hash>.*`` before
-# renaming it into place.
-_GIT_TEMP_PACK_PREFIXES = ("tmp_", ".tmp-")
 # Reflogs are off in every scope clone: nothing in OPAL reads one, and git keeps
 # a file per ref for them. Set in a clone's own config when it is made
 # (git_cli's clone), and by every repack for clones made before.
@@ -2575,7 +2579,7 @@ def _remove_repack_leftovers(pack_dir: Path, why: str) -> None:
     names = _pack_dir_names(pack_dir)
     if names is None:
         return
-    doomed = {n for n in names if n.startswith(_GIT_TEMP_PACK_PREFIXES)}
+    doomed = {n for n in names if n.startswith(PACK_TEMP_PREFIXES)}
     for pack in _unindexed_packs(names):
         if not _index_may_exist(pack_dir, pack):
             doomed.add(pack)
@@ -2914,100 +2918,17 @@ def _remove_beside_reclaimed_clone(repo_path: Path) -> None:
 # grace, the SIGKILL wait and a sweep of the pack dir.
 _REPACK_STOP_SECONDS = _REPACK_TERM_GRACE_SECONDS + _REPACK_KILL_WAIT_SECONDS + 10.0
 _REMOVE_CLONE_POLL_SECONDS = 0.25
-_REPACK_GROUP_POLL_SECONDS = 0.01
-
-
-def _signal_repack_group(proc: subprocess.Popen[bytes], sig: int) -> None:
-    # The group id is sh's pid (start_new_session made it a session leader).
-    # Signalled only while that pid is unreaped (returncode None): a reaped
-    # leader's pid, and so its group id, could have been reused.
-    if proc.returncode is not None:
-        return
-    try:
-        os.killpg(proc.pid, sig)
-    except ProcessLookupError:
-        pass  # the whole group has already exited
-    except PermissionError as e:
-        if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
-            return  # macOS: every member has exited, none is reaped yet
-        # A member this process may not signal: the stop's wait for the group
-        # then runs out, and the repack counts its git as outliving the stop.
-        logger.warning(
-            "Could not signal the process group {pgid} of a scope clone repack: {err!r}",
-            pgid=proc.pid,
-            err=e,
-        )
 
 
 def _stop_repack(
     proc: subprocess.Popen[bytes], grace: float, what: str = "git of a scope repack"
 ) -> bool:
-    """Stop git's process group: SIGTERM, then SIGKILL after ``grace`` seconds.
+    """Stop a repack's git (process_group.stop_group); whether its whole group has exited.
 
-    SIGTERM git's process group, then SIGKILL it if still running after
-    ``grace`` seconds (``grace`` <= 0 kills at once). ``what`` names the git in
-    the INFO line of the stop.
-
-    Waits with communicate(), not wait(): it drains stderr (a child
-    blocked writing to a full pipe could not exit) and returns only once
-    every process holding the pipe has exited, pack-objects included.
-    After a SIGKILL it also waits for the watchdog, which holds no stderr:
-    the SIGKILL ends sh before sh can reap it, and until it is gone it
-    holds sh's copies of the repack's and the clone's lock (on macOS,
-    whose kill() answers for a member still exiting as for a zombie, the
-    wait can end a moment before it has closed them). Returns whether
-    they have all exited: False when one outlived the SIGKILL wait (stuck in
-    uninterruptible I/O), and so may still be renaming files.
+    False when a member outlived the SIGKILL wait (stuck in uninterruptible
+    I/O), and so may still be renaming files: the next repack sweeps them.
     """
-    if grace > 0:
-        _signal_repack_group(proc, signal.SIGTERM)
-        try:
-            proc.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "git (pid {pid}) of a scope clone repack still running {grace}s "
-                "after SIGTERM; sending SIGKILL",
-                pid=proc.pid,
-                grace=grace,
-            )
-        else:
-            logger.info(
-                "Stopped {what} (pid {pid}): SIGTERM was enough",
-                what=what,
-                pid=proc.pid,
-            )
-            return True
-    _signal_repack_group(proc, signal.SIGKILL)
-    deadline = time.monotonic() + _REPACK_KILL_WAIT_SECONDS
-    try:
-        proc.communicate(timeout=_REPACK_KILL_WAIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return _outlived_sigkill(proc)
-    while git_cli.live_members(proc.pid):
-        if time.monotonic() >= deadline:
-            return _outlived_sigkill(proc)
-        time.sleep(_REPACK_GROUP_POLL_SECONDS)
-    logger.info("Stopped {what} (pid {pid}) with SIGKILL", what=what, pid=proc.pid)
-    return True
-
-
-def _outlived_sigkill(proc: subprocess.Popen[bytes]) -> bool:
-    """Log the git that outlived its SIGKILL, and close the server's end of its stderr.
-
-    Nothing reads that stderr after a stop, and the SIGKILLed members die
-    before they write again. Left open, the pipe lasts until the Popen is
-    freed, which subprocess puts off while sh still runs.
-    """
-    logger.error(
-        "git (pid {pid}) of a scope clone repack still running {secs}s after "
-        "SIGKILL (stuck in uninterruptible I/O?); leaving its files for the "
-        "next repack to sweep",
-        pid=proc.pid,
-        secs=_REPACK_KILL_WAIT_SECONDS,
-    )
-    if proc.stderr is not None:
-        proc.stderr.close()
-    return False
+    return stop_group(proc, grace, kill_wait=_REPACK_KILL_WAIT_SECONDS, what=what)
 
 
 def _repack_clone(
@@ -3435,14 +3356,11 @@ def _tidy_refs(
     (git_repack, or git_pack_refs for a run of the ref steps alone).
 
     The locks a git left are removed only when it was stopped or killed by
-    a signal (git_cli.killed_by_signal): git removes its own when it exits
+    a signal (killed_by_signal): git removes its own when it exits
     with a status of its own, and a lock there then is another op's (a
     pack-refs exits 128 on a packed-refs.lock it finds, git config 255 on a
     config.lock). What cannot be removed keeps the repack recorded in the
     clone's lock file, for the next op on the clone to try again.
-
-    That removal takes only the locks made since the step started, to the
-    second (git_cli.remove_kill_leftovers).
     """
     path = os.fspath(repo_path)
     git_dir = Path(repo_path) / ".git"
@@ -3477,11 +3395,9 @@ def _tidy_refs(
 _REFS_RUN_FAILING_STEP = "pack-refs"
 
 
-def _clean_up_ref_step(
-    step: _RepackStep, repo_path: str | os.PathLike[str], step_started: float
-) -> None:
-    """Remove the locks a ref step's git left, made since the step started."""
-    step.removed(complete=git_cli.remove_kill_leftovers(Path(repo_path), made_since=step_started))
+def _clean_up_ref_step(step: _RepackStep, repo_path: str | os.PathLike[str]) -> None:
+    """Remove the locks a ref step's git left."""
+    step.removed(complete=remove_kill_leftovers(Path(repo_path)))
 
 
 def _run_ref_step(
@@ -3502,12 +3418,11 @@ def _run_ref_step(
     """
     path = os.fspath(repo_path)
     what = f"git {name} in {path}"
-    step_started = time.time()
     try:
         returncode, stderr = step.run(
             _watched_argv([git, "-C", path, *args]),
             what=what,
-            after_stop=partial(_clean_up_ref_step, step, repo_path, step_started),
+            after_stop=partial(_clean_up_ref_step, step, repo_path),
             refs_step=True,
         )
     except TimeoutError as e:
@@ -3520,8 +3435,8 @@ def _run_ref_step(
         )
         return None
     err = _stderr_tail(stderr)
-    if git_cli.killed_by_signal(returncode):
-        _clean_up_ref_step(step, repo_path, step_started)  # an OOM kill, say
+    if killed_by_signal(returncode):
+        _clean_up_ref_step(step, repo_path)  # an OOM kill, say
     if returncode != 0:
         _emit_ref_step_failed(name.replace("-", "_"))
         if refs_only and name == _REFS_RUN_FAILING_STEP:
@@ -3692,7 +3607,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
     """Return ``argv`` under ``sh``, which starts the watchdog of the git command-line fetch.
 
     ``argv`` under ``sh``, which starts the watchdog the git command-line
-    fetch uses (git_cli.WATCHDOG_SCRIPT: the group ends itself when the process
+    fetch uses (process_group.WATCHDOG_SCRIPT: the group ends itself when the process
     that started it dies, its stdin a pipe from that process), and exits with
     the command's status (over 128 when a signal killed it).
 
@@ -3708,12 +3623,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
         if Path(_OOM_SCORE_ADJ_PATH).exists()
         else ""
     )
-    script = (
-        oom
-        + git_cli.WATCHDOG_SCRIPT
-        + '"$@"; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; exit "$s"'
-    )
-    return [_SH, "-c", script, "sh", *argv]
+    return watched_argv(argv, prelude=oom)
 
 
 def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
@@ -3742,7 +3652,6 @@ def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
 
 
 _OOM_SCORE_ADJ_PATH = "/proc/self/oom_score_adj"
-_SH = "/bin/sh"
 
 
 def _indexed_packs(names: frozenset[str]) -> frozenset[str]:
@@ -4536,6 +4445,14 @@ def diff_base_commit(repo: Repo, base_hash: str | None, head: GitCommit) -> GitC
     return base_commit if in_history else None
 
 
+# How long a server worker counts a commit its clone has not reached as held since a request first
+# sent it as base_hash: a fetch since then that did not bring the commit shows that the branch does
+# not hold it. It is five times opal-client's longest wait between two retries, as a retry can
+# reach a worker that has not seen the commit yet, and starts that worker's count. Not for good: a
+# commit that a force push took off the branch can be pushed again.
+HELD_COMMIT_SECONDS = 600.0
+
+
 def base_hash_not_reached(repo: Repo, base_hash: str | None, head: GitCommit) -> bool:
     """Return whether the clone, at ``head``, has not reached a client's ``base_hash``.
 
@@ -4790,6 +4707,10 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: ClassVar[dict[str, int]] = {}
+    # The ids of the sources whose last clone or fetch was refused because they
+    # are on a private address, or redirect to one; kept as fetch_failures is.
+    # A source in its backoff is skipped, and still in here.
+    private_sources: ClassVar[set[str]] = set()
     # source id -> scope id -> the branch whose head this process last moved
     # the scope's local branch to (_notify_on_changes). A head that does not
     # follow the local branch's is a rewrite of the branch only when the scope
@@ -4888,6 +4809,11 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.fetch_failures[self._source_id] = (
             GitPolicyFetcher.fetch_failures.get(self._source_id, 0) + 1
         )
+        # A refused redirect's error has the refusal of its URL as its cause.
+        if any(isinstance(error, PrivateAddressRefusedError) for error in (err, err.__cause__)):
+            GitPolicyFetcher.private_sources.add(self._source_id)
+        else:
+            GitPolicyFetcher.private_sources.discard(self._source_id)
         if _backoff_base_seconds() <= 0:
             return  # kill switch: record nothing, so nothing is ever skipped
         previous = GitPolicyFetcher.source_backoff.get(self._source_id)
@@ -4970,21 +4896,24 @@ class GitPolicyFetcher(PolicyFetcher):
         Git was not given the source (its host name resolves to no address,
         a redirect leads where this server does not fetch from, its URL or
         credentials cannot be given to git safely): no problem of this
-        server's, and it repeats until the scope's source changes. Counted
-        with reason source_refused, logged at WARNING with why, and backed
-        off; a PUT, which changes the source, syncs regardless.
+        server's, and it repeats until the scope's source changes, or the
+        setting that refuses a redirect's host, which the reason names.
+        Counted with reason source_refused, logged at WARNING with why, and
+        backed off; a PUT, which changes the source, syncs regardless.
         """
         metrics.increment(
             "opal_server.scopes.git_op_failures",
             tags={"op": op, "reason": "source_refused"},
         )
+        # The cause of a refused redirect's error is the refusal by the settings.
+        by_settings = isinstance(err.__cause__, ScopeSourceRefusedError)
         logger.warning(
-            "Refused to {op} {url} for scope {scope}: {reason}. Only a change to "
-            "the scope's source fixes this.",
+            "Refused to {op} {url} for scope {scope}: {reason}.{fix}",
             op=op,
             url=redact_url(self._source.url),
             scope=self._scope_id,
             reason=err.stderr_tail.removeprefix("fatal: "),
+            fix="" if by_settings else " Only a change to the scope's source fixes this.",
         )
         self._record_source_failure(err)
 
@@ -5073,6 +5002,7 @@ class GitPolicyFetcher(PolicyFetcher):
     def _clear_source_backoff(self) -> None:
         """A git op against this source succeeded — drop its failure history."""
         GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
+        GitPolicyFetcher.private_sources.discard(self._source_id)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
         if previous is None:
             return
@@ -5093,6 +5023,7 @@ class GitPolicyFetcher(PolicyFetcher):
         and its failure history must survive.
         """
         GitPolicyFetcher.fetch_failures.pop(source_id, None)
+        GitPolicyFetcher.private_sources.discard(source_id)
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
 
@@ -6769,8 +6700,9 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
-        head. ``branches`` (not None) are the only branches asked for (see
-        _narrow_fetch_args).
+        head. Pruned or not, the ref of a deleted branch that git cannot hold
+        beside a new one leaves it (cli_fetch). ``branches`` (not None) are the
+        only branches asked for (see _narrow_fetch_args).
 
         Raises:
             ScopeSourceRefusedError: the source's URL is one this server's
@@ -6808,7 +6740,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
                     timeout=timeout,
                     resolved=resolved,
-                    check_hop=check_source_off_loop,
+                    check_hop=partial(check_source_off_loop, redirected=True),
                     **narrow,
                 ),
                 timeout=timeout,
@@ -6911,7 +6843,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     remote=self._remote,
                     timeout=timeout,
                     resolved=resolved,
-                    check_hop=check_source_off_loop,
+                    check_hop=partial(check_source_off_loop, redirected=True),
                 ),
                 timeout=timeout,
                 busy_key=self._source_id,

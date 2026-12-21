@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
 from cryptography.hazmat.primitives import serialization
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -226,9 +225,12 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 
 @pytest.fixture
 def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The options of each uvicorn.run, which is replaced: it would start the server."""
+    """The options of each run_uvicorn, which is replaced: it would start the server."""
     started: list[dict[str, Any]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda _app_path, **options: started.append(options))
+    monkeypatch.setenv("UVICORN_NUM_WORKERS", "1")  # run sets it: put back after the test
+    monkeypatch.setattr(
+        cli, "run_uvicorn", lambda _app_path, _workers, **options: started.append(options)
+    )
     return started
 
 
@@ -263,6 +265,9 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
         None if auth_disabled else PRIVATE_KEY.public_key(),
+    )
+    monkeypatch.setattr(
+        opal_server_config, "AUTH_PRIVATE_KEY", None if auth_disabled else PRIVATE_KEY
     )
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)

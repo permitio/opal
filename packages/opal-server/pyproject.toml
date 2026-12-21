@@ -44,9 +44,8 @@ dependencies = [
     "gunicorn>=23.0.0",
     "pydantic[email]>=2.12.0,<3",
     "starlette>=1.3.1,<2",
-    "uvicorn[standard]>=0.38.0,<1",
+    "uvicorn[standard]>=0.51.0,<1", # below 0.51.0: run cannot start several workers; below 0.50.0: workers that refuse to start are started again without end
     "uvicorn-worker==0.4.0",
-    "setuptools>=84.1.0", # not directly required; below 84.1.0: CVE-2026-59890, GHSA-xmj3-9gf7-h52w
     "anyio>=4.14.2", # not directly required; below 4.14.2: CVE-2026-63374, CVE-2026-64847
     # The package this one is released with.
     "opal-common==0.0.0", # set by the release workflow, with the version above

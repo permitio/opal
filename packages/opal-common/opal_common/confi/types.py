@@ -1,11 +1,12 @@
 import inspect
 import re
+import string
 from annotationlib import Format
 
-# module_annotations_test evaluates ConfiEntry's annotations.
-from collections.abc import Callable  # noqa: TC003  # see above
+# module_annotations_test evaluates ConfiEntry's and ConfiDelay's annotations.
+from collections.abc import Callable, Mapping  # noqa: TC003  # see above
 from enum import Enum
-from typing import Any, Protocol, override
+from typing import Any, Protocol, cast, override
 
 import click
 from decouple import undefined
@@ -18,6 +19,9 @@ SENSITIVE_KEY_PATTERN = re.compile(
 )
 #: How a sensitive entry's value is shown in a printed config or ``--help``.
 REDACTED = "<redacted>"
+#: The entry types whose command-line option click reads itself. The others, a list among
+#: them, are read with the entry's cast, as the environment's value is.
+_CLICK_TYPES = (str, int, float, dict, bool)
 
 
 def is_sensitive(key: str, *, flagged: bool) -> bool:
@@ -46,10 +50,10 @@ def holds_no_credential(value: object) -> bool:
 class FromStr:
     """Placeholder for values parsed from strings into more complex objects.
 
-    On a ValueError while parsing a CLI option, click prints the rejected value
-    itself (click < 8.2) or the error's str() - which for a pydantic error
-    embeds the input. Errors that could carry the value are raised as
-    ``click.BadParameter``, which click prints as given.
+    On a ValueError while parsing a CLI option, click prints the error's
+    str() - which for a pydantic error embeds the input. Errors that could
+    carry the value are raised as ``click.BadParameter``, which click prints
+    as given.
     """
 
     def __init__(
@@ -62,19 +66,26 @@ class FromStr:
     def __call__(self, arg: object) -> object:
         """Parse a CLI option's value with the entry's cast.
 
+        The option's default, which click passes here too, is the loaded value: it is kept.
+
         Raises:
             click.BadParameter: The value is invalid, and the error could carry it.
         """
-        if arg is undefined:
-            return undefined
+        # opal_common.confi.confi imports this module.
+        from opal_common.confi.confi import UnreadableValueError  # noqa: PLC0415  # see above
+
+        if not isinstance(arg, str):
+            return arg
         try:
             return self.cast(arg)
         except ValidationError as err:
             raise click.BadParameter(describe_validation_error(err)) from None
+        except UnreadableValueError:
+            # Its message says what is wrong, and leaves the value out.
+            raise
         except ValueError as err:
             if not self._sensitive:
                 raise
-            # e.g. a private key that does not load - click < 8.2 would print it
             msg = f"could not be parsed ({type(err).__name__})"
             raise click.BadParameter(msg) from None
 
@@ -103,6 +114,9 @@ class ConfiEntry:
     flags: list[str] | None
     sensitive: bool
     value: object
+    #: What made the entry from the values of others, as a key's entry is from its format's.
+    #: None for an entry declared as it is.
+    delay: ConfiDelay | None
 
     def __init__(
         self,
@@ -130,14 +144,16 @@ class ConfiEntry:
         self.flags = flags
         self.sensitive = is_sensitive(key, flagged=sensitive)
         self.value = undefined
+        self.delay = None
 
     def get_cli_type(self) -> object:
         """The click type of the entry's CLI option."""
-        if isinstance(self.type, click.ParamType):
-            return self.type
-        if self.type in {str, int, float, list, dict, bool}:
-            return self.type
-        return FromStr(self.type, self.cast, sensitive=self.sensitive)
+        option_type = self.type
+        if not isinstance(option_type, click.ParamType) and option_type not in _CLICK_TYPES:
+            option_type = FromStr(option_type, self.cast, sensitive=self.sensitive)
+        if self.delay is None:
+            return option_type
+        return DelayedEntryOption(self.delay, click.types.convert_type(option_type).name)
 
     def get_cli_option_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the entry's ``click.option``."""
@@ -163,6 +179,15 @@ class _HasEntries(Protocol):
     def entries(self) -> dict[str, ConfiEntry]: ...
 
 
+def _parameter_names(function: Callable[..., object]) -> list[str]:
+    """The parameters of ``function``, which all have defaults, as inspect.getcallargs read them."""
+    callargs = inspect.signature(
+        function, follow_wrapped=False, annotation_format=Format.FORWARDREF
+    ).bind()
+    callargs.apply_defaults()
+    return list(callargs.arguments)
+
+
 class ConfiDelay:
     """Delay loaded confi entry default values."""
 
@@ -176,6 +201,20 @@ class ConfiDelay:
         """The delayed value: a str to format, or a callable to call."""
         return self._value
 
+    @property
+    def reads(self) -> set[str]:
+        """The names of the entries the value is computed from."""
+        if isinstance(self._value, str):
+            # "{NAME.attribute}" and "{NAME[key]}" read NAME.
+            return {
+                re.split(r"[.\[]", field, maxsplit=1)[0]
+                for _, field, _, _ in string.Formatter().parse(self._value)
+                if field is not None
+            }
+        if callable(self._value):
+            return set(_parameter_names(self._value))
+        return set()
+
     def eval(self, config: _HasEntries | None = None) -> object:
         """The value, formatted with or called with the loaded entries of ``config``.
 
@@ -185,16 +224,21 @@ class ConfiDelay:
         Returns:
             The formatted str, the callable's result, or None for any other value.
         """
-        values = {k: v.value for k, v in config.entries.items()} if config else {}
+        return self.compute({k: v.value for k, v in config.entries.items()} if config else {})
+
+    def compute(self, values: Mapping[str, object]) -> object:
+        """The value, formatted with or called with ``values``.
+
+        Args:
+            values: The values of the entries the value reads, by name.
+
+        Returns:
+            As ``eval`` does.
+        """
         if isinstance(self._value, str):
             return self._value.format(**values)
         if callable(self._value):
-            # The parameter names, read as inspect.getcallargs(self._value) did.
-            callargs = inspect.signature(
-                self._value, follow_wrapped=False, annotation_format=Format.FORWARDREF
-            ).bind()
-            callargs.apply_defaults()
-            args = {k: values.get(k, undefined) for k in callargs.arguments}
+            args = {k: values.get(k, undefined) for k in _parameter_names(self._value)}
             return self._value(**args)
         return None
 
@@ -204,3 +248,31 @@ class ConfiDelay:
             return f"<Delayed {self.eval()}>"
         except BaseException:  # noqa: BLE001  # a repr shows the raw value when eval fails
             return f"<Delayed {self._value}>"
+
+
+class DelayedEntryOption(click.ParamType[object]):
+    """The command-line option of an entry made from the values of others.
+
+    It reads its value as the entry those values make on this command line
+    does: a key in the format that the format's option gives. Click has the
+    others' values by then, in any order of the options: theirs are eager
+    (see ``create_click_cli``).
+    """
+
+    def __init__(self, delay: ConfiDelay, name: str) -> None:
+        self._delay = delay
+        self.name = name
+
+    @override
+    def convert(
+        self, value: object, param: click.Parameter | None, ctx: click.Context | None
+    ) -> object:
+        """Read the option's value, or fail the option.
+
+        Raises:
+            click.BadParameter: The entry cannot read the value.
+        """
+        entry = self._delay.compute({} if ctx is None else ctx.params)
+        # Only a delay that gives an entry makes an option.
+        option_type = click.types.convert_type(cast("ConfiEntry", entry).get_cli_type())
+        return option_type.convert(value, param, ctx)

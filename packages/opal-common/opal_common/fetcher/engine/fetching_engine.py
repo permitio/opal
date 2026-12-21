@@ -44,6 +44,7 @@ class FetchingEngine(BaseFetchingEngine):
         retry_config: dict[str, Any] | None = None,
         *,
         entry_guard: EntryFetchGuard | None = None,
+        quiet: bool = False,
     ) -> None:
         # The internal task queue (created at start_workers)
         self._queue: asyncio.Queue[tuple[FetchEvent, FetchResultCallback]] | None = None
@@ -64,6 +65,7 @@ class FetchingEngine(BaseFetchingEngine):
         # time in seconds before time out on adding a task to queue (when full)
         self._enqueue_timeout = enqueue_timeout
         self._retry_config = retry_config
+        self._quiet = quiet
 
     def start_workers(self) -> None:
         """Create the queue and its workers, unless they run already."""
@@ -98,6 +100,12 @@ class FetchingEngine(BaseFetchingEngine):
         By then handle_url has given up on it.
         """
         return self._callback_timeout
+
+    @property
+    @override
+    def quiet(self) -> bool:
+        """Whether the workers log a fetch that failed at DEBUG."""
+        return self._quiet
 
     @override
     async def __aenter__(self) -> Self:

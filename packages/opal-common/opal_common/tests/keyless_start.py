@@ -82,13 +82,13 @@ def print_config(
 ) -> subprocess.CompletedProcess[str]:
     """``print-config`` of the package's CLI in ``cwd``, after ``options``.
 
-    It runs with this process's environment plus ``settings``, but without the
-    folder of settings files (``OPAL_CONFIG_FILE_DIR``) the CLI would read.
+    It runs with ``settings`` and this process's environment, but without the
+    ``OPAL_*`` settings there: OPAL's images, where the tests run too, set some.
 
     Skips the test when ``package`` is not installed.
     """
     pytest.importorskip(f"{package}.cli")
-    env = {name: value for name, value in os.environ.items() if name != "OPAL_CONFIG_FILE_DIR"}
+    env = {name: value for name, value in os.environ.items() if not name.startswith("OPAL_")}
     env.update(settings)
     command = f"from {package}.cli import cli; cli()"
     return run(["-c", command, *options, "print-config"], env, cwd)

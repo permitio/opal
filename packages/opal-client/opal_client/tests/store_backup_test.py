@@ -7,9 +7,11 @@ that is never written shows only in the logs. aiofiles before 23.2.0 failed
 there on Python 3.12 and later: its NamedTemporaryFile read the ``delete``
 attribute that Python 3.12 took off the standard library's wrapper.
 
-An engine that lost its policies (it restarted, or the backup could not be
-loaded into it) exports none. The last backup is then kept until the engine
-has its policies again, even if the server's policy turns out to be empty.
+An engine that has no policies yet, or lost them (it restarted, or the backup
+could not be loaded into it), exports none. The last backup is then kept until
+the engine has its policies, even if the server's policy turns out to be empty.
+It is also kept while the engine has a part of a commit: one that is being
+written, or one that it did not take whole.
 """
 
 import asyncio
@@ -26,7 +28,9 @@ from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 
 EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]}}
@@ -34,16 +38,33 @@ EMPTY = {"policies": {}, "data": {}}
 
 
 class _Store(MockPolicyStoreClient):
-    """A store that exports ``content``, and refuses to load a backup while ``refusing``."""
+    """A store that exports ``content``, and refuses backups and bundles while ``refusing``.
+
+    It writes a bundle or a data entry, and exports, only once ``release`` is set.
+    """
 
     def __init__(self, content: object = EXPORT) -> None:
         super().__init__()
         self.content = content
         self.refusing = False
+        self.writing = asyncio.Event()
+        self.release = asyncio.Event()
+        self.release.set()
+
+    async def _answer(self) -> None:
+        self.writing.set()
+        await self.release.wait()
 
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+        await self._answer()
         await writer.write(json.dumps(self.content))
+
+    @override
+    async def set_policy_data(
+        self, policy_data: JsonableValue, path: str = "", transaction_id: str | None = None
+    ) -> None:
+        await self._answer()
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
@@ -53,7 +74,10 @@ class _Store(MockPolicyStoreClient):
 
     @override
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
-        pass
+        await self._answer()
+        if self.refusing:
+            msg = "the store refused a policy"
+            raise RuntimeError(msg)
 
 
 class _Fetcher:
@@ -90,6 +114,14 @@ def _client(
         offline_mode_enabled=True,
         store_backup_path=str(backup),
     )
+
+
+def _policy_updater(monkeypatch: pytest.MonkeyPatch, store: _Store) -> PolicyUpdater:
+    updater = PolicyUpdater(
+        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+    )
+    monkeypatch.setattr(updater, "_policy_fetcher", _Fetcher())
+    return updater
 
 
 def _content(backup: Path) -> object:
@@ -198,13 +230,11 @@ async def test_a_backup_that_could_not_be_loaded_is_kept_until_the_server_gave_a
     """The policy the server gives here is empty: that is then what the backup holds."""
     store = _Store(EMPTY)
     store.refusing = True
-    updater = PolicyUpdater(
-        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
-    )
-    monkeypatch.setattr(updater, "_policy_fetcher", _Fetcher())
+    updater = _policy_updater(monkeypatch, store)
     client = _client(store, good_backup, policy_updater=updater)
 
     await client.load_store_from_backup()
+    store.refusing = False
     await client.backup_store()
     kept = _content(good_backup)
     await updater.update_policy(None, force_full_update=False)
@@ -232,3 +262,228 @@ async def test_without_policy_updates_a_backup_that_could_not_be_loaded_is_repla
 
     assert kept == EXPORT
     assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_after_a_failed_load_the_servers_policy_without_its_data_does_not_replace_the_backup(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    store = _Store({"policies": {"rbac.rego": "package rbac"}, "data": {}})
+    store.refusing = True
+    updater = _policy_updater(monkeypatch, store)
+    data_updater = _DataUpdater()
+    client = _client(
+        store,
+        good_backup,
+        policy_updater=updater,
+        data_updater=cast("DataUpdater", data_updater),
+    )
+    await client.load_store_from_backup()
+    store.refusing = False
+
+    await updater.update_policy(None, force_full_update=False)
+    await client.backup_store()
+    kept = _content(good_backup)
+    data_updater.data_sources_loaded = True
+    await client.backup_store()
+
+    assert kept == EXPORT
+    assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_nothing_replaces_a_backup_that_could_not_be_loaded_when_no_updater_runs(
+    good_backup: Path,
+) -> None:
+    store = _Store(EMPTY)
+    store.refusing = True
+    client = _client(store, good_backup)
+
+    await client.load_store_from_backup()
+    await client.backup_store()
+
+    assert _content(good_backup) == EXPORT
+
+
+@pytest.mark.asyncio
+async def test_a_backup_is_not_replaced_while_a_commit_is_written(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    store = _Store({"policies": {"rbac.rego": "half of a commit"}, "data": {}})
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    store.release.clear()
+    update = asyncio.create_task(updater.update_policy(None, force_full_update=False))
+    await asyncio.wait_for(store.writing.wait(), timeout=10)
+
+    await client.backup_store()
+    kept = _content(good_backup)
+    store.release.set()
+    await update
+    await client.backup_store()
+
+    assert kept == EXPORT
+    assert _content(good_backup) == store.content
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_is_not_stored_whole_during_a_backup_leaves_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    class Updated(_Store):
+        """The engine refuses a part of a commit that comes after the backup began."""
+
+        @override
+        async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+            self.refusing = True
+            with pytest.raises(RuntimeError, match="refused a policy"):
+                await updater.update_policy(None, force_full_update=False)
+            await super().full_export(writer)
+
+    store = Updated({"policies": {"rbac.rego": "half of a commit"}, "data": {}})
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+
+    await client.backup_store()
+
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.asyncio
+async def test_after_a_commit_the_engine_refused_the_next_whole_one_is_backed_up(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    store = _Store({"policies": {"rbac.rego": "half of a commit"}, "data": {}})
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    store.refusing = True
+    with pytest.raises(RuntimeError, match="refused a policy"):
+        await updater.update_policy(None, force_full_update=False)
+
+    await client.backup_store()
+    kept = _content(good_backup)
+    store.refusing = False
+    await updater.update_policy(None, force_full_update=False)
+    await client.backup_store()
+
+    assert kept == EXPORT
+    assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_the_connection_turned_off_during_an_update_backs_up_the_whole_commit(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    updater = _policy_updater(monkeypatch, store)
+    client = _client(store, good_backup, policy_updater=updater)
+    store.release.clear()
+    updates = updater._policy_update_task = asyncio.create_task(updater.handle_policy_updates())
+    await updater.trigger_update_policy()
+    async with asyncio.timeout(10):
+        await store.writing.wait()
+        disabling = asyncio.create_task(client.disable_opal_server_connectivity())
+        while not updates.cancelling():  # noqa: ASYNC110  # nothing is set when it is cancelled
+            await asyncio.sleep(0.005)
+        store.release.set()
+        await disabling
+
+    assert _content(good_backup) == store.content
+
+
+@pytest.mark.parametrize("ending", ["stop", "disconnect"])
+@pytest.mark.parametrize("held", ["policy", "data", "export"])
+@pytest.mark.asyncio
+async def test_an_engine_that_does_not_answer_holds_no_stop_up(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path, held: str, ending: str
+) -> None:
+    monkeypatch.setattr("opal_client.client._LONGEST_LAST_WRITES_SECONDS", 0.1)
+    store = _Store({"policies": {"rbac.rego": "the new commit"}, "data": {}})
+    policy_updater = _policy_updater(monkeypatch, store)
+    data_updater = DataUpdater(
+        token="client-token", pubsub_url="ws://127.0.0.1:1/ws", policy_store=store
+    )
+    client = _client(store, good_backup, policy_updater=policy_updater, data_updater=data_updater)
+    tasks = asyncio.all_tasks()
+    store.release.clear()
+    if held == "policy":
+        policy_updater._policy_update_task = asyncio.create_task(
+            policy_updater.handle_policy_updates()
+        )
+        await policy_updater.trigger_update_policy()
+        policy_updater._tasks.add_task(asyncio.sleep(3600))  # a report that is being sent
+    elif held == "data":
+        await data_updater.callbacks_reporter.start()
+        entry = DataSourceEntry(url="", data={"bob": "viewer"}, dst_path="/users")
+        await data_updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
+
+    async with asyncio.timeout(10):
+        if held != "export":
+            await store.writing.wait()
+        with capture_logs() as logs:
+            if ending == "stop":
+                await client.stop_client_background_tasks()
+            else:
+                await client.disable_opal_server_connectivity()
+
+    assert store.writing.is_set()
+    assert [line for line in logs.text if "did not end within 0.1 seconds" in line]
+    assert asyncio.all_tasks() == tasks
+    assert _content(good_backup) == EXPORT
+    assert _files_beside(good_backup) == [good_backup.name]
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_gets_no_answer_leaves_a_stop_the_time_for_the_backup(
+    monkeypatch: pytest.MonkeyPatch, good_backup: Path
+) -> None:
+    clock = LoopClock()
+    store = _Store({"policies": {"rbac.rego": "package rbac"}, "data": {"users": {"bob": {}}}})
+    updater = DataUpdater(
+        token="client-token",
+        pubsub_url="ws://127.0.0.1:1/ws",
+        policy_store=store,
+        should_send_reports=True,
+    )
+    client = _client(store, good_backup, data_updater=updater)
+    reporting = asyncio.Event()
+
+    async def report(*_args: object, **_kwargs: object) -> None:
+        reporting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(updater.callbacks_reporter, "report_update_results", report)
+    entry = DataSourceEntry(url="", data={"bob": {}}, dst_path="/users")
+    await updater.trigger_data_update(DataUpdate(reason="a change", entries=[entry]))
+    async with asyncio.timeout(10):
+        await reporting.wait()
+    stopping = asyncio.create_task(client.stop_client_background_tasks())
+    await loop_turns()
+    assert not stopping.done()
+    clock.advance(5)
+    async with asyncio.timeout(10):
+        await stopping
+
+    assert _content(good_backup) == store.content
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_restarts_while_the_backup_is_loaded_does_not_connect_the_client(
+    good_backup: Path,
+) -> None:
+    """The client is to run without the server, and loads the backup again after the restart."""
+
+    class Restarted(_Store):
+        @override
+        async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+            client._on_engine_restart()
+
+    client = _client(Restarted(), good_backup)
+    client.opal_server_connectivity_disabled = True
+
+    await client.launch_policy_store_dependent_tasks()
+
+    assert client.opal_server_connectivity_disabled
+    assert not client._backup_loaded

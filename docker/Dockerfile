@@ -10,7 +10,7 @@ ARG PYTHON_VERSION=3.14
 
 # UV ------------------------------------------------
 # The uv that exports the images' lock from uv.lock at build time. The official image, pinned by
-# its index digest; the dev group of pyproject.toml pins the same uv version.
+# its index digest, which Dependabot's docker updates move.
 # ---------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
 

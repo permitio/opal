@@ -79,6 +79,8 @@ Deployment looks somewhat like this:
 
 The image runs gunicorn as the container's main process. On SIGTERM (`docker stop`, or Kubernetes stopping the pod), gunicorn stops taking new connections and gives its workers `GUNICORN_GRACEFUL_TIMEOUT` seconds (default `20`) to finish before it kills them. Keep it below the time your platform waits before it kills the container: on Kubernetes, `terminationGracePeriodSeconds` (30 by default) less the time a `preStop` hook takes. This variable is not prefixed with `OPAL_`, and the opal-client image reads it too.
 
+An opal-client that stops first finishes the update it is writing and, in offline mode, exports the last backup, for up to 10 seconds in all. Then it stops its inline policy engine, which gets 8 seconds to end. A client that is not in the middle of an update stops in about a second, and needs all of this only when its engine does not answer.
+
 ## <a name="run-client"></a> How to run OPAL Client
 
 Great! we have OPAL Server up and running. Let's continue and explains how to run OPAL Client.

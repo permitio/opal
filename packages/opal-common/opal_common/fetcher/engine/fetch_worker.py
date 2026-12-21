@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine  # noqa: TC002  # inspect.signature evaluates signatures at runtime
@@ -35,7 +36,8 @@ async def fetch_worker(
 
     Each fetch gets ``engine.fetch_timeout`` seconds; one that runs longer is
     stopped and reported to the engine's failure handlers, and the worker
-    takes the next event.
+    takes the next event. A fetch that fails is logged, at DEBUG when the
+    engine is quiet.
 
     Args:
         queue (asyncio.Queue): The Queue
@@ -60,7 +62,8 @@ async def fetch_worker(
             except TimeoutError as err:
                 if not deadline.expired():
                     raise
-                logger.warning(
+                logger.log(
+                    logging.DEBUG if engine.quiet else logging.WARNING,
                     "Fetch from %s did not complete within %s seconds; stopped it",
                     redact_url(event.url),
                     engine.fetch_timeout,
@@ -77,7 +80,11 @@ async def fetch_worker(
             # the fetch provider has logged the refusal, as a WARNING
             await _report_failure(engine, err, event)
         except Exception as err:
-            logger.exception("Failed to process fetch event")
+            logger.log(
+                logging.DEBUG if engine.quiet else logging.ERROR,
+                "Failed to process fetch event",
+                exc_info=True,
+            )
             await _report_failure(engine, err, event)
         finally:
             # Notify the queue that the "work item" has been processed.

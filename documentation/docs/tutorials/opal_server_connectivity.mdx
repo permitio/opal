@@ -77,7 +77,7 @@ Response:
 curl -X POST http://localhost:7000/opal-server/connectivity/disable
 ```
 
-This stops the policy and data updaters, disconnecting from the server. The policy store continues serving from its current state, and a backup is saved.
+This stops the policy and data updaters, disconnecting from the server. A commit that is being written to the policy store is written to its end first. The policy store continues serving from its current state, and with offline mode enabled a backup is saved, unless the policy store [has no whole policy](/getting-started/running-opal/run-opal-client/opa-runner-parameters#policy-store-backup). The commit and the backup get 10 seconds.
 
 Response:
 ```json
@@ -102,6 +102,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 If the inline OPA or Cedar agent process restarts (e.g., crash recovery), rehydration callbacks check the current connectivity state dynamically:
 
 - **Connectivity enabled**: Policies and data are refetched from the server. With offline mode enabled, the local backup is loaded first, so the server's state replaces it
-- **Connectivity disabled**: Only the local backup is loaded (if offline mode is enabled)
+- **Connectivity disabled**: Only the local backup is loaded (if offline mode is enabled). An OPA also gets the data updates that the client stored since the backup
+
+Until one of them has filled the engine again, [`GET /ready`](/tutorials/monitoring_opal#opal-client) answers 503.
 
 This ensures consistent behavior regardless of when the engine restarts relative to a connectivity toggle.

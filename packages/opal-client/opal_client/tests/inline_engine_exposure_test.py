@@ -24,6 +24,7 @@ how to bind it to loopback or turn on the engine's token check.
 import asyncio
 import contextlib
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -39,6 +40,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from click.testing import CliRunner
 from opal_client.config import OpalClientConfig, opal_client_config
 from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.engine.runner import (
@@ -51,6 +53,7 @@ from opal_client.engine.runner import (
     OpaRunner,
     PolicyEngineRunner,
     _EngineExitError,
+    engine_environment,
 )
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
@@ -216,6 +219,23 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
     assert os.environ["OPAL_CLIENT_TOKEN"] == DROPPED["OPAL_CLIENT_TOKEN"]
 
 
+def test_options_given_to_the_workers_do_not_reach_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``run`` puts the command line's options in the environment, for the workers it starts."""
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    settings = OpalClientConfig(prefix="OPAL_")
+    options = ["--client-token", "token-option", "--policy-store-auth-token", "store-option"]
+    result = CliRunner().invoke(settings.get_cli_object(), options)
+    assert result.exit_code == 0, result.output
+    before = engine_environment()
+
+    settings.export_options()
+
+    assert os.environ["OPAL_CLIENT_TOKEN"] == "token-option"
+    assert engine_environment() == before
+
+
 @pytest.mark.asyncio
 async def test_listed_names_reach_the_engine_anyway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -364,6 +384,23 @@ def test_an_option_the_cedar_agent_does_not_have_is_refused(
         _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG='{"files": ["policy.cedar"]}')
 
 
+@pytest.mark.parametrize(
+    "token",
+    [{}, {"authentication_token": None}, {"authentication_token": ""}],
+    ids=["left-out", "null", "empty"],
+)
+def test_a_cedar_agent_that_is_to_check_a_token_needs_one(
+    monkeypatch: pytest.MonkeyPatch, token: dict[str, str | None]
+) -> None:
+    """Without one cedar-agent answers anyone, and with an empty one an empty Authorization."""
+    options = json.dumps({"authentication": "token", **token})
+
+    with pytest.raises(
+        UnreadableSettingError, match=r"OPAL_INLINE_CEDAR_CONFIG .*: authentication_token \("
+    ):
+        _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG=options)
+
+
 def _other_address() -> str | None:
     """This machine's IPv4 address on its default route, if it has one.
 
@@ -399,7 +436,7 @@ def _health_status(host: str, port: int, timeout: float) -> int:
 
 @contextlib.contextmanager
 def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
-    """Runs the real opa with the argv the client builds for ``options``.
+    """Runs the real opa with the argv and the environment the client builds for ``options``.
 
     It runs on ``port`` instead of the configured one so that nothing else in the suite
     collides with it.
@@ -409,14 +446,15 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
     """
     (addr,) = _opa_addr_arguments(options)
     host = addr.removeprefix("--addr=").rpartition(":")[0]
-    arguments = [
-        f"--addr={host}:{port}" if arg == addr else arg
-        for arg in OpaRunner(options=options).get_arguments()
-    ]
+    runner = OpaRunner(options=options)
+    arguments = [f"--addr={host}:{port}" if arg == addr else arg for arg in runner.get_arguments()]
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
         process = subprocess.Popen(
-            [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT
+            [OPA_BINARY, *arguments],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=runner.get_environment(),
         )
         try:
             deadline = time.monotonic() + 10
@@ -519,6 +557,7 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
 
 
 EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
+_TLS_FILES = {"tls_cert_file": "/tls/opa.crt", "tls_private_key_file": "/tls/opa.key"}
 
 
 @pytest.mark.parametrize(
@@ -531,6 +570,10 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         {"addr": "opa.internal:8181"},
         {"addr": "https://0.0.0.0:8181"},
         {"addr": "0.0.0.0:8181", "authentication": "token"},
+        {"addr": "0.0.0.0:8181", "authentication": "tls"},
+        {"addr": "http://0.0.0.0:8181", "authentication": "tls", **_TLS_FILES},
+        {"addr": "127.0.0.1:9181,0.0.0.0:8181"},
+        {"addr": "https://0.0.0.0:443,http://:8181", "authentication": "tls", **_TLS_FILES},
     ],
     ids=[
         "port-only",
@@ -540,6 +583,10 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         "host-name",
         "https-all",
         "token-without-authorization",
+        "client-certificates-without-tls",
+        "client-certificates-on-plain-http",
+        "one-of-several",
+        "plain-http-besides-client-certificates",
     ],
 )
 def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
@@ -567,7 +614,8 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
         {"addr": "unix:///var/run/opa.sock"},
         {"addr": "0.0.0.0:8181", "authentication": "token", "authorization": "basic"},
         {"addr": "0.0.0.0:8181", "authorization": "basic"},
-        {"addr": "0.0.0.0:8181", "authentication": "tls"},
+        {"addr": "0.0.0.0:8181", "authentication": "tls", **_TLS_FILES},
+        {"addr": "127.0.0.1:8181,unix:///var/run/opa.sock"},
     ],
     ids=[
         "default",
@@ -579,6 +627,7 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(
         "token-with-authorization",
         "authorization",
         "client-certificates",
+        "several-local",
     ],
 )
 def test_opa_on_loopback_or_with_a_check_logs_no_warning(options: dict[str, str]) -> None:

@@ -77,7 +77,7 @@ async def _serving_with_statistics(
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     pubsub = make_pubsub()
-    stats = OpalStatistics(pubsub.endpoint)
+    stats = OpalStatistics(pubsub.endpoint, pubsub.worker_id)
     await stats.run()
     # The library annotates the callback as a Coroutine; it takes a coroutine function.
     remove_client = cast(Coroutine[Any, Any, None], stats.remove_client)
@@ -187,6 +187,21 @@ async def test_a_record_names_its_token_by_a_hash_of_its_sub(
             await _wait_for(lambda: _records(stats))
             [record] = _records(stats)
             assert record.reporter == _hash_of_sub(token)
+
+
+@pytest.mark.asyncio
+async def test_a_record_names_the_worker_its_connection_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever worker it names itself: the others drop it once that worker's keepalives stop."""
+    async with (
+        _serving_with_statistics(monkeypatch) as (host, pubsub, stats),
+        _peer(host, _token(peer_type="client")) as peer,
+    ):
+        await peer.client.publish([STATS], {**_record(0), "worker_id": "forged"})
+        await _wait_for(lambda: _records(stats))
+        [record] = _records(stats)
+        assert record.worker_id == pubsub.worker_id
 
 
 @pytest.mark.asyncio
@@ -308,6 +323,7 @@ async def test_with_authentication_off_the_limit_counts_every_connection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_other_topics_of_the_publish_get_the_data_as_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

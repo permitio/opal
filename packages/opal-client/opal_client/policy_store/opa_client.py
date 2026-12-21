@@ -1,9 +1,13 @@
 import asyncio
+import contextlib
 import functools
+import io
 import json
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager
+from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -14,7 +18,6 @@ from typing import (
 from urllib.parse import urlencode
 
 import aiohttp
-import dpath
 import jsonpatch
 from aiofiles.threadpool.text import (
     AsyncTextIOWrapper,  # noqa: TC002  # store method annotations are evaluated at runtime
@@ -26,19 +29,31 @@ from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
     JsonableValue,
 )
+from opal_client.policy_store.data_files import (
+    ABSENT,
+    DataChange,
+    DataFilesUpdate,
+    DataPath,
+    StoredDataFiles,
+    data_url_path,
+    parse_action_path,
+    parse_data_path,
+    read_data_files,
+    wrap_root_list,
+)
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
-from opal_common.http_utils import redact_sensitive_text
+from opal_common.http_utils import UnexpectedStatusError, redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
-from opal_common.schemas.policy import (  # noqa: TC002  # store method annotations are evaluated at runtime
-    DataModule,
-    PolicyBundle,
+from opal_common.schemas.policy import (
+    PolicyBundle,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
 from opal_common.schemas.store import StoreTransaction, TransactionType
+from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 from pydantic import (
     BaseModel,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
@@ -65,6 +80,8 @@ class _OAuthToken(TypedDict):
 
     token: str | None
     expires: float
+    #: Whether the OAuth server did not say how long the token is valid.
+    is_lifetime_assumed: bool
 
 
 def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
@@ -90,6 +107,57 @@ def affects_transaction[F: Callable[..., object]](func: F) -> F:
 #: error raised for it.
 _ERROR_REPLY_EXCERPT_LENGTH = 200
 
+#: How many changes of the data files go into one request.
+_CHANGES_PER_PATCH = 1000
+
+#: About how many bytes of JSON the changes of the data files in one request have. A larger change
+#: goes alone.
+_BYTES_PER_PATCH = 2**20
+
+#: Over this many bytes a request body is streamed: aiohttp writes a smaller one at once, which
+#: would hold the event loop.
+_STREAMED_BODY_BYTES = 2**20
+
+#: How long OPA may take to list the keys of a folder, for which it evaluates the rules in it.
+_KEYS_TIMEOUT_SECONDS = 30
+
+#: How long an OAuth token is used when the server leaves out ``expires_in``, which is optional.
+#: Short, so that the token is seldom sent after it expired, and long enough for the writes of an
+#: update to share one. If it expires sooner, OPA's 401 makes the client ask for a new one.
+_ASSUMED_TOKEN_LIFETIME_SECONDS = 60
+
+#: How long the OAuth server has to answer. A write to OPA holds the lock of its path meanwhile.
+_TOKEN_REQUEST_TIMEOUT_SECONDS = 30
+
+
+def _request_body(text: str) -> bytes | io.BytesIO:
+    """A request body as aiohttp takes it, streamed when it is large.
+
+    A stream is read once, so each attempt needs its own.
+    """
+    encoded = text.encode()
+    return io.BytesIO(encoded) if len(encoded) > _STREAMED_BODY_BYTES else encoded
+
+
+def _patch_batches(changes: Iterable[DataChange]) -> Iterator[list[tuple[DataChange, str]]]:
+    """The changes with their JSON-patch actions, in batches for one request each.
+
+    A batch is closed at ``_CHANGES_PER_PATCH`` changes, or before its actions would pass
+    ``_BYTES_PER_PATCH``.
+    """
+    batch: list[tuple[DataChange, str]] = []
+    size = 0
+    for change in changes:
+        action = json.dumps(change.as_patch_action())
+        if batch and (len(batch) == _CHANGES_PER_PATCH or size + len(action) > _BYTES_PER_PATCH):
+            yield batch
+            batch = []
+            size = 0
+        batch.append((change, action))
+        size += len(action) + 1
+    if batch:
+        yield batch
+
 
 def _error_reply_detail(body: str) -> object:
     """A policy store's error reply as the error raised for it shows it.
@@ -109,13 +177,31 @@ def _error_reply_detail(body: str) -> object:
     return text
 
 
+def _refused_for_package(response: Response) -> bool:
+    """Whether OPA refused the request since it protects the module's package.
+
+    From 1.23.3 on, it protects ``system`` and all below it from its Policy API.
+    """
+    return (
+        response.status_code == status.HTTP_400_BAD_REQUEST
+        and b"access to protected packages" in bytes(response.body)
+    )
+
+
+def _how_to_allow(package: str | None) -> str:
+    return (
+        f'add "{package}" to server.apis.policy.allowed_packages in the OPA configuration file '
+        "and restart OPA"
+    )
+
+
 async def _refuse_other_statuses(
     raw_response: aiohttp.ClientResponse, accepted_status_codes: list[int]
 ) -> None:
     """Accept the policy store's reply for its status.
 
     Raises:
-        ValueError: the reply's status is not one of
+        UnexpectedStatusError: the reply's status is not one of
             ``accepted_status_codes``. The message names the status and the
             reply: parsed when it is JSON, else the start of its text, whatever
             its content type and charset.
@@ -123,7 +209,7 @@ async def _refuse_other_statuses(
     if raw_response.status not in accepted_status_codes:
         error = _error_reply_detail(await raw_response.text(errors="replace"))
         msg = f"Policy store: unexpected status code: {raw_response.status}, error: {error}"
-        raise ValueError(msg)
+        raise UnexpectedStatusError(msg, raw_response.status)
 
 
 async def proxy_response_unless_invalid(
@@ -132,11 +218,59 @@ async def proxy_response_unless_invalid(
     """The policy store's reply, proxied.
 
     Raises:
-        ValueError: the reply's status is not one of
+        UnexpectedStatusError: the reply's status is not one of
             ``accepted_status_codes``.
     """
     await _refuse_other_statuses(raw_response, accepted_status_codes)
     return await proxy_response(raw_response)
+
+
+async def _read_token_reply(reply: aiohttp.ClientResponse) -> _OAuthToken:
+    """The token in the OAuth server's reply.
+
+    Raises:
+        UnexpectedStatusError: the status is an error.
+        aiohttp.ClientPayloadError: the reply has no token in it, which may pass.
+
+    The messages leave the reply out, since it may hold a token or the client's credentials.
+    """
+    msg = (
+        "The OAuth server set in OPAL_POLICY_STORE_AUTH_OAUTH_SERVER gave no access token: "
+        f"it answered with status {reply.status}"
+    )
+    if not reply.ok:
+        logger.warning(msg)
+        raise UnexpectedStatusError(msg, reply.status)
+
+    try:
+        content = json.loads(await reply.read())
+    except ValueError:
+        content = None
+    token = content.get("access_token") if isinstance(content, dict) else None
+    if not isinstance(content, dict) or not isinstance(token, str) or not token:
+        msg = f"{msg}, without an access_token in a JSON object"
+        raise aiohttp.ClientPayloadError(msg)
+
+    try:
+        # some servers send the number as a string
+        lifetime = float(content["expires_in"])
+    except KeyError, TypeError, ValueError:
+        logger.info(
+            "got access_token with no lifetime, using it for {} seconds",
+            _ASSUMED_TOKEN_LIFETIME_SECONDS,
+        )
+        return {
+            "token": token,
+            "expires": time.time() + _ASSUMED_TOKEN_LIFETIME_SECONDS,
+            "is_lifetime_assumed": True,
+        }
+    logger.info("got access_token, expires in {:.0f} seconds", lifetime)
+    return {
+        "token": token,
+        # refresh token before it expires, lets subtract 10 seconds
+        "expires": time.time() + lifetime - 10,
+        "is_lifetime_assumed": False,
+    }
 
 
 class OpaTransactionLogState:
@@ -157,6 +291,10 @@ class OpaTransactionLogState:
         self._num_failed_policy_transactions = 0
         self._num_successful_data_transactions = 0
         self._num_failed_data_transactions = 0
+        # whether a transaction of each kind succeeded, or the backup was loaded, since the engine
+        # last started
+        self._engine_has_policy = False
+        self._engine_has_data = False
         self._last_policy_transaction: StoreTransaction | None = None
         self._last_failed_policy_transaction: StoreTransaction | None = None
         self._last_data_transaction: StoreTransaction | None = None
@@ -174,16 +312,26 @@ class OpaTransactionLogState:
 
     @property
     def policy_ready(self) -> bool:
-        """Whether a policy transaction has succeeded."""
-        return self._num_successful_policy_transactions > 0
+        """Whether the engine got a policy since it started, by a transaction or a backup."""
+        return self._engine_has_policy
 
     @property
     def ready(self) -> bool:
-        """Whether a policy transaction succeeded, and a data one unless data updates are off."""
+        """Whether the engine got a policy, and data unless data updates are off."""
         is_ready: bool = self.policy_ready and (
-            self._data_updater_disabled or self._num_successful_data_transactions > 0
+            self._data_updater_disabled or self._engine_has_data
         )
         return is_ready
+
+    def forget_ready(self) -> None:
+        """Notes that the engine starts again, without policy and data."""
+        self._engine_has_policy = False
+        self._engine_has_data = False
+
+    def note_loaded_backup(self) -> None:
+        """Notes that the engine has the policy and data of the backup."""
+        self._engine_has_policy = True
+        self._engine_has_data = True
 
     @property
     def engine_reachable(self) -> bool:
@@ -290,6 +438,7 @@ class OpaTransactionLogState:
             if transaction.success:
                 self._last_policy_transaction = transaction
                 self._num_successful_policy_transactions += 1
+                self._engine_has_policy = True
             else:
                 self._last_failed_policy_transaction = transaction
                 self._num_failed_policy_transactions += 1
@@ -299,6 +448,7 @@ class OpaTransactionLogState:
             if transaction.success:
                 self._last_data_transaction = transaction
                 self._num_successful_data_transactions += 1
+                self._engine_has_data = True
             else:
                 self._last_failed_data_transaction = transaction
                 self._num_failed_data_transactions += 1
@@ -309,13 +459,14 @@ class OpaTransactionLogPolicyWriter:
 
     def __init__(
         self,
-        policy_store: BasePolicyStoreClient,
+        policy_store: OpaClient,
         policy_id: str,
         policy_template: str,
     ) -> None:
         self._store = policy_store
         self._policy_id = policy_id
         self._policy_template = policy_template
+        self._is_refused = False
 
     @staticmethod
     def _format_with_json(template: str, **kwargs: object) -> str:
@@ -323,7 +474,7 @@ class OpaTransactionLogPolicyWriter:
         return template.format(**encoded)
 
     async def persist(self, state: OpaTransactionLogState) -> Response | None:
-        """Renders the policy template with the current state, and writes it to OPA."""
+        """Renders the policy template with the current state, and tries once to write it to OPA."""
         logger.info(
             "persisting health check policy: ready={ready}, healthy={healthy}",
             ready=state.ready,
@@ -350,7 +501,25 @@ class OpaTransactionLogPolicyWriter:
             transaction_data_statistics=state.transaction_data_statistics,
             transaction_policy_statistics=state.transaction_policy_statistics,
         )
-        return await self._store.set_policy(policy_id=self._policy_id, policy_code=policy_code)
+        # set_policy would repeat the write with a state that can be out of date by then
+        response = await self._store._put_policy(self._policy_id, policy_code)  # noqa: SLF001
+        if response is None or response.status_code == status.HTTP_200_OK:
+            self._is_refused = False
+        elif not self._is_refused:
+            # once, and not again at each transaction
+            self._is_refused = True
+            advice = (
+                f". To let OPA take it, {_how_to_allow(get_rego_package(policy_code))}"
+                if _refused_for_package(response)
+                else ""
+            )
+            logger.error(
+                "OPA refused the health check policy, so data.system.opal is missing or out of "
+                "date: {answer}{advice}",
+                answer=_error_reply_detail(bytes(response.body).decode()),
+                advice=advice,
+            )
+        return response
 
 
 def _list_index(document: list[Any], segment: str, *, allow_append: bool) -> int:
@@ -369,8 +538,8 @@ def _set_in_document(document: dict[str, Any], segments: list[str], value: objec
     """Writes ``value`` at ``segments`` the way OPA's PUT /v1/data does.
 
     A missing parent becomes an object; a numeric segment indexes only
-    an existing list, within its length (or appends at its length). No
-    list is created or grown to reach an index.
+    an existing list, within its length, and the value goes before the
+    item that is there. No list is created or grown to reach an index.
     """
     parent: Any = document
     for segment in segments[:-1]:
@@ -387,14 +556,14 @@ def _set_in_document(document: dict[str, Any], segments: list[str], value: objec
         parent[last] = value
         return
     if isinstance(parent, list):
-        index = _list_index(parent, last, allow_append=True)
-        if index == len(parent):
-            parent.append(value)
-        else:
-            parent[index] = value
+        parent.insert(_list_index(parent, last, allow_append=True), value)
         return
     msg = f"'{last}' is under a value that is not a document"
     raise ValueError(msg)
+
+
+def _json_pointer(path: DataPath) -> str:
+    return "".join(f"/{key.replace('~', '~0').replace('/', '~1')}" for key in path)
 
 
 class OpaStaticDataCache:
@@ -405,10 +574,13 @@ class OpaStaticDataCache:
 
     def __init__(self) -> None:
         self._root_data: dict[str, Any] = {}
+        #: Whether the client wrote to OPA yet, be it to delete all data.
+        self.is_written = False
 
     def set(self, path: str, data: object) -> None:
         """Write ``data`` at ``path`` of the copy, as OPA's PUT /v1/data does."""
-        segments = [segment for segment in (path or "").split("/") if segment]
+        self.is_written = True
+        segments = list(parse_data_path(path))
         if not segments:
             assert isinstance(data, dict), ValueError("Setting root document must be a dict")  # noqa: S101  # existing guard, kept
             self._root_data = data.copy()
@@ -424,12 +596,16 @@ class OpaStaticDataCache:
 
     def patch(self, path: str, actions: list[dict[str, Any]]) -> None:
         """Apply the JSON-patch ``actions``, as OPA was sent them, at ``path`` of the copy."""
-        parent = path.rstrip("/")
+        self.is_written = True
         patch = jsonpatch.JsonPatch(
-            [{**action, "path": f"{parent}{action['path']}"} for action in actions]
+            [
+                {**action, "path": _json_pointer(parse_action_path(path, action.get("path", "")))}
+                for action in actions
+            ]
         )
         try:
-            patch.apply(self._root_data, in_place=True)
+            # an action on the root makes a new document, also in place
+            self._root_data = patch.apply(self._root_data, in_place=True)
         except (jsonpatch.JsonPatchException, jsonpatch.JsonPointerException) as e:
             # OPA took the patch, so the copy differs from OPA's data already
             logger.warning(
@@ -440,10 +616,18 @@ class OpaStaticDataCache:
 
     def delete(self, path: str) -> None:
         """Delete ``path`` from the copy, or all of it for the root."""
-        if not path or path == "/":
+        self.is_written = True
+        keys = parse_data_path(path)
+        if not keys:
             self._root_data = {}
-        else:
-            dpath.delete(self._root_data, path)
+            return
+        patch = jsonpatch.JsonPatch([{"op": "remove", "path": _json_pointer(keys)}])
+        # a bundle that is stored again deletes again what it deleted before it failed, and a path
+        # under a string is a TypeError
+        with contextlib.suppress(
+            jsonpatch.JsonPatchException, jsonpatch.JsonPointerException, TypeError
+        ):
+            patch.apply(self._root_data, in_place=True)
 
     def get_data(self) -> dict[str, Any]:
         """Return the copy of OPA's static data."""
@@ -493,12 +677,23 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self._opa_url = f"{base_url}/v1"
         self._policy_version: str | None = None
         self._lock = asyncio.Lock()
+        self._data_files = StoredDataFiles()
+        # Held by path while data is written, so that a bundle's changes to the data files are
+        # worked out and written with no data update in between
+        self._data_lock = HierarchicalLock()
+        self._policy_updater_enabled = policy_updater_enabled
         self._token = opa_auth_token
         self._auth_type: PolicyStoreAuth = auth_type
         self._oauth_client_id = oauth_client_id
         self._oauth_client_secret = oauth_client_secret
         self._oauth_server = oauth_server
-        self._oauth_token_cache: _OAuthToken = {"token": None, "expires": 0}
+        self._oauth_token_cache: _OAuthToken = {
+            "token": None,
+            "expires": 0,
+            "is_lifetime_assumed": False,
+        }
+        # the request for a new token that each request to OPA in need of one waits for
+        self._oauth_token_request: asyncio.Task[str | None] | None = None
         self._tls_client_cert = tls_client_cert
         self._tls_client_key = tls_client_key
         self._tls_ca = tls_ca
@@ -519,6 +714,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         )
         # as long as this is null, persisting transaction log to OPA is disabled
         self._transaction_state_writer: OpaTransactionLogPolicyWriter | None = None
+        # one write at a time, so that an older state does not replace a newer one
+        self._transaction_state_lock = asyncio.Lock()
+        self._engine_restarts = 0
 
         self._policy_data_cache: OpaStaticDataCache | None = None
         if cache_policy_data:
@@ -578,6 +776,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         async with aiohttp.ClientSession(
             trust_env=True,
+            timeout=aiohttp.ClientTimeout(total=_TOKEN_REQUEST_TIMEOUT_SECONDS),
         ) as session:
             try:
                 async with session.post(
@@ -589,17 +788,14 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
                     auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
                 ) as oauth_response:
-                    response = await oauth_response.json()
-                    logger.info("got access_token, expires in {} seconds", response["expires_in"])
-
-                    return {
-                        # refresh token before it expires, lets subtract 10 seconds
-                        "expires": time.time() + response["expires_in"] - 10,
-                        "token": response["access_token"],
-                    }
-            except aiohttp.ClientError as e:
+                    return await _read_token_reply(oauth_response)
+            except (aiohttp.ClientError, TimeoutError) as e:
                 logger.warning("OAuth server connection error: {err}", err=describe_error(e))
                 raise
+
+    async def _renew_oauth_token(self) -> str | None:
+        self._oauth_token_cache = await self._get_oauth_token()
+        return self._oauth_token_cache["token"]
 
     async def _get_auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -608,15 +804,45 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers.update({"Authorization": f"Bearer {self._token}"})
 
         elif self._auth_type == PolicyStoreAuth.OAUTH:
-            if (
-                self._oauth_token_cache["token"] is None
-                or time.time() > self._oauth_token_cache["expires"]
-            ):
-                self._oauth_token_cache = await self._get_oauth_token()
+            token = self._oauth_token_cache["token"]
+            if token is None or time.time() > self._oauth_token_cache["expires"]:
+                if self._oauth_token_request is None or self._oauth_token_request.done():
+                    self._oauth_token_request = asyncio.create_task(self._renew_oauth_token())
+                token = await asyncio.shield(self._oauth_token_request)
 
-            headers.update({"Authorization": f"Bearer {self._oauth_token_cache['token']}"})
+            headers.update({"Authorization": f"Bearer {token}"})
 
         return headers
+
+    def _opa_session(self) -> aiohttp.ClientSession:
+        """A session for a request to OPA with the headers of ``_get_auth_headers``."""
+        return aiohttp.ClientSession(trust_env=True, middlewares=(self._renew_refused_token,))
+
+    async def _renew_refused_token(
+        self, request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+    ) -> aiohttp.ClientResponse:
+        """Sends a request, and once more with a new token if OPA answers 401 to its OAuth token.
+
+        Only for a token whose lifetime is not known, which may have expired. Any other that OPA
+        refuses would be refused again.
+        """
+        response = await handler(request)
+        # aiohttp leaves the token out of a request that was redirected to another host, which has
+        # no such header then, or one with the credentials for that host
+        refused = request.headers.get("Authorization", "")
+        if (
+            response.status != status.HTTP_401_UNAUTHORIZED
+            or not refused.startswith("Bearer ")
+            or not self._oauth_token_cache["is_lifetime_assumed"]
+        ):
+            return response
+        response.release()
+        # unless another request has got a new one since
+        if refused == f"Bearer {self._oauth_token_cache['token']}":
+            logger.info("OPA refused the access_token, whose lifetime is not known")
+            self._oauth_token_cache["token"] = None
+        request.headers.update(await self._get_auth_headers())
+        return await handler(request)
 
     @override
     @affects_transaction
@@ -627,6 +853,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         policy_code: str,
         transaction_id: str | None = None,
     ) -> Response | None:
+        return await self._put_policy(policy_id, policy_code)
+
+    async def _put_policy(self, policy_id: str, policy_code: str) -> Response | None:
+        """Write a policy module, with one try."""
         # ignore explicitly configured paths
         if should_ignore_path(policy_id, opal_client_config.POLICY_STORE_POLICY_PATHS_TO_IGNORE):
             logger.info(
@@ -634,15 +864,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 policy_id,
             )
             return None
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
                 async with session.put(
                     f"{self._opa_url}/policies/{policy_id}",
-                    data=policy_code,
+                    data=_request_body(policy_code),
                     headers={"content-type": "text/plain", **headers},
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -662,9 +890,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     @retry(**RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -683,9 +909,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**RETRY_CONFIG)
     async def get_policies(self) -> dict[str, str]:
         """Return the policy modules in OPA by id, without OPA's own and the health check."""
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -715,9 +939,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             )
             return None
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -730,6 +952,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                         opa_response,
                         accepted_status_codes=[
                             status.HTTP_200_OK,
+                            # No point in immediate retry: another module still needs it, or OPA
+                            # protects its package
+                            status.HTTP_400_BAD_REQUEST,
                             status.HTTP_404_NOT_FOUND,
                         ],
                     )
@@ -786,7 +1011,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         Failed operations are tried again at the end (recursively). This
         overcomes issues of misordering (e.g. setting a renamed policy before
-        deleting the old one, or setting a policy before its dependencies)
+        deleting the old one, or setting a policy before its dependencies, or
+        deleting one before the policies that use it)
         """
         while True:
             failed_ops: list[Callable[[], Awaitable[Response | None]]] = []
@@ -816,10 +1042,28 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
             ops = failed_ops  # retry failed ops
 
+    async def _set_module(self, module_id: str, code: str) -> Response | None:
+        """Write a module; if OPA refuses it for its package, the answer says what to do."""
+        response = await self.set_policy(policy_id=module_id, policy_code=code)
+        if response is None or not _refused_for_package(response):
+            return response
+        package = get_rego_package(code)
+        return Response(
+            status_code=response.status_code,
+            content=f"OPA protects the package of the policy module {module_id} (package "
+            f"{package}) from its Policy API. Load the module when OPA starts (for the inline "
+            'OPA, "files" in OPAL_INLINE_OPA_CONFIG) and list it in '
+            f"OPAL_POLICY_STORE_POLICY_PATHS_TO_IGNORE, or {_how_to_allow(package)}",
+        )
+
     async def _delete_bundle_module(self, module_id: str) -> Response | None:
         """Delete a module a bundle no longer has; one OPA does not have is deleted already."""
         response = await self.delete_policy(policy_id=module_id)
-        if response is not None and response.status_code == status.HTTP_404_NOT_FOUND:
+        if response is None or response.status_code == status.HTTP_404_NOT_FOUND:
+            return None
+        if _refused_for_package(response):
+            # OPA takes no such module from a bundle, so it is one that OPA loaded when it started
+            logger.info("OPA keeps the policy module {}, which it loaded at its start", module_id)
             return None
         return response
 
@@ -830,15 +1074,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         async with self._lock:
             # save bundled policy *static* data into store
-            for module in BundleUtils.sorted_data_modules_to_load(bundle):
-                await self._set_policy_data_from_bundle_data_module(module, bundle_hash=bundle.hash)
+            await self._store_data_files(bundle)
 
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
                 [
-                    functools.partial(
-                        self.set_policy, policy_id=module.path, policy_code=module.rego
-                    )
+                    functools.partial(self._set_module, module.path, module.rego)
                     for module in BundleUtils.sorted_policy_modules_to_load(bundle)
                 ]
                 + [
@@ -851,24 +1092,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             )
 
             # save policy version (hash) into store
+            self._data_files.bundle_stored()
             self._policy_version = bundle.hash
 
     async def _set_policies_from_delta_bundle(self, bundle: PolicyBundle) -> None:
         async with self._lock:
             # save bundled policy *static* data into store
-            for module in BundleUtils.sorted_data_modules_to_load(bundle):
-                await self._set_policy_data_from_bundle_data_module(module, bundle_hash=bundle.hash)
-
-            # remove static policy data from store
-            for module_id in BundleUtils.sorted_data_modules_to_delete(bundle):
-                await self.delete_policy_data(path=self._safe_data_module_path(str(module_id)))
+            await self._store_data_files(bundle)
 
             await OpaClient._attempt_operations_with_postponed_failure_retry(
                 # save bundled policies into store
                 [
-                    functools.partial(
-                        self.set_policy, policy_id=module.path, policy_code=module.rego
-                    )
+                    functools.partial(self._set_module, module.path, module.rego)
                     for module in BundleUtils.sorted_policy_modules_to_load(bundle)
                 ]
                 + [
@@ -879,6 +1114,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             )
 
             # save policy version (hash) into store
+            self._data_files.bundle_stored()
             self._policy_version = bundle.hash
 
     @classmethod
@@ -891,26 +1127,252 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         return path
 
-    async def _set_policy_data_from_bundle_data_module(
-        self, module: DataModule, bundle_hash: str | None = None
-    ) -> Response | None:
-        module_path = self._safe_data_module_path(module.path)
+    async def _store_data_files(self, bundle: PolicyBundle) -> None:
+        """Writes what a bundle changes in the data files, and leaves the data of others."""
+        # parsing large files takes long: not on the event loop, nor while data updates wait
+        files = await asyncio.to_thread(read_data_files, bundle)
+        updates = self._data_files.take(bundle, files)
+        while (update := await asyncio.to_thread(next, updates, None)) is not None:
+            await self._store_data_files_at(update)
+        self._data_files.data_stored()
+
+    @retry(**RETRY_CONFIG)
+    async def _store_data_files_at(self, update: DataFilesUpdate) -> None:
+        path = update.path
+        async with self._lock_data(path):
+            # The folders asked about, and whether OPA lacked them, so that they were written whole
+            folders: dict[DataPath, bool] = {}
+            if self._data_files.may_be_absent(update) and await self._store_if_absent(
+                update, path, folders
+            ):
+                return
+            keys = await self._read_unknown_keys(path) if update.is_new else {}
+            # OPA has the folder, which others made: only OPA can tell which keys are new there
+            present = await self._read_present_keys(update) if path in folders else {}
+            changes = await asyncio.to_thread(self._data_files.changes, update, keys, present)
+            if changes != [DataChange(path, update.document)]:
+                await self._store_changes(update, changes, folders)
+                return
+            with self._files_write([path]):
+                if update.document is ABSENT:
+                    await self._delete_data(data_url_path(path))
+                else:
+                    await self._put_data(data_url_path(path), update.document)
+
+    async def _read_unknown_keys(self, path: DataPath) -> dict[str, Any]:
+        """The keys that OPA has at ``path``, each with those under it, where not all are known."""
+        if not self._data_files.has_unknown_keys(path):
+            return {}
+        found = await self._get_keys(
+            path,
+            consequence="older data may stay there, next to the data files' and that of data "
+            "updates",
+        )
+        if found is None:
+            return {}
+        return {key: await self._read_unknown_keys((*path, key)) for key in found[path]}
+
+    async def _read_present_keys(self, update: DataFilesUpdate) -> dict[DataPath, frozenset[str]]:
+        """The keys that OPA has where the files bring objects that are new there.
+
+        An object that OPA lacks is then written whole: OPA would refuse its values one by one, as
+        it lacks their folder. It asks one level at a time, in one query for each.
+        """
+        present: dict[DataPath, frozenset[str]] = {}
+        found: dict[DataPath, list[str]] | None = None
+        while folders := await asyncio.to_thread(self._data_files.folders_to_ask, update, found):
+            found = await self._get_keys(
+                update.path,
+                [folder[len(update.path) :] for folder in folders],
+                consequence="the data files' new objects there are written value by value, which "
+                "takes long for large ones",
+            )
+            if found is None:
+                break
+            present.update((folder, frozenset(keys)) for folder, keys in found.items())
+        return present
+
+    async def _get_keys(
+        self, path: DataPath, folders: Sequence[DataPath] = ((),), *, consequence: str
+    ) -> dict[DataPath, list[str]] | None:
+        """The keys that OPA has in folders at ``path`` or under it, those of rules too.
+
+        Args:
+            path: The path of the folders.
+            folders: Their paths under ``path``, all of one length.
+            consequence: What follows when OPA cannot tell, for the warning that says so.
+
+        Returns:
+            The keys by the path of their folder, none for a folder that OPA lacks, or None when
+            OPA cannot tell.
+        """
+        above = "".join(f"[{json.dumps(key)}]" for key in path)
+        under = "".join(f"[input[i][{index}]]" for index in range(len(folders[0])))
+        query: dict[str, object] = {"query": f"_ = data{above}{under}[key]"}
+        if under:
+            query["input"] = folders
+        async with self._opa_session() as session:
+            try:
+                headers = await self._get_auth_headers()
+                headers["Content-Type"] = "application/json"
+                async with session.post(
+                    f"{self._opa_url}/query",
+                    data=_request_body(json.dumps(query)),
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=_KEYS_TIMEOUT_SECONDS),
+                    **self._ssl_context_kwargs,
+                ) as opa_response:
+                    await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
+                    result = (await opa_response.json()).get("result", [])
+            except (TimeoutError, UnexpectedStatusError) as e:
+                # 500 is the answer when a rule at the path fails, so trying again would not help
+                if getattr(e, "status", 0) > status.HTTP_500_INTERNAL_SERVER_ERROR:
+                    raise
+                logger.warning(
+                    "OPA did not tell which keys it has under {path}, so {consequence}: {err}",
+                    path=data_url_path(path) or "/",
+                    consequence=consequence,
+                    err=describe_error(e),
+                )
+                return None
+            except aiohttp.ClientError as e:
+                logger.warning("Opa connection error: {err}", err=describe_error(e))
+                raise
+        found: dict[DataPath, list[str]] = {(*path, *folder): [] for folder in folders}
+        for row in result:
+            # those of a list are numbers
+            if isinstance(row["key"], str):
+                found[(*path, *folders[row.get("i", 0)])].append(row["key"])
+        return found
+
+    @contextlib.contextmanager
+    def _files_write(self, paths: Sequence[DataPath]) -> Generator[None]:
+        """Notes that the data files wrote at the paths, also when OPA's answer was lost."""
         try:
-            module_data = json.loads(module.data)
-            return await self.set_policy_data(
-                policy_data=module_data,
-                path=module_path,
-            )
-        except aiohttp.ClientError as e:
-            logger.warning("Opa connection error: {err}", err=describe_error(e))
+            yield
+        except UnexpectedStatusError as e:
+            if e.status < status.HTTP_500_INTERNAL_SERVER_ERROR:
+                # OPA refused the request, and took nothing of it
+                paths = ()
             raise
-        except json.JSONDecodeError as e:
-            logger.warning(
-                "bundle contains non-json data module: {module_path}",
-                err=describe_error(e),
-                module_path=module_path,
-                bundle_hash=bundle_hash,
-            )
+        finally:
+            for path in paths:
+                self._data_files.files_wrote(path)
+
+    async def _store_changes(
+        self, update: DataFilesUpdate, all_changes: list[DataChange], folders: dict[DataPath, bool]
+    ) -> None:
+        """Writes changes of the data files among data that others wrote."""
+        patched = (change for change in all_changes if not change.only_if_absent)
+        for batch in _patch_batches(patched):
+            # the others went with a folder that was written whole
+            kept = [
+                (change, action)
+                for change, action in batch
+                if not self._is_under(change.path, folders)
+            ]
+            if not kept:
+                continue
+            changes = [change for change, _action in kept]
+            try:
+                await self._patch_changes(changes, [action for _change, action in kept])
+            except UnexpectedStatusError as e:
+                if e.status != status.HTTP_404_NOT_FOUND:
+                    raise
+                # OPA took none of them, since it lacks a folder of one, or a key to remove
+                for change in changes:
+                    if change.value is ABSENT:
+                        await self._remove_if_there(change)
+                    else:
+                        await self._store_with_folders(update, change, folders)
+        for change in all_changes:
+            if change.only_if_absent:
+                await self._store_with_folders(update, change, folders)
+
+    @staticmethod
+    def _is_under(path: DataPath, folders: dict[DataPath, bool]) -> bool:
+        """Whether the path is under one of the folders that were written whole."""
+        return any(folders.get(path[:end]) for end in range(len(path)))
+
+    async def _patch_changes(
+        self, changes: Sequence[DataChange], actions: Sequence[str] | None = None
+    ) -> None:
+        """Writes the changes in one request, with their JSON-patch actions if encoded already."""
+        if actions is None:
+            actions = [json.dumps(change.as_patch_action()) for change in changes]
+        with self._files_write([change.path for change in changes]):
+            await self._patch_data("", f"[{','.join(actions)}]")
+        for change in changes:
+            self._copy_change(change)
+
+    def _copy_change(self, change: DataChange) -> None:
+        if self._policy_data_cache is None:
+            return
+        if change.value is ABSENT:
+            self._policy_data_cache.delete(data_url_path(change.path))
+        else:
+            # a copy, since later writes change it in place
+            self._policy_data_cache.set(data_url_path(change.path), deepcopy(change.value))
+
+    async def _remove_if_there(self, change: DataChange) -> None:
+        try:
+            await self._patch_changes([change])
+        except UnexpectedStatusError as e:
+            if e.status != status.HTTP_404_NOT_FOUND:
+                raise
+            # OPA may have removed it in an attempt whose answer was lost
+            self._copy_change(change)
+
+    async def _store_with_folders(
+        self, update: DataFilesUpdate, change: DataChange, folders: dict[DataPath, bool]
+    ) -> None:
+        """Writes a change, or the outermost folder above it that OPA lacks, whole."""
+        path = update.path
+        try:
+            for end in range(len(update.path), len(change.path)):
+                path = change.path[:end]
+                if await self._store_if_absent(update, path, folders):
+                    return
+            path = change.path
+            if change.only_if_absent:
+                await self._store_if_absent(update, path, folders)
+            else:
+                await self._patch_changes([change])
+        except UnexpectedStatusError as e:
+            if e.status != status.HTTP_404_NOT_FOUND or path == update.path:
+                raise
+            # others put a value there that is no object, so that it can hold no key
+            folder = path[:-1]
+            with self._files_write([folder]):
+                await self._put_data(data_url_path(folder), update.value_at(folder))
+            folders[folder] = True
+
+    async def _store_if_absent(
+        self, update: DataFilesUpdate, path: DataPath, folders: dict[DataPath, bool]
+    ) -> bool:
+        """Writes all that the data files have at ``path``, and returns whether OPA lacked it."""
+        if path not in folders:
+            url_path = data_url_path(path)
+            # Empty first: if the answer is lost, it is not known whether others have the folder,
+            # but then nothing in it is the files'
+            try:
+                response = await self._put_data(url_path, {}, only_if_absent=True)
+            except BaseException:
+                self._data_files.may_be_lost(update)
+                raise
+            folders[path] = response.status_code != status.HTTP_304_NOT_MODIFIED
+            if folders[path]:
+                with self._files_write([path]):
+                    await self._put_data(url_path, update.value_at(path))
+        return folders[path]
+
+    def _lock_data(self, path: DataPath) -> AbstractAsyncContextManager[object]:
+        return self._data_lock.lock(data_url_path(path))
+
+    def _note_data_update(self, path: DataPath) -> None:
+        # without policy updates there are no data files that the data could be among
+        if self._policy_updater_enabled:
+            self._data_files.others_wrote(path)
 
     @override
     @affects_transaction
@@ -922,24 +1384,31 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         transaction_id: str | None = None,
     ) -> Response:
         path = self._safe_data_module_path(path)
+        keys = parse_data_path(path)
+        # in a thread: a large document takes seconds
+        data = await asyncio.to_thread(
+            policy_store_json, policy_data if keys else wrap_root_list(policy_data)
+        )
+        async with self._lock_data(keys):
+            response = await self._put_data(path, data)
+            self._note_data_update(keys)
+            return response
 
-        # in OPA, the root document must be an object, so we must wrap list values
-        if not path and isinstance(policy_data, list):
-            logger.warning(
-                "OPAL client was instructed to put a list on OPA's root document. In OPA the "
-                "root document must be an object so the original value was wrapped."
-            )
-            policy_data = {"items": policy_data}
+    async def _put_data(self, path: str, data: object, *, only_if_absent: bool = False) -> Response:
+        """Puts ``data`` in place of all that OPA has at ``path``.
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        Or, with ``only_if_absent``, where it has nothing: otherwise its status is 304.
+        """
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
-                data = json.dumps(policy_store_json(policy_data))
+                headers["Content-Type"] = "application/json"
+                if only_if_absent:
+                    headers["If-None-Match"] = "*"
+                body = json.dumps(data)
                 async with session.put(
                     f"{self._opa_url}/data{path}",
-                    data=data,
+                    data=_request_body(body),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -950,8 +1419,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                             status.HTTP_304_NOT_MODIFIED,
                         ],
                     )
-                    if self._policy_data_cache:
-                        self._policy_data_cache.set(path, json.loads(data))
+                    is_written = response.status_code != status.HTTP_304_NOT_MODIFIED
+                    if self._policy_data_cache and is_written:
+                        self._policy_data_cache.set(path, json.loads(body))
                     return response
             except aiohttp.ClientError as e:
                 logger.warning("Opa connection error: {err}", err=describe_error(e))
@@ -967,32 +1437,37 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     ) -> Response:
         """Apply the JSON-patch actions ``policy_data`` at ``path`` of OPA's data."""
         path = self._safe_data_module_path(path)
-        actions = policy_store_json(policy_data)
+        actions = await asyncio.to_thread(policy_store_json, policy_data)
+        async with self._lock_data(parse_data_path(path)):
+            response = await self._patch_data(path, json.dumps(actions))
+            # OPA took it, so it is a list of JSON-patch actions
+            taken = cast("list[dict[str, Any]]", actions)
+            if self._policy_data_cache:
+                self._policy_data_cache.patch(path, taken)
+            for action in taken:
+                self._note_data_update(parse_action_path(path, action.get("path", "")))
+            return response
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+    async def _patch_data(self, path: str, actions: str) -> Response:
+        """Applies JSON-patch actions, encoded already, at ``path`` of OPA's data."""
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
                 headers["Content-Type"] = "application/json-patch+json"
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
-                    data=json.dumps(actions),
+                    data=_request_body(actions),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
-                    response = await proxy_response_unless_invalid(
+                    return await proxy_response_unless_invalid(
                         opa_response,
                         accepted_status_codes=[
                             status.HTTP_204_NO_CONTENT,
                             status.HTTP_304_NOT_MODIFIED,
                         ],
                     )
-                    if self._policy_data_cache:
-                        # OPA took it, so it is a list of JSON-patch actions
-                        self._policy_data_cache.patch(path, cast("list[dict[str, Any]]", actions))
-                    return response
             except aiohttp.ClientError as e:
                 logger.warning("Opa connection error: {err}", err=describe_error(e))
                 raise
@@ -1004,12 +1479,17 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self, path: str = "", transaction_id: str | None = None
     ) -> Response:
         path = self._safe_data_module_path(path)
-        if not path:
-            return await self.set_policy_data({})
+        keys = parse_data_path(path)
+        async with self._lock_data(keys):
+            response = await self._delete_data(path)
+            self._note_data_update(keys)
+            return response
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+    async def _delete_data(self, path: str) -> Response:
+        if not path:
+            return await self._put_data(path, {})
+
+        async with self._opa_session() as session:
             try:
                 headers = await self._get_auth_headers()
 
@@ -1049,9 +1529,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             headers = await self._get_auth_headers()
 
             async with (
-                aiohttp.ClientSession(
-                    trust_env=True,
-                ) as session,
+                self._opa_session() as session,
                 session.get(
                     f"{self._opa_url}/data{path}",
                     headers=headers,
@@ -1087,14 +1565,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         path = path.removeprefix("/")
         try:
             headers = await self._get_auth_headers()
+            headers["Content-Type"] = "application/json"
 
             async with (
-                aiohttp.ClientSession(
-                    trust_env=True,
-                ) as session,
+                self._opa_session() as session,
                 session.post(
                     f"{self._opa_url}/data/{path}",
-                    data=json.dumps(opa_input),
+                    data=_request_body(json.dumps(opa_input)),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response,
@@ -1112,7 +1589,18 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             policy_id=policy_id,
             policy_template=policy_code,
         )
-        return await self._transaction_state_writer.persist(self._transaction_state)
+        return await self._write_transaction_state()
+
+    @retry(**RETRY_CONFIG)
+    async def _write_transaction_state(self) -> Response | None:
+        """Writes the health check policy, if it is enabled, with the state as it is at each try.
+
+        OPA can restart between two tries, and is not ready then.
+        """
+        if self._transaction_state_writer is None:
+            return None
+        async with self._transaction_state_lock:
+            return await self._transaction_state_writer.persist(self._transaction_state)
 
     @override
     @retry(**RETRY_CONFIG)
@@ -1121,7 +1609,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
         if self._transaction_state_writer:
             try:
-                return await self._transaction_state_writer.persist(self._transaction_state)
+                return await self._write_transaction_state()
             except Exception as e:  # noqa: BLE001  # best effort: the failure is logged
                 # The writes to transaction log in OPA cache are not done a protected
                 # transaction context. If they fail, we do nothing special.
@@ -1143,6 +1631,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     async def is_policy_ready(self) -> bool:
         return self._transaction_state.policy_ready
+
+    @override
+    def forget_ready(self) -> bool:
+        was_ready = self._transaction_state.ready
+        self._transaction_state.forget_ready()
+        self._engine_restarts += 1
+        return was_ready
 
     @override
     async def is_healthy(self) -> bool:
@@ -1189,19 +1684,51 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 "OPAL_OFFLINE_MODE_ENABLED, or build it with cache_policy_data=True"
             )
             raise RuntimeError(msg)
-        policies = await self.get_policies()
-        data = self._policy_data_cache.get_data()
+        # so that a bundle is not written meanwhile
+        async with self._lock:
+            policies = await self.get_policies()
+            data = self._policy_data_cache.get_data()
         await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+        restarts = self._engine_restarts
         import_data = json.loads(await reader.read())
+
+        # first, so that it does not replace what is written while the policies are
+        async with self._lock:
+            await self._restore_data(import_data["data"])
 
         await OpaClient._attempt_operations_with_postponed_failure_retry(
             [
-                functools.partial(self.set_policy, policy_id=module_id, policy_code=raw)
+                functools.partial(self._set_module, module_id, raw)
                 for module_id, raw in import_data["policies"].items()
             ]
         )
 
-        await self.set_policy_data(import_data["data"])
+        if self._engine_restarts != restarts:
+            return  # the engine lost a part of it
+        self._transaction_state.note_loaded_backup()
+        try:
+            await self._write_transaction_state()
+        except Exception as e:  # noqa: BLE001  # logged: the backup is loaded all the same
+            logger.error(  # noqa: TRY400  # no traceback, as in log_transaction
+                "Could not write the health check policy after the backup was loaded: {err}. The "
+                "next update writes it again.",
+                err=describe_error(e),
+            )
+
+    @retry(**RETRY_CONFIG)
+    async def _restore_data(self, exported: JsonableValue) -> None:
+        """Replaces all data in OPA: with the client's copy, or ``exported`` if it has none yet.
+
+        The copy has what was written since the export, so an OPA that restarted gets that too.
+        """
+        async with self._lock_data(()):
+            copy = self._policy_data_cache
+            if copy is not None and copy.is_written:
+                await self._put_data("", copy.get_data())
+                return
+            await self._put_data("", policy_store_json(wrap_root_list(exported)))
+            # what of it the data files wrote is not known
+            self._data_files = StoredDataFiles()

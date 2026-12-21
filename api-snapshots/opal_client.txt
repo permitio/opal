@@ -71,7 +71,6 @@ opal_client.config:EngineLogFormat.MINIMAL attribute
 opal_client.config:EngineLogFormat.NONE attribute
 opal_client.config:OpalClientConfig class (opal_common.confi.confi.Confi)
 opal_client.config:OpalClientConfig export
-opal_client.config:OpalClientConfig.ALLOWED_ORIGINS attribute
 opal_client.config:OpalClientConfig.API_DOCS_ENABLED attribute
 opal_client.config:OpalClientConfig.AUTH_REQUIRE_EXP attribute
 opal_client.config:OpalClientConfig.AUTH_REVOKED_TOKEN_IDS attribute
@@ -168,11 +167,67 @@ opal_client.data.fetcher module
 opal_client.data.fetcher:DataFetcher class ()
 opal_client.data.fetcher:DataFetcher.__aenter__ async function ()
 opal_client.data.fetcher:DataFetcher.__aexit__ async function (exc_type, exc, tb)
-opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=...)
+opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=..., one_attempt=...)
 opal_client.data.fetcher:DataFetcher.handle_url async function (url, config, data)
 opal_client.data.fetcher:DataFetcher.handle_urls async function (urls)
 opal_client.data.fetcher:DataFetcher.start async function ()
 opal_client.data.fetcher:DataFetcher.stop async function ()
+opal_client.data.pending_entries module
+opal_client.data.pending_entries:MAX_KEPT_BYTES attribute
+opal_client.data.pending_entries:MAX_LATE_ENTRIES attribute
+opal_client.data.pending_entries:PendingEntries class ()
+opal_client.data.pending_entries:PendingEntries.__contains__ function (item)
+opal_client.data.pending_entries:PendingEntries.__init__ function ()
+opal_client.data.pending_entries:PendingEntries.__len__ function ()
+opal_client.data.pending_entries:PendingEntries.clear function ()
+opal_client.data.pending_entries:PendingEntries.config_load attribute
+opal_client.data.pending_entries:PendingEntries.drop function (*args)
+opal_client.data.pending_entries:PendingEntries.keep function (item)
+opal_client.data.pending_entries:PendingEntries.make_newest function (item)
+opal_client.data.pending_entries:PendingEntries.newer_than function (item)
+opal_client.data.pending_entries:PendingEntries.next_order function ()
+opal_client.data.pending_entries:PendingEntries.older_than function (item)
+opal_client.data.pending_entries:PendingEntries.one_too_many function ()
+opal_client.data.pending_entries:PendingEntries.patch_before function (item)
+opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
+opal_client.data.pending_entries:PendingEntries.saved function (item)
+opal_client.data.pending_entries:PendingEntries.start_config_load function ()
+opal_client.data.pending_entries:PendingEntry class ()
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., fetched_order=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=...)
+opal_client.data.pending_entries:PendingEntry.announced attribute
+opal_client.data.pending_entries:PendingEntry.config_load attribute
+opal_client.data.pending_entries:PendingEntry.data attribute
+opal_client.data.pending_entries:PendingEntry.deadline attribute
+opal_client.data.pending_entries:PendingEntry.entry attribute
+opal_client.data.pending_entries:PendingEntry.failed_at_store attribute
+opal_client.data.pending_entries:PendingEntry.fetched_order attribute
+opal_client.data.pending_entries:PendingEntry.gone attribute
+opal_client.data.pending_entries:PendingEntry.is_being_saved attribute
+opal_client.data.pending_entries:PendingEntry.is_fetched attribute
+opal_client.data.pending_entries:PendingEntry.is_same_fetch_as function (other)
+opal_client.data.pending_entries:PendingEntry.kept_bytes attribute
+opal_client.data.pending_entries:PendingEntry.older_gone attribute
+opal_client.data.pending_entries:PendingEntry.passed attribute
+opal_client.data.pending_entries:PendingEntry.refused attribute
+opal_client.data.pending_entries:PendingEntry.reported attribute
+opal_client.data.pending_entries:PendingEntry.retries attribute
+opal_client.data.pending_entries:PendingEntry.task attribute
+opal_client.data.pending_entries:PendingEntry.time_limit attribute
+opal_client.data.pending_entries:PendingEntry.update attribute
+opal_client.data.pending_entries:PendingEntry.write attribute
+opal_client.data.pending_entries:Write class ()
+opal_client.data.pending_entries:Write.__init__ function (entry, order, *, split_root_data)
+opal_client.data.pending_entries:Write.changes_around function (path)
+opal_client.data.pending_entries:Write.hold function (data)
+opal_client.data.pending_entries:Write.is_patch attribute
+opal_client.data.pending_entries:Write.is_repeatable attribute
+opal_client.data.pending_entries:Write.know function (data)
+opal_client.data.pending_entries:Write.merged function (data, newer)
+opal_client.data.pending_entries:Write.older attribute
+opal_client.data.pending_entries:Write.order attribute
+opal_client.data.pending_entries:Write.overlaps function (other)
+opal_client.data.pending_entries:Write.replaces function (other)
+opal_client.data.pending_entries:Write.text attribute
 opal_client.data.rpc module
 opal_client.data.rpc:TenantAwareRpcEventClientMethods class (fastapi_websocket_pubsub.rpc_event_methods.RpcEventClientMethods)
 opal_client.data.rpc:TenantAwareRpcEventClientMethods.TOPIC_SEPARATOR attribute
@@ -185,16 +240,17 @@ opal_client.data.updater:DataUpdater.__init__ function (token=..., pubsub_url=..
 opal_client.data.updater:DataUpdater.calc_hash staticmethod function (data)
 opal_client.data.updater:DataUpdater.callbacks_reporter attribute
 opal_client.data.updater:DataUpdater.data_sources_loaded attribute
+opal_client.data.updater:DataUpdater.forget_loaded_data function ()
 opal_client.data.updater:DataUpdater.get_base_policy_data async function (config_url=..., data_fetch_reason=...)
 opal_client.data.updater:DataUpdater.get_policy_data_config async function (url=...)
 opal_client.data.updater:DataUpdater.on_connect async function (client, channel)
 opal_client.data.updater:DataUpdater.on_disconnect async function (channel)
 opal_client.data.updater:DataUpdater.reset function ()
+opal_client.data.updater:DataUpdater.schedule_reload function (reason)
 opal_client.data.updater:DataUpdater.start async function ()
 opal_client.data.updater:DataUpdater.stop async function ()
-opal_client.data.updater:DataUpdater.trigger_data_update async function (update)
+opal_client.data.updater:DataUpdater.trigger_data_update async function (update, *, config_load=...)
 opal_client.data.updater:DataUpdater.wait_until_done async function ()
-opal_client.data.updater:REFETCH_WAIT_SECONDS attribute
 opal_client.engine module
 opal_client.engine.logger module
 opal_client.engine.logger:log_engine_output_opa async function (line, logs_format=...)
@@ -255,6 +311,7 @@ opal_client.engine.runner:OpaRunner class (opal_client.engine.runner.PolicyEngin
 opal_client.engine.runner:OpaRunner.PANIC_DETECTION_SUBSTRINGS attribute
 opal_client.engine.runner:OpaRunner.__init__ function (options=..., piped_logs_format=...)
 opal_client.engine.runner:OpaRunner.get_arguments function ()
+opal_client.engine.runner:OpaRunner.get_environment function ()
 opal_client.engine.runner:OpaRunner.get_executable_path function ()
 opal_client.engine.runner:OpaRunner.handle_log_line async function (line)
 opal_client.engine.runner:OpaRunner.health_check async function ()
@@ -299,8 +356,18 @@ opal_client.policy.fetcher module
 opal_client.policy.fetcher:PolicyFetcher class ()
 opal_client.policy.fetcher:PolicyFetcher.__init__ function (backend_url=..., token=...)
 opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle async function (directories=..., base_hash=...)
+opal_client.policy.fetcher:PolicyFetcher.fetch_policy_bundle_once async function (directories, base_hash=...)
 opal_client.policy.fetcher:PolicyFetcher.policy_endpoint_url attribute
-opal_client.policy.fetcher:force_valid_bundle function (bundle)
+opal_client.policy.fetcher:force_valid_bundle function (bundle, log_level=...)
+opal_client.policy.half_stored module
+opal_client.policy.half_stored:HalfStoredBundles class ()
+opal_client.policy.half_stored:HalfStoredBundles.__bool__ function ()
+opal_client.policy.half_stored:HalfStoredBundles.__init__ function ()
+opal_client.policy.half_stored:HalfStoredBundles.add function (bundle, directories)
+opal_client.policy.half_stored:HalfStoredBundles.add_left_out function (diff, full)
+opal_client.policy.half_stored:HalfStoredBundles.clear function ()
+opal_client.policy.half_stored:HalfStoredBundles.covered_by function (diff)
+opal_client.policy.half_stored:HalfStoredBundles.directories attribute
 opal_client.policy.options module
 opal_client.policy.options:ConnRetryOptions class (pydantic.BaseModel)
 opal_client.policy.options:ConnRetryOptions.attempts attribute
@@ -321,6 +388,7 @@ opal_client.policy.updater:PolicyUpdater.__aexit__ async function (exc_type, exc
 opal_client.policy.updater:PolicyUpdater.__init__ function (token=..., pubsub_url=..., subscription_directories=..., policy_store=..., data_fetcher=..., callbacks_register=..., opal_client_id=..., on_connect=..., on_disconnect=...)
 opal_client.policy.updater:PolicyUpdater.callbacks_reporter attribute
 opal_client.policy.updater:PolicyUpdater.handle_policy_updates async function ()
+opal_client.policy.updater:PolicyUpdater.has_half_stored_bundle attribute
 opal_client.policy.updater:PolicyUpdater.needs_full_update attribute
 opal_client.policy.updater:PolicyUpdater.require_full_update function ()
 opal_client.policy.updater:PolicyUpdater.reset function ()
@@ -337,6 +405,7 @@ opal_client.policy_store.base_policy_store_client module
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore class ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.forget_ready function ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_export async function (writer)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_import async function (reader)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data async function (path)
@@ -368,6 +437,7 @@ opal_client.policy_store.cedar_client:CedarClient class (opal_client.policy_stor
 opal_client.policy_store.cedar_client:CedarClient.__init__ function (cedar_server_url=..., *, cedar_auth_token=..., auth_type=..., data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.cedar_client:CedarClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.cedar_client:CedarClient.forget_ready function ()
 opal_client.policy_store.cedar_client:CedarClient.full_export async function (writer)
 opal_client.policy_store.cedar_client:CedarClient.full_import async function (reader)
 opal_client.policy_store.cedar_client:CedarClient.get_data async function (path)
@@ -381,6 +451,40 @@ opal_client.policy_store.cedar_client:CedarClient.log_transaction async function
 opal_client.policy_store.cedar_client:CedarClient.set_policies async function (bundle, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.set_policy async function (policy_id, policy_code, transaction_id=...)
 opal_client.policy_store.cedar_client:CedarClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
+opal_client.policy_store.data_files module
+opal_client.policy_store.data_files:ABSENT attribute
+opal_client.policy_store.data_files:DataChange class (typing.NamedTuple)
+opal_client.policy_store.data_files:DataChange.as_patch_action function ()
+opal_client.policy_store.data_files:DataChange.only_if_absent attribute
+opal_client.policy_store.data_files:DataChange.path attribute required
+opal_client.policy_store.data_files:DataChange.value attribute required
+opal_client.policy_store.data_files:DataFile class (typing.NamedTuple)
+opal_client.policy_store.data_files:DataFile.keys attribute required
+opal_client.policy_store.data_files:DataFile.text attribute required
+opal_client.policy_store.data_files:DataFilesUpdate class (typing.NamedTuple)
+opal_client.policy_store.data_files:DataFilesUpdate.document attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.is_new attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.olds attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.path attribute required
+opal_client.policy_store.data_files:DataFilesUpdate.value_at function (path)
+opal_client.policy_store.data_files:DataPath type alias
+opal_client.policy_store.data_files:StoredDataFiles class ()
+opal_client.policy_store.data_files:StoredDataFiles.__init__ function ()
+opal_client.policy_store.data_files:StoredDataFiles.bundle_stored function ()
+opal_client.policy_store.data_files:StoredDataFiles.changes function (update, keys, present)
+opal_client.policy_store.data_files:StoredDataFiles.data_stored function ()
+opal_client.policy_store.data_files:StoredDataFiles.files_wrote function (path)
+opal_client.policy_store.data_files:StoredDataFiles.folders_to_ask function (update, found)
+opal_client.policy_store.data_files:StoredDataFiles.has_unknown_keys function (path)
+opal_client.policy_store.data_files:StoredDataFiles.may_be_absent function (update)
+opal_client.policy_store.data_files:StoredDataFiles.may_be_lost function (update)
+opal_client.policy_store.data_files:StoredDataFiles.others_wrote function (path)
+opal_client.policy_store.data_files:StoredDataFiles.take function (bundle, bundle_files)
+opal_client.policy_store.data_files:data_url_path function (path)
+opal_client.policy_store.data_files:parse_action_path function (path, action_path)
+opal_client.policy_store.data_files:parse_data_path function (path)
+opal_client.policy_store.data_files:read_data_files function (bundle)
+opal_client.policy_store.data_files:wrap_root_list function (data)
 opal_client.policy_store.liveness_probe module
 opal_client.policy_store.liveness_probe:LivenessProbeMixin class ()
 opal_client.policy_store.liveness_probe:LivenessProbeMixin.start_liveness_probe async function ()
@@ -409,6 +513,7 @@ opal_client.policy_store.opa_client:OpaClient class (opal_client.policy_store.li
 opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=..., *, opa_auth_token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., cache_policy_data=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy_data async function (path=..., transaction_id=...)
+opal_client.policy_store.opa_client:OpaClient.forget_ready function ()
 opal_client.policy_store.opa_client:OpaClient.full_export async function (writer)
 opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
 opal_client.policy_store.opa_client:OpaClient.get_data async function (path)
@@ -430,6 +535,7 @@ opal_client.policy_store.opa_client:OpaStaticDataCache class ()
 opal_client.policy_store.opa_client:OpaStaticDataCache.__init__ function ()
 opal_client.policy_store.opa_client:OpaStaticDataCache.delete function (path)
 opal_client.policy_store.opa_client:OpaStaticDataCache.get_data function ()
+opal_client.policy_store.opa_client:OpaStaticDataCache.is_written attribute
 opal_client.policy_store.opa_client:OpaStaticDataCache.patch function (path, actions)
 opal_client.policy_store.opa_client:OpaStaticDataCache.set function (path, data)
 opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter class ()
@@ -438,11 +544,13 @@ opal_client.policy_store.opa_client:OpaTransactionLogPolicyWriter.persist async 
 opal_client.policy_store.opa_client:OpaTransactionLogState class ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.__init__ function (*, data_updater_enabled=..., policy_updater_enabled=...)
 opal_client.policy_store.opa_client:OpaTransactionLogState.engine_reachable attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.forget_ready function ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.healthy attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_data_transaction attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_failed_data_transaction attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_failed_policy_transaction attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.last_policy_transaction attribute
+opal_client.policy_store.opa_client:OpaTransactionLogState.note_loaded_backup function ()
 opal_client.policy_store.opa_client:OpaTransactionLogState.policy_ready attribute
 opal_client.policy_store.opa_client:OpaTransactionLogState.process_transaction function (transaction)
 opal_client.policy_store.opa_client:OpaTransactionLogState.ready attribute
@@ -483,15 +591,22 @@ opal_client.policy_store.schemas:PolicyStoreTypes.MOCK attribute
 opal_client.policy_store.schemas:PolicyStoreTypes.OPA attribute
 opal_client.pubsub_connection module
 opal_client.pubsub_connection:CLOSE_MESSAGE_TOO_BIG attribute
+opal_client.pubsub_connection:ClosedBeforeReloadError class (ConnectionError)
 opal_client.pubsub_connection:HANDSHAKE_REFUSED_STATUSES attribute
 opal_client.pubsub_connection:OpalPubSubClient class (fastapi_websocket_pubsub.PubSubClient)
+opal_client.pubsub_connection:OpalPubSubClient.disconnect async function ()
 opal_client.pubsub_connection:OpalPubSubClient.run async function (uri, wait_on_reader=...)
 opal_client.pubsub_connection:PubSubConnectCallback attribute
 opal_client.pubsub_connection:PubSubDisconnectCallback attribute
 opal_client.pubsub_connection:handshake_refused_status function (error)
-opal_client.pubsub_connection:pubsub_connect_kwargs function ()
-opal_client.pubsub_connection:pubsub_retry_config function (server_url)
+opal_client.pubsub_connection:lost_server function (error)
+opal_client.pubsub_connection:pubsub_connect_kwargs function (server_url)
 opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopping, channel)
+opal_client.update_retry module
+opal_client.update_retry:retry_may_help function (error)
+opal_client.update_retry:run_to_end async function (writes)
+opal_client.update_retry:store_may_have_it function (error)
+opal_client.update_retry:store_may_recover function (error)
 opal_client.utils module
 opal_client.utils:SslContextKwargs class (typing.TypedDict)
 opal_client.utils:SslContextKwargs.ssl attribute

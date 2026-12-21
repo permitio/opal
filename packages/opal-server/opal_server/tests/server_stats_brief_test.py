@@ -21,8 +21,8 @@ def _stats_with(servers: int, workers: int) -> OpalStatistics:
 @pytest.mark.parametrize(
     ("servers", "workers", "expected"),
     [
-        (1, 4, 0),  # fresh boot: only this worker has keepalived
-        (3, 4, 0),  # mid rollout
+        (1, 4, 1),  # fresh boot, or no broadcaster: only this worker has keepalived
+        (3, 4, 1),  # mid rollout
         (4, 4, 1),  # fully synced single replica
         (5, 4, 1),  # uneven worker counts across replicas
         (8, 4, 2),  # two fully synced replicas

@@ -289,10 +289,22 @@ class OpalServerConfig(Confi):
         description="Path of the directory holding the '.manifest' file (new fashion), or of the "
         "manifest file itself (old fashion). Repo's root is used by default",
     )
-    POLICY_REPO_CLONE_TIMEOUT = confi.int(
+    POLICY_REPO_FETCH_TIMEOUT = confi.float(
+        "POLICY_REPO_FETCH_TIMEOUT",
+        120.0,
+        description="Seconds a git fetch of the policy repository gets, outside scopes mode "
+        "(0 = no limit). git is stopped once they are over, with every process it started; "
+        "the server logs an ERROR and fetches again after a random wait that grows up to 2 "
+        "minutes. A scope's fetch has SCOPES_GIT_FETCH_TIMEOUT.",
+    )
+    POLICY_REPO_CLONE_TIMEOUT: float | None = confi.float(
         "POLICY_REPO_CLONE_TIMEOUT",
-        0,
-        description="The timeout for cloning the policy repository (0 means wait forever)",
+        None,
+        description="Seconds the first clone of the policy repository gets, its retries "
+        "included, outside scopes mode: git is stopped once they are over, and the server "
+        "shuts down. When unset (the default), each try gets 5 times "
+        "POLICY_REPO_FETCH_TIMEOUT, and the clone is tried again until it succeeds; 0 means "
+        "no limit at all. A scope's clone has SCOPES_GIT_CLONE_TIMEOUT.",
     )
     SCOPES_GIT_FETCH_TIMEOUT = confi.float(
         "SCOPES_GIT_FETCH_TIMEOUT",
@@ -440,20 +452,23 @@ class OpalServerConfig(Confi):
         "the name localhost, its subdomains, ip6-localhost or ip6-loopback. An "
         "IPv4 "
         "address is recognised in every form a resolver takes (127.1, "
-        "2130706433, 0x7f000001), and an IPv4-mapped IPv6 address as its "
-        "IPv4 address. Off by default: PUT /scopes refuses such a source "
+        "2130706433, 0x7f000001), and an IPv6 address that carries one "
+        "(IPv4-mapped, NAT64's 64:ff9b::/96, 6to4) as that IPv4 address. Off by "
+        "default: PUT /scopes refuses such a source "
         "with 422, and a stored scope with one (stored by an earlier "
         "release, or while this was on) is neither cloned nor fetched; each sync of it "
         "logs an ERROR that names this setting, counts reason `source_refused` in "
         "opal_server.scopes.git_op_failures and backs the source off. Its clone, when "
         "there is one, is left as it is, and `GET /scopes/{scope_id}/policy` answers "
         "the scope 503 instead of serving it, with an ERROR that names this setting. "
-        "Other private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) "
-        "are not affected. PUT /scopes resolves no name; before each clone and fetch "
+        "Private addresses, such as 10.0.0.0/8, are refused as well, unless "
+        "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES is on. "
+        "PUT /scopes resolves no name; before each clone and fetch "
         "the source's host name is resolved once, on threads of its own (as many as "
         "SCOPES_GIT_MAX_WORKERS, none of those that build policy bundles) and within "
         "SCOPES_GIT_FETCH_TIMEOUT, and one that resolves to such an address then is "
-        "refused the same way; one that resolves to none is refused too, with a "
+        "refused the same way, but the clone it has, if any, is still served, without "
+        "updates; one that resolves to none is refused too, with a "
         "WARNING and reason `source_refused`. git then connects to the addresses checked: "
         "an http(s) source's through git's http.curloptResolve (git 2.37 or later; an "
         "older git, which ignores it, is given none, and a WARNING says so at start "
@@ -466,7 +481,8 @@ class OpalServerConfig(Confi):
         "first, connected to the address checked, the source's credentials sent only "
         "to its own host and port, and follows at most 5 redirects, each refused as a "
         "stored source's URL is (another scheme than http(s), a host on the server "
-        "itself or its link, by a fresh lookup), or when it does not keep the path git "
+        "itself, its link or a private network, by a fresh lookup), or when it does not "
+        "keep the path git "
         "asked for; git then fetches from where they led, connected to the address "
         "checked there, following none. A refused redirect fails the op with a WARNING "
         "that names its host (reason `source_refused`). An answer OPAL cannot have (no "
@@ -479,17 +495,55 @@ class OpalServerConfig(Confi):
         "mode, the default scope's source) is not checked. Turn it on for "
         "a git server on the same host, such as a development setup.",
     )
+    SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES = confi.bool(
+        "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES",
+        False,
+        description="Whether a scope's policy source may be on a private network "
+        "address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, the shared "
+        "100.64.0.0/10), on another address that the internet does not route "
+        "(192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 198.18.0.0/15, "
+        "198.51.100.0/24, 203.0.113.0/24, the multicast 224.0.0.0/4, the reserved "
+        "240.0.0.0/4, and of IPv6 2001::/23, 2001:db8::/32, 3fff::/20 and every "
+        "address outside 2000::/3, such as those in fc00::/7, fec0::/10 and "
+        "64:ff9b:1::/48), or on another of the server's own addresses, such as its "
+        "pod's. "
+        "Docker and Kubernetes networks mostly give containers and services such "
+        "addresses. Off by default: whoever can write a scope "
+        "could otherwise have the server connect to a host inside its network, "
+        "and serve a repository there as policy. The source is checked where, and "
+        "its address read as, SCOPES_GIT_ALLOW_LOCAL_ADDRESSES says: PUT /scopes "
+        "refuses a URL that names such an address with 422, and a stored scope "
+        "whose source names one, has a host name that resolves to one (alone or "
+        "among other addresses), or redirects to one is neither cloned nor "
+        "fetched (reason `source_refused` in opal_server.scopes.git_op_failures), "
+        "each time with a log line that names this setting. `GET "
+        "/scopes/{scope_id}/policy` answers 503 for a scope whose URL names such "
+        "an address; a scope refused for what its host name resolves to, or for a "
+        "redirect, is still served from the clone it has, without updates. The "
+        "first sync pass of a start logs one ERROR with how many of the stored "
+        "scopes are refused for this, those still served included. Nothing is "
+        "refused for it while SCOPES_GIT_ALLOWED_HOSTS is set: the hosts in that "
+        "list may be on private addresses. POLICY_REPO_URL itself is not checked, "
+        "for any scope that names it, the default scope or another: the server "
+        "clones and fetches it, and follows its redirects, wherever they lead. Only "
+        "a PUT /scopes that names it is checked as for any other URL. Turn it on when "
+        "your scopes' git servers are on a private network and you trust whoever "
+        "can write scopes with the hosts the server can reach there; otherwise "
+        "list the git servers in SCOPES_GIT_ALLOWED_HOSTS.",
+    )
     SCOPES_GIT_ALLOWED_HOSTS = confi.list(
         "SCOPES_GIT_ALLOWED_HOSTS",
         [],
         description="The hosts a scope's policy source may be on: a "
         "comma-separated list of host names and IP addresses. Empty (the "
-        "default), any host the server can reach, private addresses (10.0.0.0/8, "
-        "172.16.0.0/12, 192.168.0.0/16, fc00::/7) included, but not those "
-        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES refuses: whoever can write a scope can "
-        "then have the server connect to any of them, and each worker of a scopes "
-        "server logs a WARNING at start that says so. Set it when scope writers "
-        "are not fully trusted. When set, PUT /scopes refuses with 422 a source on "
+        "default), any host the server can reach but those "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES and SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES "
+        "refuse. With the latter on and this empty, whoever can write a scope can "
+        "have the server connect to any host of its private networks, and each "
+        "worker of a scopes server logs a WARNING at start that says so. Set it "
+        "when scope writers are not fully trusted, or to allow git servers on "
+        "private addresses by name: a listed host may be on one. When set, "
+        "PUT /scopes refuses with 422 a source on "
         "another host, and a stored scope on another host is neither cloned nor "
         "fetched nor served, as with SCOPES_GIT_ALLOW_LOCAL_SOURCES (reason "
         "`source_refused`). A host matches an entry that is the same name, case "
@@ -607,7 +661,11 @@ class OpalServerConfig(Confi):
         "of those branches, and of the branches whose names start with one of "
         "them: a branch deleted on the remote leaves the clone at the next fetch "
         "that asks for it (its scope's refresh, or a sync pass), and one that no "
-        "scope tracks only at a fetch of every branch.",
+        "scope tracks only at a fetch of every branch. Whatever this says, a "
+        "deleted branch leaves the clone when git cannot hold it beside a branch "
+        "the remote has now (release beside release/1.0, either way round): the "
+        "fetch that brings the new one fails on the old one, and is made once "
+        "more without it, within the same SCOPES_GIT_FETCH_TIMEOUT.",
     )
     SCOPES_GIT_MAX_WORKERS = confi.int(
         "SCOPES_GIT_MAX_WORKERS",
@@ -966,11 +1024,11 @@ class OpalServerConfig(Confi):
         "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND",
         False,
         description="Whether GET /scopes/:scope_id/data answers 404 for a scope that "
-        "is not stored. Off by default: such a scope is served the config the "
-        "server fetched from the external_source_url of OPAL_DATA_CONFIG_SOURCES "
-        "with the caller's token in a header (or, with "
-        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, redirected there with the "
-        "token in its query string), or, with no external_source_url, "
+        "is not stored. Off by default: a request for such a scope is redirected "
+        "to the external_source_url of OPAL_DATA_CONFIG_SOURCES with the caller's "
+        "token in its query string (or, with DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, "
+        "served the config the server fetched there with the token in a "
+        "header), or, with no external_source_url, "
         "served an empty data-source config; a client of a scope "
         "created after it connected then gets its data from that external "
         "source. With this on, a client of a scope that is not stored gets "
@@ -988,9 +1046,11 @@ class OpalServerConfig(Confi):
         "the 503 + Retry-After it answers today. The route re-checks once a "
         "second and returns the bundle the moment the clone is usable. It exists "
         "because the opal-client PDP ignores Retry-After: it makes five attempts "
-        "with random-exponential backoff capped at 10s (~20-40s of coverage) and "
-        "then stays quiet until the next pub/sub policy message or a reconnect, "
-        "so a clone that outlives those attempts strands that PDP with no policy "
+        "with random-exponential backoff (at most 15s of waits in all) and then "
+        "tries again only after a wait that grows from about 15s to 2 minutes "
+        "(before 0.10.0 it stayed quiet until the next pub/sub policy message or a "
+        "reconnect), so a clone that outlives those attempts leaves that PDP with "
+        "no policy for longer than the clone takes "
         "— and the update-all published when a clone completes names only the "
         "scope that was syncing, so siblings sharing the same clone are not "
         "woken. Holding the request converts that gap into latency the client "
@@ -1084,7 +1144,8 @@ class OpalServerConfig(Confi):
         "repository, every pod answers this way until its own fetch of that "
         "repository lands, and a pod that missed the PUT's broadcast, or whose "
         "fetch failed, keeps answering it until something else syncs that clone. An "
-        "opal-client that starts in that window makes five attempts, then waits for "
+        "opal-client that starts in that window makes five attempts, then, after a "
+        "409 (a clone without the branch), waits for "
         "the next policy message, with no policy loaded. Each worker process "
         "requests that sync at most once per this many seconds per scope and "
         "branch (a scope that a PUT moves to another repository or branch asks "
@@ -1187,7 +1248,7 @@ class OpalServerConfig(Confi):
         "has reached it; the full bundle when the head still has not reached it "
         "after a fetch of the branch that succeeded and started after this request, "
         "or after an earlier request with the same base_hash on the same server "
-        "worker within this many seconds (a force push took that commit off the "
+        "worker within the last 10 minutes (a force push took that commit off the "
         "branch, or it was never the repository's, as for every client of a scope "
         "that a PUT /scopes has moved to another repository); else (the fetch failed "
         "or did not end in time, the request was shed, or the fetch it took started "
@@ -1290,6 +1351,24 @@ class OpalServerConfig(Confi):
         "GiB). A bigger bundle is not read past the limit and is refused: the last policy "
         "stays served, and the next check fetches the bundle again. 0 sets no limit.",
     )
+    POLICY_BUNDLE_MAX_UNPACKED_BYTES = confi.int(
+        "POLICY_BUNDLE_MAX_UNPACKED_BYTES",
+        4 * 1024**3,
+        description="The most an API policy bundle may unpack to, in bytes (default 4 GiB): "
+        "the limit holds for the tar archive in the bundle, and for its files together, where "
+        "a hard link counts as the file it links to. A bundle that unpacks to more, or whose "
+        "tar headers are far larger than its files need, is refused before anything of it is "
+        "written: the last policy stays served, and the next check fetches the bundle again. "
+        "0 sets no limit.",
+    )
+    POLICY_BUNDLE_MAX_FILES = confi.int(
+        "POLICY_BUNDLE_MAX_FILES",
+        100_000,
+        description="The most files, folders and links an API policy bundle may hold "
+        "(default 100,000); each folder on a file's path counts, listed in the bundle or not. "
+        "A bundle that holds more is refused before anything of it is written: the last policy "
+        "stays served, and the next check fetches the bundle again. 0 sets no limit.",
+    )
     POLICY_BUNDLE_SERVER_AWS_REGION = confi.str(
         "POLICY_BUNDLE_SERVER_AWS_REGION",
         "us-east-1",
@@ -1346,9 +1425,13 @@ class OpalServerConfig(Confi):
     )
     PUBSUB_CLIENT_MAX_PENDING = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING",
-        1000,
+        0,
         description="How many delivered messages a /ws peer may leave unacknowledged before "
-        "its connection is closed. 0 for no limit.",
+        "its connection is closed. 0, the default, for no limit: a client that acknowledges "
+        "slower than a burst of updates arrives (opal-client before 0.10 acknowledges one "
+        "message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
+        "PUBSUB_CLIENT_MAX_PENDING_BYTES still close a peer that stops acknowledging or "
+        "holds too much data.",
     )
     PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING_BYTES",
@@ -1409,6 +1492,21 @@ class OpalServerConfig(Confi):
         "names another is refused (403). A handshake without Origin (opal-client and "
         "other programs send none) is not affected. Empty (the default) checks "
         "nothing.",
+    )
+    WS_CLIENT_PUBLISH_IN_OWN_SCOPE = confi.bool(
+        "WS_CLIENT_PUBLISH_IN_OWN_SCOPE",
+        True,
+        description="With authentication on, whether a /ws peer whose token is not a "
+        "datasource token may publish policy and data updates on the topics of the "
+        "scopes its token's allowed_scopes claim lists. On by default, for clients that "
+        "publish updates through their own connection, such as a policy decision point "
+        "that forwards local data updates: each client of a scope is trusted with the "
+        "data of the scope's other clients, and of no other scope's. Turn it off where "
+        "clients only listen: such a peer may then publish only an opal-client's "
+        "statistics; any other publish is refused and the peer's connection closed. A "
+        "token without an allowed_scopes claim, or a publish on another scope's topics, "
+        "is refused either way. Datasource tokens, and servers with authentication off, "
+        "are not affected.",
     )
     PUBSUB_CLIENT_MAX_TOPIC_LENGTH = confi.int(
         "PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
@@ -1528,16 +1626,17 @@ class OpalServerConfig(Confi):
 
     DATA_CONFIG_EXTERNAL_SOURCE_FETCH = confi.bool(
         "DATA_CONFIG_EXTERNAL_SOURCE_FETCH",
-        True,
+        False,
         description="When the data config is at an external source "
         "(DATA_CONFIG_SOURCES.external_source_url), fetch it in the server, with the "
         "caller's token in an Authorization: Bearer header, and serve it, instead of "
         "redirecting the caller there with the token in the URL's token query "
-        "parameter, where proxy and access logs record it. On by default: the "
-        "external source must read the header, and the request comes from the "
-        "server, not the client; an answer the server cannot use is a 502. false "
-        "restores the redirect, for an external source that reads the token query "
-        "parameter. Also for GET /scopes/:scope_id/data of a scope that is not stored.",
+        "parameter, where proxy and access logs record it. Off by default, as in 0.9: "
+        "the caller is redirected, and the external source reads the token query "
+        "parameter. Turn it on for an external source that reads the Authorization "
+        "header and that the server can reach: the request then comes from the "
+        "server, not the client, and an answer the server cannot use is a 502. Also "
+        "for GET /scopes/:scope_id/data of a scope that is not stored.",
     )
     DATA_CONFIG_SOURCES = confi.model(
         "DATA_CONFIG_SOURCES",
@@ -1576,15 +1675,16 @@ class OpalServerConfig(Confi):
         10,
         description="With a webhook secret, how many failed webhook authentications "
         "from one address in the last minute make a server worker answer that "
-        "address's webhooks 429, unchecked, until the oldest is a minute old. 0 for "
-        "no limit.",
+        "address's next ones 429, not 401, until the oldest is a minute old. A "
+        "webhook with the right secret is taken all the same. 0 for no limit.",
     )
     POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL = confi.int(
         "POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",
         100,
         description="With a webhook secret, how many failed webhook authentications "
-        "from all addresses in the last minute make a server worker answer every "
-        "webhook 429, unchecked, until the oldest is a minute old. 0 for no limit.",
+        "from all addresses in the last minute make a server worker answer the next "
+        "ones 429, not 401, until the oldest is a minute old. A webhook with the "
+        "right secret is taken all the same. 0 for no limit.",
     )
     # The topic the event of the webhook will publish
     POLICY_REPO_WEBHOOK_TOPIC = "webhook"
@@ -1615,9 +1715,6 @@ class OpalServerConfig(Confi):
         description="The polling interval for the policy repository",
     )
 
-    ALLOWED_ORIGINS = confi.list(
-        "ALLOWED_ORIGINS", ["*"], description="List of allowed origins for CORS"
-    )
     FILTER_FILE_EXTENSIONS = confi.list(
         "FILTER_FILE_EXTENSIONS",
         [".rego", ".json"],
@@ -1912,6 +2009,8 @@ class OpalServerConfig(Confi):
         "leaving an orphan clone dir for SCOPES_ORPHAN_SWEEP_INTERVAL's sweep "
         "(0 or negative means no timeout).",
     )
+
+    _deprecated_names = (("SERVER_BIND_PORT", "SERVER_PORT"),)
 
     @override
     def on_load(self) -> None:

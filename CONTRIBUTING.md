@@ -161,6 +161,27 @@ uv lock
 prek run --all-files
 ```
 
+### Taking an Urgent Security Fix
+
+uv resolves only releases that are at least 7 days old (`exclude-newer` in the root
+`pyproject.toml`). To take a security fix sooner, give its package a later limit there: a time
+just after the fix was uploaded to PyPI, so that no later release comes with it:
+```toml
+[tool.uv]
+exclude-newer = "7 days"
+exclude-newer-package = { some-package = "2026-01-31T12:00:00Z" }
+```
+If a `pyproject.toml` pins the package or sets its lowest version, raise that too. Then update the
+lock, and commit it with the `pyproject.toml`:
+```bash
+uv lock --upgrade-package some-package
+```
+Once the release is 7 days old, remove the entry, which holds back the package's later releases, and
+run `uv lock` again.
+
+The docs site has the same limit for pnpm: list the fix's exact version (`some-package@1.2.3`)
+under `minimumReleaseAgeExclude` in `documentation/pnpm-workspace.yaml`.
+
 ### Running the Documentation Locally
 
 When contributing to the documentation, you can run the documentation locally and preview your changes live.
@@ -231,8 +252,15 @@ The `on_release.yml` workflow then:
    `opal-client` and `opal-server` with `uv build`.
 2. Builds the images for `linux/amd64` and `linux/arm64`, gates them on Trivy and Grype, and
    tests them.
-3. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
-   digests and attests the images.
+3. Waits for a person from R&D or a maintainer to approve the release (the `release`
+   environment). Nothing is published before that approval.
+4. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
+   digests, moves the images' `latest` tag when this is the latest final release, and attests the
+   images.
+
+When a job fails, use "Re-run failed jobs" within 14 days: it publishes the same builds. "Re-run
+all jobs" builds new ones, and stops at a version that is already published: release a new version
+instead.
 
 The workflow's dry run on a pull request builds and tests the same artifacts under a
 `0.0.0-dev<run number>` version, and publishes nothing.

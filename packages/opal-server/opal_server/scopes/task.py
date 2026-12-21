@@ -48,6 +48,7 @@ from opal_server.scopes.scope_repository import (
 from opal_server.scopes.service import ScopesService
 from opal_server.startup_checks import (
     check_scopes_settings,
+    refuse_to_start_on_signer,
     refuse_to_start_on_webhook_secret,
 )
 
@@ -509,6 +510,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
             refuse_to_start_on_public_key()
             check_scopes_settings()
+            refuse_to_start_on_signer()
             refuse_to_start_on_webhook_secret()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without

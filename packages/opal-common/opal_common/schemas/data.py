@@ -59,14 +59,22 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
     def validate_save_method(
         cls, value: JsonableValue | None, info: ValidationInfo
     ) -> JsonableValue | None:
-        """Require save_method PUT or PATCH, and a JSON patch list as ``data`` with PATCH."""
+        """Require save_method PUT or PATCH, and a JSON patch list as ``data`` with PATCH.
+
+        No ``data`` means the patch is fetched from ``url``. The server sends such an
+        entry on with ``"data": null``, which must pass like a missing field.
+        """
         save_method = info.data.get("save_method")
         if save_method not in ["PUT", "PATCH"]:
             msg = "'save_method' must be either PUT or PATCH"
             raise ValueError(msg)
-        if save_method == "PATCH" and (
-            not isinstance(value, list)
-            or not all(isinstance(elem, JSONPatchAction) for elem in value)
+        if (
+            save_method == "PATCH"
+            and value is not None
+            and (
+                not isinstance(value, list)
+                or not all(isinstance(elem, JSONPatchAction) for elem in value)
+            )
         ):
             # NOTE: raise ValueError (not TypeError) - pydantic v2 only wraps
             # ValueError/AssertionError into a ValidationError, while v1 also
@@ -190,14 +198,14 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     identity. If all clients need the same config, this is the way to
     go.
 
-    2) An external url (external_source_url), from which the opal server
-    fetches each client's DataSourceConfig when the client requests it,
-    sending the JWT token identifying the client in an Authorization:
-    Bearer header (with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, the
-    server redirects the client there instead, with the token in the
-    url's token query param). This option is good if each client must
-    receive a different base data configuration, for example for a
-    multi-tenant deployment.
+    2) An external url (external_source_url), to which the opal server
+    redirects each client that requests its DataSourceConfig, with the JWT
+    token identifying the client in the url's token query param (with
+    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, the server fetches the
+    config there itself instead, sending the token in an Authorization:
+    Bearer header). This option is good if each client must receive a
+    different base data configuration, for example for a multi-tenant
+    deployment.
 
     By providing the server that serves external_source_url the value of
     OPAL_AUTH_PUBLIC_KEY, that server can validate the JWT and get it's
@@ -214,8 +222,8 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     external_source_url: AnyHttpUrl | None = Field(
         None,
         description="external url to serve data sources dynamically."
-        " if set, the server gets each client's data sources from this url"
-        " (or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, redirects the client to it).",
+        " if set, the server redirects each client to this url for its data sources"
+        " (or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, gets them from it itself).",
     )
 
     @model_validator(mode="after")

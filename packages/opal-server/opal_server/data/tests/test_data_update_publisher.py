@@ -202,6 +202,28 @@ async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
     assert client.fetched == [GROUPS_URL, USERS_URL]
 
 
+@pytest.mark.asyncio
+async def test_a_client_takes_a_patch_it_is_to_fetch() -> None:
+    """The server sends an entry without inline data on with ``"data": null``.
+
+    A PATCH entry whose patch comes from its URL must reach the client's fetch:
+    the client refused ``null`` as a patch and dropped the whole update.
+    """
+    endpoint = PubSubEndpoint()
+    client = _Client(["policy_data"])
+    await client.subscribe(endpoint)
+    update = DataUpdate(
+        reason="a patch to fetch",
+        entries=[DataSourceEntry(url=USERS_URL, topics=["policy_data"], save_method="PATCH")],
+    )
+
+    async with ServerSideTopicPublisher(endpoint) as publisher:
+        await DataUpdatePublisher(publisher).publish_data_updates(update)
+
+    assert client.deliveries == ["policy_data"]
+    assert client.fetched == [USERS_URL]
+
+
 # --- each topic is sent only its own entries -------------------------------------
 
 POSTGRES = "postgres://opal:secret@db:5432/opal"

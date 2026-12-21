@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner, Result
 from opal_common.confi import Confi, confi
 from opal_common.tests.keyless_start import print_config
 
@@ -211,6 +212,54 @@ def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(
 ) -> None:
     assert expected == _load(monkeypatch, ITEMS=raw).ITEMS
     assert _warnings(caplog) == []
+
+
+# --- the command-line option ------------------------------------------------------
+
+
+def _invoke(config: _ListsConfig, *args: str) -> Result:
+    return CliRunner().invoke(config.get_cli_object(), list(args), terminal_width=200)
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [("ITEMS", "a, b"), ("ITEMS", '["a", "b"]'), ("ITEMS", ""), ("DIRS", "a/b:c")],
+)
+def test_the_option_takes_what_the_variable_takes(
+    monkeypatch: pytest.MonkeyPatch, name: str, raw: str
+) -> None:
+    config = _load(monkeypatch)
+
+    result = _invoke(config, f"--{name.lower()}", raw)
+
+    assert result.exit_code == 0, result.output
+    assert getattr(config, name) == getattr(_load(monkeypatch, **{name: raw}), name)
+
+
+def test_a_list_without_an_option_keeps_its_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _load(monkeypatch, ITEMS="a,b")
+
+    result = _invoke(config, "--dirs", "c")
+
+    assert result.exit_code == 0, result.output
+    assert config.ITEMS == ["a", "b"]
+
+
+def test_an_option_that_is_no_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _invoke(_load(monkeypatch), "--items", "[a]")
+
+    assert result.exit_code == 2, result.output
+    assert "Invalid value for '--items'" in result.output
+    assert "JSON array of strings" in result.output
+
+
+def test_a_refused_option_leaves_out_a_sensitive_setting_s_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _invoke(_load(monkeypatch), "--secret-items", f"['{FAKE_KEY}']")
+
+    assert result.exit_code == 2, result.output
+    assert FAKE_KEY not in result.output
 
 
 # --- a list setting that matters: the client's data topics -----------------------

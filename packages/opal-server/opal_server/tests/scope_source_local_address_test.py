@@ -8,7 +8,9 @@ them), Azure's platform address (168.63.129.16), or the name localhost (and
 *.localhost) is refused unless
 SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on: PUT /scopes answers 422, and a
 stored scope with one is neither cloned nor fetched. Private ranges are
-taken. IPv4 addresses are read in every form a resolver takes (127.1,
+not local: SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES decides them
+(scope_source_private_address_test), which conftest turns on, so they are
+taken here. IPv4 addresses are read in every form a resolver takes (127.1,
 2130706433, 0x7f000001, 0177.0.0.1) and in an IPv6 address that carries
 one (IPv4-mapped, NAT64's 64:ff9b::/96, 6to4, IPv4-compatible), and the
 host is read the ways git and the URL parsers read it (a percent-encoded

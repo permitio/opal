@@ -8,30 +8,35 @@ import typer
 sys.path.append(str(Path(__file__).parent.parent.absolute()))
 
 from opal_client.config import opal_client_config
+from opal_common.authentication.revoked_token_ids import revoked_token_ids_refusal
 from opal_common.authentication.startup_check import (
     CLIENT_KEY_SETTINGS,
     auth_settings_refusal,
     public_key_refusal,
 )
 from opal_common.cli.docs import MainTexts
-from opal_common.cli.typer_app import get_typer_app
+from opal_common.cli.typer_app import EngineType, get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 
 if TYPE_CHECKING:
-    from fastapi.applications import FastAPI
     from typer.models import Context
 
 app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
+def run(
+    engine_type: EngineType = typer.Option(EngineType.UVICORN, help="What serves the API"),
+) -> None:
     """Run the client as a daemon."""
-    # Before an engine starts: with several workers, uvicorn starts a worker
-    # again each time it stops at startup, so the client's own refusal would not
-    # end the command. In the order the client checks them.
-    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
+    # Before an engine starts: each of several workers would log the refusal.
+    # In the order the client checks them.
+    refusal = (
+        auth_settings_refusal(CLIENT_KEY_SETTINGS)
+        or public_key_refusal()
+        or revoked_token_ids_refusal(opal_client_config.AUTH_REVOKED_TOKEN_IDS)
+    )
     if refusal is not None:
         # As the log masks it: a check may repeat a setting's value.
         typer.echo(redact_sensitive_text(refusal), err=True)
@@ -40,22 +45,26 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
     from opal_common.corn_utils import (  # noqa: PLC0415  # imported only to run the client
         run_gunicorn,
         run_uvicorn,
+        uvicorn_worker_count,
     )
 
-    if engine_type == "gunicorn":
-        app: FastAPI
-        from opal_client.main import app  # noqa: PLC0415  # the import creates the client
-
+    if engine_type == EngineType.GUNICORN:
         run_gunicorn(
-            app,
+            "opal_client.main:app",
             opal_client_config.CLIENT_API_SERVER_WORKER_COUNT,
             host=opal_client_config.CLIENT_API_SERVER_HOST,
             port=opal_client_config.CLIENT_API_SERVER_PORT,
         )
     else:
+        workers = uvicorn_worker_count(opal_client_config.CLIENT_API_SERVER_WORKER_COUNT)
+        if workers > 1:
+            # uvicorn starts each of them as a new process, which reads its settings from the
+            # environment: without the options there, it would run without them.
+            opal_client_config.export_options()
+            opal_common_config.export_options()
         run_uvicorn(
             "opal_client.main:app",
-            workers=opal_client_config.CLIENT_API_SERVER_WORKER_COUNT,
+            workers,
             host=opal_client_config.CLIENT_API_SERVER_HOST,
             port=opal_client_config.CLIENT_API_SERVER_PORT,
         )

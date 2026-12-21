@@ -126,3 +126,37 @@ async def test_a_restart_with_the_server_connection_off_makes_the_next_update_fu
     await updater.update_policy(None, force_full_update=False)
 
     assert server.asked == [None]
+
+
+@pytest.mark.parametrize("forced", [True, False])
+@pytest.mark.asyncio
+async def test_a_bundle_that_an_engine_restart_cut_in_two_was_not_stored(
+    monkeypatch: pytest.MonkeyPatch, *, forced: bool
+) -> None:
+    """The files written before the restart are lost, and the ones after it were stored."""
+
+    class Restarted(_Store):
+        restarts_left = 1
+
+        @override
+        async def set_policies(
+            self, bundle: PolicyBundle, transaction_id: str | None = None
+        ) -> None:
+            if self.restarts_left:
+                self.restarts_left -= 1
+                client._on_engine_restart()
+            await super().set_policies(bundle)
+
+    store, server = Restarted(), _Server()
+    updater = _updater(monkeypatch, store, server)
+    client = OpalClient(policy_store=store, policy_updater=updater, data_updater=False)
+
+    with pytest.raises(ConnectionError, match="restarted"):
+        await updater.update_policy(None, force_full_update=forced)
+    assert updater.needs_full_update
+    assert updater.has_half_stored_bundle
+
+    await updater.update_policy(None, force_full_update=False)
+    assert server.asked[1:] == [None]
+    assert not updater.needs_full_update
+    assert not updater.has_half_stored_bundle

@@ -488,6 +488,7 @@ def test_the_limits_are_generous_by_default() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits: _Limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()
@@ -507,6 +508,7 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_topic_named_many_times_is_delivered_once(limits: _Limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()

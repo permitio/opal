@@ -57,6 +57,20 @@ OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED=True
 
 You can check out a complete docker-compose configuration that uses this feature [here](https://github.com/permitio/opal/blob/master/docker/docker-compose-with-callbacks.yml).
 
+OPA 1.23.3 and later refuse a policy in a `system` package unless their configuration allows it. OPAL client allows `system.opal` in the OPA it starts itself. In two cases you allow it in OPA's configuration file, and restart OPA:
+
+- you run OPA yourself (`OPAL_INLINE_OPA_ENABLED=false`);
+- OPAL client starts OPA, and your configuration of OPA already has an `allowed_packages` list, which the client does not change.
+
+```yaml
+server:
+  apis:
+    policy:
+      allowed_packages: ["system.opal"]
+```
+
+While OPA refuses the policy, `data.system.opal` is undefined, and OPAL client logs one ERROR that names this setting.
+
 #### How to query the healthcheck policy?
 
 The healthcheck policy defines two main OPA rules:
@@ -65,8 +79,10 @@ The healthcheck policy defines two main OPA rules:
   - policy was synced correctly at least once
   - **and** all the initial data sources (defined by `OPAL_DATA_CONFIG_SOURCES`) were synced correctly as well.
     - **or** a following data-update was processed successfully (this part of the behavior is subject to change in upcoming versions)
+  - **or**, in offline mode, the backup was loaded
+  - after the inline OPA restarts, which leaves it empty, all of this counts from that restart on
 - `healthy`, checks that:
-  - OPA is `ready` (as defined above)
+  - policy and data were each synced correctly at least once, also when that was before the inline OPA restarted (a loaded backup does not count)
   - **and** latest policy update bundle synced correctly
   - **and** last published data update was fetched and synced correctly
 
@@ -85,6 +101,8 @@ expected output format:
   "result": true
 }
 ```
+
+Check the value of `result`, not only the status: OPA answers `200` also when the rule is `false`. For a second or two after OPA starts or restarts, until OPAL client has written the policy to it, OPA answers `200` with no `result`.
 
 You can query the `healthy` rule like so (same output format):
 
@@ -135,13 +153,15 @@ async with policy_store.transaction_context(update.id) as store_transaction:
   await store_transaction.set_policy_data(policy_data, path=policy_store_path)
 ```
 
-Every time a transaction [is ended](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/policy_store/base_policy_store_client.py#L116) it is saved into OPA, by rendering the state of `OpaTransactionLogState` using the [healthcheck policy template](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/healthcheck/opal.rego).
+Every time a transaction [is ended](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/policy_store/base_policy_store_client.py#L116) it is saved into OPA, by rendering the state of `OpaTransactionLogState` using the [healthcheck policy template](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/healthcheck/opal.rego). It is also saved when an inline OPA that restarted answers again, before anything else is loaded into it, and once the offline mode backup is loaded.
 
 ## Data update callbacks {#callbacks}
 
 #### What is the update callback feature?
 
-This feature, if activated, will trigger a callback (HTTP call to a configurable url) after every successful [data update](trigger_data_updates). It allows you to track which data updates completed successfully and were correctly saved to OPA cache.
+This feature, if activated, will trigger a callback (HTTP call to a configurable url) after every [data update](trigger_data_updates), whether or not its data was saved, and after every policy update that was saved. It allows you to track which data updates completed successfully and were correctly saved to OPA cache.
+
+The report of an update tells, for each of its entries, whether it was `fetched` and `saved`. The client tries an entry that failed again (see [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)), and once it is saved sends one more report, after the first one, with the same `update_id` and only that entry. It sends no second report for an entry that it gave up, or that a newer update replaced.
 
 #### When should I use update callbacks?
 
@@ -159,7 +179,7 @@ OPAL_SHOULD_REPORT_ON_DATA_UPDATES=True
 
 OPAL client then reports to the OPAL server's own route, `OPAL_SERVER_URL` followed by `/data/callback_report`. It sends `OPAL_CLIENT_TOKEN` with the report, as the server takes no report without a token while authentication is on.
 
-To report elsewhere, set the default callbacks yourself (they will be called after each successful data update):
+To report elsewhere, set the default callbacks yourself (they will be called after each data update, and after each policy update that was saved):
 
 ```
 OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":["http://opal_server:7002/data/callback_report"]}
@@ -182,7 +202,7 @@ If the item is a url, the configuration defined in `OPAL_DEFAULT_UPDATE_CALLBACK
 
 You may pass a `[url, HttpFetcherConfig]` pair instead of a url (i.e: if your callback needs special headers, bearer token, etc.). Its config replaces `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` whole, so give the method and headers you need: `HttpFetcherConfig` defaults to `GET`.
 
-For example, you may set a default callback (will be called after each successful data update) that has special headers like this:
+For example, you may set a default callback (will be called after each update, as above) that has special headers like this:
 
 ```
 OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","headers":{"content-type":"application/json","X-My-Token":"token"},"process_data":false}]]}

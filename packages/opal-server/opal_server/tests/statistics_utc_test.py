@@ -11,7 +11,7 @@ checked against the UTC clock is then five hours off, one way or the other.
 
 import time
 from datetime import UTC, datetime, tzinfo
-from typing import ClassVar, override
+from typing import ClassVar
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import Subscription
@@ -28,15 +28,14 @@ KEEPALIVES = Subscription(
 )
 
 
-class _StillClock(datetime):
-    """A ``datetime`` whose ``now`` is ``seconds`` since the epoch."""
+class _StillClock:
+    """What the statistics use of ``datetime``: a ``now`` at ``seconds`` since the epoch."""
 
     seconds: ClassVar[float]
 
-    @override
     @classmethod
     def now(cls, tz: tzinfo | None = None) -> datetime:
-        return cls.fromtimestamp(cls.seconds, tz)
+        return datetime.fromtimestamp(cls.seconds, tz)
 
 
 @pytest.fixture

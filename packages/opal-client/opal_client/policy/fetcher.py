@@ -40,8 +40,12 @@ def _retry_on_fetch_errors(error: BaseException) -> bool:
     )
 
 
-def force_valid_bundle(bundle: dict[str, Any]) -> PolicyBundle:
+def force_valid_bundle(bundle: dict[str, Any], log_level: str = "WARNING") -> PolicyBundle:
     """Returns the server's JSON response as a PolicyBundle.
+
+    Args:
+        bundle: the response.
+        log_level: the level an invalid one is logged at.
 
     Raises:
         ValidationError: if the response is not a valid bundle (logged without its contents).
@@ -50,7 +54,9 @@ def force_valid_bundle(bundle: dict[str, Any]) -> PolicyBundle:
         return PolicyBundle(**bundle)
     except ValidationError as e:
         # Neither the bundle nor str(e) - both carry the policy and data contents.
-        logger.warning("server returned invalid bundle: {err}", err=describe_validation_error(e))
+        logger.log(
+            log_level, "server returned invalid bundle: {err}", err=describe_validation_error(e)
+        )
         raise
 
 
@@ -94,7 +100,7 @@ class PolicyFetcher:
         self,
         directories: list[str] = ["."],  # noqa: B006  # public default, never mutated
         base_hash: str | None = None,
-    ) -> PolicyBundle | None:
+    ) -> PolicyBundle:
         """Fetches the policy bundle, retrying as OPAL_POLICY_UPDATER_CONN_RETRY says.
 
         Args:
@@ -104,7 +110,7 @@ class PolicyFetcher:
         Returns:
             The bundle.
         """
-        attempter: Callable[..., Awaitable[PolicyBundle | None]] = retry(**self._retry_config)(
+        attempter: Callable[..., Awaitable[PolicyBundle]] = retry(**self._retry_config)(
             self._fetch_policy_bundle
         )
         try:
@@ -116,9 +122,30 @@ class PolicyFetcher:
             )
             raise
 
-    async def _fetch_policy_bundle(
+    async def fetch_policy_bundle_once(
         self, directories: list[str], base_hash: str | None = None
-    ) -> PolicyBundle | None:
+    ) -> PolicyBundle:
+        """Fetches the policy bundle with one request, and logs its failure at INFO.
+
+        For a caller that makes the fetch again itself.
+
+        Args:
+            directories: the policy repo directories the bundle holds.
+            base_hash: the hash of the bundle the client has, for a bundle of the changes since.
+
+        Returns:
+            The bundle.
+        """
+        return await self._fetch_policy_bundle(
+            directories=directories, base_hash=base_hash, failure_level="INFO"
+        )
+
+    async def _fetch_policy_bundle(
+        self,
+        directories: list[str],
+        base_hash: str | None = None,
+        failure_level: str = "WARNING",
+    ) -> PolicyBundle:
         """Fetches the bundle.
 
         May throw, in which case we retry again.
@@ -149,12 +176,15 @@ class PolicyFetcher:
                             f"for paths {directories}: a scope it does not store, "
                             "or paths not in the policy repo"
                         )
-                        logger.warning("{reason}", reason=not_found)
+                        logger.log(failure_level, "{reason}", reason=not_found)
                         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=not_found)
 
-                    # may throw ValueError
+                    # may throw UnexpectedStatusError
                     await throw_if_bad_status_code(
-                        response, expected=[status.HTTP_200_OK], logger=logger
+                        response,
+                        expected=[status.HTTP_200_OK],
+                        logger=logger,
+                        log_level=failure_level,
                     )
 
                     # may throw Validation Error
@@ -165,9 +195,9 @@ class PolicyFetcher:
                             opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES,
                         )
                     except FetchedResponseTooLargeError as e:
-                        logger.warning("{error}", error=str(e))
+                        logger.log(failure_level, "{error}", error=str(e))
                         raise
-                    bundle = force_valid_bundle(bundle)
+                    bundle = force_valid_bundle(bundle, log_level=failure_level)
                     logger.info("Fetched valid bundle, id: {id}", id=bundle.hash)
 
                     return bundle
@@ -175,5 +205,5 @@ class PolicyFetcher:
                 failure = certificate_failure(e, self._policy_endpoint_url)
                 if failure is not None:
                     raise failure from e
-                logger.warning("server connection error: {err}", err=describe_error(e))
+                logger.log(failure_level, "server connection error: {err}", err=describe_error(e))
                 raise

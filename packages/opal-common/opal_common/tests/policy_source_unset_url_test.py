@@ -1,8 +1,8 @@
 """A policy source made without an address, as when POLICY_REPO_URL or POLICY_BUNDLE_URL is unset.
 
-The server's watcher factory passes None then, or "" for a variable set to nothing. A git source
-refuses both when made, so the server runs without a watcher and no clone is tried; an API
-source is made, and an AWS S3 signature, which needs the server's host, is refused.
+Or "", for a variable set to nothing. opal-server makes no source then (setup_watcher_task). A git
+source refuses both when made; an API source is made, and an AWS S3 signature, which needs the
+server's host, is refused.
 """
 
 from pathlib import Path  # plain imports in tests

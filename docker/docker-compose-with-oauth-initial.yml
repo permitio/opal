@@ -58,16 +58,15 @@ services:
       - OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET=some_client_secret
       - OPAL_POLICY_STORE_AUTH_OAUTH_SERVER=https://example/oauth2/token
       # Enable Authorization / Authentication in OPA. OPA listens on 127.0.0.1 by default; it
-      # listens on every interface here, so that the published port reaches it. Until the policy
-      # repository replaces authz.rego, that policy allows every request: OPA answers anyone who
-      # reaches the port. For local use only.
+      # listens on every interface here, so that the published port reaches it. The authz.rego of
+      # this example allows every request: OPA answers anyone who reaches the port. For local use
+      # only.
       - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181", "authentication":"token", "authorization":"basic", "files": ["authz.rego"]}'
     volumes:
-      # The goal is to create an initial authorization rego that allows OPAL to write the first policy from the POLICY_REPO_URL.
-      # This is achieved through policy overwrite based on the "id" attribute.
-      # When the authz.rego file is placed in the root directory of OPA, it is given the id 'authz.rego'.
-      # Similarly, if there is another authz.rego file in the root of POLICY_REPO_URL, it will also be given the id 'authz.rego'.
-      # Therefore, if the authz.rego file from the POLICY_REPO_URL exists, it will overwrite the initial authz.rego file.
+      # OPA's authorization policy (package system.authz), which must allow OPAL to write policies and data.
+      # OPA loads it when it starts, and refuses to replace it through its API: to change it, edit this file and
+      # restart the client. A module of the policy repository in a system package fails the policy updates. See
+      # https://docs.opal.ac/getting-started/running-opal/run-opal-client/opa-runner-parameters
       - ./docker_files/policy_test/authz.rego:/opal/authz.rego
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7766

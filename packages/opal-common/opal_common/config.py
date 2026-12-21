@@ -273,12 +273,6 @@ class OpalCommonConfig(Confi):
 
     ENABLE_METRICS = confi.bool("ENABLE_METRICS", False, description="Enable metrics collection")
 
-    # optional APM tracing with datadog
-    ENABLE_DATADOG_APM = confi.bool(
-        "ENABLE_DATADOG_APM",
-        False,
-        description="Set if OPAL server should enable tracing with datadog APM",
-    )
     HTTP_FETCHER_PROVIDER_CLIENT = confi.choice(
         "HTTP_FETCHER_PROVIDER_CLIENT",
         ("aiohttp", "httpx"),

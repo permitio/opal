@@ -1,20 +1,29 @@
 version: 2
 updates:
   # The workspace's uv.lock: the three packages' dependencies and the dev, test and image groups.
+  # The images and the test images install from this lock, exported at build time, so an update to
+  # uv.lock reaches them with no other change.
+  #
   # The libraries' ranges are in pyproject.toml, and they are floors that every downstream install
-  # resolves, so a floor must not rise just because a newer release exists: the increase strategy
-  # moves a floor only when the new release needs it. Raising a floor, for a security fix say,
-  # stays a manual change. The images and the test images install from this lock, exported at
-  # build time, so an update to uv.lock reaches them with no other change.
+  # resolves, so a floor must not rise just because a newer release exists. Dependabot raises the
+  # floor of each package it updates all the same. `versioning-strategy: increase-if-necessary`
+  # would stop that, but GitHub does not pass it to the uv updater
+  # (dependabot/dependabot-core#14908); set it here once that is fixed. Until then, close a pull
+  # request that only raises floors. In any other, undo the changes to packages/*/pyproject.toml
+  # and run `uv lock`, which keeps the new versions in the lock. Raising a floor, for a security
+  # fix say, stays a manual change.
   - package-ecosystem: uv
     directory: /
-    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
       day: monday
     cooldown:
       default-days: 7
       semver-major-days: 14
+    ignore:
+      # OPAL's own packages, which the lock takes from this workspace. Dependabot finds their
+      # releases on PyPI and fails, as uv cannot put one of those in the lock.
+      - dependency-name: "opal-*"
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
@@ -52,6 +61,11 @@ updates:
   # wolfi-base:latest, the one base of every stage and the only way its own packages (glibc,
   # openssl, ...) move, and permitio/cedar-agent, pinned by tag and digest, which it updates
   # together. Python is Wolfi's python-3.14 package, newest at each build.
+  #
+  # The cooldown holds back the images of Docker Hub only, here cedar-agent. Dependabot reads no
+  # publication date from another registry (registry_tag_release_date in dependabot-core's
+  # docker/update_checker.rb), so a new uv image (ghcr.io) or wolfi-base digest (cgr.dev) arrives
+  # at the next run, whatever its age: look at the release date before you merge one.
   - package-ecosystem: docker
     directory: /docker
     schedule:
@@ -68,7 +82,8 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # The test-only image of app-tests/git-leak, on the same wolfi-base digest.
+  # The test-only image of app-tests/git-leak, on the same uv image and wolfi-base digest. The
+  # cooldown holds back neither of them; it is set because zizmor asks for one in every entry.
   - package-ecosystem: docker
     directory: /app-tests/git-leak/seed
     schedule:
@@ -138,6 +153,9 @@ updates:
   # each major update arrives as its own pull request. Check one that touches on_release.yml
   # before a release: its dry run on the pull request skips the publish and verify jobs, which
   # run only on a release. The cooldown has no per-level days here.
+  #
+  # An update of setup-uv moves the uv that CI runs too: the workflows ask it for latest-known, the
+  # newest uv whose checksum its own release holds, and with require-checksums it takes no other.
   - package-ecosystem: github-actions
     directory: /
     schedule:

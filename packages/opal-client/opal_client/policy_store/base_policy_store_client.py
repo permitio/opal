@@ -117,6 +117,16 @@ class AbstractPolicyStore:
         """
         return await self.is_ready()
 
+    def forget_ready(self) -> bool:
+        """Have is_ready() wait for a policy and data again, as the engine restarts empty.
+
+        The client calls it for the inline engine it runs. Default is a no-op.
+
+        Returns:
+            Whether the store was ready until now.
+        """
+        return False
+
     async def start_liveness_probe(self) -> None:
         """Optionally start a background task that probes the policy store.
 

@@ -79,6 +79,7 @@ WRITE_PERMISSIONS = {
     ("security.yml", "gitleaks-history", "security-events"),
     ("on_release.yml", "publish-packages", "id-token"),
     ("on_release.yml", "publish-images", "id-token"),
+    ("on_release.yml", "move-latest", "id-token"),
     ("on_release.yml", "attest-images", "id-token"),
     ("on_release.yml", "attest-images", "attestations"),
     ("on_release.yml", "attest-images", "artifact-metadata"),
@@ -1317,17 +1318,6 @@ class TestUvLock:
         assert owners == [("uv", ["."])]
         assert strs_of(workspace, "members") == [f"packages/{name}" for name in PACKAGE_NAMES]
 
-    def test_the_ranges_move_only_when_a_release_needs_it(self) -> None:
-        """Dependabot leaves a range that admits the new release as it is.
-
-        The packages' pyproject.toml ranges are floors that every install of a package resolves.
-        An entry that raises a floor whenever a newer release exists, as increase does, would raise
-        them; increase-if-necessary moves a range only when the new release is outside it.
-        """
-        (entry,) = ecosystem_entries("uv")
-
-        assert entry["versioning-strategy"] in {"increase-if-necessary", "lockfile-only"}
-
     def test_a_hook_checks_the_lock_against_every_pyproject(self) -> None:
         (hook,) = [hook for hook in precommit_hooks() if hook["id"] == "uv-lock"]
         checked = ["uv.lock", "pyproject.toml"]
@@ -1514,6 +1504,25 @@ class TestDependabotUvGroups:
         self, entry: Map, package: str, level: str, group: str | None
     ) -> None:
         assert group_of(entry, package, level) == group
+
+
+def test_dependabot_leaves_opals_own_packages_alone_and_no_other() -> None:
+    """The lock takes OPAL's packages from the workspace, at version 0.0.0.
+
+    PyPI has their releases, and an update to one of those fails Dependabot's job: uv cannot put it
+    in the lock. A rule that names no versions and no update types ignores every update.
+    """
+    (entry,) = ecosystem_entries("uv")
+    rules = [as_map(rule, "an ignore rule") for rule in list_of(entry, "ignore")]
+    ignored = [
+        name
+        for name in lock_versions()
+        for rule in rules
+        if fnmatchcase(name, text_of(rule, "dependency-name"))
+    ]
+
+    assert sorted(ignored) == sorted(PACKAGE_NAMES)
+    assert [set(rule) for rule in rules] == [{"dependency-name"}]
 
 
 class TestDependabotCompose:
@@ -1801,7 +1810,9 @@ class TestRelease:
         "publish-images": "docker-hub",
         "publish-packages": "pypi",
     }
-    RELEASE_ONLY = frozenset({"publish-images", "publish-packages", "verify", "attest-images"})
+    RELEASE_ONLY = frozenset(
+        {"approve", "publish-images", "publish-packages", "verify", "move-latest", "attest-images"}
+    )
 
     @pytest.fixture
     def workflow(self) -> Workflow:
@@ -1900,15 +1911,29 @@ class TestRelease:
         """
         assert "publish-images" in needs_of(jobs["publish-packages"])
 
+    def test_a_person_approves_before_anything_is_published(self, jobs: dict[str, Job]) -> None:
+        """One approval in the release environment, once every build passed, gates both publishes.
+
+        A rejected approval publishes nothing; re-running failed publish jobs does not ask again.
+        """
+        approve = jobs["approve"]
+        builds = {"build-images", "test-images", "build-packages", "test-packages"}
+
+        assert environment_name(approve) == "release"
+        assert builds | {"dependency-audit"} <= set(needs_of(approve))
+        assert approve["permissions"] == {}
+        for job_id in self.PUBLISH_JOBS:
+            assert "approve" in needs_of(jobs[job_id]), job_id
+
     def test_publishes_the_archive_it_tested_without_rebuilding(self, jobs: dict[str, Job]) -> None:
         steps = steps_of(jobs["publish-images"])
         runs = "\n".join(run_of(step) for step in steps)
 
         assert "skopeo copy --all --preserve-digests" in runs
-        assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"' in runs
+        assert '"oci-archive:$ARCHIVE" "docker://$REPOSITORY:$TAG"' in runs
         assert not any(uses_of(step).startswith("docker/build-push-action@") for step in steps)
 
-    def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(
+    def test_only_the_approval_publish_verify_and_attest_jobs_skip_a_dry_run(
         self, jobs: dict[str, Job]
     ) -> None:
         release_only = {
@@ -2158,6 +2183,7 @@ def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc() -> 
 
     assert {(workflow, job_id) for workflow, job_id, _ in logins} == {
         ("on_release.yml", "publish-images"),
+        ("on_release.yml", "move-latest"),
         ("rebuild_images.yml", "publish"),
     }
     for _, _, login in logins:
@@ -3418,28 +3444,25 @@ class TestE2eRedis:
         ] == ["OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres"]
 
 
-def test_a_failed_uv_version_read_stops_its_step() -> None:
-    """The pinned uv version is assigned first: echo's status would hide the script's failure.
+def test_ci_runs_the_newest_uv_whose_checksum_setup_uv_holds() -> None:
+    """Each setup-uv release holds the checksums of the uv releases before it, and takes no other.
 
-    `echo "version=$(script)"` takes echo's exit status, so a script that exits 2 writes an empty
-    version and the step passes. A step that assigns the version first stops on the failure.
+    So the uv that CI runs moves with setup-uv, in one pull request that can pass. A uv pinned
+    beside it would move in a pull request of its own, which fails until setup-uv knows that uv.
     """
-    runs = [
-        (path.name, run_of(step))
-        for path in WORKFLOW_FILES
-        for job in jobs_of(load(path)).values()
+    setups = {
+        (file_name, job_id): map_of(step, "with")
+        for file_name, job_id, job in all_jobs()
         for step in steps_of(job)
-        if "uv_version.py" in run_of(step)
-    ]
+        if uses_of(step).startswith("astral-sh/setup-uv@")
+    }
 
-    assert runs
-    for name, run in runs:
-        assert not re.search(r"echo\s+\"version=\$\(", run), name
-        assert re.search(
-            r"^\s*version=\$\(python3 \.github/scripts/uv_version\.py pyproject\.toml\)$",
-            run,
-            re.MULTILINE,
-        ), name
+    assert setups
+    for job, inputs in setups.items():
+        assert inputs["version"] == "latest-known", job
+        assert inputs["require-checksums"] is True, job
+        assert "checksum" not in inputs, job
+    assert "uv" not in lock_versions()
 
 
 def test_the_history_scan_report_redacts_the_secrets_it_finds() -> None:

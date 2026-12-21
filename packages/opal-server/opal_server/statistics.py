@@ -39,6 +39,12 @@ class ChannelStats(BaseModel):
         "with. Empty with authentication off, and in a record from a worker of an "
         "earlier release.",
     )
+    worker_id: str = Field(
+        "",
+        description="the statistics id of the server worker the channel is connected to: "
+        "every worker drops the record when that worker's keepalives stop. Empty in a "
+        "record from a worker of an earlier release, which goes only with its channel.",
+    )
 
 
 class ServerStats(BaseModel):
@@ -167,7 +173,7 @@ def held_bytes(stats: ChannelStats) -> int:
     Returns:
         The bytes.
     """
-    strings = (stats.rpc_id, stats.client_id, stats.reporter, *stats.topics)
+    strings = (stats.rpc_id, stats.client_id, stats.reporter, stats.worker_id, *stats.topics)
     return (
         RECORD_OVERHEAD_BYTES
         + sys.getsizeof(stats.topics)
@@ -184,12 +190,15 @@ SLEEP_TIME_FOR_BROADCASTER_READER_TO_START = 2
 class OpalStatistics:
     """Manage opal server statistics."""
 
-    def __init__(self, endpoint: PubSubEndpoint) -> None:
+    def __init__(self, endpoint: PubSubEndpoint, worker_id: str | None = None) -> None:
         """Keep the statistics of the clients of ``endpoint``.
 
         Args:
             endpoint: The pub/sub server endpoint that allows us to subscribe to
                 the stats channel on the server side.
+            worker_id: This worker's id in the statistics, which the records of
+                its clients' channels name (``PubSub.worker_id``); a new one if
+                not given.
         """
         self._endpoint: PubSubEndpoint = endpoint
         # Naive UTC, as the statistics have always reported it.
@@ -198,7 +207,9 @@ class OpalStatistics:
         self._workers_count = int(workers) if workers.isdigit() else 1
 
         # helps us realize when another server already responded to a sync request
-        self._worker_id = uuid4().hex
+        self._worker_id = worker_id or uuid4().hex
+        # Since when this worker hears the others' keepalives: run() sets it.
+        self._listening_since = datetime.now(UTC)
 
         # The state maps each client to the records of its channels (ChannelStats).
         # The state is built in this way so it will be easy to understand how much
@@ -244,11 +255,14 @@ class OpalStatistics:
             # floor division: ``server_count`` is an int, and pydantic v2 - unlike
             # v1, which truncated - rejects a float carrying a fractional part.
             # ``_state.servers`` is the fleet-wide worker set, so the ratio is
-            # only integral once every worker has exchanged keepalives.
-            server_count=len(self._state.servers) // self._workers_count,
+            # only integral once every worker has exchanged keepalives. Before
+            # that, and without a broadcaster, where a server's workers never hear
+            # of each other, this server still counts.
+            server_count=max(1, len(self._state.servers) // self._workers_count),
         )
 
     async def _expire_old_servers(self) -> None:
+        """Drop the workers not heard from within the keepalive timeout, and their records."""
         async with self._lock:
             now = datetime.now(UTC)
             timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
@@ -258,6 +272,31 @@ class OpalStatistics:
                 if (now - last_seen).total_seconds() < timeout
             }
             self._state.servers = {self._worker_id} | set(self._seen_servers.keys())
+            gone = {
+                record.rpc_id: record.worker_id
+                for records in self._state.clients.values()
+                for record in records
+                if record.worker_id and record.worker_id not in self._state.servers
+            }
+            for rpc_id in gone:
+                self._forget(rpc_id)
+            if gone:
+                logger.info(
+                    "Statistics: dropped {count} client records of workers not heard from "
+                    "within {timeout} seconds: {workers}",
+                    count=len(gone),
+                    timeout=timeout,
+                    workers=sorted(set(gone.values())),
+                )
+
+    def _heard_of(self, worker_id: str, when: datetime) -> None:
+        """Count ``worker_id``, which a record names, as heard from at ``when``.
+
+        Only a worker not heard from yet: its keepalives keep it from then on, and
+        its records go with it when they stop. Call with ``_lock`` held.
+        """
+        if worker_id and worker_id != self._worker_id:
+            self._seen_servers.setdefault(worker_id, when)
 
     async def _periodic_server_keepalive(self) -> None:
         """Send this worker's keepalive every half of STATISTICS_SERVER_KEEPALIVE_TIMEOUT.
@@ -308,6 +347,7 @@ class OpalStatistics:
             [opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL],
             self._sync_remove_client,
         )
+        self._listening_since = datetime.now(UTC)
 
         # wait before publishing the wakeup message, due to the fact we are
         # counting on the broadcaster to listen and to replicate the message
@@ -399,7 +439,11 @@ class OpalStatistics:
         """Callback when another server sends its statistics data.
 
         It is a response to a sync request, this worker's or another's: every
-        worker gets it, and only the one that asked takes the data.
+        worker gets it, and only the one that asked takes the data, once, also
+        when clients connected to it first. A worker that a record names and that
+        it has not heard from counts as heard from when it started to listen:
+        the record may be of a worker that is gone, whose keepalives this one
+        never heard.
 
         Args:
             _subscription (Subscription): not used, we get it from callbacks.
@@ -416,15 +460,14 @@ class OpalStatistics:
         async with self._lock:
             self._received_sync_messages.add(response.requesting_worker_id)
 
-            # update my state only if I asked for it and don't have a state
             if (
                 response.requesting_worker_id == self._worker_id
-                and not len(self._state.clients)
                 and not self._synced_after_wakeup.is_set()
             ):
                 logger.info("[{}] applying server stats", response.requesting_worker_id)
                 for records in response.clients.values():
                     for stats in records:
+                        self._heard_of(stats.worker_id, self._listening_since)
                         self._keep(stats)
                 self._synced_after_wakeup.set()
 
@@ -461,6 +504,7 @@ class OpalStatistics:
                 topics=topics_for_log(stats.topics),
             )
             async with self._lock:
+                self._heard_of(stats.worker_id, datetime.now(UTC))
                 self._keep(stats)
         except Exception:
             logger.exception("Add client to server statistics failed")

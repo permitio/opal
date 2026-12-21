@@ -5,10 +5,12 @@ as it may call ``POST /data/config``. Any other token, a ``datasource`` token
 with ``allowed_scopes`` included (see scoped_datasource_publish_test), may
 publish only on the channel an opal-client reports its connection on
 (``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``) and, when it carries
-``allowed_scopes``, on its own scopes' topics. A refused
-publish is refused whole: the server logs a WARNING naming the topics and
-closes the peer's connection. Subscriptions are not affected, and with
-authentication off nothing is checked.
+``allowed_scopes``, on its own scopes' topics. There, a token that is not a
+``datasource`` token also needs ``OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE``, on
+by default. A refused publish is refused whole: the server logs a WARNING
+naming the topics and closes the peer's connection, with a reason that names
+the setting where turning it on would allow the publish. Subscriptions are not
+affected, and with authentication off nothing is checked.
 
 The end-to-end tests run the server's real ``/ws`` route on an in-process
 uvicorn and connect to it with ``PubSubClient``, opal-client's transport, or
@@ -22,9 +24,12 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+import websockets
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
@@ -34,9 +39,14 @@ from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
-from opal_server.config import opal_server_config
+from opal_common.topics.publisher import ScopedServerSideTopicPublisher
+from opal_common.utils import get_authorization_header
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.pubsub import PubSub, _refuse_publishes_outside_peer_topics
+from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
+from opal_server.tests.pubsub_topic_limits_test import _fake_channel, _methods_for
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
@@ -56,10 +66,12 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _subscribed,
     _token,
     _wait_for,
-    refusals_are_answered,
 )
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+SETTING = "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE"
+# A publish the peer waits for, and one the server makes in a task of its own.
+WAITS = pytest.mark.parametrize("sync", [True, False], ids=["waits", "does not wait"])
 
 NOT_DATASOURCE_CLAIMS = [
     {"peer_type": "client"},
@@ -279,15 +291,22 @@ async def test_a_client_token_may_publish_statistics_and_subscribe_to_policy_dat
 
 
 @pytest.mark.asyncio
-async def test_a_publish_with_one_refused_topic_is_refused_whole() -> None:
+@WAITS
+@pytest.mark.parametrize(
+    "claims",
+    [{"peer_type": "client"}, {"peer_type": "datasource", "permitted_topics": [STATS]}],
+    ids=["client", "permitted_topics"],
+)
+async def test_a_publish_with_one_refused_topic_is_refused_whole(
+    claims: JWTClaims, *, sync: bool
+) -> None:
     pubsub = _pubsub()
-    token = _token(peer_type="client")
     sentinel = "sentinel"
-    async with _connected_peers(pubsub, token, [STATS, "policy_data", sentinel]) as (
+    async with _connected_peers(pubsub, _token(**claims), [STATS, "policy_data", sentinel]) as (
         listener,
         publisher,
     ):
-        await _refused(publisher, [STATS, "policy_data"])
+        await _refused(publisher, [STATS, "policy_data"], sync=sync)
         await _publish(pubsub, sentinel)
         assert await listener.topics_up_to(sentinel) == [sentinel]
 
@@ -311,6 +330,7 @@ async def test_a_refused_publish_that_does_not_wait_is_refused_too() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_scoped_token_may_not_publish_on_a_topic_outside_every_scope() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
@@ -341,8 +361,8 @@ async def test_a_datasource_token_may_publish_on_any_topic_over_ws() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures(refusals_are_answered.__name__)
-async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
+@WAITS
+async def test_the_purge_channel_stays_refused_to_a_datasource_token(*, sync: bool) -> None:
     """The notifier's own restrictions still apply to a datasource token.
 
     The check above lets a datasource token through; the notifier's own
@@ -358,8 +378,7 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
 
     await pubsub.endpoint.subscribe([purge_channel], record_purge)
     async with _connected_peers(pubsub, token, ["sentinel"]) as (listener, publisher):
-        refused = await publisher.client.publish([purge_channel], {})
-        assert _response(refused).result is False
+        await _refused(publisher, [purge_channel], sync=sync)
         await _publish(pubsub, "sentinel")
         assert await listener.topics_up_to("sentinel") == ["sentinel"]
     assert purges == []
@@ -369,6 +388,7 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
 @pytest.mark.parametrize(
     "token", [_token(peer_type="client"), "not-a-token"], ids=["client", "garbage"]
 )
+@pytest.mark.usefixtures("client_publishes_off")
 async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token: str) -> None:
     pubsub = _pubsub_without_auth()
     async with _connected_peers(pubsub, token, ["policy_data", A_DATA]) as (
@@ -384,6 +404,7 @@ async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
 async def test_a_scoped_client_publishes_a_data_update_on_its_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -497,3 +518,223 @@ async def test_opal_clients_with_statistics_on_keep_their_connection(
                 await data_updater.stop()
                 await policy_updater.stop()
     assert not [line for line in logs.text if "Refused" in line]
+
+
+# --- updates on a client token's own scopes, by the setting ----------------------
+
+
+SCOPED_CLIENTS = pytest.mark.parametrize(
+    "claims",
+    [
+        {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
+        {"allowed_scopes": ["tenant-a"]},
+    ],
+    ids=["client", "no peer_type"],
+)
+EITHER_VALUE = pytest.mark.parametrize("allowed", [True, False], ids=["setting on", "setting off"])
+
+
+def _publisher(pubsub: PubSub, **claims: Any) -> RpcEventServerMethods:
+    """The server's RPC methods, as a new ``/ws`` connection with ``claims`` calls them."""
+    methods = _methods_for(pubsub, uuid4().hex)
+    _fake_channel(methods).context["claims"] = claims
+    return methods
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+@SCOPED_CLIENTS
+@pytest.mark.parametrize("topics", [[A_DATA], [A_POLICY], [STATS, A_DATA]])
+@WAITS
+async def test_a_scoped_client_token_may_not_publish_on_its_own_scope(
+    claims: JWTClaims, topics: list[str], *, sync: bool
+) -> None:
+    """With the setting off the publish is refused whole, and no subscriber gets any of it."""
+    pubsub = _pubsub()
+    listened = [STATS, A_DATA, A_POLICY, "sentinel"]
+    async with _connected_peers(pubsub, _token(**claims), listened) as (listener, publisher):
+        await _refused(publisher, topics, sync=sync)
+        await _publish(pubsub, "sentinel")
+        assert await listener.topics_up_to("sentinel") == ["sentinel"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_on")
+@SCOPED_CLIENTS
+async def test_with_the_setting_on_a_scoped_client_token_publishes_on_its_own_scope(
+    claims: JWTClaims,
+) -> None:
+    pubsub = _pubsub()
+    async with _connected_peers(pubsub, _token(**claims), [A_DATA, A_POLICY]) as (
+        listener,
+        publisher,
+    ):
+        accepted = _response(await publisher.client.publish([A_DATA, A_POLICY], {}))
+        assert accepted.result is True
+        assert set(await listener.topics_up_to(A_DATA, A_POLICY)) == {A_DATA, A_POLICY}
+        assert publisher.connections == 1
+
+
+@pytest.mark.asyncio
+@EITHER_VALUE
+async def test_a_scoped_client_token_publishes_statistics_with_either_value(
+    monkeypatch: pytest.MonkeyPatch, *, allowed: bool
+) -> None:
+    monkeypatch.setattr(opal_server_config, "WS_CLIENT_PUBLISH_IN_OWN_SCOPE", allowed)
+    pubsub = _pubsub()
+    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+    async with _connected_peers(pubsub, token, [STATS]) as (listener, publisher):
+        accepted = _response(await publisher.client.publish([STATS], {"client_id": "client-1"}))
+        assert accepted.result is True
+        assert await listener.topics_up_to(STATS) == [STATS]
+        assert publisher.connections == 1
+
+
+@pytest.mark.asyncio
+@EITHER_VALUE
+@pytest.mark.parametrize(
+    "claims",
+    [{"peer_type": "datasource"}, {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]}],
+    ids=["unscoped", "scoped"],
+)
+async def test_a_datasource_token_publishes_updates_with_either_value(
+    monkeypatch: pytest.MonkeyPatch, claims: JWTClaims, *, allowed: bool
+) -> None:
+    monkeypatch.setattr(opal_server_config, "WS_CLIENT_PUBLISH_IN_OWN_SCOPE", allowed)
+    pubsub = _pubsub()
+    async with _connected_peers(pubsub, _token(**claims), [A_DATA, A_POLICY]) as (
+        listener,
+        publisher,
+    ):
+        accepted = _response(await publisher.client.publish([A_DATA, A_POLICY], {}))
+        assert accepted.result is True
+        assert set(await listener.topics_up_to(A_DATA, A_POLICY)) == {A_DATA, A_POLICY}
+        assert publisher.connections == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+async def test_a_refused_publish_reaches_no_worker_and_the_servers_own_reach_each() -> None:
+    """The setting holds a client's publishes only.
+
+    What the server publishes itself on one worker reaches the scoped clients
+    of another through the broadcaster.
+    """
+    bus = InMemoryBackbone()
+    worker_1 = _pubsub(broadcaster_uri="memory://")
+    worker_2 = _pubsub(broadcaster_uri="memory://")
+    for worker in (worker_1, worker_2):
+        assert worker.broadcaster is not None
+        worker.broadcaster._broadcast_type = bus.factory
+    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+    sentinel = "tenant-a:data:sentinel"
+    async with (
+        _serving(_app(worker_1)) as host_1,
+        _serving(_app(worker_2)) as host_2,
+        _peer(host_1, token, [A_DATA, sentinel]) as subscriber,
+    ):
+        await _wait_for(lambda: bus.subscriber_count() >= 1)
+        async with _peer(host_2, token) as publisher:
+            await _refused(publisher, [A_DATA])
+        async with ScopedServerSideTopicPublisher(worker_2.endpoint, "tenant-a") as server:
+            await server.publish(["data:sentinel"], {})
+        assert await subscriber.topics_up_to(sentinel) == [sentinel]
+
+
+async def _close_of(host: str, token: str, topics: list[str]) -> tuple[int | None, str | None]:
+    """The code and the reason the server closes a connection with that publishes on ``topics``."""
+    publish = RpcRequest(method="publish", arguments={"topics": topics, "data": {}}, call_id="1")
+    async with websockets.connect(
+        f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
+    ) as peer:
+        await peer.send(RpcMessage(request=publish).model_dump_json())
+        await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+        return peer.close_code, peer.close_reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+async def test_the_refused_connection_closes_with_a_reason_that_names_the_setting() -> None:
+    """Only where the setting would allow the publish: on another scope's topic it would not."""
+    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+    async with _serving(_app(_pubsub())) as host:
+        code, reason = await _close_of(host, token, [A_DATA])
+        assert code == 1008
+        assert reason is not None
+        assert f"{SETTING}=true" in reason
+        code, reason = await _close_of(host, token, [B_DATA])
+        assert code == 1008
+        assert reason is not None
+        assert SETTING not in reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+async def test_a_refused_opal_client_logs_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The log of the client whose connection published the update says what to change."""
+    pubsub = _pubsub()
+    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
+    monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
+    refused = "The server closed the pub/sub connection"
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            data_updater = DataUpdater(
+                token=token,
+                pubsub_url=f"ws://{host}/ws",
+                fetch_on_connect=False,
+                data_topics=["policy_data"],
+                policy_store=MockPolicyStoreClient(),
+            )
+            await data_updater.start()
+            try:
+                await _wait_for(lambda: A_DATA in _subscribed(pubsub))
+                client = data_updater._client
+                assert client is not None
+                await asyncio.wait_for(client.wait_until_ready(), TIMEOUT)
+                with pytest.raises(RpcChannelClosedException):
+                    await client.publish(topics=[A_DATA], data={}, notifier_id=uuid4().hex)
+                await _wait_for(lambda: bool(starting_with(logs.deployed, refused)))
+            finally:
+                await data_updater.stop()
+    [line] = starting_with(logs.deployed, refused)
+    assert line["level"].name == "WARNING"
+    assert SETTING in line["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+async def test_the_error_and_the_log_line_name_the_topics_and_the_setting() -> None:
+    publisher = _publisher(_pubsub(), peer_type="client", allowed_scopes=["tenant-a"])
+    with capture_records() as logs, pytest.raises(Unauthorized) as refusal:
+        await publisher.publish([STATS, A_DATA], {})
+    [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
+    assert line["level"].name == "WARNING"
+    for text in (line["message"], _refusal_text(refusal)):
+        assert SETTING in text
+        assert f"['{A_DATA}']" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("client_publishes_off")
+async def test_a_refusal_on_the_tokens_own_scope_cuts_each_long_topic() -> None:
+    topics = _long("tenant-a:data:t", 1000, 11)
+    publisher = _publisher(_pubsub(), peer_type="client", allowed_scopes=["tenant-a"])
+    with capture_records() as logs, pytest.raises(Unauthorized) as refusal:
+        await publisher.publish(topics, {})
+    [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
+    _assert_cut(line["message"], topics)
+    _assert_cut(_refusal_text(refusal), topics)
+
+
+def test_client_tokens_may_publish_in_their_own_scopes_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(SETTING, raising=False)
+    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is True
+
+
+def test_the_setting_is_read_from_its_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SETTING, "false")
+    assert OpalServerConfig(prefix="OPAL_").WS_CLIENT_PUBLISH_IN_OWN_SCOPE is False

@@ -62,15 +62,14 @@ Run OPAL server with:
 
 ```
 OPAL_DATA_CONFIG_SOURCES='{"external_source_url":"https://localhost:8000/opal/data/config"}'
-OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false
 ```
 
-By default OPAL server fetches the `external_source_url` itself, and checks its certificate against
+OPAL server redirects the client there (with the client's token in the URL's `token` query
+param), and the client trusts the private CA as configured below. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
+OPAL server fetches the `external_source_url` itself instead, and checks its certificate against
 the server's default trust store, which does not hold the private CA. To have the server trust it,
-set the two variables of the next section on OPAL server too. This example does not: with
-[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`
-the server redirects the client there instead (with the client's token in the URL's `token` query
-param), and the client trusts the private CA as configured below.
+set the two variables of the next section on OPAL server too.
 
 ### Teaching the opal-client to respect the self signed certificate
 

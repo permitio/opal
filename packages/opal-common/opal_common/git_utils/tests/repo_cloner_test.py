@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
+from opal_common.git_utils.clone_git import CloneGit
 from opal_common.git_utils.exceptions import GitFailedError
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.tests.conftest import BasicAuthGitServer, Helpers
@@ -21,10 +22,12 @@ INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
 
 @pytest.mark.asyncio
-async def test_repo_cloner_clone_local_repo(local_repo: Repo) -> None:
+async def test_repo_cloner_clone_local_repo(
+    local_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Checks that the cloner can handle a local repo url.
 
-    A clone is a fetch of every branch, so it dates the fetch record,
+    A clone is a fetch of every branch, so its start dates the fetch record,
     which GET /policy reads to tell how recently the clone saw the
     remote's branch.
     """
@@ -32,6 +35,14 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo) -> None:
 
     root = str(repo.working_dir)
     target_path = Path(root).parent / "target"
+    run = CloneGit.run
+    cloned_from: list[float] = []
+
+    def _run(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        cloned_from.append(time.time())
+        run(git, command, *args, **kwargs)
+
+    monkeypatch.setattr(CloneGit, "run", _run)
     before = math.floor(time.time())
 
     result = await RepoCloner(repo_url=root, clone_path=target_path).clone()
@@ -39,7 +50,7 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo) -> None:
     assert Path(result.repo.working_dir) == target_path
     fetched_at = last_fetch_time(result.repo.git_dir)
     assert fetched_at is not None
-    assert fetched_at >= before
+    assert before <= fetched_at <= cloned_from[0]
 
 
 @pytest.mark.asyncio

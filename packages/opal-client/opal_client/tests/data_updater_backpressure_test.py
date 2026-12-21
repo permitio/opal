@@ -424,9 +424,13 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back() -> None:
         await updater.trigger_data_update(_data_update(name, f"/{name}"))
 
     try:
-        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+        async with asyncio.timeout(5):
+            while not store.saved_paths:
+                await _let_tasks_run()
     except TimeoutError:
         pytest.fail("an update after a failed fetch and a failed save never ran")
+    finally:
+        await updater.stop()
     assert store.saved_paths == ["/ok"]
 
 

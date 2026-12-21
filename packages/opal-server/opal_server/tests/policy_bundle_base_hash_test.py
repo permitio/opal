@@ -40,9 +40,12 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from git import Repo
 from httpx2 import Response
 from opal_common.git_utils.branch_tracker import FETCH_RECORD_NAME, BranchTracker
+from opal_common.git_utils.clone_git import CloneGit
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder, RepoCloner
+from opal_common.retry_waits import MAX_RETRY_WAIT_SECONDS
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import PolicySourceTypes, opal_server_config
+from opal_server.git_fetcher import HELD_COMMIT_SECONDS
 from opal_server.policy.bundles.api import PolicyPullAsker, router
 from opal_server.server import OpalServer
 from opal_server.tests.conftest import GitOrigin
@@ -379,13 +382,13 @@ def _full_bundle_of(response: Response, head: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fetched", ["cloned", "pulled"])
-async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_commit_gone(
+async def test_a_fetch_made_before_the_client_asked_does_not_show_its_commit_gone(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fetched: str,
 ) -> None:
-    """A fetch that ended before the client asked does not show its commit gone.
+    """A fetch made before the client asked does not show its commit gone.
 
     The replica cloned, or pulled, moments ago, at H1; the origin has
     moved to H2 since, and a replica fetched later served H2 to a client,
@@ -412,6 +415,46 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
         assert r.json()["hash"] not in _history(origin, h2), "an older bundle"
     assert r.status_code == 503, r.text
     assert watchers.asked == 1
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_under_way_when_the_client_asked_does_not_show_its_commit_gone(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git had read the branch, at H1, when H2 was pushed and a client came with it.
+
+    The fetch ends after the client's first request, and the client's retry
+    still gets no bundle of H1. The next fetch, which starts after the request,
+    brings H2.
+    """
+    origin = make_origin(tmp_path / "origin.git")
+    path = tmp_path / "replica-1"
+    clone = await _clone_as_the_watcher_does(origin, path)
+    _fetched_an_hour_ago(path)
+    h1 = origin.commit("master", {"h1.rego": "package h1\n"})
+    watchers = _Watchers()
+    run = CloneGit.run
+    pushed: list[str] = []
+    during: list[Response] = []
+
+    def _run(git: CloneGit, command: str, *args: str, **kwargs: Any) -> None:
+        run(git, command, *args, **kwargs)
+        if command == "fetch" and not pushed:
+            pushed.append(origin.commit("master", {"h2.rego": "package h2\n"}))
+            during.append(_ask(path, monkeypatch, watchers, base_hash=pushed[0]))
+
+    monkeypatch.setattr(CloneGit, "run", _run)
+
+    _pull(clone)
+    (h2,) = pushed
+    retry = _ask(path, monkeypatch, watchers, base_hash=h2)
+
+    assert during[0].status_code == 503, during[0].text
+    assert retry.status_code == 503, f"the bundle of H1 ({h1}): {retry.text}"
+    _pull(clone)
+    caught_up = _ask(path, monkeypatch, watchers, base_hash=h2)
+    assert caught_up.status_code == 200, caught_up.text
+    assert (caught_up.json()["old_hash"], caught_up.json()["hash"]) == (h2, h2)
 
 
 @pytest.mark.asyncio
@@ -451,14 +494,39 @@ def _unknown(make_origin: Callable[[Path], GitOrigin], tmp_path: Path, name: str
 
 
 @pytest.mark.asyncio
-async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_minute(
+async def test_a_pull_counts_for_the_retries_opal_client_makes_minutes_apart(
     make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A request that first sent a commit counts for no longer than a minute.
+    """A force push took the client's commit off the branch, and the pull was slow.
+
+    It ended after opal-client's quick attempts. The client's next retries come up to
+    MAX_RETRY_WAIT_SECONDS apart, and not each reaches the same worker: one that comes back after
+    two such waits still gets the full bundle.
+
+    Mutation: forgetting the first request sooner answers every later retry with a 503.
+    """
+    replica = await _behind(make_origin, tmp_path)
+    gone = _unknown(make_origin, tmp_path, "elsewhere")
+    watchers = _Watchers()
+    first = _ask(replica.path, monkeypatch, watchers, base_hash=gone)
+    assert first.status_code == 503, first.text
+    _pull(replica.clone)
+    bundles_api._first_held_at[gone] -= 2 * MAX_RETRY_WAIT_SECONDS
+
+    r = _ask(replica.path, monkeypatch, watchers, base_hash=gone)
+
+    _full_bundle_of(r, replica.h2)
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_first_sent_a_commit_does_not_count_for_good(
+    make_origin: Callable[[Path], GitOrigin], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that first sent a commit counts for HELD_COMMIT_SECONDS.
 
     A commit a force push took off the branch can be pushed again: a
-    request that sent it more than 60 seconds before no longer dates when a
-    client held it, and a pull since shows nothing.
+    request that sent it longer ago no longer dates when a client held it,
+    and a pull since shows nothing.
 
     Mutation: counting the first request for good serves the full bundle.
     """
@@ -468,7 +536,7 @@ async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_mi
     first = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
     assert first.status_code == 503, first.text
     _pull(replica.clone)
-    bundles_api._first_held_at[unknown] -= bundles_api._FIRST_HELD_SECONDS
+    bundles_api._first_held_at[unknown] -= HELD_COMMIT_SECONDS
 
     r = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
 

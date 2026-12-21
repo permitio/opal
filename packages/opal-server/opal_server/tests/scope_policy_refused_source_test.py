@@ -2,7 +2,8 @@
 
 A scope stored with a source this release refuses (a path on the server's disk without
 SCOPES_GIT_ALLOW_LOCAL_SOURCES, a host on the server itself or its link without
-SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, a host not in SCOPES_GIT_ALLOWED_HOSTS), before this release or
+SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, one on a private address without
+SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES, a host not in SCOPES_GIT_ALLOWED_HOSTS), before this release or
 while a setting allowed it, keeps the clone made then: each sync is refused before git runs, and
 leaves the clone as it is. GET /scopes/{scope_id}/policy answers such a scope 503, whatever its
 clone holds, and logs why at ERROR, naming the setting; so does the default scope's bundle, served
@@ -45,6 +46,7 @@ BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
 LOCAL_SOURCES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 LOCAL_ADDRESSES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
+PRIVATE_ADDRESSES = "OPAL_SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES"
 
 
 @pytest.fixture
@@ -61,13 +63,14 @@ def origin(tmp_path: Path) -> Path:
 def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The source settings an upgraded server runs with by default.
 
-    As a server upgraded to this release runs by default: neither local
-    sources nor local addresses allowed, and no allow-list.
+    As a server upgraded to this release runs by default: no local sources,
+    local addresses or private addresses allowed, and no allow-list.
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "opal"))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_PRIVATE_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "")
     # No wait for a fresh fetch of a request without base_hash: these requests
@@ -122,6 +125,7 @@ def _sources(origin: Path) -> dict[str, tuple[str, str]]:
             LOCAL_ADDRESSES,
         ),
         "the name localhost": ("ssh://git@localhost/policy.git", LOCAL_ADDRESSES),
+        "a private address": ("git@10.0.0.5:org/policy.git", PRIVATE_ADDRESSES),
     }
 
 
@@ -131,6 +135,7 @@ _SOURCE_NAMES = [
     "a loopback address",
     "a cloud metadata address",
     "the name localhost",
+    "a private address",
 ]
 
 

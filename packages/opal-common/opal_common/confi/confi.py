@@ -14,11 +14,12 @@ import os
 import re
 import string
 from collections import OrderedDict
-from collections.abc import Callable, Sequence  # noqa: TC003  # see above
+from collections.abc import Callable, Mapping, Sequence  # noqa: TC003  # see above
+from copy import copy
 from enum import Enum
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from pathlib import Path
-from typing import Any, Literal, TypeVar, cast, overload, override
+from typing import Any, ClassVar, Literal, TypeVar, cast, overload, override
 
 import click
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -159,27 +160,26 @@ def build_config() -> _OneFolderConfig:
     the startup line a WARNING.
 
     Raises:
-        ValueError: OPAL_CONFIG_FILE_DIR names no folder, or a folder with
-            neither file in it.
+        UnreadableSettingError: OPAL_CONFIG_FILE_DIR names no folder, or a
+            folder with neither file in it.
     """
     folder = os.environ.get(CONFIG_FILE_DIR_VARIABLE, "")
     if not folder:
         return _OneFolderConfig(str(Path.cwd()), earlier_lookup=True)
     folder = _absolute(folder)
     if not Path(folder).is_dir():
-        msg = (
-            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, which is not a folder. Set "
-            "it to the folder that holds the .env or settings.ini file, or unset it "
-            "to read the file from the working directory."
+        raise _unreadable_config_file_dir(
+            folder,
+            "is not a folder",
+            "Set it to the folder that holds the .env or settings.ini file, or unset it "
+            "to read the file from the working directory.",
         )
-        raise ValueError(msg)
     if not _settings_file_in(folder):
-        msg = (
-            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, but there is no .env or "
-            "settings.ini in that folder. Put the file there, or unset "
-            f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
+        raise _unreadable_config_file_dir(
+            folder,
+            "is a folder with no .env or settings.ini in it",
+            "Put the file there, or unset the setting to read the file from the working directory.",
         )
-        raise ValueError(msg)
     working_directory = str(Path.cwd())
     unread_file = ""
     if os.path.normcase(working_directory) != os.path.normcase(folder):
@@ -187,12 +187,29 @@ def build_config() -> _OneFolderConfig:
     return _OneFolderConfig(folder, unread_file=unread_file)
 
 
-config = build_config()
+def _unreadable_config_file_dir(folder: str, problem: str, remedy: str) -> UnreadableSettingError:
+    error = UnreadableValueError(folder, problem, remedy)
+    return UnreadableSettingError(CONFIG_FILE_DIR_VARIABLE, error, sensitive=False)
+
+
+@cache
+def settings_reader() -> _OneFolderConfig:
+    """The decouple config of this process, built when the first setting is read.
+
+    It is not built when this module is imported: ``opal_server.main`` and
+    ``opal_client.main`` import the module first, to end the process with the
+    exit code that stops uvicorn and gunicorn on a setting OPAL cannot read,
+    and a wrong OPAL_CONFIG_FILE_DIR is one.
+
+    Raises:
+        UnreadableSettingError: see ``build_config``.
+    """
+    return build_config()
 
 
 def describe_settings_source() -> tuple[str, str]:
     """The level and text of the startup log line saying where this process's settings come from."""
-    return config.describe()
+    return settings_reader().describe()
 
 
 TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
@@ -682,6 +699,9 @@ class Confi:
     treated as sensitive without the flag.
     """
 
+    # Each setting that has a deprecated one, which on_load uses in its place, and that one.
+    _deprecated_names: ClassVar[tuple[tuple[builtins.str, builtins.str], ...]] = ()
+
     def __init__(
         self, prefix: builtins.str | None = None, *, is_model: builtins.bool = True
     ) -> None:
@@ -702,38 +722,125 @@ class Confi:
         self._entries: dict[str, ConfiEntry] = OrderedDict()
         # entries with delayed defaults (in addition to being referenced by self._entries)
         self._delayed_defaults: dict[str, ConfiEntry] = OrderedDict()
+        # what each entry that depends on others was loaded as: a delayed default, or the value
+        # of an entry a delay made. An entry that holds another value by now was set since.
+        self._loaded_from_others: dict[str, object] = {}
+        # the text of each option that the command line gave
+        self._option_texts: dict[str, str] = {}
 
         # get members by creation order
         members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
         # eval class entries into values (by order of definition - same order as in the config
         # class lines)
         for name, member in members:
-            # unwrap delayed entries
-            entry = member.eval(self) if isinstance(member, ConfiDelay) else member
+            self._load_entry(name, member)
+        self._load_delayed_defaults(set())
 
-            if isinstance(entry, ConfiEntry):
-                self._entries[name] = entry
-                # save delayed
-                if isinstance(entry.default, ConfiDelay):
-                    self._delayed_defaults[name] = entry
-                # eval, and save the value into the class instance
-                value = self._eval_and_save_entry(name, entry)
-                # save the value into the entry to be used as default for CLI
-                entry.value = value
+    def _load_entry(self, name: builtins.str, member: ConfiEntry | ConfiDelay) -> None:
+        """Read the entry's setting; one whose default is delayed gets it later."""
+        if isinstance(member, ConfiDelay):
+            entry = member.eval(self)
+            if not isinstance(entry, ConfiEntry):
+                return
+            entry.delay = member
+        else:
+            # The class's other instances have values of their own.
+            entry = copy(member)
+        self._entries[name] = entry
+        if isinstance(entry.default, ConfiDelay):
+            self._delayed_defaults[name] = entry
+        # eval, and save the value into the class instance
+        value = self._eval_and_save_entry(name, entry)
+        # save the value into the entry to be used as default for CLI
+        entry.value = value
+        if entry.delay is not None:
+            self._loaded_from_others[name] = value
 
-        # load (all calls inside should produce a real value)
+    def _load_delayed_defaults(self, changed: set[builtins.str]) -> None:
+        """Give each entry that nobody set its delayed default, then call ``on_load``.
+
+        An entry that has its default keeps it, unless it is computed from an
+        entry in ``changed``, or from one that this gives another default.
+        """
+        changed = set(changed)
+        is_model = self._is_model
+        # all calls inside should produce a real value
         self._is_model = False
-
-        # load delayed values:
         for name, entry in self._delayed_defaults.items():
             # Only entries whose default is a ConfiDelay are kept here.
             default = cast("ConfiDelay", entry.default)
-            # but only if no value is set yet
-            if entry.value in (default, undefined):
+            if entry.value in (default, undefined) or self._is_outdated(name, default, changed):
                 setattr(self, name, entry.cast(default.eval(self)))
-
+                self._loaded_from_others[name] = entry.value
+                changed.add(name)
         self.on_load()
         self._is_model = is_model
+
+    def _is_outdated(
+        self, name: builtins.str, delay: ConfiDelay, changed: set[builtins.str]
+    ) -> builtins.bool:
+        """Whether the entry still holds what ``delay`` gave before ``changed`` got new values."""
+        return (
+            name in self._loaded_from_others
+            and self._entries[name].value is self._loaded_from_others[name]
+            and not delay.reads.isdisjoint(changed)
+        )
+
+    def apply_options(
+        self,
+        options: Mapping[builtins.str, object],
+        texts: Mapping[builtins.str, builtins.str],
+    ) -> None:
+        """Set the entries that the command line gives, as their environment variables would.
+
+        What depends on them is loaded again: the delayed defaults, the
+        entries a delay makes (a key, read in its format) and ``on_load``. An
+        entry that an option, the environment or code set itself keeps its
+        value.
+
+        Args:
+            options: The value of each option given, by entry name; the
+                names of other config sets' entries are left out.
+            texts: The text each of them was given as, for ``export_options``.
+
+        Raises:
+            UnreadableSettingError: the environment's value of an entry is not one it can
+                read with these options, such as a key in another format.
+        """
+        given = {name: value for name, value in options.items() if name in self._entries}
+        if not given:
+            return
+        self._set_given(given)
+        changed = set(given)
+        for name, entry in list(self._entries.items()):
+            if entry.delay is not None and self._is_outdated(name, entry.delay, changed):
+                self._load_entry(name, entry.delay)
+                changed.add(name)
+        self._load_delayed_defaults(changed)
+        # on_load may set an entry from a deprecated one; the entry's own option wins.
+        self._set_given(given)
+        self._option_texts.update({name: texts[name] for name in given})
+
+    def export_options(self) -> None:
+        """Put the command line's options in this process's environment.
+
+        Each goes under the name of its variable, in place of the variable's
+        value. A process that this one starts afresh, as uvicorn starts each of
+        several workers, then reads them as it reads any variable. There, a
+        deprecated setting that is set wins over the one it stands for
+        (``on_load``), so it gets that one's option too.
+        """
+        for name, text in self._option_texts.items():
+            os.environ[self._prefix_key(self._entries[name].key)] = text
+        for name, deprecated in self._deprecated_names:
+            if name in self._option_texts and self._entries[deprecated].value is not None:
+                key = self._prefix_key(self._entries[deprecated].key)
+                os.environ[key] = self._option_texts[name]
+
+    def _set_given(self, given: dict[builtins.str, object]) -> None:
+        for name, value in given.items():
+            setattr(self, name, value)
+            self._loaded_from_others.pop(name, None)
 
     def _is_entry(self, entry: object) -> builtins.bool:
         return isinstance(entry, (ConfiEntry, ConfiDelay))
@@ -823,7 +930,7 @@ class Confi:
         # instead pass undefined
         passed_default = default if isinstance(default, str) else undefined
         try:
-            res = config(key, default=passed_default, cast=safe_cast_func, **kwargs)
+            res = settings_reader()(key, default=passed_default, cast=safe_cast_func, **kwargs)
         except UndefinedValueError:
             # return actual default if provided, if we don't have one re-raise
             if not isinstance(default, undefined.__class__):
@@ -926,7 +1033,8 @@ class Confi:
         """Callback called upon configuration load.
 
         Add dynamic values you want set here (i.e. values which are based on
-        other values).
+        other values). It is called again once command-line options are
+        applied, so that the values follow them.
         """
 
     @override

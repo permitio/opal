@@ -16,6 +16,7 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import (
     RETRY_CONFIG,
+    _refuse_other_statuses,
     affects_transaction,
     proxy_response_unless_invalid,
     should_ignore_path,
@@ -90,7 +91,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def _get_auth_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
         if self._auth_type == PolicyStoreAuth.TOKEN and self._token is not None:
-            headers["Authorization"] = f"Bearer {self._token}"
+            # cedar-agent compares the whole header with its token, so no "Bearer" before it
+            headers["Authorization"] = self._token
         return headers
 
     @override
@@ -166,6 +168,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 async with session.get(
                     f"{self._cedar_url}/policies", headers=headers
                 ) as cedar_response:
+                    await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                     result = await cedar_response.json()
                     return {policy["id"]: policy["content"] for policy in result}
             except aiohttp.ClientError as e:
@@ -300,6 +303,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 ) as session,
                 session.get(f"{self._cedar_url}/data", headers=headers) as cedar_response,
             ):
+                await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                 return await cedar_response.json()
         except aiohttp.ClientError as e:
             logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
@@ -318,6 +322,10 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     async def is_ready(self) -> bool:
+        return self._ready
+
+    @property
+    def _ready(self) -> bool:
         return self._had_successful_policy_transaction and (
             self._data_updater_disabled or self._had_successful_data_transaction
         )
@@ -325,6 +333,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     async def is_policy_ready(self) -> bool:
         return self._had_successful_policy_transaction
+
+    @override
+    def forget_ready(self) -> bool:
+        was_ready = self._ready
+        self._had_successful_policy_transaction = False
+        self._had_successful_data_transaction = False
+        return was_ready
 
     @override
     async def is_healthy(self) -> bool:

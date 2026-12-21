@@ -369,17 +369,16 @@ async def _get_ghost(server: _Server, headers: dict[str, str]) -> httpx.Response
     ids=["token", "no-token"],
 )
 @pytest.mark.asyncio
-async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
+async def test_with_fetch_on_a_scope_not_stored_gets_the_config_the_server_fetched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], sent: str | None
 ) -> None:
     """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH covers this route as it does GET /data/config.
 
-    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
-    as it does GET /data/config: the server fetches the external config with
-    the caller's token in a header (none without one), and serves it; no
-    redirect, no token in a URL.
+    With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH true, the server fetches the
+    external config with the caller's token in a header (none without one),
+    and serves it; no redirect, no token in a URL.
     """
-    _fetch_setting(monkeypatch, None)
+    _fetch_setting(monkeypatch, "true")
     source = _ExternalSource()
     async with _serving(source.app) as host:
         _external_source(monkeypatch, f"http://{host}/config?region=eu")
@@ -392,10 +391,10 @@ async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
 
 
 @pytest.mark.asyncio
-async def test_by_default_a_source_that_fails_is_a_502(
+async def test_with_fetch_on_a_source_that_fails_is_a_502(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fetch_setting(monkeypatch, None)
+    _fetch_setting(monkeypatch, "true")
     source = _ExternalSource(status_code=500)
     async with _serving(source.app) as host:
         _external_source(monkeypatch, f"http://{host}/config")

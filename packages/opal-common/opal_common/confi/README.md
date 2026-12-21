@@ -78,18 +78,22 @@ my_config = MyModel()
 ### Delayed loading
 When you have config values that depend on one another; you can use `confi.delay()` to make sure they are loaded in when their dependencies are parsed.
 Delayed values are loaded in the order they are written (e.g. higher lines first)
-Delayed values can be default-value strings, default-value functions, or whole confi-entries
+Delayed values can be default-value strings, default-value functions, or whole confi-entries.
+Whole entries are loaded before any delayed default, so they can't depend on an entry that has one.
 
 ```python
+from opal_common.confi import Confi, confi
+
+
 class MyModel(Confi):
     MY_HERO = confi.str("MY_HERO", "Son Goku")
     POWER_LEVEL = confi.int("POWER_LEVEL", 9001)
     # delay loaded default-value string
-    SHOUT = confi.delay("{MY_HERO} is over {POWER_LEVEL}")
-    # delay loaded default-value function
-    EVENTS = confi.list("EVENTS", confi.delay(lambda MY_HERO="", SHOUT="": [MY_HERO, SHOUT]))
+    SHOUT = confi.str("SHOUT", confi.delay("{MY_HERO} is over {POWER_LEVEL}"))
+    # delay loaded default-value function: a list's default is text too, read as its env-var is
+    EVENTS = confi.list("EVENTS", confi.delay(lambda MY_HERO="", SHOUT="": f"{MY_HERO},{SHOUT}"))
     # delay loaded whole entry
-    HAS_LONG_SHOUT = confi.delay(lambda SHOUT="": confi.bool("HAS_LONG_SHOUT", len(SHOUT) > 12))
+    HAS_LONG_NAME = confi.delay(lambda MY_HERO="": confi.bool("HAS_LONG_NAME", len(MY_HERO) > 12))
 ```
 ## Confi cli parsing
 on-top of envars you can also use command line
@@ -97,3 +101,9 @@ on-top of envars you can also use command line
 # will trigger a command line interface
 MyModel().cli()
 ```
+
+An option does what its env-var does, in any order of the options: the delayed values that
+depend on it follow it, unless they are set themselves, and `on_load()` is called again.
+
+A command that starts new processes, such as uvicorn's workers, calls `export_options()` first: it
+puts the options that were given in the environment, where the new processes read them.
