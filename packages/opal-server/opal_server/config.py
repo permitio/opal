@@ -1425,9 +1425,13 @@ class OpalServerConfig(Confi):
     )
     PUBSUB_CLIENT_MAX_PENDING = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING",
-        1000,
+        0,
         description="How many delivered messages a /ws peer may leave unacknowledged before "
-        "its connection is closed. 0 for no limit.",
+        "its connection is closed. 0, the default, for no limit: a client that acknowledges "
+        "slower than a burst of updates arrives (opal-client before 0.10 acknowledges one "
+        "message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
+        "PUBSUB_CLIENT_MAX_PENDING_BYTES still close a peer that stops acknowledging or "
+        "holds too much data.",
     )
     PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING_BYTES",

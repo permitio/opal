@@ -1036,9 +1036,9 @@ How long, in seconds, a `/ws` peer has to acknowledge a message the server deliv
 
 #### OPAL_PUBSUB_CLIENT_MAX_PENDING
 
-Default: `1000`
+Default: `0` (no limit)
 
-How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit.
+How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit. The default sets none because a client that acknowledges slower than a burst of updates arrives is not stuck: opal-client before 0.10 acknowledges one message at a time, and a count limit would close it, and have it fetch all its data again, on each burst. `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT` and `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` still close a peer that stops acknowledging or holds too much data. 0.10.0-rc.7 had a default of `1000`.
 
 #### OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES
 

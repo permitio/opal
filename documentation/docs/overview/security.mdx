@@ -217,6 +217,9 @@ and each fetch to the sources it is meant for.
   ([`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](/getting-started/configuration#opal_pubsub_client_max_publish_bytes)),
   and a peer that leaves more than 64 MiB of messages unacknowledged is disconnected
   ([`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes)).
+  The number of messages it leaves unacknowledged is not limited unless
+  [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending)
+  is set.
 - **A data update over 983040 bytes is refused** before anything is published
   ([`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes)).
 - **With [`OPAL_ALLOWED_ORIGINS`](/getting-started/configuration#opal_allowed_origins) at `*`
