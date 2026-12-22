@@ -19,6 +19,15 @@ Open Policy Administration Layer
   <a href="https://x.com/permit_io"><img src="https://img.shields.io/badge/follow-%40permit__io-000000?logo=x&logoColor=white" alt="Follow @permit_io on X"></a>
 </p>
 
+## 🎉 OPAL 0.10 is out
+
+OPAL 0.10 makes the secure settings the default, catches up on missed updates without a restart, and limits the size and time of updates, policy bundles and git operations.
+
+- 📝 &nbsp; [Changelog](https://github.com/permitio/opal/releases/tag/0.10.0): what is new, changed and fixed in 0.10.0
+- 📖 &nbsp; [Release notes](https://docs.opal.ac/release-updates#opal---0100): every change in detail, with the setting that keeps the 0.9 behavior
+
+**Upgrading from 0.9?** 0.10 has breaking changes. Read [Before you upgrade](https://docs.opal.ac/release-updates#before-you-upgrade) first.
+
 ## What is OPAL?
 
 OPAL is an administration layer for Policy Engines such as <a target="_blank" href="https://www.openpolicyagent.org/">Open Policy Agent (OPA)</a>, and <a target="_blank" href="https://github.com/permitio/cedar-agent">AWS' Cedar Agent</a> detecting changes to both policy and policy data in realtime and pushing live updates to your agents. OPAL brings open-policy up to the speed needed by live applications.
