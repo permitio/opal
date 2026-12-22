@@ -142,8 +142,8 @@ def test_a_wheel_builds_from_the_sdist_alone(
     assert metadata["Name"] == package
     assert metadata["Requires-Python"] == _requires_python(package)
     # What PyPI's page credits and links to; tools find the repository by these links.
-    assert metadata["Author"] == "Or Weis, Asaf Cohen"
-    assert metadata["Author-email"] == "or@permit.io"
+    assert metadata["Author"] == "Permit.io"
+    assert metadata["Author-email"] == "support@permit.io"
     assert metadata.get_all("Project-URL") == [
         f"Homepage, {SOURCE_URL}",
         f"Repository, {SOURCE_URL}",
