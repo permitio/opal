@@ -194,6 +194,20 @@ so the two need not change at the same time. Upgrade the servers first, then the
    On a Postgres backbone, a client before 0.10.0 can miss part of a very large policy update: see
    [Broadcaster](#broadcaster).
 
+**After the upgrade**, check:
+
+- **Servers:** `GET /healthz/live`, `GET /healthz/started` and `GET /healthcheck` answer 200
+  ([Health checks](/tutorials/monitoring_opal#health-checks)). The log has no `Cannot start:` line,
+  and each WARNING at start names something still open, such as authentication that is off.
+- **Clients:** `/ready` answers 200. The log has no WARNING about a refused handshake, token or
+  topic, and no ERROR that names a policy module OPA 1.23.3 does not load.
+- **Data updates:** the routes that publish them answer no 413 and no `"delivered": false`.
+- **Policy repository:** `opal_server.policy_repo.fetch_age_seconds` stays low
+  ([Policy repository metrics](/tutorials/monitoring_opal#policy-repository-metrics)).
+- **Scopes:** no scope is refused in the first sync pass, `opal_server.scopes.git_op_failures`
+  counts no `source_refused` or `too_large`, and `opal_server.scopes.repo_fetch_age_seconds` does
+  not grow ([Scope git metrics](/tutorials/monitoring_opal#scope-git-metrics)).
+
 **To go back**, a client needs no step. Before a server goes back to 0.9.9:
 
 - If the scopes are encrypted, turn that off first, with 0.10.0 still running: see
@@ -1426,6 +1440,28 @@ names that are gone are under [Removed](#removed).
   seconds for a token, logs a WARNING and tries again, where each attempt took 5 minutes. Requests
   to OPA that need a new token at the same time now ask for one together, not for one each.
 
+#### Performance
+
+- **Large API policy bundles load faster.** On a fast machine, a bundle of 5,000 files loads in 2
+  to 5 seconds, where it took over 40.
+- **Large bundles and repositories no longer hold up a server worker.** It answers health checks
+  and clients while it loads an API policy bundle, fetches the policy repository or builds the
+  bundle of `GET /policy`.
+- **Scope clones take less disk.** A clone is repacked, with its refs packed, once it has 50 pack
+  files ([`OPAL_SCOPES_GIT_REPACK_PACK_LIMIT`](/getting-started/configuration#opal_scopes_git_repack_pack_limit)).
+  A clone with 63,000 branches went from 546 MB in 126,427 files to 40 MB in 11 files.
+- **Scope fetches ask for less.** They name the branches their syncs need, and a branch the
+  repository lacks costs one fetch per clone in each sync pass.
+- **opal-client holds less data at once.** It applies at most
+  [`OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES`](/getting-started/configuration#opal_data_updater_max_concurrent_updates)
+  data entries at a time and lets go of each when done.
+- **Clients do not all reload at once.** After a reconnect, each waits a random time up to
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
+  before its full reload.
+- **Fewer Redis connections.** The Redis broadcaster keeps one pool of at most 10 connections per
+  worker, and the gunicorn master closes its own before it starts the workers.
+- **Fewer INFO lines** for each data update and policy push.
+
 #### Dependencies and images
 
 - **Python 3.14 or later.** `opal-server`, `opal-client` and `opal-common` require Python 3.14
@@ -1501,10 +1537,79 @@ names that are gone are under [Removed](#removed).
   required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
   redis-py's retries off.
+- **Dependencies are past published advisories.** The packages require at least these versions:
+
+  | Dependency | Version | Advisories |
+  | --- | --- | --- |
+  | Starlette | 1.3.1 | CVE-2026-48710 |
+  | ddtrace | 4.15.6 | CVE-2026-50271, CVE-2026-116588, CVE-2026-116589 |
+  | urllib3 | 2.8.0 | CVE-2026-97687, CVE-2026-97688, CVE-2026-97689 |
+  | cryptography | 50.0.0 | CVE-2026-69247, CVE-2026-69248, CVE-2026-69249 |
+  | dnspython | 2.9.2 | CVE-2026-114605, CVE-2026-128089 |
+  | certifi | 2026.10.19 | CVE-2026-111943 (the compromised eMudhra CAs, which the images distrust too) |
+  | PyJWT | 2.15.1 | GHSA-42vr-xj54-vc7v, GHSA-x33g-cr3x-6449 and earlier ones |
+  | GitPython | 3.2.1 | GHSA-83vg-56qc-22m7, GHSA-f9j4-qggq-h239 and earlier ones |
 
 #### New settings, off unless set
 
 [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts), [`OPAL_DATA_UPDATE_ALLOWED_METHODS`](/getting-started/configuration#opal_data_update_allowed_methods), [`OPAL_DATA_UPDATE_FETCH_PROVIDERS`](/getting-started/configuration#opal_data_update_fetch_providers), [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts), [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes), [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found), [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url), [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN`](/getting-started/configuration#opal_scopes_missing_scope_webhook_token), [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos), [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts), [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune), [`OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START`](/getting-started/configuration#opal_scopes_git_reclone_hung_on_start), [`OPAL_SCOPES_POLICY_BRANCH_REFRESH_INTERVAL`](/getting-started/configuration#opal_scopes_policy_branch_refresh_interval), [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts), [`OPAL_HEALTH_REFLECTS_LAST_UPDATE`](/getting-started/configuration#opal_health_reflects_last_update), [`OPAL_POLICY_STORE_KEEP_NULLS`](/getting-started/configuration#opal_policy_store_keep_nulls), [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources), [`OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION`](/getting-started/configuration#opal_client_load_limit_per_token_notation), [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key), [`OPAL_SCOPES_SECRETS_OLD_KEYS`](/getting-started/configuration#opal_scopes_secrets_old_keys), [`OPAL_AUTH_SIGNING_KID`](/getting-started/configuration#opal_auth_signing_kid), [`OPAL_AUTH_VERIFICATION_KEYS`](/getting-started/configuration#opal_auth_verification_keys), [`OPAL_WS_ALLOWED_ORIGINS`](/getting-started/configuration#opal_ws_allowed_origins), [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending), [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch).
+
+#### Pull requests
+
+The pull requests merged since 0.9.9. The people whose own pull requests are part of them are
+under [Thanks](#thanks).
+
+- [#1075](https://github.com/permitio/opal/pull/1075): the packages list Permit.io as their author
+  and support@permit.io as their contact on PyPI.
+- [#1072](https://github.com/permitio/opal/pull/1072): clients and servers catch up on missed
+  updates, and safer defaults with a fallback for 0.9 clients.
+- [#1065](https://github.com/permitio/opal/pull/1065): uv, stricter linting and typing, the fixes
+  found on the way, and renamed exceptions and keyword-only parameters for code that imports the
+  packages.
+- [#1063](https://github.com/permitio/opal/pull/1063): OPA 1.23.3 in the client images, and 15
+  dependency updates.
+- [#1035](https://github.com/permitio/opal/pull/1035): secure defaults, scope sources fetched with
+  git only, Python 3.14 and Wolfi images.
+- [#1034](https://github.com/permitio/opal/pull/1034): 0.10.0-rc.7: stricter authentication, scope
+  sources, data fetching and policy bundles, limits per peer and source, and settings files in
+  `/etc/opal`.
+- [#1000](https://github.com/permitio/opal/pull/1000): log records from standard library loggers
+  keep their caller, so module filters apply to them.
+- [#999](https://github.com/permitio/opal/pull/999): scope git operations end at their timeout, one
+  fetch per missing branch in each pass, and packed refs in scope clones.
+- [#996](https://github.com/permitio/opal/pull/996): the server images' `known_hosts` has GitHub's
+  ed25519 and ecdsa keys.
+- [#993](https://github.com/permitio/opal/pull/993): dnspython past its advisory.
+- [#989](https://github.com/permitio/opal/pull/989): a scope clone whose git operation hung across a
+  restart is cloned again.
+- [#988](https://github.com/permitio/opal/pull/988): a request waits for a scope's branch in place
+  of a permanent 409, and a scope that moves to another repository always tells its clients.
+- [#987](https://github.com/permitio/opal/pull/987): the images' fixable Python and OS findings are
+  cleared.
+- [#983](https://github.com/permitio/opal/pull/983): ddtrace 4.
+- [#979](https://github.com/permitio/opal/pull/979): no test certificates in the images.
+- [#976](https://github.com/permitio/opal/pull/976): PyJWT and GitPython past their advisories.
+- [#974](https://github.com/permitio/opal/pull/974): the images distrust the compromised eMudhra
+  CAs.
+- [#973](https://github.com/permitio/opal/pull/973): fewer INFO lines per update and policy push.
+- [#968](https://github.com/permitio/opal/pull/968): auth values are masked in logs, callback
+  reports and responses.
+- [#961](https://github.com/permitio/opal/pull/961): scope clones are repacked, so fetches stop
+  filling the disk.
+- [#960](https://github.com/permitio/opal/pull/960): Python 3.13 for opal-common and opal-client,
+  since replaced by Python 3.14.
+- [#959](https://github.com/permitio/opal/pull/959): Starlette 1.x, FastAPI 0.135 and pydantic v2.
+- [#906](https://github.com/permitio/opal/pull/906): an OPA update with a pinned digest, since
+  replaced by OPA 1.23.3.
+- Documentation, tests and release workflow: [#1064](https://github.com/permitio/opal/pull/1064),
+  [#1040](https://github.com/permitio/opal/pull/1040),
+  [#1023](https://github.com/permitio/opal/pull/1023),
+  [#1009](https://github.com/permitio/opal/pull/1009),
+  [#1008](https://github.com/permitio/opal/pull/1008),
+  [#997](https://github.com/permitio/opal/pull/997),
+  [#986](https://github.com/permitio/opal/pull/986),
+  [#984](https://github.com/permitio/opal/pull/984),
+  [#977](https://github.com/permitio/opal/pull/977).
 
 #### Thanks
 
