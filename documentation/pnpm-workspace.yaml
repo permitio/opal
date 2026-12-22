@@ -37,6 +37,10 @@ overrides:
   # @docusaurus) declare ^6. 8.x is ESM-only; Node 22.12+ loads it through require().
   # Remove once each of them accepts ^8 (css-select 7 does; svgo 4.1 still declares ^7).
   css-what: 8.1.0
+  # GHSA-wp8c-jm64-5g84: fixed in 8.1.1; 7.x has no fix. cheerio 1.0.0-rc.12, hast-util-raw 9.1
+  # and parse5-htmlparser2-tree-adapter 7.1 (pulled in by @docusaurus) declare ^7. 8.x is
+  # ESM-only; Node 22.12+ loads it through require(). Remove once each of them accepts ^8.
+  parse5: 8.1.1
 
 # Build-script permissions (pnpm blocks postinstall scripts by default).
 #   @parcel/watcher - native module for fast file-watching in `pnpm start`; allowed.
