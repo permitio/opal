@@ -1534,7 +1534,7 @@ names that are gone are under [Removed](#removed).
 - **dpath is no longer installed with opal-client.** An environment whose own code imports it must
   install it itself.
 - **redis-py 6.1 or later.** opal-server requires redis-py 6.1 or later, below 9, where 0.9
-  required redis-py 4; the images ship 8.2.0. An opal-server installed from PyPI beside your own
+  required redis-py 4; the images ship 8.2.1. An opal-server installed from PyPI beside your own
   code moves your redis-py with it. The Redis broadcaster keeps making its own reconnects, with
   redis-py's retries off.
 - **Dependencies are past published advisories.** The packages require at least these versions:
@@ -1560,7 +1560,8 @@ The pull requests merged since 0.9.9. The people whose own pull requests are par
 under [Thanks](#thanks).
 
 - [#1075](https://github.com/permitio/opal/pull/1075): the packages list Permit.io as their author
-  and support@permit.io as their contact on PyPI.
+  and support@permit.io as their contact on PyPI, and the images take jsonpatch 1.49 and redis-py
+  8.2.1.
 - [#1072](https://github.com/permitio/opal/pull/1072): clients and servers catch up on missed
   updates, and safer defaults with a fallback for 0.9 clients.
 - [#1065](https://github.com/permitio/opal/pull/1065): uv, stricter linting and typing, the fixes
