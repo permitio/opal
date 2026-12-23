@@ -21,7 +21,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 # them: a fix to one of them comes with a new digest. app-tests/git-leak/seed/Dockerfile builds on
 # the same digest; move both together (.github/scripts/tests/test_base_image_pin.py checks it).
 # ---------------------------------------------------
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:349d1adbd25aa286f696c7b98fecf82e61949dffb6bc10f408958125ef678464 AS wolfi-base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS wolfi-base
 
 # PYTHON BASE ---------------------------------------
 # ---------------------------------------------------
