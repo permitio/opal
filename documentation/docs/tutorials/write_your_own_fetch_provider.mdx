@@ -5,108 +5,102 @@ title: Your own Fetch Provider
 
 # How to extend OPAL with custom Fetch Providers
 
-This tutorial will explain **how to write and use your own custom fetch providers**, so that OPAL can pull state from a custom service into the authorization layer (i.e: OPA).
+<span id="tldr" />
 
-:::note
-Before you proceed to implement your own, please check out the list of the **[available Fetch Providers](/fetch-providers)** we already have in place.
+A fetch provider tells the OPAL client how to read data from an external source and
+prepare it for the policy store. This guide follows a PostgreSQL query from a data source
+entry to the `cities` document in Open Policy Agent (OPA).
+
+- [Run the PostgreSQL example](#postgres-example) to see the result in OPA.
+- [Write a provider](#writing-providers) to support a new data source.
+- [Configure the client and server](#using-providers) to use a provider you already have.
+
+:::note Version used in this guide
+The examples use the [PostgreSQL fetcher source at `a623f7f`][checkout]. This revision
+requires Python 3.14 or later, OPAL 0.10.0 or later and Pydantic 2. If you use OPAL 0.9,
+upgrade the server and client together. The [0.0.4 package on PyPI][pypi] predates these
+changes. Use the source checkout below to reproduce the example.
 :::
 
-The guide has 3 main parts:
+<span id="wrapping-this-up---check-out-a-docker-compose-example" />
 
-1. [Background](#background) - explains why we need custom fetch providers, gives examples for use cases and explains what fetch providers are.
-2. [Writing your own fetch provider](#writing-providers) - step-by-step explanation how to write your own fetch provider.
-3. [Using a custom fetch provider](#using-providers) - given a custom fetch provider (either published by someone else or written by you), shows how to use the provider in your own OPAL setup.
+## Run the PostgreSQL example {#postgres-example}
 
-## TL;DR
+With Git and Docker Compose installed, start the example in a fresh checkout. The first
+run can take several minutes while PostgreSQL loads the sample data.
 
-This tutorial is long and detailed, but the gist of it is:
+```bash
+git clone https://github.com/permitio/opal-fetcher-postgres.git
+cd opal-fetcher-postgres
+git switch --detach a623f7ff484e3039d373efca57632a25e106f55a
+docker compose up --build -d --wait
+curl --fail http://127.0.0.1:8181/v1/data/cities
+```
 
-- All Fetch Providers are simply python classes that derive from [BaseFetchProvider](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetch_provider.py#L9).
-- You need to implement the fetching logic in `_fetch_()` and optionally `_process_()`.
-- Once you finish implementing your provider, you can publish it as a pip package. You can then tell OPAL to use it with the configuration env var `OPAL_FETCH_PROVIDER_MODULES`.
-- We created a well-documented [example fetch provider for Postgres SQL](https://github.com/permitio/opal-fetcher-postgres). If you prefer to learn from a real code example you can simply clone it and play with it.
+The response contains a `result` array with 30 cities. The [Compose example][compose]
+starts a PostgreSQL database, an OPAL server and a client with OPA. The client reads the
+`city` table as `city_reader`. A separate database carries messages between OPAL servers.
+
+Use this example only on your machine. It binds published ports to loopback, uses disposable
+credentials and disables OPAL authentication. If the database is still loading, check
+`docker compose logs example_db`. For a missing result, check `docker compose logs opal_client`.
+
+The database creates the [reader role][role] on first startup. If you tried an older example,
+start with an empty demo volume. Back up any data you need before replacing a volume.
+
+Run `docker compose down` in the checkout to stop the example. Add `--volumes` only if you
+also want to delete the demo data.
 
 ## Background {#background}
 
-One of the core features of OPAL (besides realtime syncing of authorization state) is the ability to **aggregate state** from multiple data sources into OPA.
-
 ### Use cases for fetching authorization state from external sources
 
-1. We might want to allow certain actions only for paying users. In order to know if the user is a paying user, the authorization layer needs to fetch billing data from a 3rd party service (i.e: **Stripe**).
-2. We might want to allow a customer success rep to impersonate a user belonging to one of our customers for demo purposes. But only if the customer success rep is assigned a ticket in **Salesforce**.
-3. In our architecture we have a microservice that manages our custom RBAC roles, we want to pull the list roles and their permissions from the **roles service** into OPA.
+A policy might need a subscription status from a billing service or a user's roles from a
+database. A provider can load that data into OPA so the policy can read it locally.
 
 ### What are OPAL fetch providers?
 
-Fetch Providers are the (pluggable) components OPAL uses to fetch data from sources on demand. You can think about each provider as a _plugin_ or a _driver_ that can teach OPAL how to fetch data from a new data-source.
-
-OPAL was designed to be extensible, and you can easily create more fetch providers to enable OPAL to fetch data from your own unique sources (e.g. a SaaS service, a new DB, your own proprietary solution, etc).
+The client chooses a provider using the `config.fetcher` field of a data source entry.
+Check the [available fetch providers](/fetch-providers) before writing one. If your source
+needs a different protocol or data format, implement the provider in Python.
 
 ## Writing your own fetch provider {#writing-providers}
 
-In this section we will show a step-by-step tutorial how to write an OPAL fetch provider.
-
-We already created a [fully-functional fetch provider for Postgres SQL](https://github.com/permitio/opal-fetcher-postgres), that you may use if you need to fetch data from postgres. This fetcher is well documented and you can learn from it how to write your own fetch providers. We will also reference code examples from this fetch provider in our tutorial.
+The examples below are excerpts. Follow the [complete provider module][provider] alongside
+them to see the imports, retry settings and type annotations.
 
 ### Step 1 - creating your project file hierarchy
 
-All Fetch Providers are simply python classes that derive from [BaseFetchProvider](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetch_provider.py#L9).
+Make your provider importable by the OPAL client. The PostgreSQL project uses a
+[`pyproject.toml`][project] with `uv_build` and keeps the Python package under `src/`.
 
-Fetch Providers are loaded into the [fetcher-register](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetcher_register.py) from a list of python modules specified by the OPAL configuration env var `OPAL_FETCH_PROVIDER_MODULES`.
-
-In order for OPAL to be able to load your fetch-provider python module (by _load_ we mean _import inside python_), the module must be installed on your machine. The best way to install python modules is to publish them as a [pip package](https://pypi.org/).
-
-Your minimum file tree should look like this:
-
-```
-.
-├── LICENSE
-├── README.md
-├── opal_fetcher_postgres
-└── pyproject.toml
+```text
+opal-fetcher-postgres/
+├── pyproject.toml
+├── src/
+│   └── opal_fetcher_postgres/
+│       ├── __init__.py
+│       └── provider.py
+└── tests/
+    └── test_provider.py
 ```
 
-It's pretty basic but we'll go through it anyways:
-
-- `LICENSE` - an open-source license. OPAL itself uses the Apache 2.0 license.
-- `README.md` - a readme that describes your package, typically includes instructions how to install and use your fetch provider (recommended).
-- `opal_fetcher_postgres` - will be probably have a different name in your own fetch-provider, this is the name of the package after it is installed by pip. (In other words, the import inside python will look like this: `import opal_fetcher_postgres`).
-- `pyproject.toml` - names your package, its version and the pip packages it requires. At minimum, you will need the following packages: `opal-common` and `pydantic`. For example:
-
-```toml
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[project]
-name = "opal-fetcher-postgres"
-version = "0.1.0"
-requires-python = ">=3.14"
-dependencies = ["asyncpg", "opal-common", "pydantic>=2"]
-```
+The distribution is named `opal-fetcher-postgres`. The import path for the module is
+`opal_fetcher_postgres.provider`. Adapt both names for your own package and declare
+the database driver or other dependencies your provider needs.
 
 ### Step 2 - your provider module (general structure)
 
-Under your module folder, you should typically have two files:
+Build your provider around three classes.
 
-```
-.
-├── __init__.py
-└── provider.py
-```
+- A `FetcherConfig` subclass validates the options that belong to one data source.
+- A `FetchEvent` subclass pairs those options with the URL to fetch.
+- A `BaseFetchProvider` subclass reads the data and prepares it for the policy store.
 
-The `provider.py` module should have the following structure:
-
-- A class inheriting from `FetcherConfig` - your config class.
-- A class inheriting from `FetchEvent` - your event class.
-- A class inheriting from `BaseFetchProvider` - your fetch provider class.
-
-This example code shows the class structure and some comments:
-
-:::note pydantic v2
+:::note Porting older providers to Pydantic 2
 From OPAL 0.10, `opal-common` requires **pydantic v2** (0.9.x and earlier ship
-pydantic v1). Custom fetch providers are pydantic models, so they must be
-v2-compatible.
+pydantic v1). Provider events and configuration classes are Pydantic models.
+Use Pydantic 2 when adapting an older provider.
 
 Eleven realistic v1-era provider shapes were run under both pydantic versions;
 of those, **two require a code change**. Three removed `Field` keyword arguments
@@ -189,404 +183,246 @@ Two things OPAL handles for you, so you do not need to work around them:
   populated by alias.
 :::
 
-```python
-from typing import Optional
-
-from pydantic import BaseModel, Field
-
-from opal_common.fetcher.fetch_provider import BaseFetchProvider
-from opal_common.fetcher.events import FetcherConfig, FetchEvent
-
-
-class PostgresFetcherConfig(FetcherConfig):
-    """
-    Config for PostgresFetchProvider, inherits from `FetcherConfig`.
-    * In your own class, you must set the value of the `fetcher` key to be your custom provider class name.
-    """
-    fetcher: str = "PostgresFetchProvider"
-
-
-class PostgresFetchEvent(FetchEvent):
-    """
-    When writing a custom provider, you must create a custom FetchEvent subclass, just like this class.
-    In your own class, you must:
-    * set the value of the `fetcher` key to be your custom provider class name.
-    * set the type of the `config` key to be your custom config class (the one just above).
-    """
-    fetcher: str = "PostgresFetchProvider"
-    config: Optional[PostgresFetcherConfig] = None
-
-
-class PostgresFetchProvider(BaseFetchProvider):
-    """
-    The fetch-provider logic, must inherit from `BaseFetchProvider`.
-    """
-    ...
-```
-
-You may also reference the [provider module from the postgres fetcher](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py).
-
 ### Step 3 - implementing your FetcherConfig and FetchEvent
 
-Each fetch-provider might require specific values that will be passed to it as part of its configuration. The configuration is simply a [Pydantic](https://github.com/samuelcolvin/pydantic/) model that must derive from the `FetcherConfig` class.
-
-Let's analyze the real code of the [PostgresFetcherConfig](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py#L37) class from the postgres fetcher.
+Use the same provider class name in the event and the configuration. The PostgreSQL
+provider requires a nonempty query and accepts optional connection overrides and two
+options for shaping the result.
 
 ```python
+from opal_common.fetcher.events import FetcherConfig, FetchEvent
+from pydantic import BaseModel, ConfigDict, Field
+
+
 class PostgresConnectionParams(BaseModel):
-    """
-    if one does not want to pass all postgres arguments in the dsn (in OPAL - the url is the dsn),
-    one can also use this dict to pass specific arguments.
-    """
-    database: Optional[str] = Field(None, description="the database name")
-    user: Optional[str] = Field(None, description="user name used to authenticate")
-    password: Optional[str] = Field(None, description="password used to authenticate")
-    host: Optional[str] = Field(None, description="database host address (defaults to UNIX socket if not provided)")
-    port: Optional[str] = Field(None, description="connection port number (defaults to 5432 if not provided)")
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    database: str | None = None
+    user: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    host: str | None = None
+    port: str | int | None = None
 
 
 class PostgresFetcherConfig(FetcherConfig):
-    """
-    Config for PostgresFetchProvider, instance of `FetcherConfig`.
+    fetcher: str | None = "PostgresFetchProvider"
+    connection_params: PostgresConnectionParams | None = Field(default=None, repr=False)
+    query: str = Field(min_length=1, repr=False)
+    fetch_one: bool = False
+    fetch_key: str | None = None
 
-    When an OPAL client receives an update, it contains a list of `DataSourceEntry` objects.
-    Each `DataSourceEntry` has a `config` key - which is usually an instance of a subclass of `FetcherConfig`.
 
-    When writing a custom provider, you must:
-    - derive your class (inherit) from FetcherConfig
-    - override the `fetcher` key with your fetcher class name
-    - (optional): add any fields relevant to a data entry of your fetcher.
-        - In this example: since we pull data from PostgreSQL - we added a `query` key to hold the SQL query.
-    """
-    fetcher: str = "PostgresFetchProvider"
-    connection_params: Optional[PostgresConnectionParams] = Field(None, description="these params can override or complement parts of the dsn (connection string)")
-    query: str = Field(..., description="the query to run against postgres in order to fetch the data")
-    fetch_one: bool = Field(False, description="whether we fetch only one row from the results of the SELECT query")
-```
-
-- The `PostgresConnectionParams` class is simply a sub-model of the main pydantic model. you might not need such a structure in your own implementation.
-- The `PostgresFetcherConfig` is our actual fetcher config class:
-  - The `fetcher` attribute is **mandatory**. It must include the name of your fetch-provider class. This is the value that must be later included in your DataSourceEntry objects in order to indicate which fetcher must be used. You can forget about it now, we will explain more when we get to the [Using a custom fetch provider](#using-providers) section.
-  - The other attributes are specific to your fetcher. For example, in the postgres fetcher, the `query` attribute contains the [SQL SELECT query](https://www.postgresql.org/docs/current/sql-select.html) that the fetcher should run against postgres to fetch the data.
-
-Your `FetchEvent` derived class is more straightforward, simply:
-
-- Rename the event class to whatever you want.
-- Set the value of the `fetcher` key to be your custom provider class name.
-- Set the type of the `config` key to be your custom config class.
-
-```python
 class PostgresFetchEvent(FetchEvent):
     fetcher: str = "PostgresFetchProvider"
-    config: Optional[PostgresFetcherConfig] = None
+    url: str = Field(repr=False)
+    config: PostgresFetcherConfig
 ```
+
+The provider passes non-null `connection_params` values to `asyncpg.connect`. These can
+override parts of the URL. `repr=False` hides fields from the model's representation.
+Serialization can still include those fields. Keep passwords out of data source entries,
+update messages and logs.
 
 ### Step 4 - implementing your FetchProvider class
 
-Your fetch provider class implements the actual logic that is needed to fetch a `DataSourceEntry` object.
-
-The structure of the provider class is as follows:
-
-```python
-class PostgresFetchProvider(BaseFetchProvider):
-    """
-    The fetch-provider logic, must inherit from `BaseFetchProvider`.
-    """
-    ...
-
-    def __init__(self, event: PostgresFetchEvent) -> None:
-        """
-        inits your provider class
-        """
-
-    def parse_event(self, event: FetchEvent) -> PostgresFetchEvent:
-        """
-        deserializes the fetch event type from the general `FetchEvent` to your derived fetch event (i.e: `PostgresFetchEvent`)
-        """
-
-    # if you require context to cleanup or guard resources, you can use __aenter__() and __aexit__()
-    async def __aenter__(self): ...
-    async def __aexit__(self, exc_type=None, exc_val=None, tb=None): ...
-
-    async def _fetch_(self):
-        """
-        the actual logic that you need to implement to fetch the `DataSourceEntry`.
-        Can reference your (derived) `FetcherConfig` object to access your fetcher attributes.
-        """
-
-    async def _process_(self, data):
-        """
-        optional processing of the data returned by _fetch_().
-        must return a jsonable python object (i.e: an object that can be dumped to json,
-        e.g: a list or a dict that contains only serializable objects).
-        """
-```
-
-Let's reimplement the [postgres provider](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py#L81) step-by-step.
+Derive your provider from `BaseFetchProvider`. Implement `_fetch_()` and, if the
+result needs conversion, `_process_()`. The next snippets are methods of
+`PostgresFetchProvider`. The module defines `Row` as `dict[str, object]`.
 
 #### The constructor
 
-The constructor must be initialized with the specific FetchEvent type you defined in the previous step, and should be propagated with `super()`. You may also initialize class members.
+Pass the incoming `FetchEvent` to the base constructor. It calls `parse_event()` and stores
+the validated event in `self._event`. The PostgreSQL provider keeps the typed configuration
+and creates an `AsyncExitStack` for resource cleanup.
 
 ```python
-def __init__(self, event: PostgresFetchEvent) -> None:
-    ...
-    super().__init__(event)
-    self._connection: Optional[asyncpg.Connection] = None
-    self._transaction: Optional[Transaction] = None
+def __init__(self, event: FetchEvent) -> None:
+    super().__init__(event, retry_config=self.RETRY_CONFIG)
+    self._config = cast("PostgresFetchEvent", self._event).config
+    self._connection: asyncpg.Connection | None = None
+    self._resources = AsyncExitStack()
 ```
 
-The `super()` method store the event in `self._event`, and your fetcher configuration can be accessed in `self._event.config`.
+The [PostgreSQL provider][provider] retries only timeout and connection errors.
+A failed SQL statement can abort the transaction, so retrying it in that transaction would fail.
 
 #### The parse_event() method
 
-Simply replace the custom FetchEvent type (in this example `PostgresFetchEvent`) with your own custom type. This method simply deserializes the event object from the generic `FetchEvent` type into the more specific custom event type (i.e: `PostgresFetchEvent`).
+Validate the generic event against your event class before opening the connection.
+`dict(event)` preserves the nested configuration for validation.
 
 ```python
 def parse_event(self, event: FetchEvent) -> PostgresFetchEvent:
-    return PostgresFetchEvent(**event.model_dump(exclude={"config"}), config=event.config)
+    return PostgresFetchEvent.model_validate(dict(event))
 ```
 
 #### Manage a context with `__aenter__` and `__aexit__`
 
-Your fetch provider should typically access the network or disk and be I/O-bound, therefore it is best to use `asyncio` and typical best practices for writing async python code. That includes:
-
-- Preferring `asyncio`-ready libraries instead of blocking libraries to fetch the data.
-  - For example in our postgres provider, we use `asyncpg` instead of the blocking `psycopg2`.
-- Using `__aenter__` and `__aexit__` if you need to cleanup resources or guard a context.
-  - See more info on async context managers [here](https://docs.python.org/3/reference/datamodel.html#asynchronous-context-managers).
-
-`__aenter__` should typically be used to initialize a connection, create a transaction, etc.
-
-In our postgres example you can see that we connect to the database and start a transaction inside `__aenter__`. Notice that the transaction itself is an async context manager so we await its own `__aenter__`:
+Register the connection's cleanup as soon as it opens. If starting the transaction fails,
+Python will never call the provider's `__aexit__`. The local stack still closes the connection.
 
 ```python
-async def __aenter__(self):
-    # initializing parameters from the event/config
-    self._event: PostgresFetchEvent
-    dsn: str = self._event.url
-    connection_params: dict = {} if self._event.config.connection_params is None else self._event.config.connection_params.model_dump(exclude_none=True)
-
-    # connect to the postgres database
-    self._connection: asyncpg.Connection = await asyncpg.connect(dsn, **connection_params)
-
-    # start a readonly transaction (we don't want OPAL client writing data due to security!)
-    self._transaction: Transaction = self._connection.transaction(readonly=True)
-    await self._transaction.__aenter__()
-
-    return self
-```
-
-Similarly `__aexit__` should typically be used to free resources that were allocated inside `__aenter__`.
-
-In our postgres example:
-
-```python
-async def __aexit__(self, exc_type=None, exc_val=None, tb=None):
-    # End the transaction
-    if self._transaction is not None:
-        await self._transaction.__aexit__(exc_type, exc_val, tb)
-    # Close the connection
+async def __aenter__(self) -> Self:
     if self._connection is not None:
-        await self._connection.close()
+        raise RuntimeError("PostgresFetchProvider already has an open transaction")
+    params = self._config.connection_params
+    overrides = params.model_dump(exclude_none=True) if params else {}
+    async with AsyncExitStack() as resources:
+        connection = await asyncpg.connect(self._event.url, **overrides)
+        resources.push_async_callback(connection.close)
+        await resources.enter_async_context(connection.transaction(readonly=True))
+        self._resources = resources.pop_all()
+        self._connection = connection
+    return self
+
+
+async def __aexit__(
+    self,
+    exc_type: type[BaseException] | None,
+    exc_val: BaseException | None,
+    tb: TracebackType | None,
+) -> None:
+    self._connection = None
+    await self._resources.__aexit__(exc_type, exc_val, tb)
 ```
+
+After the read-only transaction starts, `pop_all()` transfers cleanup to the provider.
+On exit, the stack ends the transaction and closes the connection, even if the commit or
+rollback raises an exception.
 
 #### Implementing `_fetch_` and `_process_`
 
-Providers implement a `_fetch_()` method to access and fetch data from the data-source. They also optionally implement a `_process_()` method to mutate the data before returning it (for example converting a JSON string to an actual object).
-
-The `_fetch_()` and `_process_()` method can access the fields available from `self._event` (the [FetchEvent](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/events.py#L12)):
-
-- The url we should fetch data from is available at `self._event.url`.
-- The custom `FetcherConfig` (custom configuration) is available at `self._event.config`.
-
-In our own example provider `_fetch_()` simply runs the SQL query and returns the results:
+The [provider][provider] uses `fetchrow` for a single row and `fetch`
+for multiple rows. When `fetchrow` finds no match, it returns `None`. Convert that to an
+empty list before processing the records.
 
 ```python
-async def _fetch_(self):
-    self._event: PostgresFetchEvent # type casting
-
-    # ...
-    # there was more code here, it's not very interesting for the tutorial ;)
-    # ...
-
-    if self._event.config.fetch_one:
-        row = await self._connection.fetchrow(self._event.config.query)
-        return [row]
-    else:
-        return await self._connection.fetch(self._event.config.query)
+async def _fetch_(self) -> list[asyncpg.Record]:
+    if self._connection is None:
+        raise RuntimeError("Use PostgresFetchProvider in an async with block before fetching")
+    config = self._config
+    if config.fetch_one:
+        row = await self._connection.fetchrow(config.query)
+        return [] if row is None else [row]
+    return cast("list[asyncpg.Record]", await self._connection.fetch(config.query))
 ```
 
-Since asyncpg returns a list of `asyncpg.Record` objects, we must process them in `_process_` and turn them into something jsonable (the reason is that we currently only support OPA as a policy store, and OPA can only store JSON).
-
-Our `_process_()` method takes care of the conversion:
+In `_process_()`, convert each `asyncpg.Record` to a dictionary. Select columns whose
+values can be serialized to JSON. Choose the result shape your policy expects.
 
 ```python
-async def _process_(self, records: List[asyncpg.Record]):
-    self._event: PostgresFetchEvent # type casting
-
-    # when fetch_one is true, we want to return a dict (and not a list)
-    if self._event.config.fetch_one:
-        if records:
-            # we transform the asyncpg record to a dict that we can be later serialized to json
-            return dict(records[0])
-        else:
-            return {}
-    else:
-        # we transform the asyncpg records to a list-of-dicts that we can be later serialized to json
-        return [dict(record) for record in records]
+async def _process_(self, data: list[asyncpg.Record]) -> list[Row] | Row | dict[object, Row]:
+    config = self._config
+    if config.fetch_one:
+        result: Row = dict(data[0]) if data else {}
+        return result
+    if config.fetch_key is not None:
+        return {row[config.fetch_key]: dict(row) for row in data}
+    return [dict(row) for row in data]
 ```
 
-#### Bonus: How the process of calling your fetch provider works:
+| Options in `config` | Result | No rows |
+| --- | --- | --- |
+| Neither option | Array of rows | `[]` |
+| `"fetch_one": true` | First row as an object | `{}` |
+| `"fetch_key": "city_id"` | Object indexed by `city_id` | `{}` |
 
-- The fetch provider is called by the [FetchingEngine](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/engine/fetching_engine.py)'s `fetch_worker`.
-- The [fetch_worker](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/engine/fetch_worker.py#L33-L34) invokes a provider's `.fetch()` and `.process()` methods which are simply proxies to its `_fetch_()` and `_process_()` methods.
-- The [fetcher-register](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetcher_register.py) loads the providers when OPAL client first loads and makes them available for fetch-workers.
+`fetch_one` takes precedence if you supply both options. Use `ORDER BY` if the first row
+matters. For `fetch_key`, select a unique column in the query. A later row with the same
+key replaces the earlier row.
 
+#### How OPAL calls the provider {#bonus-how-the-process-of-calling-your-fetch-provider-works}
+
+The [fetch worker][engine] enters the provider's async context, calls `fetch()` and passes
+the result to `process()`. Calling the public methods keeps OPAL's retry handling in effect.
+You can use the same sequence in a test with a `FetchEvent` for your database.
+
+```python
+async def read_cities(event: FetchEvent) -> list[Row] | Row | dict[object, Row]:
+    async with PostgresFetchProvider(event) as provider:
+        records = await provider.fetch()
+        return await provider.process(records)
+```
 
 ### Step 5 - testing locally your fetch provider
 
-  When you write a fetch provider, you will want to test it locally before publishing it to PyPI. Here's how you can do it:
+From the PostgreSQL fetcher checkout, run the [provider tests][tests] with [uv][uv].
 
-  You can use the `-e` or `--editable` argument for pip to install your package without building it, letting you use the source code directly, and modify it etc.
+```bash
+uv sync --locked
+uv run --locked pytest -q
+```
 
-  ```bash
-  pip install -e path/to/your/package
-  ```
+For your own provider, test the data your policies receive when the query returns multiple
+rows, a single row and no rows. Also test connection cleanup when starting or ending a
+transaction fails. Use the [Compose example](#postgres-example) to check the entire path
+from the database to OPA.
 
-  [More info on the `--editable` flag](https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-e)
+To debug your own provider locally, install it in the same virtual environment as the OPAL
+client with `uv pip install -e /path/to/your/provider`. Register its module as shown below.
+If you run the client outside Compose, use a database address reachable from the host.
+The hostname `example_db` only resolves on the Compose network.
 
-  There are two main ways to test your fetch provider:
-
-  1. **Run the OPAL Client locally** instead of inside a Docker container using the command:
-
-  ```bash
-  # without the server's public key: authentication off, for local testing only; a data
-  # source on localhost (a local server or database) needs the local-address opt-in, and
-  # the policy store stays refused
-  OPAL_AUTH_DISABLED=true OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true opal-client run
-  ```
-
-  or using `uvicorn` directly:
-
-  ```bash
-  OPAL_AUTH_DISABLED=true OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true uvicorn opal_client.main:app
-  ```
-
-  This is the easiest way to debug and test your fetch provider.
-
-  2. **Install the custom package inside the Docker container**. You can use `pip install -e` inside the Docker container, then mount the source code at the install directory. This way you can modify it and run it without needing to rebuild the package or the Docker container.
-
-  Here's how you can do it:
-
-  - Create a custom OPAL Client docker image.
-  - Install the custom package using `pip install --user -e /custom-package` (the image runs as the user `opal`, which can install packages only in its home).
-  - Run a container with the source code mounted at `/custom-package`.
-
-  With this setup you can connect a remote debugger to the live Docker container, and run everything inside there.
-
-  If you are using PyCharm, here's a guide for that: [Using Docker as a remote interpreter](https://www.jetbrains.com/help/pycharm/using-docker-as-a-remote-interpreter.html).
-
-
-
-
-
+For a local development client that connects to a database on `localhost`, check
+[`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`][local]. Keep the local opt-in confined to
+your development environment.
 
 ## Using a custom fetch provider {#using-providers}
 
-This section explains how to use a custom OPAL fetch provider in your OPAL setup.
+The client needs the Python module and its database credentials. The server tells clients
+which provider to use, what to query and where to store the result. The [Compose file][compose]
+already sets both sides for the city example.
 
-### Before we begin - How does OPAL find custom fetch providers?
+### How OPAL finds providers {#before-we-begin---how-does-opal-find-custom-fetch-providers}
 
-As mentioned before, all FetchProviders are simply python classes that derive (inherit) from [BaseFetchProvider](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetch_provider.py#L9). OPAL searches for fetch providers based on the env var `OPAL_FETCH_PROVIDER_MODULES`, defined [here](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/config.py#L36).
+The provider register imports the modules listed in `OPAL_FETCH_PROVIDER_MODULES`
+and finds subclasses of `BaseFetchProvider`. The client must be able to import each module
+when it starts.
 
-For example, if the env var is:
+### Include the module in the image {#1-create-a-custom-docker-image-containing-your-fetch-provider}
 
+The [PostgreSQL Dockerfile][dockerfile] pins an OPAL client image that includes the required
+dependencies. It copies the provider from `src/opal_fetcher_postgres` and checks that Python
+can import it. For a different provider, include its dependencies and module in your client
+image and test the import during the build.
+
+### Build the client image {#2-build-your-custom-opal-client-container}
+
+From the fetcher checkout, build the supplied Dockerfile if you need a
+standalone image. Skip this command when using Compose, which builds the client for you.
+
+```bash
+docker build -t opal-client-postgres .
 ```
+
+### Register the module on the client {#3-when-running-opal-set-opal_fetch_provider_modules}
+
+Set `OPAL_FETCH_PROVIDER_MODULES` on the OPAL client. The first module keeps the built-in
+providers available. The second registers `PostgresFetchProvider`.
+
+```text
 OPAL_FETCH_PROVIDER_MODULES=opal_common.fetcher.providers,opal_fetcher_postgres.provider
 ```
 
-OPAL will parse this var as a comma-separated list, and for each item in the list OPAL will find that python module, import it and then look inside the imported module for subclasses of `BaseFetchProvider`.
+For your own provider, substitute the import path of the module that defines your class.
+If you [restrict the providers available to data updates][allowed], include the class name
+in the client's allowlist.
 
-In our example, OPAL will import two python modules:
+### Configure the server {#4-using-the-custom-provider-in-your-datasourceentry-objects}
 
-1. `opal_common.fetcher.providers`: there's a trick in the [\_\_init\_\_.py](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/providers/__init__.py) file of the module that causes all classes in the directory to be added to `__all__` and thus to be available directly under the module. Since both `HttpFetchProvider` and `FastApiRpcFetchProvider` inherit from `BaseFetchProvider` - both of them will be found by OPAL and added to the fetcher register.
-2. `opal_fetcher_postgres.provider`: no special tricks here. if you look inside [that module](https://github.com/permitio/opal-fetcher-postgres/blob/master/src/opal_fetcher_postgres/provider.py), you will see that the class `PostgresFetchProvider` inherits from `BaseFetchProvider`.
-
-### 1) Create a custom docker image containing your fetch provider
-
-In the [official docker images](https://hub.docker.com/r/permitio/opal-client) of OPAL, **no custom providers are installed**. In order for OPAL to be able to load a custom provider's python module, the python module need to be available on the docker image.
-
-Therefore the first step is to create and build a custom OPAL-client `Dockerfile`.
-
-Example `Dockerfile` of a non-published python package, such as the
-[example fetcher repo](https://github.com/permitio/opal-fetcher-postgres):
-
-```Dockerfile
-# inherits all behavior defined in the official OPAL-client image
-FROM permitio/opal-client:latest
-# The image runs as the user opal, which installs packages in its home with pip install --user
-COPY --chown=opal:opal . /opal/opal-fetcher-postgres
-RUN pip install --user --no-cache-dir /opal/opal-fetcher-postgres
-```
-
-If your custom provider is published to [PyPI](https://pypi.org/) (assuming its name is `opal-fetcher-postgres`), the docker image can be even simpler:
-
-```Dockerfile
-# inherits all behavior defined in the official OPAL-client image
-FROM permitio/opal-client:latest
-# installs the python package inside the container (from pip / PyPI)
-RUN pip install --user opal-fetcher-postgres
-```
-
-### 2) Build your custom opal-client container
-
-Say your special Dockerfile from step one is called `custom_client.Dockerfile`.
-
-You must build a customized OPAL container from this Dockerfile, like so:
-
-```
-docker build -t yourcompany/opal-client -f custom_client.Dockerfile .
-```
-
-### 3) When running OPAL, set `OPAL_FETCH_PROVIDER_MODULES`
-
-Pass a customized `OPAL_FETCH_PROVIDER_MODULES` env var to the OPAL client docker container (comma-separated provider modules):
-
-```
-OPAL_FETCH_PROVIDER_MODULES=opal_common.fetcher.providers,opal_fetcher_postgres.provider
-```
-
-Notice that OPAL receives a list from where to search for fetch providers.
-The list in our case includes the built-in providers (`opal_common.fetcher.providers`) as well as our custom postgres provider. Naturally, replace `opal_fetcher_postgres.provider` with your own custom provider if needed.
-
-### 4) Using the custom provider in your DataSourceEntry objects
-
-Fetchers are triggered when OPAL client is instructed to fetch **Data Source Entries**. Each entry is a directive what data to fetch, from where, how it should be fetched and how it should be saved into the policy store (i.e: OPA).
-
-Your [DataSourceEntry](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/schemas/data.py#L9) objects can be used either in `OPAL_DATA_CONFIG_SOURCES` as initial data sources fetched when OPAL client first loads, or in dynamic (realtime) updates sent via the [OPAL publish API](http://localhost:7002/docs#/Data%20Updates/publish_data_update_event_data_config_post). There's a guide on hwo to trigger data updates [here](trigger_data_updates).
-
-Each DataSourceEntry object has a `config` attribute which is a dict that matches the schema of `FetcherConfig`.
-
-The dict included in `config` should contain:
-
-- **A `fetcher` attribute** that indicates to OPAL that a custom provider should be used to fetch that `DataSourceEntry`. The `fetcher` attribute should contain the name of the custom FetchProvider class (the class that derives from `BaseFetchProvider`).
-- Any **custom attributes** that your fetcher config type declares (the python class defined in your fetch-provider module that inherits from `FetcherConfig`). See how to write a custom config in the [writing providers section](#writing-providers) above.
-
-Example value of `OPAL_DATA_CONFIG_SOURCES` (formatted nicely, but in env var you should pack this to one-line and no-spaces):
+Set `OPAL_DATA_CONFIG_SOURCES` on the OPAL server to the following JSON. The URL uses
+the database service name on the Compose network. The client supplies the demo password
+through `PGPASSWORD`. The [reader role][role] has `SELECT` access to `city`.
 
 ```json
 {
   "config": {
     "entries": [
       {
-        "url": "postgresql://postgres@example_db:5432/postgres",
+        "url": "postgresql://city_reader@example_db:5432/postgres",
         "config": {
           "fetcher": "PostgresFetchProvider",
-          "query": "SELECT * from city;",
-          "connection_params": {
-            "password": "postgres"
-          }
+          "query": "SELECT * FROM city"
         },
         "topics": ["policy_data"],
         "dst_path": "cities"
@@ -596,30 +432,53 @@ Example value of `OPAL_DATA_CONFIG_SOURCES` (formatted nicely, but in env var yo
 }
 ```
 
-In the example `OPAL_DATA_CONFIG_SOURCES` we just shown:
+A client subscribed to `policy_data` runs the query and writes the array to `data.cities`
+in OPA. To look up a city by ID instead, add `"fetch_key": "city_id"` alongside `query`
+and update the policy to read an object keyed by ID.
 
-- The `fetcher` attributes indicates that in order to fetch the entry, the provider `PostgresFetchProvider` must be used.
-- The `query` and `connection_params` attributes are specific to the `PostgresFetchProvider` provider, and are defined by the config type `PostgresFetcherConfig`.
+The server can also send a [data source entry][entry] in a data update. Restrict who can
+publish updates. A publisher can supply SQL and change the connection destination. Give
+the client a dedicated database role with read access only to the data the policy needs.
 
-### Wrapping this up - check out a docker compose example
+#### PostgreSQL JSON columns
 
-This [docker compose](https://github.com/permitio/opal-fetcher-postgres/blob/master/docker-compose.yml) file contains:
+By default, the provider returns `json` and `jsonb` columns as strings.
+The [pinned checkout][checkout] and [PyPI 0.0.4][pypi] only support this behavior.
 
-- **A custom opal client** based on [this Dockerfile](https://github.com/permitio/opal-fetcher-postgres/blob/master/Dockerfile). Only difference is that we install the custom fetch-provider python module into the container.
-- **The configuration** necessary to use the custom fetch provider:
-  - `OPAL_FETCH_PROVIDER_MODULES` is defined for the OPAL-client and tells OPAL to load `opal_fetcher_postgres.provider` to the fetcher register.
-  - `OPAL_DATA_CONFIG_SOURCES` is defined for the OPAL-server with a DataSourceEntry that contains a `fetcher` override. The value of the `fetcher` key tell OPAL to use `PostgresFetchProvider` to fetch the entry.
+In checkouts that include
+[opt-in JSON decoding](https://github.com/permitio/opal-fetcher-postgres/pull/23),
+set `"decode_json": true` alongside `query` in the entry's `config`. For a `jsonb` column
+containing `false`, OPA receives the boolean `false` when decoding is enabled and the
+string `"false"` by default. Text columns stay strings.
 
-you may run this compose file by cloning the [example repo](https://github.com/permitio/opal-fetcher-postgres) and running
+If `fetch_key` names a JSON column, the key keeps the original JSON text even when the
+provider decodes that column in the row.
 
-```
-docker compose up
-```
+With decoding enabled, JSON `null` and SQL `NULL` both produce `None`. OPAL 0.10.0 omits
+null fields by default when writing to OPA. To keep them for all sources on the client, set
+[`OPAL_POLICY_STORE_KEEP_NULLS`](/getting-started/configuration#opal_policy_store_keep_nulls)
+to `true`.
 
 ## Reference - important classes and modules
 
-- [FetchingEngine](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/engine/fetching_engine.py)
-  - [fetch_worker](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/engine/fetch_worker.py)
-- [BaseFetchProvider](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetch_provider.py)
-- [FetcherRegister](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/fetcher_register.py)
-- [FetcherConfig](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/fetcher/events.py)
+In the [OPAL fetcher package][fetcher], see `fetch_provider.py` for `BaseFetchProvider`,
+`events.py` for `FetcherConfig` and `FetchEvent`, and `fetcher_register.py` for provider
+discovery. The [fetching engine][engine] schedules work in `fetching_engine.py` and calls
+the provider in `fetch_worker.py`.
+
+[checkout]: https://github.com/permitio/opal-fetcher-postgres/tree/a623f7f
+[pypi]: https://pypi.org/project/opal-fetcher-postgres/0.0.4/
+[compose]: https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/docker-compose.yml
+[role]: https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/sql/read_city.sql
+[project]: https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/pyproject.toml
+[provider]:
+https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/src/opal_fetcher_postgres/provider.py
+[tests]: https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/tests/test_provider.py
+[dockerfile]: https://github.com/permitio/opal-fetcher-postgres/blob/a623f7f/Dockerfile
+[uv]: https://docs.astral.sh/uv/
+[allowed]: /getting-started/configuration#opal_data_update_fetch_providers
+[local]: /getting-started/configuration#opal_data_update_allow_local_addresses
+[entry]: /getting-started/running-opal/run-opal-server/data-sources
+[fetcher]: https://github.com/permitio/opal/tree/master/packages/opal-common/opal_common/fetcher
+[engine]:
+https://github.com/permitio/opal/tree/master/packages/opal-common/opal_common/fetcher/engine
