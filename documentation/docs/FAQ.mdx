@@ -46,8 +46,10 @@ but a general multi process read/write sync challenge. If it is an issue for you
 
 ## How can I plug data into OPAL?
 
-OPAL is extensible, its plugin mechanism is called fetchers. With them you can pipe data into OPA from 3rd party sources.
-You can learn more about OPAL fetchers here or simply try to use an [existing one](https://github.com/permitio/opal-fetcher-postgres).
+Choose a [fetch provider](/fetch-providers) for your data source. The OPAL client uses
+the provider to read data and send it to the policy store. For a working example, follow the
+[PostgreSQL tutorial](/tutorials/write_your_own_fetch_provider#postgres-example).
+It loads 30 cities into OPA using a read-only database role.
 
 ## Which is the better mechanism to use for realtime? OPA http.fetch() or an OPAL Client fetch provider?
 
