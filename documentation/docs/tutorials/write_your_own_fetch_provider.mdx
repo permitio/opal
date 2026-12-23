@@ -440,6 +440,25 @@ The server can also send a [data source entry][entry] in a data update. Restrict
 publish updates. A publisher can supply SQL and change the connection destination. Give
 the client a dedicated database role with read access only to the data the policy needs.
 
+#### PostgreSQL JSON columns
+
+By default, the provider returns `json` and `jsonb` columns as strings.
+The [pinned checkout][checkout] and [PyPI 0.0.4][pypi] only support this behavior.
+
+In checkouts that include
+[opt-in JSON decoding](https://github.com/permitio/opal-fetcher-postgres/pull/23),
+set `"decode_json": true` alongside `query` in the entry's `config`. For a `jsonb` column
+containing `false`, OPA receives the boolean `false` when decoding is enabled and the
+string `"false"` by default. Text columns stay strings.
+
+If `fetch_key` names a JSON column, the key keeps the original JSON text even when the
+provider decodes that column in the row.
+
+With decoding enabled, JSON `null` and SQL `NULL` both produce `None`. OPAL 0.10.0 omits
+null fields by default when writing to OPA. To keep them for all sources on the client, set
+[`OPAL_POLICY_STORE_KEEP_NULLS`](/getting-started/configuration#opal_policy_store_keep_nulls)
+to `true`.
+
 ## Reference - important classes and modules
 
 In the [OPAL fetcher package][fetcher], see `fetch_provider.py` for `BaseFetchProvider`,
