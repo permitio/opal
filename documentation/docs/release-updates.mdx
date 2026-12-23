@@ -25,6 +25,36 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL Helm chart 0.1.0
+
+[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
+Server and Client **0.10.0** images by digest. For a new deployment, follow the
+[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
+the release namespace before starting both components. If you need a client token,
+[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
+
+- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
+  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
+  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
+- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
+  of type `client`. Keep the private key on the server.
+
+The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
+OPAL authentication does not protect the OPA API. Restrict network access to that port and
+[configure OPA authorization][chart-auth] separately.
+
+**Upgrading from chart 0.0.30?** Schedule downtime and follow the
+[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
+overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
+PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
+broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
+and confirm a policy change reaches the client.
+
+[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
+[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
+
+---
+
 ## OPAL - 0.10.0
 
 OPAL 0.10.0 refuses more by default, fetches scope sources with git only, runs on Python 3.14 and
@@ -141,21 +171,14 @@ A server that refuses to start for its keys or its webhook secret refuses before
 scope: in the images, gunicorn's master refuses before its scope preload. `opal-server run` with
 several workers exits 1 with the refusal too.
 
-**With the Helm chart.** The [OPAL Helm chart](https://github.com/permitio/opal-helm-chart)
-sets no key, no webhook secret and no engine address. An install that runs a 0.10.0 image
-(`image.server.tag` and `image.client.tag`) sets them in its values:
+**Using Helm?** [Chart 0.1.0](#opal-helm-chart-010) sets the OPA listener and references both
+authentication Secrets by default. For [local testing without authentication][local-helm], set
+`OPAL_AUTH_DISABLED` to `"true"` in both components' `extraEnv` and set `server.secrets` and
+`client.secrets` to `[]`. If you run OPAL 0.10.0 on chart 0.0.30 or earlier, follow the
+[manual configuration for older charts][legacy-helm].
 
-- The keys: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and `OPAL_AUTH_MASTER_TOKEN` for the
-  server, `OPAL_AUTH_PUBLIC_KEY` and `OPAL_CLIENT_TOKEN` for the client, from Secrets named in
-  `server.secrets` and `client.secrets`. Or, to run without authentication, for local use,
-  `OPAL_AUTH_DISABLED: "true"` in both `server.extraEnv` and `client.extraEnv`.
-- With the keys and a git policy repository (the chart's `server.policyRepoUrl`), an
-  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of 16 characters or more for the server.
-- `OPAL_INLINE_OPA_CONFIG: '{"addr": "0.0.0.0:8181"}'` in `client.extraEnv`, for anything that
-  queries OPA through the client's Service, the chart's `helm test` included.
-
-The Helm page shows these values: see
-[Running OPAL 0.10.0 or later](/tutorials/helm-chart-for-kubernetes#running-opal-0100-or-later).
+[local-helm]: /tutorials/helm-chart-for-kubernetes#local-testing-without-authentication
+[legacy-helm]: /tutorials/helm-chart-for-kubernetes#older-charts
 
 #### Order of the upgrade
 
