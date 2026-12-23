@@ -85,7 +85,7 @@ Besides Permit, OPAL is being used in Production in **Tesla**, **Walmart**, **Th
   - [Try the getting started guide for containers](https://docs.opal.ac/getting-started/running-opal/overview)
   <!-- - this tutorial will show you how to configure OPAL to your specific needs and run the official docker containers locally or in production. -->
 
-  - [Check out the Helm Chart for Kubernetes](https://github.com/permitio/opal-helm-chart)
+  - [Deploy OPAL to Kubernetes with Helm](https://docs.opal.ac/tutorials/helm-chart-for-kubernetes/)
 
 - A video demo of OPAL is available [here](https://www.youtube.com/watch?v=IkR6EGY3QfM)
 
