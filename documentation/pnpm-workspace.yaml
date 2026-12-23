@@ -41,6 +41,10 @@ overrides:
   # and parse5-htmlparser2-tree-adapter 7.1 (pulled in by @docusaurus) declare ^7. 8.x is
   # ESM-only; Node 22.12+ loads it through require(). Remove once each of them accepts ^8.
   parse5: 8.1.1
+  # Six advisories including GHSA-67qx-9g9r-35qr affect domutils 2.x and 3.x.
+  # Node 22.12+ loads the ESM release through require(). Remove the override once
+  # cheerio, cheerio-select, css-select and htmlparser2 all resolve a patched 4.x.
+  domutils: 4.1.2
 
 # Build-script permissions (pnpm blocks postinstall scripts by default).
 #   @parcel/watcher - native module for fast file-watching in `pnpm start`; allowed.
