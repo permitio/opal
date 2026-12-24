@@ -1315,7 +1315,43 @@ class DataUpdater:
             )
             raise Exception(msg) from UnexpectedStatusError(msg, result.status)  # noqa: TRY002  # its type name is in the report
 
+        self._warn_if_payload_too_large(entry, result)
         return result
+
+    @staticmethod
+    def _warn_if_payload_too_large(entry: DataSourceEntry, result: Any) -> None:
+        """Logs a warning if the data of ``entry``, fetched by any provider or
+        sent inline, is more than DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES as
+        compact JSON in UTF-8.
+
+        Very large payloads can make the policy store run out of memory and
+        restart, which is hard to trace back to the data update that caused
+        it. This never fails the update.
+        """
+        limit = opal_client_config.DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES
+        if limit <= 0:
+            return
+        try:
+            serialized = json.dumps(
+                result,
+                default=to_jsonable_python,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            size = len(serialized.encode("utf-8", "surrogatepass"))
+        except Exception:
+            # Best effort only; the payload may not be serializable here.
+            return
+        if size > limit:
+            logger.warning(
+                "The data for dst_path='{dst_path}' from url '{url}' is {size} bytes, "
+                "more than OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES ({limit} "
+                "bytes): a policy store can run out of memory storing that much data",
+                dst_path=entry.dst_path or "/",
+                url=redact_url(entry.url),
+                size=size,
+                limit=limit,
+            )
 
     async def _store_fetched_data(
         self,
