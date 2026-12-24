@@ -16,11 +16,11 @@ dev = [
     "coverage==7.18.0",
     "griffe==2.4.1",
     "ipython==9.19.1",
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
     "pytest-cov==7.1.0",
     "hatchling==1.33.0",
-    "ruff==0.17.7",
-    "ty==1.4.0",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "typos==1.53.0",
     "types-aiofiles==25.1.0.20261107",
 ]
@@ -46,7 +46,7 @@ git-leak = [
 release = [
     "hatchling==1.33.0",
     "packaging==26.4",
-    "semver==3.2.1",
+    "semver==3.2.2",
 ]
 # The packages' runtime dependencies and the tools the images build with. docker/Dockerfile
 # exports this group from uv.lock as hashed requirements at build time. hatchling is the build
