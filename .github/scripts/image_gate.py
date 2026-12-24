@@ -52,7 +52,7 @@ them. Each image is named once; an image named twice stops the gate.
 gate does and prints its waivers, the soonest expiry first, one JSON object per line with the
 keys above (version and images are null when not set, expires is YYYY-MM-DD). It prints nothing
 else on stdout, and a line that starts with "{" cannot be a workflow command. The weekly
-security digest (digest.sh) reads the waivers this way.
+security digest (digest-facts.sh) reads the waivers this way.
 
 Everything it prints until the verdict is inside a stop-commands block, so that no scanner output
 can issue a workflow command; the verdict lines are workflow commands. Neither scanner gets

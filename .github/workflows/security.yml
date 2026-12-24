@@ -4,8 +4,10 @@
 # failed run is red in Actions. Each cron in on.schedule is named once more in its job's if:,
 # since GitHub does not allow expressions in on:. The scan and the digest run in the
 # security-scan environment, which admits master only, so a manual run starts from master. The
-# history scan, gitleaks-history, runs in no environment. The Slack webhook is the organization
-# secret PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, which the scan and the digest read.
+# history scan, gitleaks-history, runs in no environment. permitio/actions/slack-notify writes and
+# posts the Slack messages from the facts that a script leaves in a step before it. The Slack
+# webhook is the organization secret PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, which only the
+# steps that post get.
 name: Security
 
 on:
@@ -37,19 +39,18 @@ defaults:
 jobs:
   # Twice a week and in the security mode: .github/scripts/security-scan.sh scans the published
   # packages' dependency ranges at their floor and ceiling, the latest releases on PyPI, the latest
-  # opal-server and opal-client images, the open Dependabot alerts and the full history, writes the
-  # report to the job summary and posts it to the security channel. Findings are reported and
-  # pass; a source that did not complete fails the job, and so does a secret that TruffleHog
-  # verified. Every run, scheduled or manual, runs TruffleHog, which checks each credential it finds
-  # in the history with its provider; the log counts the verified ones, and only the Slack report
-  # lists them. The job runs in the security-scan environment and reads the webhook, an organization
-  # secret. The job's
-  # own token checks out the repository and reads the alerts, which vulnerability-alerts: read
-  # allows; no personal access token is used. A secret that is not set skips what needs it, and the
-  # report says so; the webhook is the exception: without it the scan fails on the upstream
-  # repository, and a fork gets a notice. Only the step that runs the script gets the token and the
-  # secrets, and the
-  # script passes each to the one command that needs it.
+  # opal-server and opal-client images, the open Dependabot alerts and the full history. The job
+  # then posts the result to the security channel and writes it to the job summary. Findings are
+  # reported and pass; a source that did not complete fails the job, and so does a secret that
+  # TruffleHog verified. Every run, scheduled or manual, runs TruffleHog, which checks each
+  # credential it finds in the history with its provider. The log and the job summary are public:
+  # they count the secrets and the alerts, and only Slack lists them. The job runs in the
+  # security-scan environment. Its own token checks out the repository and reads the alerts, which
+  # vulnerability-alerts: read allows; no personal access token is used. A secret that is not set
+  # skips what needs it, and the message says so; the webhook is the exception: without it the job
+  # fails on the upstream repository, and a fork gets a notice. Only the step that runs the script
+  # gets the token and the accepted digests, and the script passes each to the one command that
+  # needs it.
   security-scan:
     name: security-scan
     if: github.event.schedule == '23 4 * * 1,4' || inputs.mode == 'security'
@@ -69,17 +70,125 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 22.21.0
-          package-manager-cache: false
-      - name: Scan and report
+      # The script ends with 0 when it wrote its results, whatever they are, and gives the output
+      # code, which the last step ends the job with.
+      - name: Scan
+        id: scan
         env:
           DEPENDABOT_ALERTS_TOKEN: ${{ github.token }}
           GITLEAKS_HISTORY_ACCEPT_SHA256: ${{ secrets.GITLEAKS_HISTORY_ACCEPT_SHA256 }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          RESULTS_DIR: ${{ runner.temp }}/results
         run: .github/scripts/security-scan.sh --trufflehog run
+
+      # Posts only when the history has a secret that works or a new finding. The log is public, so
+      # the places are in files, not in outputs.
+      - name: Post where the secrets are to Slack
+        id: places
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          message: verified-secrets
+          steps: ${{ toJSON(steps) }}
+          config: |
+            {
+              "file": "${{ runner.temp }}/results/verified.txt",
+              "count": "{steps.scan.outputs.verified}",
+              "new-file": "${{ runner.temp }}/results/new.txt",
+              "when-new": "Revoke each secret, then add the sha256 of its fingerprint to the accepted digests in `GITLEAKS_HISTORY_ACCEPT_SHA256`."
+            }
+
+      - name: Post the result to Slack
+        id: post
+        if: ${{ always() }}
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          message: security-scan
+          job-summary: true
+          steps: ${{ toJSON(steps) }}
+          config: |
+            {
+              "title": "Security scan",
+              "post": "always",
+              "notice-from": "HIGH",
+              "max-findings": 15,
+              "parts": [
+                {
+                  "type": "trufflehog",
+                  "title": "TruffleHog (git history)",
+                  "count": "{steps.scan.outputs.verified}",
+                  "skip": "{steps.scan.outputs.verified-skipped}",
+                  "locations": "{steps.places.outcome}",
+                  "when-not-posted": "Run `security-scan.sh` on your own clone to see them.",
+                  "when-failed": "{steps.scan.outputs.verified-why}"
+                },
+                {
+                  "type": "gitleaks",
+                  "title": "gitleaks (git history)",
+                  "count": "{steps.scan.outputs.history-total}",
+                  "new": "{steps.scan.outputs.history-new}",
+                  "level": "alert",
+                  "when-failed": "{steps.scan.outputs.history-why}",
+                  "note": "{steps.scan.outputs.history-note}"
+                },
+                {
+                  "type": "report",
+                  "title": "Images",
+                  "format": "findings",
+                  "public": true,
+                  "files": [
+                    { "name": "opal-server:latest", "file": "${{ runner.temp }}/results/image-opal-server.json" },
+                    { "name": "opal-client:latest", "file": "${{ runner.temp }}/results/image-opal-client.json" },
+                    { "name": "opal-client-standalone:latest", "file": "${{ runner.temp }}/results/image-opal-client-standalone.json" },
+                    { "name": "opal-client-cedar:latest", "file": "${{ runner.temp }}/results/image-opal-client-cedar.json" }
+                  ]
+                },
+                {
+                  "type": "report",
+                  "title": "Packages",
+                  "format": "findings",
+                  "public": true,
+                  "files": [
+                    { "name": "cedar-agent crates", "file": "${{ runner.temp }}/results/cedar-agent-crates.json" },
+                    { "name": "latest on PyPI", "file": "${{ runner.temp }}/results/pypi-latest.json" },
+                    { "name": "oldest allowed versions", "file": "${{ runner.temp }}/results/floor.json" },
+                    { "name": "newest allowed versions", "file": "${{ runner.temp }}/results/ceiling.json" }
+                  ]
+                },
+                {
+                  "type": "report",
+                  "title": "Dependabot alerts",
+                  "format": "findings",
+                  "file": "${{ runner.temp }}/results/dependabot-alerts.json",
+                  "skip": "{steps.scan.outputs.alerts-skipped}"
+                }
+              ]
+            }
+
+      # The action did not start, so it could not report this itself. This step needs nothing but
+      # the runner. Slack reads its text as it is, so it holds no tag, branch or other outside text.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          TEXT: >-
+            :x: Security scan: the security workflow of ${{ github.repository }} could not post its
+            result.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
+
+      # 2: a source did not complete, or the script did not run. 1: TruffleHog verified a secret.
+      - name: Fail when a source did not complete or a secret works
+        if: ${{ always() }}
+        env:
+          CODE: ${{ steps.scan.outputs.code }}
+        run: exit "${CODE:-2}"
 
   # Twice a week and in the security mode, the full history with gitleaks, reported to code
   # scanning. --exit-code 0 keeps the run green: the scan in the job above, with the accepted
@@ -114,16 +223,15 @@ jobs:
           sarif_file: ${{ runner.temp }}/gitleaks.sarif
           category: gitleaks-history
 
-  # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to the
-  # security channel, even when nothing needs attention: the open Dependabot pull
-  # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that
-  # are at least 7 days old, the image waivers that have expired or expire within 30 days, and the
-  # errors GitHub finds in .github/CODEOWNERS, such as an owner without write access. The digest
-  # reports them, not a pull request check: an owner's access is a repository setting, and a check
-  # would fail every pull request for it. The job's token reads the pull requests, the runs, the
-  # releases and the code owners errors; a project whose organization refuses it has its public
-  # releases read without it. The job runs in the security-scan environment and reads the webhook,
-  # an organization secret; only the step that runs the script gets it.
+  # Weekly and in the weekly mode: the security digest, which is posted to the security channel even
+  # when nothing needs attention: the open Dependabot pull requests, the last security scan, newer
+  # releases of the binaries in .github/binaries.lock that are at least 7 days old, the image
+  # waivers that have expired or expire within 30 days, and the errors GitHub finds in
+  # .github/CODEOWNERS, such as an owner without write access. The digest reports them, not a pull
+  # request check: an owner's access is a repository setting, and a check would fail every pull
+  # request for it. .github/scripts/digest-facts.sh reads them with the job's token; a project whose
+  # organization refuses it has its public releases read without it. The job runs in the
+  # security-scan environment.
   digest:
     name: digest
     if: github.event.schedule == '41 6 * * 1' || inputs.mode == 'weekly'
@@ -144,8 +252,96 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
-      - name: Write and post the digest
+      - name: Read what the digest is about
+        id: facts
         env:
           GH_TOKEN: ${{ github.token }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-        run: .github/scripts/digest.sh
+        run: .github/scripts/digest-facts.sh "$RUNNER_TEMP/digest"
+
+      # overdue-after 13 is a pull request that has been open for 14 days or more.
+      - name: Post the digest to Slack
+        id: post
+        if: ${{ always() }}
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          if-no-webhook: warn
+          message: security-scan
+          job-summary: true
+          steps: ${{ toJSON(steps) }}
+          config: |
+            {
+              "title": "Security digest",
+              "post": "always",
+              "parts": [
+                {
+                  "type": "dependabot-queue",
+                  "title": "Dependabot pull requests",
+                  "public": true,
+                  "step": "facts",
+                  "file": "${{ runner.temp }}/digest/pulls.json",
+                  "overdue-after": 13,
+                  "overdue": "notice"
+                },
+                {
+                  "type": "last-run",
+                  "title": "Last security scan",
+                  "step": "facts",
+                  "file": "${{ runner.temp }}/digest/last-scan.json",
+                  "note": "The newest `security-scan` job of the 30 newest scheduled and the 30 newest manual runs on `master`."
+                },
+                {
+                  "type": "check",
+                  "title": "Release binaries",
+                  "public": true,
+                  "level": "notice",
+                  "file": "${{ runner.temp }}/digest/binaries.json",
+                  "passed": "No newer release is 7 days old",
+                  "counts": [
+                    { "key": "adopt", "one": "tool with a newer release to adopt", "many": "tools with a newer release to adopt" },
+                    { "key": "by_hand", "one": "tool to check by hand", "many": "tools to check by hand" },
+                    { "key": "later", "one": "tool with a release that is younger than 7 days", "many": "tools with a release that is younger than 7 days", "informational": true }
+                  ]
+                },
+                {
+                  "type": "waivers",
+                  "title": "Image waivers",
+                  "public": true,
+                  "step": "facts",
+                  "file": "${{ runner.temp }}/digest/waivers.json",
+                  "warn-days": 30,
+                  "accepted": "count"
+                },
+                {
+                  "type": "check",
+                  "title": "Code owners",
+                  "public": true,
+                  "level": "notice",
+                  "file": "${{ runner.temp }}/digest/owners.json",
+                  "passed": "GitHub finds no error in the code owners file",
+                  "counts": [
+                    { "key": "errors", "one": "error in the code owners file", "many": "errors in the code owners file" }
+                  ]
+                }
+              ]
+            }
+
+      # The action did not start, so it could not report this itself. This step needs nothing but
+      # the runner. Slack reads its text as it is, so it holds no tag, branch or other outside text.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          TEXT: >-
+            :x: Security digest: the security workflow of ${{ github.repository }} could not post
+            its digest.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
+
+      - name: Fail when a part of the digest could not be read
+        if: ${{ always() && steps.post.outputs.complete != 'true' }}
+        run: exit 2

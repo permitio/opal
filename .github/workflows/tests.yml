@@ -753,10 +753,10 @@ jobs:
           PULL_REQUEST_JOBS: dependency-review
         run: .github/scripts/ci-aggregate.sh
 
-  # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel,
-  # through PERMITIO_RND_SLACK_WEBHOOK_URL. Not on pull requests, where the red check is already in
-  # front of the author: a failure on master means it got in. The run's link names the jobs that
-  # failed. The text holds only values the runner sets, so the notice is a simple one.
+  # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel. Not
+  # on pull requests, where the red check is already in front of the author: a failure on master
+  # means it got in. The run's link names the jobs that failed. It is not a part of the CI check,
+  # so a problem with Slack or the action cannot fail that.
   notify:
     needs: [ci]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
@@ -765,22 +765,28 @@ jobs:
     permissions: {}
     steps:
       - name: Post to Slack
+        id: post
+        if: ${{ always() }}
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            { "title": "CI" }
+
+      # The action did not start, so it could not report this itself. This step needs nothing but
+      # the runner. Slack reads its text as it is, so it holds no tag, branch or other outside text.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
-          RESULT: ${{ needs.ci.result }}
-          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          TEXT: >-
+            :x: CI: the check of ${{ github.repository }} did not pass on master, and its message
+            was not posted.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [[ -z $SLACK_WEBHOOK_URL ]]; then
-            if [[ $GITHUB_REPOSITORY == permitio/opal ]]; then
-              echo "::error title=Slack not configured::PERMITIO_RND_SLACK_WEBHOOK_URL is not set, so the CI notice was not posted."
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::The CI notice was not posted: this is not permitio/opal."
-            exit 0
-          fi
-          if [[ ! $SLACK_WEBHOOK_URL =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::PERMITIO_RND_SLACK_WEBHOOK_URL is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          text="$GITHUB_REPOSITORY CI: $RESULT on master at ${GITHUB_SHA:0:12}. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          jq -n --arg text "$text" '{text: $text}' |
-            curl --fail --silent --show-error --proto '=https' --max-time 10 --header 'Content-Type: application/json' --data @- --config <(printf 'url = "%s"\n' "$SLACK_WEBHOOK_URL") >/dev/null
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null

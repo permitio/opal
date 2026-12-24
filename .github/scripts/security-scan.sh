@@ -1,29 +1,27 @@
 #!/usr/bin/env bash
-# security-scan.sh --trufflehog run|skip runs the scheduled security scan, writes its report to
-# the job summary and posts it to Slack. The security-scan job in .github/workflows/security.yml
-# runs it with --trufflehog run twice a week and on a manual run, so TruffleHog checks the
-# history's credentials with their providers on every run. --trufflehog skip is for a local run
-# that should not reach the providers. It runs the same way on any clone with the full history. It
-# needs the network, jq, gh, curl, node 22.18 or later (it runs security-slack.ts) and python3 at
-# Python 3.14 (vuln.sh runs package_ranges.py), and reads these variables:
+# security-scan.sh --trufflehog run|skip runs the scheduled security scan and leaves its results
+# for the Slack messages. The security-scan job in .github/workflows/security.yml runs it with
+# --trufflehog run twice a week and on a manual run, so TruffleHog checks the history's
+# credentials with their providers on every run, and then posts the results. --trufflehog skip is
+# for a local run that should not reach the providers. It runs the same way on any clone with the
+# full history. It needs the network, jq, gh, curl and python3 at Python 3.14 (vuln.sh runs
+# package_ranges.py), and reads these variables:
 #
-#   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
-#                                   whose Dependabot alerts it reads; required
+#   GITHUB_REPOSITORY               owner/name of the repository whose Dependabot alerts it
+#                                   reads; required
 #   DEPENDABOT_ALERTS_TOKEN         a token that can read the repository's Dependabot alerts
 #                                   (security.yml passes the job's GITHUB_TOKEN, which
 #                                   vulnerability-alerts: read allows to); without it that
-#                                   source is skipped, and the report says so
+#                                   source is skipped, and the message says so
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
-#   SECURITY_SLACK_WEBHOOK_URL      the webhook that the report is posted to; without it the
-#                                   report is not posted: the scan fails on the upstream
-#                                   repository, and a fork gets a notice
-#   GITHUB_STEP_SUMMARY, GITHUB_SERVER_URL and GITHUB_RUN_ID, which CI sets: the job summary and
-#   the run's URL
+#   RESULTS_DIR                     the directory for the results, which it creates; without it
+#                                   they stay in the temporary directory of the work files
+#   GITHUB_OUTPUT, which CI sets: the file for the outputs; without it they are in the file
+#   outputs of the results
 #
 # It reads each secret, unsets it, and passes it to the one command that needs it: the token to
-# gh, the digests to its own comparison and the webhook to security-slack.ts. No scanner gets any
-# of them.
+# gh and the digests to its own comparison. No scanner gets any of them.
 #
 # Each source below is one scan of the report, with a result of its own: 0 when it completed and
 # found nothing, 1 when it completed with findings, 2 when it did not complete, and 3 when it was
@@ -45,29 +43,28 @@
 #                      checks that the tag points to that commit, and the lock is fetched at that
 #                      commit from raw.githubusercontent.com, as image_gate.py fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
-#                      the log prints their count only, and the Slack report lists them
+#                      the log prints their count only, and the Slack message lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
 #   verified-secrets   with --trufflehog run only: TruffleHog --results=verified over the mirror
 #
 # The history scan gives gitleaks .gitleaks.toml by path and runs it from an empty directory with
 # an empty ignore file, without any GITLEAKS_ variable or git configuration of the user or the
-# system, with --redact and --text. Its log and the report print counts only: "history: N
-# findings, M accepted, K new". A finding is accepted when the sha256 of its fingerprint is in
-# GITLEAKS_HISTORY_ACCEPT_SHA256; the new ones are listed in the Slack report only, as private
-# findings. Every accepted digest must match a finding: one that matches none makes the source
-# exit 2, since the scan may have missed part of the history. Without the variable, every finding
-# is new, and the source's state says so. TruffleHog's output and log are never printed: a
-# verified secret is counted in the log and listed, redacted, in the Slack report only.
-# TruffleHog's log must count a scan that read something and verified as many secrets as it
-# printed, or the source exits 2. A value that a scanner or GitHub reports is cut to fit the
-# report, so that no finding is lost.
+# system, with --redact and --text. Its log prints counts only: "history: N findings, M accepted,
+# K new". A finding is accepted when the sha256 of its fingerprint is in
+# GITLEAKS_HISTORY_ACCEPT_SHA256; the new ones are listed in Slack only. Every accepted digest must
+# match a finding: one that matches none makes the source exit 2, since the scan may have missed
+# part of the history. Without the variable, every finding is new, and the source's state says so.
+# TruffleHog's output and log are never printed: a verified secret is counted in the log and
+# listed, redacted, in Slack only. TruffleHog's log must count a scan that read something and
+# verified as many secrets as it printed, or the source exits 2. A value that a scanner or GitHub
+# reports is cut to fit the message, so that no finding is lost.
 #
-# security-slack.ts renders the report from the sources' results: the job summary, where private
-# findings are counted only, and the Slack message, which it posts. A source that did not complete
-# fails the scan, and so does a secret that TruffleHog
-# verified. Everything until the report is printed with workflow commands stopped. The work files
-# stay in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the system
-# clears.
+# scan-facts.sh turns the sources' results into the files and the outputs that the job's Slack
+# messages read. The output code is 2 when a source did not complete, 1 when TruffleHog verified a
+# secret, and 0 otherwise. The script ends with 0 all the same, so that the job posts the messages
+# first and then ends with that code. Everything is printed with workflow commands stopped. The
+# work files stay in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the
+# system clears.
 #
 # security-scan.sh --history-digests <file> runs only the history scan, on a local clone, and
 # writes the sha256 digest of each finding's fingerprint to the file, one per line, for the
@@ -75,24 +72,15 @@
 # refuses to run in GitHub Actions, whose log is public, and to write the file inside the
 # repository, where it could be committed.
 #
-# Exit codes: 0 when every source completed or was skipped and no secret was verified; 1 when
-# TruffleHog verified a secret, or the report could not be posted (including a webhook that is
-# not a Slack URL); 2 when a source did not complete, the arguments are wrong, jq, gh, curl, node or
-# python3 is missing, GITHUB_REPOSITORY is not owner/name, or the report cannot be written.
+# Exit codes: 0 when the results were written, whatever they are; 2 when the arguments are wrong,
+# jq, gh, curl or python3 is missing, GITHUB_REPOSITORY is not owner/name, the results directory
+# exists or cannot be made, or the results cannot be written.
 # shellcheck disable=SC2329 # run_source runs each source's function by name.
 set -euo pipefail
 
 token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 echo "::stop-commands::$token"
-stopped=true
-# resume prints the line that resumes workflow commands, once; it runs on exit too.
-resume() {
-  if [[ $stopped == true ]]; then
-    echo "::$token::"
-    stopped=false
-  fi
-}
-trap resume EXIT
+trap 'echo "::$token::"' EXIT
 
 fail() {
   echo "security-scan: $*"
@@ -113,7 +101,7 @@ elif [[ $# -eq 2 && $1 == --history-digests && -n $2 ]]; then
 else
   fail "$usage"
 fi
-for tool in jq gh curl node python3; do
+for tool in jq gh curl python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -128,9 +116,8 @@ fi
 cd -- "$root"
 
 alerts_token=${DEPENDABOT_ALERTS_TOKEN:-}
-webhook=${SECURITY_SLACK_WEBHOOK_URL:-}
 accept_list=${GITLEAKS_HISTORY_ACCEPT_SHA256:-}
-unset DEPENDABOT_ALERTS_TOKEN SECURITY_SLACK_WEBHOOK_URL SLACK_WEBHOOK_URL GH_TOKEN GITHUB_TOKEN
+unset DEPENDABOT_ALERTS_TOKEN GH_TOKEN GITHUB_TOKEN
 for var in $(compgen -e); do
   [[ $var != GITLEAKS_* && $var != TRUFFLEHOG_* ]] || unset "$var"
 done
@@ -143,8 +130,8 @@ fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/security-scan.XXXXXX") ||
   fail "creating a temporary directory failed"
-results=$work/results
-mkdir "$results" "$work/empty"
+results=${RESULTS_DIR:-$work/results}
+mkdir -- "$results" "$work/empty" || fail "creating the results directory $results failed"
 
 # lock_version <name> prints the version .github/binaries.lock pins for name, read the way
 # fetch-tool.sh reads it.
@@ -177,7 +164,7 @@ install_tool() {
 }
 
 # run_source <name> <command>... runs a source's command, which prints its output and returns
-# the source's exit code, and records both for the report. A function that run_source runs checks
+# the source's exit code, and records both for scan-facts.sh. A function that run_source runs checks
 # each command it runs, since errexit does not stop it.
 run_source() {
   local name=$1 code=0
@@ -321,7 +308,7 @@ scan_cedar() {
   return "$code"
 }
 
-# fit is the jq that keeps a value from outside within what the report shows, so that a long or
+# fit is the jq that keeps a value from outside within what the message shows, so that a long or
 # odd value never breaks it, and a finding is never lost: clip($n) turns each control character
 # into a space and cuts the value to at most $n bytes, the last three of them "..."; link drops a
 # URL that is not a plain https link or is longer than 300 bytes.
@@ -418,7 +405,7 @@ scan_history() {
     --ignore-gitleaks-allow --report-format json --report-path "$work/history.json" \
     "--log-opts=--full-history --all --text" "$work/mirror.git") >"$work/gitleaks.log" 2>&1 ||
     code=$?
-  # The log without the colors gitleaks gives it, which the job summary would show as text.
+  # The log without the colors gitleaks gives it, which the Slack message would show as text.
   esc=$'\033'
   plain=$(sed "s/$esc\\[[0-9;]*m//g" "$work/gitleaks.log") || return 2
   if [[ -n $plain ]]; then
@@ -599,41 +586,26 @@ if [[ $trufflehog == run ]]; then
   names+=(verified-secrets)
 fi
 
-# The exit code: 2 when a source did not complete, otherwise 1 when TruffleHog verified a secret.
+# The output code: 2 when a source did not complete, otherwise 1 when TruffleHog verified a secret.
 code=0
+incomplete=()
 for name in "${names[@]}"; do
   source_code=$(cat -- "$results/$name.exit")
   if [[ $source_code == 2 ]]; then
     code=2
+    incomplete+=("$name")
   elif [[ $name == verified-secrets && $source_code == 1 && $code -eq 0 ]]; then
     code=1
   fi
 done
 
-# The report: security-slack.ts renders the job summary and the headline from the sources' results,
-# in the order of names, and posts the Slack message. It exits 2 when it could not write the report.
-summary=$work/summary.md
-headline=$work/headline.txt
-run_url=''
-if [[ -n ${GITHUB_SERVER_URL:-} && -n ${GITHUB_RUN_ID:-} ]]; then
-  run_url=$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID
-fi
-sources=()
-for name in "${names[@]}"; do
-  sources+=(--source "$name")
-done
-posted=0
-SECURITY_SLACK_WEBHOOK_URL=$webhook node .github/scripts/security-slack.ts --repo "$repo" \
-  --run-url "$run_url" --results "$results" "${sources[@]}" --summary-out "$summary" \
-  --headline-out "$headline" >"$work/report.out" 2>&1 || posted=$?
-resume
-cat -- "$work/report.out"
-if [[ ! -f $summary || ! -f $headline ]]; then
-  fail "security-slack.ts could not write the report"
-fi
-cat -- "$summary"
-if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
-  cat -- "$summary" >>"$GITHUB_STEP_SUMMARY" || fail "writing the job summary failed"
-fi
-echo "security-scan: $(cat -- "$headline")"
-exit $((code > posted ? code : posted))
+export GITHUB_OUTPUT=${GITHUB_OUTPUT:-$results/outputs}
+.github/scripts/scan-facts.sh "$results" "${names[@]}" ||
+  fail "scan-facts.sh could not write what the Slack messages read"
+echo "code=$code" >>"$GITHUB_OUTPUT" || fail "writing the output code failed"
+echo "security-scan: the results are in $results"
+case $code in
+0) echo "security-scan: every source completed or was skipped, and no secret was verified" ;;
+1) echo "security-scan: TruffleHog verified a secret" ;;
+2) echo "security-scan: DID NOT COMPLETE: ${incomplete[*]}" ;;
+esac

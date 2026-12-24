@@ -531,28 +531,44 @@ jobs:
             --source-ref "$GITHUB_REF" --predicate-type "$predicate"
 
   # A scheduled or manual rebuild that failed or was cancelled, other than a dry run: a notice to
-  # the R&D Slack channel that names the release and the jobs that did not pass, through
-  # .github/scripts/rebuild-slack.ts. The tag is an input, so the text is a baseline message.
+  # the R&D Slack channel that names the release and the jobs that did not pass. The tag is an
+  # input, so it goes through env: an expression in config would become a part of its JSON.
   notify:
     needs: [resolve, build, test, publish, verify, attest-images]
     if: ${{ always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 22.21.0
-          package-manager-cache: false
       - name: Post to Slack
+        id: post
+        if: ${{ always() }}
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d  # v1.0.0
         env:
-          NEEDS: ${{ toJSON(needs) }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/rebuild-slack.ts
+          RELEASE: ${{ needs.resolve.outputs.tag || 'the latest release' }}
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            {
+              "title": "Image rebuild of {env.RELEASE}",
+              "allow-skipped": true,
+              "when-failed": "The images of the release did not get the newest OS packages, or only some of them did."
+            }
+
+      # The action did not start, so it could not report this itself. This step needs nothing but
+      # the runner. Slack reads its text as it is, so it holds no tag, branch or other outside text.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          TEXT: >-
+            :x: Image rebuild: the rebuild workflow of ${{ github.repository }} could not post that
+            it failed.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
