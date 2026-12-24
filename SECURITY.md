@@ -19,7 +19,7 @@ Include what you can of:
 The maintainers follow up in the report. These are the times they aim for, counted from the day
 the report arrives:
 
-- **Acknowledgement:** within 3 business days.
+- **Acknowledgement:** within 7 days.
 - **Confirmed or declined:** within 10 business days, with the reason. Until the issue is fixed
   or closed, the maintainers post updates in the report.
 - **Fix and advisory:** published together, within 90 days of the report. The advisory comes
