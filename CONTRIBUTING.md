@@ -239,6 +239,21 @@ They are external to the OPAL packages and are located in the `app-tests` direct
 
 Read more about how to run the E2E tests in the [app-tests README](app-tests/README.md).
 
+### Slack Messages
+
+Four workflows post to Permit's own Slack channels with the action [`permitio/actions/slack-notify`](https://github.com/permitio/actions/tree/main/slack-notify), which words each message and decides whether there is something to post:
+
+- `tests.yml`: the CI check did not pass on `master`.
+- `on_release.yml`: a release is out, or did not finish.
+- `rebuild_images.yml`: an image rebuild failed or was cancelled.
+- `security.yml`: the result of each security scan, and the weekly digest.
+
+To change a text, change the `config` of the step; the action's README lists its options. The findings, counts and states come from `.github/scripts/scan-facts.sh` and `.github/scripts/digest-facts.sh`.
+
+To try a message without posting it, copy the step with `dry-run: true` into a workflow that runs on your pull request, and remove it before the merge. The step fails when Slack would not take the message, and its output `payload` is the message as JSON. Do not print the payload of a security message: it holds every finding, and the logs are public.
+
+The last step of each job that posts uses `curl` when the action did not start. Slack reads its text as it is, so never add a tag, a branch or other outside text to it.
+
 ### Release Process
 
 A release is a GitHub release that a maintainer publishes with a tag. The tag is the version:

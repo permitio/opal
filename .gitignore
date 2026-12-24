@@ -114,6 +114,3 @@ credentials*
 
 # Release binaries that .github/scripts/fetch-tool.sh installs
 /bin/
-
-# Slack message previews: the scripts in .github/scripts write them to look at; never committed.
-.github/scripts/slack-previews/

@@ -1,15 +1,13 @@
 """End-to-end tests for .github/scripts/security-scan.sh.
 
-Each test runs the real scan script, security-slack.ts and notify.sh in a throwaway git
-repository. gitleaks and TruffleHog are the real releases that .github/binaries.lock pins, fetched
-once per test session; a test can swap TruffleHog for a fake one to reach a failure. The
-dependency scans are stubbed: vuln.sh prepares two small trees, trivy.sh writes the findings the
-test gives it, and a fake uv resolves the PyPI release and keeps the arguments it was given. A
-a fake node runs security-slack.ts with a preload that keeps the Slack message it was
-sent instead of posting it, and a fake curl answers raw.githubusercontent.com, where it
-keeps the URL and writes a Cargo.lock for cedar-agent. A
-fake git answers git ls-remote with the commit of cedar-agent's tag, and runs the real git for
-everything else.
+Each test runs the real scan script and scan-facts.sh in a throwaway git repository, and reads the
+files and the outputs that the Slack messages of the job are made of. gitleaks and TruffleHog are
+the real releases that .github/binaries.lock pins, fetched once per test session; a test can swap
+TruffleHog for a fake one to reach a failure. The dependency scans are stubbed: vuln.sh prepares
+two small trees, trivy.sh writes the findings the test gives it, and a fake uv resolves the PyPI
+release and keeps the arguments it was given. A fake curl answers raw.githubusercontent.com, where
+it keeps the URL and writes a Cargo.lock for cedar-agent. A fake git answers git ls-remote with
+the commit of cedar-agent's tag, and runs the real git for everything else.
 """
 
 import json
@@ -28,24 +26,11 @@ from conftest import ScriptRun, ThrowawayRepo
 SCAN = ".github/scripts/security-scan.sh"
 COPIED = (
     SCAN,
-    ".github/scripts/security-slack.ts",
-    ".github/scripts/slack.ts",
-    ".github/scripts/package.json",
-    ".github/scripts/notify.sh",
+    ".github/scripts/scan-facts.sh",
     ".github/binaries.lock",
     ".gitleaks.toml",
 )
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WEBHOOK = "https://hooks.slack.com/services/T0/B0/x"
-
-
-def real_node() -> str:
-    """The node that runs security-slack.ts, found before the test changes PATH."""
-    found = shutil.which("node")
-    assert found is not None, "security-slack.ts needs node on PATH"
-    return found
-
-
 CEDAR_SOURCE = "docker/cedar-agent/source.toml"
 CEDAR_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 CEDAR_LOCK_URL = f"https://raw.githubusercontent.com/permitio/cedar-agent/{CEDAR_COMMIT}/Cargo.lock"
@@ -123,16 +108,6 @@ if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
   done
   exit 0
 fi
-"""
-
-# node runs the real node with a preload that replaces fetch: the Slack post is kept in
-# POST_PAYLOAD, and nothing leaves the machine.
-RECORD_POST = """\
-import { writeFileSync } from "node:fs";
-globalThis.fetch = async (url, init) => {
-  writeFileSync(process.env.POST_PAYLOAD, init.body);
-  return new Response("ok", { status: 200 });
-};
 """
 
 # git ls-remote of cedar-agent: the tag's line names the commit in cedar-agent-tag (by default
@@ -224,9 +199,8 @@ class Scan:
         self.tool_cache = tool_cache
         self.findings = repo.tmp / "stub-findings"
         self.findings.mkdir()
-        self.payload = repo.tmp / "payload.json"
-        (self.findings / "record-post.mjs").write_text(RECORD_POST)
-        self.summary = repo.tmp / "step-summary.md"
+        self.results = repo.tmp / "results"
+        self.github_output = repo.tmp / "github-output"
         self.uv_args = repo.tmp / "uv-args"
         repo.copy(*COPIED)
         repo.write(
@@ -238,11 +212,6 @@ class Scan:
         repo.write(".gitignore", "/bin/\n")
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
-        node_script = (
-            f"set -euo pipefail\nexec {real_node()} "
-            '--import "$STUB_FINDINGS/record-post.mjs" "$@"\n'
-        )
-        repo.stub("node", node_script)
         repo.stub("gh", "exit 1\n")
         repo.stub("git", GIT)
         git(repo.root, "init", "--quiet")
@@ -270,21 +239,29 @@ class Scan:
         path.chmod(0o755)
         return path
 
-    def run(self, trufflehog: str = "run", fake_trufflehog: Path | None = None) -> ScriptRun:
-        env = {
+    def run(
+        self,
+        trufflehog: str = "run",
+        fake_trufflehog: Path | None = None,
+        **changes: str | None,
+    ) -> ScriptRun:
+        env: dict[str, str | None] = {
             "GITHUB_REPOSITORY": "permitio/opal",
-            "GITHUB_SERVER_URL": "https://github.com",
-            "GITHUB_RUN_ID": "42",
-            "GITHUB_STEP_SUMMARY": str(self.summary),
-            "SECURITY_SLACK_WEBHOOK_URL": WEBHOOK,
+            "GITHUB_OUTPUT": str(self.github_output),
+            "RESULTS_DIR": str(self.results),
             "TOOL_CACHE": str(self.tool_cache),
             "STUB_FINDINGS": str(self.findings),
-            "POST_PAYLOAD": str(self.payload),
             "UV_ARGS": str(self.uv_args),
         }
         if fake_trufflehog is not None:
             env["FAKE_TRUFFLEHOG"] = str(fake_trufflehog)
-        return self.repo.run(SCAN, "--trufflehog", trufflehog, env=env)
+        env.update(changes)
+        return self.repo.run(
+            SCAN,
+            "--trufflehog",
+            trufflehog,
+            env={name: value for name, value in env.items() if value is not None},
+        )
 
     def fetched(self) -> list[str]:
         """The command lines curl fetched from raw.githubusercontent.com with."""
@@ -296,14 +273,20 @@ class Scan:
         path = self.findings / "git-ls-remote"
         return path.read_text().splitlines() if path.exists() else []
 
-    def posted(self) -> str:
-        """The Slack message the recorder kept: its headline, then the text of its blocks."""
-        message = json.loads(self.payload.read_text())
-        headline = str(message["text"])
-        block_texts: list[str] = [
-            block["text"]["text"] for block in message["blocks"] if "text" in block
-        ]
-        return "\n".join([headline, *block_texts])
+    def report(self, source: str) -> dict[str, Any]:
+        """What the Slack message reads of a source that scans packages, or of the alerts."""
+        report: dict[str, Any] = json.loads((self.results / f"{source}.json").read_text())
+        return report
+
+    def places(self, name: str) -> list[str]:
+        """The lines of verified.txt or new.txt, which only a Slack message shows."""
+        return (self.results / name).read_text().splitlines()
+
+    @property
+    def outputs(self) -> dict[str, str]:
+        """The step's outputs."""
+        lines = self.github_output.read_text().splitlines()
+        return dict(line.split("=", 1) for line in lines)
 
 
 @pytest.fixture
@@ -325,10 +308,13 @@ def pyjwt(severity: str = "critical") -> dict[str, object]:
     }
 
 
-def row(summary: str, scanner: str, scope: str) -> str:
-    """The job summary's table row of one source."""
-    prefix = f"| {scanner} | {scope} | "
-    return next(line for line in summary.splitlines() if line.startswith(prefix))
+IMAGES = [
+    "image-opal-server",
+    "image-opal-client",
+    "image-opal-client-standalone",
+    "image-opal-client-cedar",
+]
+PACKAGES = ["cedar-agent-crates", "pypi-latest", "floor", "ceiling"]
 
 
 def test_a_full_scan_runs_trufflehog_on_the_bare_mirror(scan: Scan) -> None:
@@ -336,29 +322,77 @@ def test_a_full_scan_runs_trufflehog_on_the_bare_mirror(scan: Scan) -> None:
     scan.give("image-opal-client", [pyjwt()])
     result = scan.run()
     assert result.returncode == 0, result.output
-    summary = scan.summary.read_text()
-    assert row(summary, "TruffleHog", "git history, verified only").endswith("| none verified |")
-    assert "0 findings, 0 accepted, 0 new" in row(summary, "gitleaks", "git history")
-    assert row(summary, "Trivy", "opal-server:latest").endswith("| 1 critical |")
-    assert row(summary, "Trivy", "oldest allowed versions").endswith(
-        "| clean · 1 pinned packages |"
+    assert scan.outputs == {
+        "alerts-skipped": "no Dependabot alerts token: DEPENDABOT_ALERTS_TOKEN is not set",
+        "history-total": "0",
+        "history-new": "0",
+        "history-note": "GITLEAKS_HISTORY_ACCEPT_SHA256 is not set, so every finding is new.",
+        "verified": "0",
+        "code": "0",
+    }
+    assert scan.places("verified.txt") == []
+    assert scan.places("new.txt") == []
+    assert scan.report("image-opal-server") == {
+        "scanned": "permitio/opal-server:latest for linux/amd64 and linux/arm64",
+        "incomplete": [],
+        "findings": [
+            {
+                "severity": "CRITICAL",
+                "score": 9.1,
+                "ids": ["CVE-2026-1"],
+                "url": "https://avd.aquasec.com/nvd/cve-2026-1",
+                "title": "PyJWT accepts a forged token",
+                "package": "pyjwt",
+                "installed": ["2.13.0"],
+                "fix": "2.14.0",
+                "where": [],
+            }
+        ],
+    }
+    for source in [*IMAGES, *PACKAGES]:
+        assert scan.report(source)["incomplete"] == [], source
+    for source in [*IMAGES[2:], *PACKAGES]:
+        assert scan.report(source)["findings"] == [], source
+    assert scan.report("floor")["scanned"] == "1 pinned packages"
+    assert scan.report("pypi-latest")["scanned"] == "opal-client==0.9.9 opal-server==0.9.9"
+    lines = result.stdout.splitlines()
+    assert lines[-2] == (
+        "security-scan: every source completed or was skipped, and no secret was verified"
     )
-    message = scan.posted()
-    assert message.startswith(":rotating_light: permitio/opal: 1 high/critical vulnerability")
-    assert "• *critical 9.1* — `pyjwt@2.13.0` — PyJWT accepts a forged token" in message
-    assert "_(server image, client image)_" in message
-    assert "(`opal-client==0.9.9 opal-server==0.9.9`): clean" in message
-    assert "(`all ecosystems`): skipped: no Dependabot alerts token" in message
-    assert message.endswith("<https://github.com/permitio/opal/actions/runs/42|Workflow run>")
-    assert result.stdout.rstrip().endswith("security-scan: 1 high/critical vulnerability found")
 
 
-def test_without_trufflehog_the_report_has_no_trufflehog_line(scan: Scan) -> None:
+def test_without_trufflehog_the_outputs_say_that_it_did_not_run(scan: Scan) -> None:
     result = scan.run(trufflehog="skip")
     assert result.returncode == 0, result.output
-    assert "• *TruffleHog*" not in scan.posted()
-    assert "| TruffleHog |" not in scan.summary.read_text()
-    assert scan.posted().startswith(":white_check_mark:")
+    assert scan.outputs["verified-skipped"] == "security-scan.sh ran with --trufflehog skip"
+    assert "verified" not in scan.outputs
+    assert scan.outputs["code"] == "0"
+
+
+def test_a_local_run_keeps_its_results_and_outputs_in_the_work_directory(scan: Scan) -> None:
+    result = scan.run(trufflehog="skip", RESULTS_DIR=None, GITHUB_OUTPUT=None)
+    assert result.returncode == 0, result.output
+    found = re.search(r"^security-scan: the results are in (.+)$", result.stdout, re.MULTILINE)
+    assert found is not None, result.output
+    results = Path(found.group(1))
+    assert results.parent.parent == scan.repo.tmp
+    assert (results / "floor.json").exists()
+    assert "code=0" in (results / "outputs").read_text().splitlines()
+
+
+def test_a_results_directory_that_exists_does_not_run(scan: Scan) -> None:
+    """The results of an earlier run would otherwise read as this run's."""
+    scan.results.mkdir()
+    result = scan.run()
+    assert result.returncode == 2
+    assert f"creating the results directory {scan.results} failed" in result.stdout
+    assert not scan.github_output.exists()
+
+
+def test_facts_that_cannot_be_written_fail_the_step_without_an_output_code(scan: Scan) -> None:
+    result = scan.run(trufflehog="skip", GITHUB_OUTPUT=str(scan.repo.tmp / "missing" / "output"))
+    assert result.returncode == 2
+    assert "security-scan: DID NOT RUN" in result.stdout
 
 
 def test_pypi_resolves_the_releases_for_the_python_the_packages_require(
@@ -375,31 +409,32 @@ def test_pypi_resolves_the_releases_for_the_python_the_packages_require(
     assert " --python-version 3.14 " in f" {args} "
 
 
-def test_a_source_that_did_not_complete_fails_the_scan_with_its_reason(
+def test_a_source_that_did_not_complete_gives_the_code_2_and_its_reason(
     scan: Scan,
 ) -> None:
+    """The script itself ends with 0, so the job posts the result before it fails."""
     scan.fail("image-opal-server", "Trivy listed no package in permitio/opal-server:latest")
     result = scan.run(trufflehog="skip")
-    assert result.returncode == 2, result.output
-    summary = scan.summary.read_text()
-    assert row(summary, "Trivy", "opal-server:latest").endswith(
-        "| did not complete: Trivy listed no package in permitio/opal-server:latest |"
-    )
-    message = scan.posted()
-    assert message.startswith(":warning: permitio/opal: security scan incomplete")
-    assert ":warning: did not complete: Trivy listed no package" in message
-    assert result.stdout.rstrip().endswith("security-scan: security scan incomplete")
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert scan.report("image-opal-server")["incomplete"] == [
+        "Trivy listed no package in permitio/opal-server:latest"
+    ]
+    assert scan.report("image-opal-client")["incomplete"] == []
+    assert "security-scan: DID NOT COMPLETE: image-opal-server" in result.stdout.splitlines()
 
 
 def test_a_shallow_clone_makes_both_history_scans_incomplete(scan: Scan) -> None:
     head = git(scan.repo.root, "rev-parse", "HEAD")
     (scan.repo.root / ".git/shallow").write_text(head + "\n")
     result = scan.run()
-    assert result.returncode == 2, result.output
-    summary = scan.summary.read_text()
-    reason = "did not complete: the repository is a shallow clone, which lacks part of the history"
-    assert reason in row(summary, "gitleaks", "git history")
-    assert reason in row(summary, "TruffleHog", "git history, verified only")
+    assert result.returncode == 0, result.output
+    reason = "the repository is a shallow clone, which lacks part of the history"
+    assert scan.outputs["history-why"].startswith(reason)
+    assert scan.outputs["verified-why"].startswith(reason)
+    assert "history-total" not in scan.outputs
+    assert "verified" not in scan.outputs
+    assert scan.outputs["code"] == "2"
 
 
 def test_a_trufflehog_error_is_shown_without_what_could_be_a_secret(scan: Scan) -> None:
@@ -412,19 +447,20 @@ def test_a_trufflehog_error_is_shown_without_what_could_be_a_secret(scan: Scan) 
         "exit 1\n"
     )
     result = scan.run(fake_trufflehog=fake)
-    assert result.returncode == 2, result.output
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
     expected = (
         "trufflehog exited 1: failed to scan Git: stat <work>/mirror.git/.git: no such file or "
         "directory, token <redacted> from <url>"
     )
     assert expected in result.stdout
-    assert expected in scan.posted().replace("&lt;", "<").replace("&gt;", ">")
-    for text in (result.output, scan.summary.read_text(), scan.posted()):
+    assert scan.outputs["verified-why"] == expected
+    for text in (result.output, scan.github_output.read_text()):
         assert token not in text
         assert "hunter2" not in text
 
 
-def test_a_verified_secret_fails_the_scan_and_is_listed_in_slack_only(
+def test_a_verified_secret_gives_the_code_1_and_its_place_stays_out_of_the_log(
     scan: Scan,
 ) -> None:
     secret = {
@@ -444,18 +480,40 @@ def test_a_verified_secret_fails_the_scan_and_is_listed_in_slack_only(
     }
     fake = scan.fake_trufflehog(f"echo '{json.dumps(secret)}'\necho '{json.dumps(finished)}' >&2\n")
     result = scan.run(fake_trufflehog=fake)
-    assert result.returncode == 1, result.output
-    message = scan.posted()
-    assert message.startswith(
-        ":rotating_light: permitio/opal: TruffleHog verified 1 secret that works, revoke now"
-    )
-    assert "• *verified* — `creds.py:3` — AWS — commit `abc123def456`" in message
-    assert "AKIAEXAMPLEREDACTED" in message
-    for text in (result.output, scan.summary.read_text()):
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "1"
+    assert scan.outputs["verified"] == "1"
+    assert scan.places("verified.txt") == [
+        "AWS (AKIAEXAMPLEREDACTED): creds.py:3, commit abc123def456"
+    ]
+    assert "security-scan: TruffleHog verified a secret" in result.stdout.splitlines()
+    for text in (result.output, scan.github_output.read_text()):
         assert "creds.py" not in text
         assert "AKIAEXAMPLEREDACTED" not in text
-    for text in (result.output, scan.summary.read_text(), message):
         assert "the-raw-secret-value" not in text
+    for path in scan.results.iterdir():
+        assert "the-raw-secret-value" not in path.read_text(), path
+
+
+def test_a_new_finding_of_the_history_is_counted_and_its_place_stays_out_of_the_log(
+    scan: Scan,
+) -> None:
+    # Made at run time, so this file holds no token that a secret scan would flag.
+    token = "ghp_" + secrets.token_hex(18)
+    scan.repo.write("settings.py", f'TOKEN = "{token}"\n')
+    git(scan.repo.root, "add", "settings.py")
+    git(scan.repo.root, "commit", "--quiet", "-m", "add the settings")
+    commit = git(scan.repo.root, "rev-parse", "HEAD")
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 0, result.output
+    assert scan.outputs["history-total"] == "1"
+    assert scan.outputs["history-new"] == "1"
+    assert scan.outputs["code"] == "0"
+    (place,) = scan.places("new.txt")
+    assert place.endswith(f": settings.py:1, commit {commit[:12]}")
+    for text in (result.output, scan.github_output.read_text()):
+        assert "settings.py" not in text
+        assert token not in text
 
 
 HASHBROWN = {
@@ -489,22 +547,21 @@ def test_scans_the_cargo_lock_of_the_cedar_agent_release_the_cedar_image_ships(
         )
     ], "the tag's commit, read without a token"
     assert (scan.findings / "scanned.lock").read_text().startswith("[[package]]\n")
-    summary = scan.summary.read_text()
-    assert row(summary, "Trivy", "cedar-agent 9.9.9 crates").endswith("| 1 high |")
-    message = scan.posted()
-    assert "• *Trivy* (`cedar-agent 9.9.9 crates`): 1 high" in message
-    assert "`hashbrown@0.15.0`" in message
-    assert "_(cedar-agent)_" in message
+    report = scan.report("cedar-agent-crates")
+    assert report["scanned"] == "cedar-agent 9.9.9 crates"
+    (finding,) = report["findings"]
+    assert (finding["package"], finding["installed"]) == ("hashbrown", ["0.15.0"])
+    assert (finding["severity"], finding["score"]) == ("HIGH", None)
 
 
 def test_a_cedar_agent_lock_that_cannot_be_fetched_fails_the_scan(scan: Scan) -> None:
     scan.fail("cedar-agent-lock", "")
     result = scan.run(trufflehog="skip")
-    assert result.returncode == 2, result.output
-    summary = scan.summary.read_text()
-    assert row(summary, "Trivy", "cedar-agent 9.9.9 crates").endswith(
-        f"| did not complete: fetching {CEDAR_LOCK_URL} failed |"
-    )
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    report = scan.report("cedar-agent-crates")
+    assert report["scanned"] == "cedar-agent 9.9.9 crates"
+    assert report["incomplete"] == [f"fetching {CEDAR_LOCK_URL} failed"]
     assert "returned error: 404" in result.stdout
 
 
@@ -529,10 +586,10 @@ def test_a_cedar_agent_source_that_is_not_valid_fails_the_scan(
     else:
         scan.repo.write(CEDAR_SOURCE, text)
     result = scan.run(trufflehog="skip")
-    assert result.returncode == 2, result.output
-    assert f"{CEDAR_SOURCE} {message}" in row(
-        scan.summary.read_text(), "Trivy", "cedar-agent crates"
-    )
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    (reason,) = scan.report("cedar-agent-crates")["incomplete"]
+    assert f"{CEDAR_SOURCE} {message}" in reason
     assert scan.fetched() == []
 
 
@@ -575,8 +632,10 @@ def test_a_cedar_agent_commit_that_is_not_its_tags_fails_the_scan(
     for name, text in files.items():
         (scan.findings / name).write_text(text)
     result = scan.run(trufflehog="skip")
-    assert result.returncode == 2, result.output
-    assert message in row(scan.summary.read_text(), "Trivy", "cedar-agent 9.9.9 crates")
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    (reason,) = scan.report("cedar-agent-crates")["incomplete"]
+    assert message in reason
     assert scan.fetched() == []
 
 
@@ -596,56 +655,20 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     assert result.returncode == 0, result.output
     (fetched,) = scan.fetched()
     assert f"/permitio/cedar-agent/{commit.group(1)}/Cargo.lock " in fetched
-    assert row(scan.summary.read_text(), "Trivy", f"cedar-agent {tag.group(1)} crates")
+    report = scan.report("cedar-agent-crates")
+    assert report["scanned"] == f"cedar-agent {tag.group(1)} crates"
+    assert report["incomplete"] == []
 
 
-# A node stand-in for security-slack.ts that writes the report files and then fails the way the
-# real script does when Slack refuses the message.
-REFUSING_NODE = """\
-summary=''
-headline=''
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    --summary-out) summary=$2 ;;
-    --headline-out) headline=$2 ;;
-  esac
-  shift
-done
-echo '## Security scan' >"$summary"
-echo 'no high/critical vulnerabilities found' >"$headline"
-echo 'security-slack: Slack refused the message' >&2
-exit 2
-"""
-
-
-def test_the_summary_is_printed_when_the_report_is_not_posted(scan: Scan) -> None:
-    """A report that Slack refuses still prints its summary, and the run fails."""
-    scan.repo.stub("node", REFUSING_NODE)
+def test_everything_is_printed_with_workflow_commands_stopped(scan: Scan) -> None:
+    scan.fail("floor", "::error::a workflow command of a scanner")
     result = scan.run(trufflehog="skip")
 
-    assert result.returncode == 2, result.output
-    assert "## Security scan" in result.stdout
-    assert "## Security scan" in scan.summary.read_text()
-
-
-def test_the_report_annotations_are_read_as_commands_after_the_resume_line(scan: Scan) -> None:
-    """Workflow commands in the report's output run only after the scan's output resumes them.
-
-    A command that the report prints while the scan's output is stopped is printed as text.
-    """
-    scan.repo.stub(
-        "node",
-        REFUSING_NODE.replace(
-            "echo 'security-slack: Slack refused the message' >&2",
-            "echo '::notice title=Security report::posted'",
-        ),
-    )
-    result = scan.run(trufflehog="skip")
-
-    token = re.search(r"^::stop-commands::(\w+)$", result.stdout, re.MULTILINE)
-    assert token is not None, result.output
-    resume_at = result.stdout.index(f"::{token.group(1)}::")
-    assert result.stdout.index("::notice title=Security report::posted") > resume_at
+    lines = result.stdout.splitlines()
+    start = re.fullmatch(r"::stop-commands::([0-9a-f]{32})", lines[0])
+    assert start is not None, result.output
+    assert lines[-1] == f"::{start.group(1)}::"
+    assert result.stdout.count(start.group(1)) == 2
 
 
 def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan) -> None:
@@ -654,7 +677,8 @@ def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan
     scan.fail("image-opal-server-arm64", "Trivy listed no package in permitio/opal-server:latest")
     result = scan.run(trufflehog="skip")
 
-    assert result.returncode == 2, result.output
-    message = scan.posted()
-    assert "CVE-2026-1" in message
-    assert "did not complete: Trivy listed no package" in message
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    report = scan.report("image-opal-server")
+    assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
+    assert report["incomplete"] == ["Trivy listed no package in permitio/opal-server:latest"]

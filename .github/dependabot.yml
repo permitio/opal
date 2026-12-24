@@ -152,7 +152,8 @@ updates:
   # version comment, which Dependabot updates together. Majors are outside the tooling group, so
   # each major update arrives as its own pull request. Check one that touches on_release.yml
   # before a release: its dry run on the pull request skips the publish and verify jobs, which
-  # run only on a release. The cooldown has no per-level days here.
+  # run only on a release. The cooldown has no per-level days here. It is for releases that others
+  # publish, so Permit's own actions do not wait.
   #
   # An update of setup-uv moves the uv that CI runs too: the workflows ask it for latest-known, the
   # newest uv whose checksum its own release holds, and with require-checksums it takes no other.
@@ -163,6 +164,7 @@ updates:
       day: monday
     cooldown:
       default-days: 7
+      exclude: ["permitio/actions*"]
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps-dev

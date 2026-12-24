@@ -16,8 +16,6 @@ repos:
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: check-yaml
-        # pnpm 12 writes its lock as two YAML documents, which check-yaml rejects.
-        exclude: ^\.github/scripts/pnpm-lock\.yaml$
       - id: end-of-file-fixer
       - id: trailing-whitespace
   # The Python tools come from the dev group of uv.lock, so each runs at the version the lock pins

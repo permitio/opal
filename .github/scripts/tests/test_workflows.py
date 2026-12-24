@@ -12,6 +12,7 @@ permission, also edits the fact pinned here.
 """
 
 import ast
+import json
 import re
 import shlex
 import shutil
@@ -25,7 +26,7 @@ from typing import ClassVar, NamedTuple, NoReturn
 import pytest
 import yaml
 
-from conftest import ScriptRun, ThrowawayRepo
+from conftest import ThrowawayRepo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
@@ -53,7 +54,6 @@ CI_NEEDS = {
     "vuln",
     "pre-commit",
     "docs-build",
-    "slack-scripts",
 }
 CI_PULL_REQUEST_JOBS = {"dependency-review"}
 
@@ -670,7 +670,7 @@ def test_finds_the_jobs_that_run_a_workflow_script() -> None:
     jobs = {(workflow, job_id) for workflow, job_id, _, _ in steps_that_run_python()}
 
     assert ".github/scripts/security-scan.sh" in scripts_that_run_python()
-    assert ".github/scripts/digest.sh" in scripts_that_run_python()
+    assert ".github/scripts/digest-facts.sh" in scripts_that_run_python()
     assert jobs >= {
         ("security.yml", "security-scan"),
         ("security.yml", "digest"),
@@ -2201,14 +2201,12 @@ class Notice(NamedTuple):
     Attributes:
         condition: Its if:.
         environment: The environment that holds its webhook, or None for the repository's secret.
-        permissions: Its permissions.
-        poster: What a step of it runs to post.
+        message: The message of permitio/actions/slack-notify that it posts.
     """
 
     condition: str
     environment: str | None
-    permissions: Map
-    poster: str
+    message: str
 
 
 # The notify job of each workflow that has one. always(), not !cancelled(): the job runs after a
@@ -2222,14 +2220,12 @@ NOTICES = {
             " && needs.ci.result != 'success' }}"
         ),
         environment=None,
-        permissions={},
-        poster="curl --fail --silent --show-error --proto '=https' --max-time 10",
+        message="checks",
     ),
     "on_release.yml": Notice(
         condition="${{ always() && github.event_name == 'release' }}",
         environment="release-notify",
-        permissions={"contents": "read"},
-        poster="node .github/scripts/release-slack.ts",
+        message="release",
     ),
     "rebuild_images.yml": Notice(
         condition=(
@@ -2238,10 +2234,16 @@ NOTICES = {
             " }}"
         ),
         environment=None,
-        permissions={"contents": "read"},
-        poster="node .github/scripts/rebuild-slack.ts",
+        message="checks",
     ),
 }
+
+
+def slack_posts(job: Job) -> list[Step]:
+    """The steps of a job that post to Slack with permitio/actions/slack-notify."""
+    return [
+        step for step in steps_of(job) if uses_of(step).startswith("permitio/actions/slack-notify@")
+    ]
 
 
 def notify_run(
@@ -2265,14 +2267,17 @@ def test_finds_every_notify_job() -> None:
 def test_every_notify_job_posts_with_the_slack_webhook(file_name: str, notice: Notice) -> None:
     jobs = workflow_jobs(file_name)
     notify = jobs["notify"]
-    runs = [run_of(step) for step in steps_of(notify)]
+    (post,) = slack_posts(notify)
+    inputs = map_of(post, "with")
     # tests.yml: the required check's job; the release and the rebuild: every job.
     needs = {"ci"} if file_name == "tests.yml" else set(jobs) - {"notify"}
 
     assert notify["if"] == notice.condition
     assert environment_name(notify) == notice.environment
-    assert notify["permissions"] == notice.permissions
-    assert any(notice.poster in run for run in runs)
+    assert notify["permissions"] == {}
+    assert inputs["message"] == notice.message
+    assert inputs["needs"] == "${{ toJSON(needs) }}"
+    assert inputs["webhook-url"] == "${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}"
     assert set(context_reads(notify, "secrets")) == {"PERMITIO_RND_SLACK_WEBHOOK_URL"}
     assert set(needs_of(notify)) == needs
 
@@ -3133,6 +3138,9 @@ class TestSecurityScan:
         assert readers == [("security.yml", "security-scan")]
 
 
+# The last step of a job's Slack messages, which posts when the action did not start.
+NOT_POSTED_STEP = "Post that the message was not posted"
+
 # The shell of every step's run:, set once at the top of each workflow.
 STRICT_SHELL = "bash --noprofile --norc -euo pipefail {0}"
 
@@ -3160,13 +3168,14 @@ VERSIONED_UBUNTU = re.compile(r"ubuntu-\d+\.\d+")
 class TestEveryWorkflow:
     """Facts true of every workflow and of every job in one."""
 
-    def test_only_the_ci_and_notify_jobs_run_in_a_cancelled_run(self) -> None:
+    def test_only_the_ci_job_and_the_slack_messages_run_in_a_cancelled_run(self) -> None:
         """always() is true even in a run someone cancelled.
 
         The CI job, the required check, needs it: a skipped required check counts as passed. The
-        notify jobs report a cancelled run too, and the release's notice posts that the run failed
-        when its own post did not succeed. Everything else that must run after a failure uses
-        !cancelled().
+        notify jobs report a cancelled run too. Every step that posts to Slack, the step that posts
+        when the action did not start, and the steps that fail the security jobs after their
+        message run whatever the steps before them did. Everything else that must run after a
+        failure uses !cancelled().
         """
         found = [
             (workflow, job_id, text_of(step, "name") or None)
@@ -3177,10 +3186,26 @@ class TestEveryWorkflow:
 
         assert found == [
             ("on_release.yml", "notify", None),
-            ("on_release.yml", "notify", "Post that the run failed"),
+            ("on_release.yml", "notify", "Post to Slack"),
+            ("on_release.yml", "notify", NOT_POSTED_STEP),
             ("rebuild_images.yml", "notify", None),
+            ("rebuild_images.yml", "notify", "Post to Slack"),
+            ("rebuild_images.yml", "notify", NOT_POSTED_STEP),
+            ("security.yml", "security-scan", "Post where the secrets are to Slack"),
+            ("security.yml", "security-scan", "Post the result to Slack"),
+            ("security.yml", "security-scan", NOT_POSTED_STEP),
+            (
+                "security.yml",
+                "security-scan",
+                "Fail when a source did not complete or a secret works",
+            ),
+            ("security.yml", "digest", "Post the digest to Slack"),
+            ("security.yml", "digest", NOT_POSTED_STEP),
+            ("security.yml", "digest", "Fail when a part of the digest could not be read"),
             ("tests.yml", "ci", None),
             ("tests.yml", "notify", None),
+            ("tests.yml", "notify", "Post to Slack"),
+            ("tests.yml", "notify", NOT_POSTED_STEP),
         ]
 
     def test_the_stacks_logs_print_after_a_failed_check(self) -> None:
@@ -3484,35 +3509,176 @@ def test_the_release_installs_the_pip_the_image_group_pins() -> None:
     assert re.findall(r"\bpip==([0-9][^\s\"]*)", text) == [group_pins("image")["pip"]]
 
 
-def ts_job_list(path: str, name: str) -> list[str]:
-    """The job ids of a list that a Slack notice's TypeScript exports, by its constant's name."""
-    source = (ROOT / ".github" / "scripts" / path).read_text(encoding="utf-8")
-    (body,) = re.findall(rf"export const {name} = \[(.*?)\] as const;", source, re.DOTALL)
-    return [str(job) for job in re.findall(r'"([a-z0-9-]+)"', body)]
+# The jobs that post to Slack, as (workflow, job id), and the secret that holds each one's webhook.
+SLACK_JOBS = {
+    ("on_release.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("rebuild_images.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("security.yml", "security-scan"): "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
+    ("security.yml", "digest"): "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
+    ("tests.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+}
+RESULTS = "RUNNER_TEMP/results"
+DIGEST = "RUNNER_TEMP/digest"
+
+
+def slack_config(step: Step) -> Map:
+    """The config of a step that posts to Slack, with the runner's temporary directory filled in."""
+    config = text_of(map_of(step, "with"), "config")
+    config = config.replace("${{ runner.temp }}", "RUNNER_TEMP")
+    return as_map(parsed(json.loads(config), Path("config")), "config")
+
+
+def config_files(node: Data) -> list[str]:
+    """Every file that a part of a message's config reads."""
+    if isinstance(node, list):
+        return [name for item in node for name in config_files(item)]
+    if isinstance(node, dict):
+        own = [as_str(node[key], key) for key in ("file", "new-file") if key in node]
+        return own + [name for value in node.values() for name in config_files(value)]
+    return []
+
+
+def not_posted_step(file_name: str, job_id: str) -> Step:
+    """The step of a job that posts when the Slack action did not start."""
+    steps = steps_of(workflow_jobs(file_name)[job_id])
+    (step,) = [step for step in steps if step.get("name") == NOT_POSTED_STEP]
+    return step
+
+
+def test_finds_every_job_that_posts_to_slack() -> None:
+    found = [(file_name, job_id) for file_name, job_id, job in all_jobs() if slack_posts(job)]
+
+    assert found == list(SLACK_JOBS)
+
+
+@pytest.mark.parametrize(("file_name", "job_id"), SLACK_JOBS)
+def test_only_the_steps_that_post_get_the_webhook(file_name: str, job_id: str) -> None:
+    secret = SLACK_JOBS[file_name, job_id]
+    job = workflow_jobs(file_name)[job_id]
+    posts = slack_posts(job)
+    readers = [step for step in steps_of(job) if secret in context_reads(step, "secrets")]
+    job_itself = {key: value for key, value in job.items() if key != "steps"}
+
+    assert readers == [*posts, not_posted_step(file_name, job_id)]
+    assert context_reads(job_itself, "secrets") == []
+    for post in posts:
+        assert map_of(post, "with")["webhook-url"] == f"${{{{ secrets.{secret} }}}}"
+        assert context_reads(post, "secrets") == [secret]
+
+
+def test_no_other_job_reads_a_slack_webhook() -> None:
+    readers = {
+        ((file_name, job_id), name)
+        for file_name, job_id, job in all_jobs()
+        for name in context_reads(job, "secrets")
+        if "SLACK" in name.upper()
+    }
+
+    assert readers == set(SLACK_JOBS.items())
+
+
+@pytest.mark.parametrize(("file_name", "job_id"), SLACK_JOBS)
+def test_a_slack_messages_config_holds_no_value_from_outside(file_name: str, job_id: str) -> None:
+    """An expression in config becomes a part of its JSON, so only the runner's own path is one."""
+    for post in slack_posts(workflow_jobs(file_name)[job_id]):
+        config = text_of(map_of(post, "with"), "config")
+
+        assert slack_config(post)
+        assert {found.strip() for found in expressions_in(config)} <= {"runner.temp"}
+
+
+def test_the_release_message_lists_the_jobs_its_notify_job_needs() -> None:
+    """The message reads one result per job, so its list must name each job the notify job needs.
+
+    A job that is added to the notify job's needs and not to the list makes the message fail, and a
+    job on the list that the notify job does not need is never waited for.
+    """
+    notify = workflow_jobs("on_release.yml")["notify"]
+    (post,) = slack_posts(notify)
+    config = slack_config(post)
+    listed = [
+        job if isinstance(job, str) else text_of(as_map(job, "a job"), "job")
+        for job in list_of(config, "jobs")
+    ]
+
+    assert sorted(listed) == sorted(needs_of(notify))
+    assert strs_of(config, "publish-job") == ["publish-images", "publish-packages"]
+
+
+def test_the_scans_messages_read_every_file_the_scan_writes() -> None:
+    """A source that is added to security-scan.sh and to no message would fail without a word."""
+    script = (ROOT / ".github" / "scripts" / "security-scan.sh").read_text(encoding="utf-8")
+    sources = {
+        name
+        for names in re.findall(r"^\s*names\+?=\((.*?)\)", script, re.DOTALL | re.MULTILINE)
+        for name in names.split()
+    }
+    job = workflow_jobs("security.yml")["security-scan"]
+    (scan,) = [step for step in steps_of(job) if "security-scan.sh" in run_of(step)]
+    read = [name for post in slack_posts(job) for name in config_files(slack_config(post))]
+    texts = {"history-secrets": "new.txt", "verified-secrets": "verified.txt"}
+
+    assert map_of(scan, "env")["RESULTS_DIR"] == "${{ runner.temp }}/results"
+    assert len(sources) == len(read) == len(set(read))
+    assert set(read) == {f"{RESULTS}/{texts.get(name, f'{name}.json')}" for name in sources}
+
+
+def test_the_digests_message_reads_every_file_the_facts_script_writes() -> None:
+    script = (ROOT / ".github" / "scripts" / "digest-facts.sh").read_text(encoding="utf-8")
+    sources = re.findall(r"^save (\S+) ", script, re.MULTILINE)
+    job = workflow_jobs("security.yml")["digest"]
+    (facts,) = [step for step in steps_of(job) if "digest-facts.sh" in run_of(step)]
+    (post,) = slack_posts(job)
+
+    assert run_of(facts) == '.github/scripts/digest-facts.sh "$RUNNER_TEMP/digest"'
+    assert config_files(slack_config(post)) == [f"{DIGEST}/{name}.json" for name in sources]
 
 
 @pytest.mark.parametrize(
-    ("path", "constant", "workflow", "job"),
+    ("outputs", "code"),
     [
-        ("release-slack.ts", "RELEASE_JOBS", "on_release.yml", "notify"),
-        ("rebuild-slack.ts", "REBUILD_JOBS", "rebuild_images.yml", "notify"),
+        pytest.param({"code": "0"}, 0, id="every source completed"),
+        pytest.param({"code": "1"}, 1, id="a verified secret"),
+        pytest.param({"code": "2"}, 2, id="a source did not complete"),
+        pytest.param({}, 2, id="the scan did not end"),
     ],
 )
-def test_a_notice_lists_the_jobs_its_notify_job_needs(
-    path: str, constant: str, workflow: str, job: str
+def test_the_scan_job_ends_as_the_scan_did(
+    throwaway_repo: ThrowawayRepo, outputs: dict[str, str], code: int
 ) -> None:
-    """The notice reads one result per job, so its list must name each job the notify job needs.
+    """The scan ends with 0, so that its message is posted; the job's last step fails the job."""
+    workflow = load(WORKFLOWS / "security.yml")
+    step = steps_of(jobs_of(workflow)["security-scan"])[-1]
+    write_step(throwaway_repo, workflow, step)
 
-    A job that is added to the notify job's needs and not to the list makes the notice fail, and a
-    job on the list that the notify job does not need is never waited for.
-    """
-    needs = needs_of(workflow_jobs(workflow)[job])
+    result = throwaway_repo.run("run-step.sh", env={"CODE": outputs.get("code", "")})
 
-    assert sorted(ts_job_list(path, constant)) == sorted(needs)
+    assert step["if"] == "${{ always() }}"
+    assert map_of(step, "env") == {"CODE": "${{ steps.scan.outputs.code }}"}
+    assert result.returncode == code, result.output
 
 
-# A curl stand-in for the Slack steps: it keeps its arguments and what its --config file says, and
-# drains the payload it is given on stdin.
+@pytest.mark.parametrize(
+    ("complete", "fails"),
+    [
+        pytest.param("true", False, id="every part was read"),
+        pytest.param("false", True, id="a part could not be read"),
+        pytest.param("", True, id="the action did not start"),
+    ],
+)
+def test_the_digest_job_fails_when_a_part_could_not_be_read(complete: str, *, fails: bool) -> None:
+    step = steps_of(workflow_jobs("security.yml")["digest"])[-1]
+    context: Map = {
+        "job": {"status": "success"},
+        "steps": {"post": {"outputs": {"complete": complete}}},
+    }
+
+    assert run_of(step) == "exit 2"
+    assert truthy(evaluate(text_of(step, "if"), context)) is fails
+
+
+# A curl stand-in for the step that posts when the action did not start: it keeps its arguments,
+# what its --config file says and the payload it is given on stdin.
 SLACK_CURL = r"""printf '%s\n' "$@" >>"$CURL_ARGS"
 previous=''
 for arg in "$@"; do
@@ -3521,99 +3687,113 @@ for arg in "$@"; do
   fi
   previous=$arg
 done
-cat >/dev/null
+cat >>"$CURL_PAYLOAD"
 """
 HTTPS_WEBHOOK = "https://hooks.slack.com/services/T000/B000/planted"
-HTTP_WEBHOOK = "http://hooks.slack.com/services/T000/B000/planted"
-SLACK_STEPS = [
-    pytest.param("tests.yml", "Post to Slack", "ci", id="ci-notice"),
-    pytest.param("on_release.yml", "Post that the run failed", "fallback", id="release-fallback"),
-]
-
-
-def slack_step_env(kind: str, webhook: str, tmp: Path) -> dict[str, str]:
-    """The variables a Slack step gets from its workflow, with the webhook it is given."""
-    shared = {
-        "GITHUB_REPOSITORY": "permitio/opal",
-        "GITHUB_SERVER_URL": "https://github.com",
-        "GITHUB_RUN_ID": "4242",
-        "GITHUB_SHA": "0123456789abcdef0123456789abcdef01234567",
-        "CURL_ARGS": str(tmp / "curl-args"),
-        "CURL_CONFIG": str(tmp / "curl-config"),
+RUN_URL = "https://github.com/permitio/opal/actions/runs/4242"
+RUNNER_VALUES: Map = {
+    "github": {
+        "repository": "permitio/opal",
+        "server_url": "https://github.com",
+        "run_id": "4242",
     }
-    if kind == "ci":
-        return {**shared, "RESULT": "failure", "SLACK_WEBHOOK_URL": webhook}
-    return {
-        **shared,
-        "WEBHOOK": webhook,
-        "SECRET_NAME": "SLACK_WEBHOOK_URL",
-        "TITLE": ":x: Release alert: the release workflow failed",
-        "DETAIL": "The release workflow for v1.0.0 could not post its result.",
-        "GITHUB_EVENT_NAME": "release",
-        "RUNNER_TEMP": str(tmp),
-    }
+}
 
 
-def run_slack_step(
-    repo: ThrowawayRepo, file_name: str, step_name: str, kind: str, webhook: str
-) -> ScriptRun:
-    """Run a Slack step of a workflow as the runner does, with a fake curl."""
-    workflow = load(WORKFLOWS / file_name)
-    job = "notify"
-    (step,) = [step for step in steps_of(jobs_of(workflow)[job]) if step.get("name") == step_name]
-    repo.stub("curl", SLACK_CURL)
-    write_step(repo, workflow, step)
-    return repo.run("run-step.sh", env=slack_step_env(kind, webhook, repo.tmp))
+def not_posted_env(step: Step, webhook: str) -> dict[str, str]:
+    """The variables that the step gets from its workflow, with the webhook it is given."""
+    return {**step_env(step, RUNNER_VALUES), "WEBHOOK": webhook}
 
 
-@pytest.mark.parametrize(("file_name", "step_name", "kind"), SLACK_STEPS)
-def test_a_slack_step_posts_over_https_with_the_url_out_of_curls_arguments(
-    throwaway_repo: ThrowawayRepo, file_name: str, step_name: str, kind: str
+@pytest.mark.parametrize(("file_name", "job_id"), SLACK_JOBS)
+def test_a_job_posts_from_curl_when_the_slack_action_did_not_start(
+    throwaway_repo: ThrowawayRepo, file_name: str, job_id: str
 ) -> None:
-    """The URL reaches curl through a --config file, so it is not in the process list.
+    """The step posts one fixed text with the run's link.
 
-    The step adds --proto '=https' as well.
+    The URL reaches curl through a --config file, so it is not in the process list.
     """
-    result = run_slack_step(throwaway_repo, file_name, step_name, kind, HTTPS_WEBHOOK)
+    step = not_posted_step(file_name, job_id)
+    write_step(throwaway_repo, load(WORKFLOWS / file_name), step)
+    tmp = throwaway_repo.tmp
+    throwaway_repo.stub("curl", SLACK_CURL)
+
+    result = throwaway_repo.run(
+        "run-step.sh",
+        env={
+            **not_posted_env(step, HTTPS_WEBHOOK),
+            "CURL_ARGS": str(tmp / "curl-args"),
+            "CURL_CONFIG": str(tmp / "curl-config"),
+            "CURL_PAYLOAD": str(tmp / "curl-payload"),
+        },
+    )
 
     assert result.returncode == 0, result.output
-    arguments = (throwaway_repo.tmp / "curl-args").read_text().splitlines()
+    assert result.output == ""
+    arguments = (tmp / "curl-args").read_text()
     assert HTTPS_WEBHOOK not in arguments
-    assert "--proto" in arguments
-    assert HTTPS_WEBHOOK in (throwaway_repo.tmp / "curl-config").read_text()
+    assert "--proto\n=https\n" in arguments
+    assert (tmp / "curl-config").read_text() == f'url = "{HTTPS_WEBHOOK}"\n'
+    payload = json.loads((tmp / "curl-payload").read_text())
+    assert list(payload) == ["text"]
+    assert payload["text"].startswith(":x: ")
+    assert " permitio/opal " in payload["text"]
+    assert payload["text"].endswith(f". <{RUN_URL}|View the run>")
 
 
-@pytest.mark.parametrize(("file_name", "step_name", "kind"), SLACK_STEPS)
-def test_a_slack_step_refuses_an_http_webhook_and_posts_nothing(
-    throwaway_repo: ThrowawayRepo, file_name: str, step_name: str, kind: str
+@pytest.mark.parametrize(("file_name", "job_id"), SLACK_JOBS)
+def test_curl_refuses_a_webhook_that_is_not_https(
+    throwaway_repo: ThrowawayRepo, file_name: str, job_id: str
 ) -> None:
-    result = run_slack_step(throwaway_repo, file_name, step_name, kind, HTTP_WEBHOOK)
+    """The real curl, which refuses the URL's scheme before it connects."""
+    step = not_posted_step(file_name, job_id)
+    write_step(throwaway_repo, load(WORKFLOWS / file_name), step)
 
-    assert result.returncode != 0, result.output
-    assert "not an https" in result.output
-    assert not (throwaway_repo.tmp / "curl-args").exists()
+    result = throwaway_repo.run(
+        "run-step.sh", env=not_posted_env(step, "http://127.0.0.1:1/services/planted")
+    )
+
+    unsupported_protocol = 1
+    assert result.returncode == unsupported_protocol, result.output
+    assert "planted" not in result.output
 
 
-def test_the_slack_steps_check_the_webhook_the_same_way() -> None:
-    """The CI notice and the release's fallback share no script, so each checks the URL inline.
+@pytest.mark.parametrize(
+    ("outcome", "runs"),
+    [
+        pytest.param("", True, id="the action did not start"),
+        pytest.param("posted", False, id="posted"),
+        pytest.param("nothing", False, id="nothing to post"),
+        pytest.param("not-configured", False, id="no webhook"),
+        pytest.param("failed", False, id="the action reported its own failure"),
+    ],
+)
+@pytest.mark.parametrize(("file_name", "job_id"), SLACK_JOBS)
+def test_the_curl_step_runs_only_when_the_slack_action_did_not_start(
+    file_name: str, job_id: str, outcome: str, *, runs: bool
+) -> None:
+    step = not_posted_step(file_name, job_id)
+    context: Map = {
+        "job": {"status": "failure"},
+        "steps": {"post": {"outputs": {"outcome": outcome}}},
+    }
 
-    The two checks must stay the same: the https Slack webhook pattern, and curl's URL from a
-    --config file with --proto '=https'.
-    """
-    patterns = []
-    for file_name, step_name in [
-        ("tests.yml", "Post to Slack"),
-        ("on_release.yml", "Post that the run failed"),
-    ]:
-        (step,) = [
-            step
-            for step in steps_of(jobs_of(load(WORKFLOWS / file_name))["notify"])
-            if step.get("name") == step_name
+    assert [post.get("id") for post in slack_posts(workflow_jobs(file_name)[job_id])][-1] == "post"
+    assert truthy(evaluate(text_of(step, "if"), context)) is runs
+
+
+def test_every_copy_of_the_curl_step_is_the_same_but_for_its_text() -> None:
+    """Slack reads the text as it is, so it holds only values that the runner sets."""
+    steps = {job: not_posted_step(*job) for job in SLACK_JOBS}
+
+    assert len({run_of(step) for step in steps.values()}) == 1
+    for job, step in steps.items():
+        env = map_of(step, "env")
+        assert set(env) == {"WEBHOOK", "TEXT", "RUN"}
+        assert env["WEBHOOK"] == f"${{{{ secrets.{SLACK_JOBS[job]} }}}}"
+        assert [found.strip() for found in expressions_in(env["TEXT"])] == ["github.repository"]
+        assert [found.strip() for found in expressions_in(env["RUN"])] == [
+            "github.server_url",
+            "github.repository",
+            "github.run_id",
         ]
-        run = run_of(step)
-        (pattern,) = re.findall(r"=~ (\^https://\S+\$) \]\]", run)
-        patterns.append(pattern)
-        assert "--proto '=https'" in run
-        assert "--config <(printf 'url = \"%s\"\\n'" in run
-
-    assert len(set(patterns)) == 1
