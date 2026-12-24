@@ -54,7 +54,6 @@ CI_NEEDS = {
     "vuln",
     "pre-commit",
     "docs-build",
-    "slack-scripts",
 }
 CI_PULL_REQUEST_JOBS = {"dependency-review"}
 
