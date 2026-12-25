@@ -1,8 +1,10 @@
+import asyncio
 import codecs
 import json
 import re
 import ssl
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Mapping  # noqa: TC003  # module_annotations_test evaluates annotations
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import aiohttp
@@ -418,28 +420,54 @@ def is_http_error_response(
     return status >= _FIRST_ERROR_STATUS
 
 
-def env_proxy(url: str | URL) -> URL | None:
-    """The proxy that HTTP_PROXY, HTTPS_PROXY and NO_PROXY give ``url``, with its credentials.
+#: The schemes of the URLs whose requests aiohttp sends through a proxy's CONNECT tunnel.
+_TUNNELED_SCHEMES = frozenset({"https", "wss"})
 
-    For an aiohttp session without ``trust_env``. The proxy and its credentials are those that
-    ``trust_env`` would use: from the proxy's URL, else from ``~/.netrc`` (or the file ``NETRC``
-    names) for the proxy's host. Unlike ``trust_env``, nothing is read from ``~/.netrc`` for
-    ``url``'s own host.
 
-    The credentials are returned in the proxy URL, where aiohttp reads them. aiohttp 3.14
-    deprecates its ``proxy_auth`` parameter, and the ``proxy_headers`` it names instead reach
-    the proxy only for an https URL.
+class ProxyOptions(TypedDict):
+    """The headers and proxy options of an aiohttp request, from ``env_proxy_options``."""
+
+    headers: dict[str, str]
+    proxy: URL | None
+    proxy_headers: dict[str, str] | None
+
+
+async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> ProxyOptions:
+    """The headers and proxy options of a request to ``url`` through the environment's proxy.
+
+    For an aiohttp session without ``trust_env``. The proxy is the one HTTP_PROXY, HTTPS_PROXY
+    and NO_PROXY give ``url``, and its credentials are those ``trust_env`` would use: from the
+    proxy's URL, else from ``~/.netrc`` (or the file ``NETRC`` names) for the proxy's host.
+    Unlike ``trust_env``, nothing is read from ``~/.netrc`` for ``url``'s own host. The lookup
+    reads that file, so it runs in a thread, as aiohttp runs it.
+
+    The proxy's URL is given without its credentials: aiohttp shows that URL in some errors,
+    such as the ClientHttpProxyError of a CONNECT the proxy refuses. They go in a
+    Proxy-Authorization header instead, where aiohttp sends it to the proxy: in
+    ``proxy_headers``, sent with the CONNECT of an https request, or, for an http request,
+    which goes to the proxy whole, in the request's own headers, in place of any it has.
+    aiohttp 3.14 deprecates its ``proxy_auth`` parameter.
+
+    Args:
+        url: The URL requested.
+        headers: The request's own headers.
 
     Returns:
-        The proxy's URL, or None when ``url`` goes to its host directly.
+        The request's headers; the proxy's URL, None when ``url`` goes to its host directly;
+        and the headers of the CONNECT, None when there is none or the proxy has no credentials.
     """
+    target = URL(url)
     try:
-        proxy, credentials = get_env_proxy_for_url(URL(url))
+        proxy, credentials = await asyncio.to_thread(get_env_proxy_for_url, target)
     except LookupError:
-        return None
+        return {"headers": dict(headers), "proxy": None, "proxy_headers": None}
     if credentials is None:
-        return proxy
-    return proxy.with_user(credentials.login).with_password(credentials.password)
+        return {"headers": dict(headers), "proxy": proxy, "proxy_headers": None}
+    authorization = {"Proxy-Authorization": credentials.encode()}
+    if target.scheme in _TUNNELED_SCHEMES:
+        return {"headers": dict(headers), "proxy": proxy, "proxy_headers": authorization}
+    own = {name: value for name, value in headers.items() if name.lower() != "proxy-authorization"}
+    return {"headers": own | authorization, "proxy": proxy, "proxy_headers": None}
 
 
 # aiohttp's test for a JSON content type (ClientResponse.json)

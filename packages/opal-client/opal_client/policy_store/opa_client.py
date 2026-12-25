@@ -46,7 +46,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
-from opal_common.http_utils import UnexpectedStatusError, env_proxy, redact_sensitive_text
+from opal_common.http_utils import UnexpectedStatusError, env_proxy_options, redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (
@@ -792,6 +792,15 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         oauth_server = cast("str", self._oauth_server)
         oauth_client_id = cast("str", self._oauth_client_id)
         oauth_client_secret = cast("str", self._oauth_client_secret)
+        headers = {
+            "accept": "application/json",
+            "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+            # latin1, as aiohttp's deprecated BasicAuth encoded them
+            "authorization": aiohttp.encode_basic_auth(
+                oauth_client_id, oauth_client_secret, encoding="latin1"
+            ),
+        }
+        proxy_options = await env_proxy_options(oauth_server, headers)
 
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=_TOKEN_REQUEST_TIMEOUT_SECONDS),
@@ -799,16 +808,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             try:
                 async with session.post(
                     oauth_server,
-                    headers={
-                        "accept": "application/json",
-                        "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
-                        # latin1, as aiohttp's deprecated BasicAuth encoded them
-                        "authorization": aiohttp.encode_basic_auth(
-                            oauth_client_id, oauth_client_secret, encoding="latin1"
-                        ),
-                    },
                     data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
-                    proxy=env_proxy(oauth_server),
+                    **proxy_options,
                 ) as oauth_response:
                     return await _read_token_reply(oauth_response)
             except (aiohttp.ClientError, TimeoutError) as e:

@@ -696,6 +696,10 @@ opal_common.git_utils.url_credentials:url_credential function (url)
 opal_common.http_utils module
 opal_common.http_utils:FetchCertificateError class (Exception)
 opal_common.http_utils:FetchedResponseTooLargeError class (Exception)
+opal_common.http_utils:ProxyOptions class (typing.TypedDict)
+opal_common.http_utils:ProxyOptions.headers attribute
+opal_common.http_utils:ProxyOptions.proxy attribute
+opal_common.http_utils:ProxyOptions.proxy_headers attribute
 opal_common.http_utils:SENSITIVE_NAME_SUFFIXES attribute
 opal_common.http_utils:SENSITIVE_QUERY_PARAMS attribute
 opal_common.http_utils:UnexpectedStatusError class (ValueError)
@@ -704,7 +708,7 @@ opal_common.http_utils:UnexpectedStatusError.status attribute
 opal_common.http_utils:aiohttp_body_encoding function (response)
 opal_common.http_utils:certificate_failure function (error, url)
 opal_common.http_utils:decode_aiohttp_json function (response, body)
-opal_common.http_utils:env_proxy function (url)
+opal_common.http_utils:env_proxy_options async function (url, headers)
 opal_common.http_utils:is_http_error_response function (response)
 opal_common.http_utils:is_sensitive_name function (name)
 opal_common.http_utils:read_limited_body async function (response, url, limit)

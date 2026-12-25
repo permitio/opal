@@ -1,7 +1,7 @@
 import asyncio
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as module_version
 from random import uniform
 from typing import TYPE_CHECKING, Annotated
@@ -278,15 +278,16 @@ class OpalStatistics:
             server_count=max(1, len(self._state.servers) // self._workers_count),
         )
 
-    async def _expire_old_servers(self) -> None:
+    async def _expire_old_servers(self, as_of: datetime | None = None) -> None:
         """Drop the workers not heard from within the keepalive timeout, and their records.
 
-        Each worker dropped is remembered (``_send_again_if_dropped``), and the
-        channels that left before the first list of clients are forgotten once they
-        left that long ago.
+        The time since each worker was heard is counted up to ``as_of``, now if
+        not given. Each worker dropped is remembered (``_send_again_if_dropped``),
+        and the channels that left before the first list of clients are forgotten
+        once they left that long ago.
         """
         async with self._lock:
-            now = datetime.now(UTC)
+            now = datetime.now(UTC) if as_of is None else as_of
             timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
             silent = [
                 server_id
@@ -419,18 +420,29 @@ class OpalStatistics:
     async def _keepalive_round(self) -> None:
         """Drop the workers not heard from, and send this worker's keepalive.
 
+        The time since each worker was heard is counted up to when the round was
+        due, half the keepalive timeout after the keepalive before, not to when it
+        runs. A round runs late when this worker's event loop was held up, and the
+        keepalives that reached the worker meanwhile are handled only after the
+        round: counted to when it runs, a worker that kept sending them would be
+        dropped, and its clients would not be listed again here, as that worker
+        heard this one all along and has no reason to send their records again.
+
         A keepalive sent the keepalive timeout or more after the one before (the
         event loop was held up, or the rounds between failed) sends the records
         of this worker's clients again: the other workers may have dropped them.
         """
-        await self._expire_old_servers()
+        timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+        last = self._last_keepalive
+        started = datetime.now(UTC)
+        due = started if last is None else min(started, last + timedelta(seconds=timeout / 2))
+        await self._expire_old_servers(as_of=due)
         self._publish(
             opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
             ServerKeepalive(worker_id=self._worker_id).model_dump(),
         )
         now = datetime.now(UTC)
-        last, self._last_keepalive = self._last_keepalive, now
-        timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+        self._last_keepalive = now
         if last is not None and (now - last).total_seconds() >= timeout:
             logger.info(
                 "Statistics: this worker's keepalives were {seconds:.1f} seconds apart, "

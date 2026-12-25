@@ -37,7 +37,7 @@ from opal_common.http_utils import (
     aiohttp_body_encoding,
     certificate_failure,
     decode_aiohttp_json,
-    env_proxy,
+    env_proxy_options,
     is_http_error_response,
     read_limited_body,
     redact_url,
@@ -385,20 +385,20 @@ class HttpFetchProvider(BaseFetchProvider):
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
             http_method = self.match_http_method_from_type(self._opened_session, method)
-            proxy = env_proxy(url)
+            proxy_options = await env_proxy_options(url, headers)
+            direct = proxy_options["proxy"] is None
             if self._resolver is not None:
-                self._resolver.checking = proxy is None
-            if proxy is None:
+                self._resolver.checking = direct
+            if direct:
                 await self._check_ip_address(url)
             # an aiohttp session's request methods return a ClientResponse
             response = cast(
                 "ClientResponse",
                 await http_method(
                     url,
-                    headers=headers,
                     data=data,
                     allow_redirects=False,
-                    proxy=proxy,
+                    **proxy_options,
                     **self._ssl_context_kwargs,
                 ),
             )

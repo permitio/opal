@@ -38,7 +38,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import statistics
 from opal_server.config import opal_server_config
 from opal_server.statistics import ChannelStats, OpalStatistics, ServerKeepalive, SyncResponse
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
@@ -79,7 +79,8 @@ class _Backbone:
 
     A killed worker hears nothing, and nothing it publishes goes out. A publish
     made while the backbone is ``down`` reaches only its own worker: the others
-    never get it.
+    never get it. A worker whose event loop is ``held`` up handles what reaches
+    it only once it is released.
     """
 
     def __init__(self) -> None:
@@ -107,7 +108,10 @@ class _Backbone:
                 reached = endpoint is sender or to_others
                 if topic in topics and reached and not sender.killed and not endpoint.killed:
                     heard = Subscription(id=topic, subscriber_id="worker", topic=topic)
-                    await callback(heard, data)
+                    if endpoint.held:
+                        endpoint.waiting.append((callback, heard, data))
+                    else:
+                        await callback(heard, data)
         finally:
             self._pending -= 1
             if not self._pending:
@@ -126,12 +130,21 @@ class _Endpoint:
     def __init__(self, backbone: _Backbone) -> None:
         self.backbone = backbone
         self.killed = False
+        self.held = False
+        self.waiting: list[tuple[_Callback, Subscription, object]] = []
 
     async def subscribe(self, topics: list[str], callback: _Callback) -> None:
         self.backbone.listen(self, topics, callback)
 
     def publish(self, topics: list[str], data: object) -> Coroutine[Any, Any, None]:
         return self.backbone.deliver(self, topics, data)
+
+    async def release(self) -> None:
+        """The worker's event loop runs again: it handles what waited for it, in order."""
+        self.held = False
+        waiting, self.waiting = self.waiting, []
+        for callback, heard, data in waiting:
+            await callback(heard, data)
 
 
 @dataclass(frozen=True)
@@ -354,8 +367,8 @@ async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_record
 ) -> None:
     """As when one worker's event loop is held up for 25 seconds, and the other's is not.
 
-    The other worker dropped kit-one; the held-up worker heard the other's
-    keepalives meanwhile, and dropped no one.
+    The other worker dropped kit-one. Its keepalives waited for the held-up
+    worker until the late round had run, which dropped no one.
 
     Mutation: without the records sent again after keepalives that far apart,
     the other worker did not list kit-one.
@@ -367,6 +380,7 @@ async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_record
         await held_up.stats._keepalive_round()
         await other.keepalive_round()
         await backbone.settled()
+        held_up.endpoint.held = True
         for _ in range(2):
             clock.seconds += TIMEOUT_S / 2 + 1
             await other.keepalive_round()
@@ -375,9 +389,52 @@ async def test_a_worker_whose_keepalives_were_the_timeout_apart_sends_its_record
 
         clock.seconds += 3
         await held_up.stats._keepalive_round()
+        await held_up.endpoint.release()
         await held_up.records_sent_again()
 
         assert other.listed() == {"kit-one": 1}
+    finally:
+        for worker in (held_up, other):
+            await worker.stats.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_held_up_worker_drops_no_worker_whose_keepalives_waited_for_it(
+    clock: type[_Clock],
+) -> None:
+    """As when a worker's event loop is held up for 15 seconds right after a keepalive round.
+
+    The other worker's keepalives wait for the held-up worker until its late
+    round has run. The other worker heard the held-up one within the timeout
+    each time: it dropped no one, so it sends no records again.
+
+    Mutation: counting the time since the other worker was heard up to when the
+    late round ran, not when it was due, the held-up worker dropped kit-two and
+    did not list it again.
+    """
+    backbone = _Backbone()
+    held_up, other = await _started(backbone), await _started(backbone)
+    try:
+        await backbone.settled()
+        await held_up.connect("kit-one")
+        await other.connect("kit-two")
+        await other.keepalive_round()
+        clock.seconds += 6
+        await held_up.stats._keepalive_round()
+        await backbone.settled()
+
+        held_up.endpoint.held = True
+        for seconds in (4, 10):
+            clock.seconds += seconds
+            await other.keepalive_round()
+        await backbone.settled()
+        clock.seconds += 1
+        await held_up.stats._keepalive_round()
+        await held_up.endpoint.release()
+        await held_up.records_sent_again()
+
+        assert held_up.listed() == other.listed() == BOTH
     finally:
         for worker in (held_up, other):
             await worker.stats.stop()
@@ -415,16 +472,6 @@ async def test_a_client_that_leaves_while_the_records_go_out_again_is_not_listed
             await worker.stats.stop()
 
 
-class _Recording:
-    """A worker's endpoint that records what the statistics publish, and delivers nothing."""
-
-    def __init__(self) -> None:
-        self.published: list[tuple[list[str], object]] = []
-
-    async def publish(self, topics: list[str], data: object = None) -> None:
-        self.published.append((topics, data))
-
-
 async def _keepalives(stats: OpalStatistics, *workers: str) -> None:
     for worker in workers:
         await stats._receive_other_worker_keepalive_message(KEEPALIVES, {"worker_id": worker})
@@ -459,7 +506,7 @@ async def test_a_worker_sends_again_only_its_own_clients_records_as_they_were_pu
 
     Mutation: sending every record the worker held, it sent the other two.
     """
-    endpoint = _Recording()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     own = _own_record(stats)
     other = ChannelStats(
@@ -486,7 +533,7 @@ async def test_workers_heard_again_together_get_the_records_sent_once(
     clock: type[_Clock],
 ) -> None:
     """Mutation: sending the records for each worker heard again, they went twice."""
-    endpoint = _Recording()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     own = _own_record(stats)
     await stats._add_client(ADDED, own.model_dump())
@@ -511,7 +558,7 @@ async def test_a_worker_heard_again_while_the_records_go_out_gets_them_all_once_
     """
     monkeypatch.setattr(statistics, "uniform", lambda _low, high: high)
     monkeypatch.setattr(statistics, "_RESEND_INTERVAL_SECONDS", 0.2)
-    endpoint = _Recording()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     records = [_own_record(stats, number) for number in range(2)]
     for record in records:
@@ -536,7 +583,7 @@ async def test_a_worker_remembers_only_the_latest_workers_it_dropped(
 ) -> None:
     """Mutation: without the limit, hearing quiet-1 again sent the records."""
     monkeypatch.setattr(statistics, "_DROPPED_SERVERS_KEPT", 2)
-    endpoint = _Recording()
+    endpoint = TopicListPubSub()
     stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
     own = _own_record(stats)
     await stats._add_client(ADDED, own.model_dump())
@@ -550,6 +597,55 @@ async def test_a_worker_remembers_only_the_latest_workers_it_dropped(
     await _records_sent_again(stats)
 
     assert endpoint.published == [([ADD_CLIENT], own.model_dump())]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_stopped_while_it_waits_to_send_its_records_again_sends_none(
+    clock: type[_Clock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: without the sending cancelled, the record went out after the worker stopped."""
+    monkeypatch.setattr(statistics, "uniform", lambda _low, high: high)
+    monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", 0.2)
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await stats._add_client(ADDED, _own_record(stats).model_dump())
+    await _keepalives(stats, "quiet")
+    clock.seconds += TIMEOUT_S
+    await stats._expire_old_servers()
+    await _keepalives(stats, "quiet")
+    await asyncio.sleep(0)
+
+    await stats.stop()
+    await asyncio.sleep(0.3)
+    await stats._publish_tasks.shutdown()
+
+    assert stats._resend_task is None
+    assert endpoint.published == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_statistics")
+async def test_a_worker_stopped_before_its_records_start_to_go_out_again_stops(
+    clock: type[_Clock],
+) -> None:
+    """The task that sends them is cancelled before its first step.
+
+    Mutation: awaiting the cancelled task itself, stop raised CancelledError.
+    """
+    endpoint = TopicListPubSub()
+    stats = OpalStatistics(cast(PubSubEndpoint, endpoint))
+    await stats._add_client(ADDED, _own_record(stats).model_dump())
+    await _keepalives(stats, "quiet")
+    clock.seconds += TIMEOUT_S
+    await stats._expire_old_servers()
+    await _keepalives(stats, "quiet")
+
+    await stats.stop()
+    await stats._publish_tasks.shutdown()
+
+    assert stats._resend_task is None
+    assert endpoint.published == []
 
 
 @pytest.mark.asyncio

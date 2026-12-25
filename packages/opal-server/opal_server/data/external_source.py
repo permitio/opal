@@ -30,7 +30,7 @@ from fastapi.responses import RedirectResponse
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
-    env_proxy,
+    env_proxy_options,
     read_limited_body,
     redact_sensitive_text,
     redact_url,
@@ -100,16 +100,11 @@ async def _fetch(url: str, token: str | None) -> DataSourceConfig:
     custom_ssl_context = get_custom_ssl_context()
     ssl_kwargs: _SSLOptions = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
     try:
+        proxy_options = await env_proxy_options(url, headers)
         # No trust_env: it would also send ~/.netrc credentials to the source
         async with (
             aiohttp.ClientSession(timeout=timeout) as session,
-            session.get(
-                url,
-                headers=headers,
-                allow_redirects=False,
-                proxy=env_proxy(url),
-                **ssl_kwargs,
-            ) as response,
+            session.get(url, allow_redirects=False, **proxy_options, **ssl_kwargs) as response,
         ):
             if response.status != status.HTTP_200_OK:
                 _fail(url, f"the external source answered {response.status}")

@@ -21,7 +21,7 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.config import opal_common_config
 from opal_server.config import opal_server_config
 from opal_server.statistics import ChannelStats, OpalStatistics, SyncResponse
-from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT, TopicListPubSub
 
 # What the statistics callbacks are handed; they do not read it.
 STATISTICS = Subscription(
@@ -29,16 +29,6 @@ STATISTICS = Subscription(
     subscriber_id="this-worker",
     topic=opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
 )
-
-
-class _Endpoint:
-    """Records what the statistics publish."""
-
-    def __init__(self) -> None:
-        self.published: list[tuple[list[str], object]] = []
-
-    async def publish(self, topics: list[str], data: object = None) -> None:
-        self.published.append((topics, data))
 
 
 def _record(number: int, worker_id: str = "other") -> ChannelStats:
@@ -104,7 +94,7 @@ async def test_a_client_of_its_own_that_left_before_the_answer_arrived_is_not_li
     Mutation: remembering only the channels it did not hold, the starting worker
     listed client-1 again.
     """
-    endpoint = _Endpoint()
+    endpoint = TopicListPubSub()
     asking = OpalStatistics(cast(PubSubEndpoint, endpoint))
     own = _record(1, worker_id=asking._worker_id)
     await asking._add_client(STATISTICS, own.model_dump())

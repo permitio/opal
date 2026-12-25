@@ -259,13 +259,6 @@ def test_redact_sensitive_text_never_raises(value: bytes | int | str | None) -> 
         assert result is value
 
 
-def _proxy_connection_error(**key: Any) -> aiohttp.ClientConnectorError:
-    # the ConnectionKey field set differs between aiohttp versions
-    fields: dict[str, Any] = dict.fromkeys(ConnectionKey._fields)
-    fields.update(host="h", port=443, is_ssl=True, ssl=True, **key)
-    return aiohttp.ClientConnectorError(ConnectionKey(**fields), OSError(61, "Connection refused"))
-
-
 def _connector_error_with_proxy_auth() -> aiohttp.ClientConnectorError:
     """As a session with ``trust_env`` makes it for a proxy with credentials.
 
@@ -273,12 +266,12 @@ def _connector_error_with_proxy_auth() -> aiohttp.ClientConnectorError:
     warning aiohttp 3.14 gives for ``BasicAuth(...)``.
     """
     credentials = aiohttp.BasicAuth.from_url(URL(f"http://fake-user:{FAKE_KEY}@proxy"))
-    return _proxy_connection_error(proxy=URL("http://proxy"), proxy_auth=credentials)
-
-
-def _connector_error_with_proxy_url_credentials() -> aiohttp.ClientConnectorError:
-    """As a session without ``trust_env`` makes it for ``env_proxy``'s proxy with credentials."""
-    return _proxy_connection_error(proxy=URL(f"http://fake-user:{FAKE_KEY}@proxy"))
+    # the ConnectionKey field set differs between aiohttp versions
+    fields: dict[str, Any] = dict.fromkeys(ConnectionKey._fields)
+    fields.update(
+        host="h", port=443, is_ssl=True, ssl=True, proxy=URL("http://proxy"), proxy_auth=credentials
+    )
+    return aiohttp.ClientConnectorError(ConnectionKey(**fields), OSError(61, "Connection refused"))
 
 
 @pytest.mark.parametrize(
@@ -290,7 +283,6 @@ def _connector_error_with_proxy_url_credentials() -> aiohttp.ClientConnectorErro
             error_type=aiohttp.ContentTypeError,
         ),
         _connector_error_with_proxy_auth,
-        _connector_error_with_proxy_url_credentials,
         lambda: RuntimeError(f"GET https://user:{FAKE_KEY}@h/p?token={FAKE_KEY}"),
         lambda: RuntimeError(f"sent Authorization: Bearer {FAKE_KEY}"),
     ],
@@ -298,7 +290,6 @@ def _connector_error_with_proxy_url_credentials() -> aiohttp.ClientConnectorErro
         "ClientResponseError",
         "ContentTypeError",
         "ClientConnectorError",
-        "ClientConnectorError-proxy-url",
         "url",
         "header",
     ],
