@@ -188,6 +188,17 @@ class OpalClientConfig(Confi):
         "turns the limit off.",
     )
 
+    DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES = confi.int(
+        "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES",
+        10 * 1024 * 1024,
+        description="The size of a data entry's data, in bytes, over which the client logs a "
+        "WARNING before it saves the data, with the entry's URL (credentials masked), its "
+        "dst_path and the size: a policy store can run out of memory storing that much data. "
+        "The size is counted as JSON in UTF-8, with non-ASCII characters escaped. It covers "
+        "every fetch provider, custom ones included, and data sent inline in an update. The "
+        "data is still saved. 0 or less turns the warning off.",
+    )
+
     POLICY_STORE_POLICY_PATHS_TO_IGNORE = confi.list(
         "POLICY_STORE_POLICY_PATHS_TO_IGNORE",
         [],

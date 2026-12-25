@@ -164,6 +164,28 @@ and confirm a policy change reaches the client.
 
 ---
 
+## OPAL - 0.10.1
+
+#### Added
+
+- **opal-client warns of very large data from any fetch provider**
+  ([#402](https://github.com/permitio/opal/issues/402),
+  [#1029](https://github.com/permitio/opal/pull/1029)). An entry's data over 10 MiB logs a
+  WARNING before the client saves it, with the entry's masked URL, its `dst_path` and the size,
+  whether a custom fetch provider brought the data, the HTTP one, or the update itself. The size
+  comes from the serialization the client already makes for the entry's report, so the data is
+  not serialized again. Nothing is refused, and `0` turns the warning off. A large HTTP response
+  can log this warning and the HTTP fetch provider's own. See
+  [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
+
+#### Thanks
+
+- `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of
+  `@avosepp` ([#402](https://github.com/permitio/opal/issues/402)): opal-client warns of very
+  large data from any fetch provider, and names its `dst_path`.
+
+---
+
 ## OPAL - 0.10.0
 
 OPAL 0.10.0 refuses more by default, fetches scope sources with git only, runs on Python 3.14 and

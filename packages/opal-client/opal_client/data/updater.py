@@ -718,14 +718,50 @@ class DataUpdater:
         Returns:
             str: The hexadecimal representation of the SHA-256 hash.
         """
+        return DataUpdater._hash_and_size(data)[0]
+
+    @staticmethod
+    def _hash_and_size(data: JsonableValue) -> tuple[str, int | None]:
+        """The hash that calc_hash returns, and the size in bytes of the text it hashes.
+
+        Both come from one serialization: the data whose size matters is the data that is
+        slow to serialize.
+
+        Returns:
+            tuple[str, int | None]: The hash and the size, or ``""`` and None on failure.
+        """
         try:
             text = data if isinstance(data, str) else json.dumps(data, default=to_jsonable_python)
-            return hashlib.sha256(text.encode("utf-8")).hexdigest()
+            encoded = text.encode("utf-8")
         except Exception:
             # Don't interpolate ``data`` - it may be an inline credential-bearing
             # payload. logger.exception already records the traceback.
             logger.exception("Failed to calculate hash for data")
-            return ""
+            return "", None
+        return hashlib.sha256(encoded).hexdigest(), len(encoded)
+
+    @staticmethod
+    def _warn_if_large(entry: DataSourceEntry, size: int | None) -> None:
+        """Logs a WARNING that names the entry, if its data is very large.
+
+        Called before each attempt to save the data, whichever fetch provider brought it,
+        so that a policy store that runs out of memory storing it can be traced to the
+        entry. The data is saved all the same.
+
+        Args:
+            entry (DataSourceEntry): The entry the data is for.
+            size (int, optional): The size of the data, from _hash_and_size.
+        """
+        limit = opal_client_config.DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES
+        if size is not None and 0 < limit < size:
+            logger.warning(
+                "Data entry for {entry} has {size} bytes of data, more than "
+                "OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES ({limit} bytes): a policy store "
+                "can run out of memory storing that much data",
+                entry=DataUpdater._name(entry),
+                size=size,
+                limit=limit,
+            )
 
     async def _update_policy_data(self, update: DataUpdate, config_load: int | None = None) -> None:
         """Performs the core data update process for the given DataUpdate object.
@@ -931,6 +967,8 @@ class DataUpdater:
     ) -> DataEntryReport:
         """Saves the data fetched for an entry, or has it tried again when that failed."""
         entry = item.entry
+        data_hash, size = self._hash_and_size(result)
+        self._warn_if_large(entry, size)
         saved, error = True, ""
         try:
             await self._save_with_newer(item, result, store_transaction)
@@ -945,7 +983,7 @@ class DataUpdater:
         store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
             url=redact_url(entry.url), status=saved, error=error
         )
-        return DataEntryReport(entry=entry, hash=self.calc_hash(result), fetched=True, saved=saved)
+        return DataEntryReport(entry=entry, hash=data_hash, fetched=True, saved=saved)
 
     async def _save_with_newer(
         self,
@@ -1213,11 +1251,12 @@ class DataUpdater:
             if self._pending.patch_before(item) is not None:
                 self._make_room()
                 return None
-        data_hash = self.calc_hash(data)
+        data_hash, size = self._hash_and_size(data)
         async with self._dst_lock.lock(self._lock_path(item.entry)), self._update_slot:
             if item.write.order != item.fetched_order:
                 # newer data came meanwhile that is not kept, and the source may have it now
                 return None
+            self._warn_if_large(item.entry, size)
             store_transaction = self._policy_store.transaction_context(
                 item.update.id, transaction_type=TransactionType.data
             )

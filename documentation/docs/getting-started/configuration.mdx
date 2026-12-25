@@ -211,7 +211,7 @@ Default: `10485760` (10 MiB)
 
 The response body size, in bytes, over which the HTTP fetch provider logs a WARNING with the data source's URL (credentials masked) and the body's size, counted after decompression as `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` counts it. A policy store can run out of memory storing that much data, and the warning names the source to look at. One warning is logged for each such response, with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`.
 
-Nothing is refused or changed: the response is used as it would be without the warning. A response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` is refused and logs only its refusal, and an error reply, whose body is not read, logs no warning. Other fetch providers do not warn, and neither do the data-sources config and the policy bundle the client fetches from the OPAL server. `0` turns the warning off.
+Nothing is refused or changed: the response is used as it would be without the warning. A response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` is refused and logs only its refusal, and an error reply, whose body is not read, logs no warning. Neither do the data-sources config and the policy bundle the client fetches from the OPAL server. For the data of other fetch providers, and data sent inline in an update, see [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](#opal_data_updater_large_payload_warning_bytes), which also names the `dst_path`. `0` turns the warning off.
 
 _Added in OPAL v0.10.0_
 
@@ -2093,6 +2093,18 @@ Default: `10`
 How many data update entries OPAL client fetches and writes to the policy store at once. An entry over the limit waits until another entry is done; none is dropped. An entry that waits for an earlier entry to the same path does not count toward the limit, so entries queued on one path never hold back entries to other paths. The limit bounds how many fetched datasets the client holds in memory at once during a burst of updates, such as after a reconnect, or with frequent periodic updates and a slow policy store. The fetches themselves run on at most [`OPAL_FETCHING_WORKER_COUNT`](#opal_fetching_worker_count) workers (6 by default). An entry keeps its slot while it waits for a worker, while it is fetched and while it is written, so with the default limit an entry waits for a slot once ten entries are waiting for a worker, being fetched, or being written to the policy store. A higher value lets more entries be fetched and written at once, and raises the client's peak memory. `0` or less turns the limit off.
 
 _Added in OPAL v0.10.0_
+
+#### OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES
+
+Default: `10485760` (10 MiB)
+
+The size of a data entry's data, in bytes, over which OPAL client logs a WARNING that names the entry, by its URL (credentials masked, `(inline)` for `data` sent in the update) and its `dst_path`, with the size and this limit. It covers the data of every fetch provider, custom ones included, and `data` sent inline in an update. A policy store can run out of memory storing that much data, and the warning, logged before the client saves the data, names the entry to look at. An entry whose save failed logs it again before each new attempt (see [`OPAL_DATA_UPDATER_CONN_RETRY`](#opal_data_updater_conn_retry)).
+
+The size is that of the data as JSON in UTF-8, with non-ASCII characters escaped as `\uXXXX`, or of the text itself when the fetch provider returns text. The client serializes the data that way for the hash in its update reports, and counts that serialization: it does not serialize the data a second time.
+
+Nothing is refused or changed: the data is saved as it would be without the warning. A large response from an HTTP data source can log two warnings: this one, and the HTTP fetch provider's own, which counts the response body and does not name the `dst_path` (see [`OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES`](#opal_http_fetcher_warn_response_bytes)). `0` or less turns this one off.
+
+_Added in OPAL v0.10.1_
 
 ## Advanced Configuration Options
 
