@@ -1,7 +1,20 @@
 # Settings for the repository's tools. The three packages keep their own metadata in
 # packages/opal-{common,client,server}.
 
+# The repository itself, which is never built or published (package = false below). Dependabot
+# reads this table: a project with a description and a name PyPI does not have counts as a
+# library, and for a library it moves a range of packages/*/pyproject.toml only when the range
+# leaves out the new version, so the floors that downstream installs resolve stay where they are.
+# It still moves every exact pin of the groups below. Keep the name off PyPI.
+[project]
+name = "opal-repository"
+version = "0.0.0"
+description = "The repository of OPAL's packages: its tools, dependency groups and lock."
+requires-python = ">=3.14"
+
 [tool.uv]
+# The root is a project, but not a package: uv installs its groups and nothing of its own.
+package = false
 required-version = ">=0.13.4"
 # Only releases at least 7 days old resolve, for the lock and for every `uv` command here.
 exclude-newer = "7 days"
@@ -12,10 +25,19 @@ exclude-newer-package = { fastapi-websocket-pubsub = "2026-12-24T22:15:00Z", fas
 [tool.uv.workspace]
 members = ["packages/opal-common", "packages/opal-client", "packages/opal-server"]
 
+[tool.uv.sources]
+opal-common = { workspace = true }
+opal-client = { workspace = true }
+opal-server = { workspace = true }
+
 [dependency-groups]
-# Everything a contributor and CI install with `uv sync --locked`: the test tools and the linters.
+# Everything a contributor and CI install with `uv sync --locked`: the three packages, editable
+# from the workspace, the test tools and the linters.
 dev = [
     { include-group = "server-test" },
+    "opal-client",
+    "opal-common",
+    "opal-server",
     "coverage==7.18.0",
     "griffe==2.4.1",
     "ipython==9.19.1",

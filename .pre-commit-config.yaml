@@ -66,11 +66,11 @@ repos:
       # zizmor runs its online audits when GH_TOKEN or GITHUB_TOKEN is set, as CI does.
       - id: zizmor
         args: [--no-progress, --config, .github/zizmor.yml]
+  # Every shell script, by its shebang or extension, as shfmt below.
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda  # frozen: v0.12.0.1-1
     hooks:
       - id: shellcheck
-        files: ^\.github/scripts/
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: 479be5958357ba5ab65ce47172117348516860e9  # frozen: v3.14.1-1
     hooks:

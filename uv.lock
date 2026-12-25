@@ -21,50 +21,8 @@ permit-broadcaster = "2026-12-24T21:50:00Z"
 members = [
     "opal-client",
     "opal-common",
+    "opal-repository",
     "opal-server",
-]
-
-[manifest.dependency-groups]
-app-tests = [{ name = "requests", specifier = "==2.34.2" }]
-dev = [
-    { name = "coverage", specifier = "==7.18.0" },
-    { name = "griffe", specifier = "==2.4.1" },
-    { name = "hatchling", specifier = "==1.33.0" },
-    { name = "httpx2", specifier = "==2.18.1" },
-    { name = "ipython", specifier = "==9.19.1" },
-    { name = "pytest", specifier = "==9.2.0" },
-    { name = "pytest-asyncio", specifier = "==1.5.0" },
-    { name = "pytest-cov", specifier = "==7.1.0" },
-    { name = "pytest-rerunfailures", specifier = "==16.7" },
-    { name = "pytest-timeout", specifier = "==2.4.0" },
-    { name = "pyyaml", specifier = "==6.0.5" },
-    { name = "ruff", specifier = "==0.17.8" },
-    { name = "ty", specifier = "==1.5.0" },
-    { name = "types-aiofiles", specifier = "==25.1.0.20261107" },
-    { name = "typos", specifier = "==1.53.0" },
-]
-git-leak = [
-    { name = "gitpython", specifier = "==3.2.1" },
-    { name = "pytest", specifier = "==9.2.0" },
-    { name = "pytest-timeout", specifier = "==2.4.0" },
-    { name = "requests", specifier = "==2.34.2" },
-]
-image = [
-    { name = "hatchling", specifier = "==1.33.0" },
-    { name = "pip", specifier = "==26.3.1" },
-    { name = "setuptools", specifier = "==84.2.1" },
-]
-release = [
-    { name = "hatchling", specifier = "==1.33.0" },
-    { name = "packaging", specifier = "==26.4" },
-    { name = "semver", specifier = "==3.2.2" },
-]
-server-test = [
-    { name = "httpx2", specifier = "==2.18.1" },
-    { name = "pytest", specifier = "==9.2.0" },
-    { name = "pytest-asyncio", specifier = "==1.5.0" },
-    { name = "pytest-rerunfailures", specifier = "==16.7" },
-    { name = "pytest-timeout", specifier = "==2.4.0" },
 ]
 
 [[package]]
@@ -1425,6 +1383,107 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0,<1" },
     { name = "uvicorn-worker", specifier = "==0.4.0" },
     { name = "websockets", specifier = ">=17.4,<18" },
+]
+
+[[package]]
+name = "opal-repository"
+version = "0.0.0"
+source = { virtual = "." }
+
+[package.dev-dependencies]
+app-tests = [
+    { name = "requests" },
+]
+dev = [
+    { name = "coverage" },
+    { name = "griffe" },
+    { name = "hatchling" },
+    { name = "httpx2" },
+    { name = "ipython" },
+    { name = "opal-client" },
+    { name = "opal-common" },
+    { name = "opal-server" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "pytest-rerunfailures" },
+    { name = "pytest-timeout" },
+    { name = "pyyaml" },
+    { name = "ruff" },
+    { name = "ty" },
+    { name = "types-aiofiles" },
+    { name = "typos" },
+]
+git-leak = [
+    { name = "gitpython" },
+    { name = "pytest" },
+    { name = "pytest-timeout" },
+    { name = "requests" },
+]
+image = [
+    { name = "hatchling" },
+    { name = "pip" },
+    { name = "setuptools" },
+]
+release = [
+    { name = "hatchling" },
+    { name = "packaging" },
+    { name = "semver" },
+]
+server-test = [
+    { name = "httpx2" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-rerunfailures" },
+    { name = "pytest-timeout" },
+]
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+app-tests = [{ name = "requests", specifier = "==2.34.2" }]
+dev = [
+    { name = "coverage", specifier = "==7.18.0" },
+    { name = "griffe", specifier = "==2.4.1" },
+    { name = "hatchling", specifier = "==1.33.0" },
+    { name = "httpx2", specifier = "==2.18.1" },
+    { name = "ipython", specifier = "==9.19.1" },
+    { name = "opal-client", editable = "packages/opal-client" },
+    { name = "opal-common", editable = "packages/opal-common" },
+    { name = "opal-server", editable = "packages/opal-server" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-asyncio", specifier = "==1.5.0" },
+    { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "pytest-rerunfailures", specifier = "==16.7" },
+    { name = "pytest-timeout", specifier = "==2.4.0" },
+    { name = "pyyaml", specifier = "==6.0.5" },
+    { name = "ruff", specifier = "==0.17.8" },
+    { name = "ty", specifier = "==1.5.0" },
+    { name = "types-aiofiles", specifier = "==25.1.0.20261107" },
+    { name = "typos", specifier = "==1.53.0" },
+]
+git-leak = [
+    { name = "gitpython", specifier = "==3.2.1" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-timeout", specifier = "==2.4.0" },
+    { name = "requests", specifier = "==2.34.2" },
+]
+image = [
+    { name = "hatchling", specifier = "==1.33.0" },
+    { name = "pip", specifier = "==26.3.1" },
+    { name = "setuptools", specifier = "==84.2.1" },
+]
+release = [
+    { name = "hatchling", specifier = "==1.33.0" },
+    { name = "packaging", specifier = "==26.4" },
+    { name = "semver", specifier = "==3.2.2" },
+]
+server-test = [
+    { name = "httpx2", specifier = "==2.18.1" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-asyncio", specifier = "==1.5.0" },
+    { name = "pytest-rerunfailures", specifier = "==16.7" },
+    { name = "pytest-timeout", specifier = "==2.4.0" },
 ]
 
 [[package]]

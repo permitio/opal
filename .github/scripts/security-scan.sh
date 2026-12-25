@@ -10,9 +10,10 @@
 #   GITHUB_REPOSITORY               owner/name of the repository whose Dependabot alerts it
 #                                   reads; required
 #   DEPENDABOT_ALERTS_TOKEN         a token that can read the repository's Dependabot alerts
-#                                   (security.yml passes the job's GITHUB_TOKEN, which
-#                                   vulnerability-alerts: read allows to); without it that
-#                                   source is skipped, and the message says so
+#                                   and its releases (security.yml passes the job's
+#                                   GITHUB_TOKEN, which vulnerability-alerts: read allows to);
+#                                   without it the alerts source is skipped, and the message says
+#                                   so, and the images are scanned at latest only
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
 #   RESULTS_DIR                     the directory for the results, which it creates; without it
@@ -32,11 +33,12 @@
 #   ceiling            the same on the newest versions they admit
 #   pypi-latest        the same on the latest opal-client and opal-server releases on PyPI, as
 #                      pip resolves them for an application on the Python they require (3.14)
-#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image, for
-#                      linux/amd64 and linux/arm64
-#   image-opal-client  trivy.sh report on permitio/opal-client:latest, the same platforms
-#   image-opal-client-standalone  the same on permitio/opal-client-standalone:latest
-#   image-opal-client-cedar       the same on permitio/opal-client-cedar:latest
+#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image, and,
+#                      when the newest release is a pre-release, which latest does not name, on
+#                      its image too, for linux/amd64 and linux/arm64
+#   image-opal-client  the same on permitio/opal-client
+#   image-opal-client-standalone  the same on permitio/opal-client-standalone
+#   image-opal-client-cedar       the same on permitio/opal-client-cedar
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
 #                      permitio/opal-client-cedar was built from, which had no crate list inside
 #                      it before 0.3.0: docker/cedar-agent/source.toml names its tag and commit,
@@ -228,25 +230,45 @@ scan_pypi() {
   return "$code"
 }
 
-# scan_image <name> <image> scans a published image.
-# scan_image <name> <ref> scans the image for linux/amd64 and linux/arm64, and merges the two
-# results into the source's findings: a line that both platforms report is listed once. A platform
-# that did not complete still leaves the findings it reported, and the source returns 2.
+# newest_prerelease prints the tag of the repository's newest release when it is a pre-release,
+# and nothing when it is a GA release, whose images latest names. gh reads the releases with
+# DEPENDABOT_ALERTS_TOKEN.
+newest_prerelease() {
+  GH_TOKEN=$alerts_token gh api "repos/$repo/releases?per_page=10" \
+    --jq '[.[] | select(.draft | not)][0] | select(.prerelease == true) | .tag_name'
+}
+
+# scan_image <name> <repository> scans the repository's latest image, and the image of the newest
+# release when that is a pre-release, each for linux/amd64 and linux/arm64, and merges the results
+# into the source's findings: a line that more than one scan reports is listed once. A scan that
+# did not complete still leaves the findings the others reported, and the source returns 2, as it
+# does when the releases could not be read.
 scan_image() {
-  local name=$1 amd64=0 arm64=0 found=()
-  echo "$2 for linux/amd64 and linux/arm64" >"$results/$name.state"
-  scan_target "$name" "image:$2" || amd64=$?
-  scan_target "$name-arm64" "image-arm64:$2" || arm64=$?
-  for file in "$results/$name.findings" "$results/$name-arm64.findings"; do
-    [[ ! -f $file ]] || found+=("$file")
+  local name=$1 refs=("$2:latest") index ref scan platform code incomplete=0 found=()
+  [[ -z $prerelease ]] || refs+=("$2:$prerelease")
+  echo "${refs[0]}${refs[1]:+ and ${refs[1]}} for linux/amd64 and linux/arm64" \
+    >"$results/$name.state"
+  for index in "${!refs[@]}"; do
+    ref=${refs[index]}
+    scan=$name
+    ((index == 0)) || scan=$name-prerelease
+    for platform in image image-arm64; do
+      code=0
+      scan_target "$scan${platform#image}" "$platform:$ref" || code=$?
+      [[ $code -ne 2 ]] || incomplete=1
+      [[ ! -f $results/$scan${platform#image}.findings ]] ||
+        found+=("$results/$scan${platform#image}.findings")
+    done
   done
   if ((${#found[@]} > 0)); then
     sort -u -- "${found[@]}" >"$work/$name.merged" || return 2
     mv -- "$work/$name.merged" "$results/$name.findings" || return 2
   fi
-  if [[ $amd64 -eq 2 || $arm64 -eq 2 ]]; then
-    return 2
+  if [[ -n $prerelease_error ]]; then
+    echo "security-scan: $prerelease_error"
+    incomplete=1
   fi
+  ((incomplete == 0)) || return 2
   [[ ! -s $results/$name.findings ]] || return 1
 }
 
@@ -559,17 +581,37 @@ if [[ -n $digests_file ]]; then
   exit 0
 fi
 
+# The images of the newest release are scanned as well when it is a pre-release, which latest
+# does not name. A release tag starts with a digit, and an image tag has no other characters than
+# these.
+prerelease='' prerelease_error=''
+if [[ -z $alerts_token ]]; then
+  echo "security-scan: DEPENDABOT_ALERTS_TOKEN is not set, so the releases were not read and" \
+    "the images are scanned at latest only"
+elif ! prerelease=$(newest_prerelease); then
+  prerelease=''
+  prerelease_error="gh api could not read the releases of $repo, so the images of a newer"
+  prerelease_error+=" pre-release were not scanned"
+elif [[ -n $prerelease && ! $prerelease =~ ^[0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+  prerelease_error="the newest release's tag \"${prerelease:0:60}\" is not an image tag, so"
+  prerelease_error+=" its images were not scanned"
+  prerelease=''
+elif [[ -n $prerelease ]]; then
+  echo "security-scan: the newest release, $prerelease, is a pre-release: its images are" \
+    "scanned too"
+fi
+
 echo "security-scan: preparing uv, Trivy and the trees with vuln.sh"
 if .github/scripts/vuln.sh --prepare "$work/trees"; then
   run_source floor scan_tree floor "$work/trees/floor/requirements.txt"
   run_source ceiling scan_tree ceiling "$work/trees/ceiling/requirements.txt"
   run_source pypi-latest scan_pypi
-  run_source image-opal-server scan_image image-opal-server permitio/opal-server:latest
-  run_source image-opal-client scan_image image-opal-client permitio/opal-client:latest
+  run_source image-opal-server scan_image image-opal-server permitio/opal-server
+  run_source image-opal-client scan_image image-opal-client permitio/opal-client
   run_source image-opal-client-standalone scan_image image-opal-client-standalone \
-    permitio/opal-client-standalone:latest
+    permitio/opal-client-standalone
   run_source image-opal-client-cedar scan_image image-opal-client-cedar \
-    permitio/opal-client-cedar:latest
+    permitio/opal-client-cedar
   run_source cedar-agent-crates scan_cedar
 else
   for name in floor ceiling pypi-latest image-opal-server image-opal-client \

@@ -35,13 +35,11 @@ on:
       - .python-version
       - semver2pypi.py
       - .github/workflows/on_release.yml
-      - .github/scripts/image_gate.py
-      - .github/scripts/check_dist.py
-      - .github/scripts/trivy.sh
-      - .github/scripts/example-stack-check.sh
+      # Every workflow script, the ones the release runs and the ones they run among them. Their
+      # tests under .github/scripts/tests run in tests.yml.
+      - .github/scripts/*
       - .github/image-waivers.toml
       - .github/binaries.lock
-      - .github/scripts/fetch-tool.sh
       - .dockerignore
 
 # Each job grants itself only what it uses.
@@ -120,10 +118,15 @@ jobs:
             TAG="0.0.0-dev${RUN_NUMBER}"
             IS_PRERELEASE=true
           fi
-          # Strip optional 'v' prefix for checking
-          VERSION="${TAG#v}"
+          # A release tag starts with a digit: the docker-hub and pypi environments accept a run
+          # only from such a tag (and docker-hub from master, for the weekly rebuild). Any other
+          # tag stops here, before anything is built.
+          if ! [[ $TAG =~ ^[0-9] ]]; then
+            echo "::error::the tag '$TAG' does not start with a digit; a release tag is the version, such as 0.10.1 or 0.10.1-rc.1"
+            exit 1
+          fi
           # Check if the tag contains a prerelease identifier (hyphen after version numbers)
-          if echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+-.+'; then
+          if echo "$TAG" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+-.+'; then
             TAG_IS_PRERELEASE="true"
           else
             TAG_IS_PRERELEASE="false"
@@ -137,9 +140,9 @@ jobs:
             echo "::error::Tag '$TAG' has a pre-release identifier but the release is not marked as pre-release. Either mark the release as pre-release or use a GA tag (e.g. 0.8.0)."
             exit 1
           fi
-          pypi_version=$(uv run --locked --only-group release python semver2pypi.py "$VERSION")
+          pypi_version=$(uv run --locked --only-group release python semver2pypi.py "$TAG")
           if [ -z "$pypi_version" ]; then
-            echo "::error::semver2pypi.py gave no PyPI version for '$VERSION'"
+            echo "::error::semver2pypi.py gave no PyPI version for '$TAG'"
             exit 1
           fi
           echo "Tag: $TAG, PyPI version: $pypi_version"
@@ -484,13 +487,20 @@ jobs:
           echo "$NAME=$ARTIFACT_ID" >>"$GITHUB_OUTPUT"
 
   # The built wheels, installed on the Python they require into a new venv: pip finds their
-  # dependencies, every package imports, and each reports the release version.
+  # dependencies, every package imports, and each reports the release version. The checkout is for
+  # uv.lock, which pins the venv's pip with its hashes.
   test-packages:
     needs: [version, build-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -502,6 +512,13 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+
       - name: Install and import the wheels
         env:
           PACKAGES: ${{ runner.temp }}/packages
@@ -509,7 +526,11 @@ jobs:
         run: |
           venv=$RUNNER_TEMP/venv
           python -m venv "$venv"
-          "$venv/bin/python" -m pip install --quiet pip==26.3.1
+          # The pip of the image group, which the images run, with the hashes uv.lock holds; the
+          # group's other packages are pruned, so that the wheels find their own dependencies.
+          uv export --frozen --only-group image --no-emit-workspace --no-header --no-annotate \
+            --prune setuptools --prune hatchling -o "$RUNNER_TEMP/pip.txt"
+          "$venv/bin/python" -m pip install --quiet --require-hashes -r "$RUNNER_TEMP/pip.txt"
           "$venv/bin/pip" install "$PACKAGES"/opal-common/dist/*.whl \
             "$PACKAGES"/opal-client/dist/*.whl "$PACKAGES"/opal-server/dist/*.whl
           "$venv/bin/pip" check

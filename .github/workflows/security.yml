@@ -38,19 +38,19 @@ defaults:
 
 jobs:
   # Twice a week and in the security mode: .github/scripts/security-scan.sh scans the published
-  # packages' dependency ranges at their floor and ceiling, the latest releases on PyPI, the latest
-  # opal-server and opal-client images, the open Dependabot alerts and the full history. The job
-  # then posts the result to the security channel and writes it to the job summary. Findings are
+  # packages' dependency ranges at their floor and ceiling, the latest releases on PyPI, the four
+  # latest images (and a newer pre-release's), the open Dependabot alerts and the full history. The
+  # job then posts the result to the security channel and writes it to the job summary. Findings are
   # reported and pass; a source that did not complete fails the job, and so does a secret that
   # TruffleHog verified. Every run, scheduled or manual, runs TruffleHog, which checks each
   # credential it finds in the history with its provider. The log and the job summary are public:
   # they count the secrets and the alerts, and only Slack lists them. The job runs in the
-  # security-scan environment. Its own token checks out the repository and reads the alerts, which
-  # vulnerability-alerts: read allows; no personal access token is used. A secret that is not set
-  # skips what needs it, and the message says so; the webhook is the exception: without it the job
-  # fails on the upstream repository, and a fork gets a notice. Only the step that runs the script
-  # gets the token and the accepted digests, and the script passes each to the one command that
-  # needs it.
+  # security-scan environment. Its own token checks out the repository and reads the releases and
+  # the alerts, which vulnerability-alerts: read allows; no personal access token is used. A secret
+  # that is not set skips what needs it, and the message says so; the webhook is the exception:
+  # without it the job fails on the upstream repository, and a fork gets a notice. Only the step
+  # that runs the script gets the token and the accepted digests, and the script passes each to the
+  # one command that needs it.
   security-scan:
     name: security-scan
     if: github.event.schedule == '23 4 * * 1,4' || inputs.mode == 'security'
@@ -139,10 +139,10 @@ jobs:
                   "format": "findings",
                   "public": true,
                   "files": [
-                    { "name": "opal-server:latest", "file": "${{ runner.temp }}/results/image-opal-server.json" },
-                    { "name": "opal-client:latest", "file": "${{ runner.temp }}/results/image-opal-client.json" },
-                    { "name": "opal-client-standalone:latest", "file": "${{ runner.temp }}/results/image-opal-client-standalone.json" },
-                    { "name": "opal-client-cedar:latest", "file": "${{ runner.temp }}/results/image-opal-client-cedar.json" }
+                    { "name": "opal-server", "file": "${{ runner.temp }}/results/image-opal-server.json" },
+                    { "name": "opal-client", "file": "${{ runner.temp }}/results/image-opal-client.json" },
+                    { "name": "opal-client-standalone", "file": "${{ runner.temp }}/results/image-opal-client-standalone.json" },
+                    { "name": "opal-client-cedar", "file": "${{ runner.temp }}/results/image-opal-client-cedar.json" }
                   ]
                 },
                 {

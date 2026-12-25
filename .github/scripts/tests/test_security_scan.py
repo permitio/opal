@@ -56,12 +56,19 @@ echo "anyio==4.4.0" >"$2/floor/requirements.txt"
 echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 """
 
+# An image's key is its source's, with -prerelease for a tag other than latest and -arm64 for the
+# arm64 platform, such as image-opal-server-prerelease-arm64.
 TRIVY = """\
 set -euo pipefail
+printf '%s\\n' "$2" >>"$STUB_FINDINGS/trivy-targets"
 case $2 in
-image-arm64:permitio/opal-server:latest) key=image-opal-server-arm64 ;;
-image*:permitio/opal-server:latest) key=image-opal-server ;;
-image*:permitio/opal-client:latest) key=image-opal-client ;;
+image*:permitio/opal-*)
+  ref=${2#*:}
+  repository=${ref%%:*}
+  key=image-${repository#permitio/}
+  [[ ${ref##*:} == latest ]] || key+=-prerelease
+  [[ $2 != image-arm64:* ]] || key+=-arm64
+  ;;
 */floor/requirements.txt) key=floor ;;
 */ceiling/requirements.txt) key=ceiling ;;
 cargo-lock:*)
@@ -107,6 +114,27 @@ if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
     shift
   done
   exit 0
+fi
+"""
+
+# gh api: the releases come from releases.json through the --jq filter, as gh applies it, unless
+# releases.fail exists; the Dependabot alerts are an empty list. Each call is kept with its token.
+GH = """\
+set -euo pipefail
+printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/gh-calls"
+filter=. previous='' releases=false
+for argument in "$@"; do
+  [[ $previous != --jq ]] || filter=$argument
+  [[ $argument != repos/*/releases\\?* ]] || releases=true
+  previous=$argument
+done
+if [[ $releases == false ]]; then
+  echo '[]'
+elif [[ -f $STUB_FINDINGS/releases.fail ]]; then
+  echo "gh: HTTP 502" >&2
+  exit 1
+else
+  jq -r "$filter" "$STUB_FINDINGS/releases.json"
 fi
 """
 
@@ -212,7 +240,7 @@ class Scan:
         repo.write(".gitignore", "/bin/\n")
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
-        repo.stub("gh", "exit 1\n")
+        repo.stub("gh", GH)
         repo.stub("git", GIT)
         git(repo.root, "init", "--quiet")
         git(repo.root, "add", "-A")
@@ -262,6 +290,21 @@ class Scan:
             trufflehog,
             env={name: value for name, value in env.items() if value is not None},
         )
+
+    def releases(self, *releases: tuple[str, bool]) -> None:
+        """The repository's releases, newest first, as (tag, whether it is a pre-release)."""
+        listed = [{"tag_name": tag, "prerelease": pre, "draft": False} for tag, pre in releases]
+        (self.findings / "releases.json").write_text(json.dumps(listed))
+
+    def scanned(self) -> list[str]:
+        """The targets trivy.sh scanned, in order."""
+        path = self.findings / "trivy-targets"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def gh_calls(self) -> list[str]:
+        """The command lines gh ran with, each followed by its token."""
+        path = self.findings / "gh-calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def fetched(self) -> list[str]:
         """The command lines curl fetched from raw.githubusercontent.com with."""
@@ -682,3 +725,103 @@ def test_a_platform_that_did_not_scan_keeps_the_findings_of_the_other(scan: Scan
     report = scan.report("image-opal-server")
     assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
     assert report["incomplete"] == ["Trivy listed no package in permitio/opal-server:latest"]
+
+
+def image_targets(repository: str, tag: str) -> list[str]:
+    return [f"image:{repository}:{tag}", f"image-arm64:{repository}:{tag}"]
+
+
+def test_the_images_of_a_newer_pre_release_are_scanned_with_latest(scan: Scan) -> None:
+    """Its images are what someone who tries the pre-release runs; latest does not name them."""
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    scan.give("image-opal-server-prerelease-arm64", [pyjwt()])
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    report = scan.report("image-opal-server")
+    assert report["scanned"] == (
+        "permitio/opal-server:latest and permitio/opal-server:0.10.1-rc.1"
+        " for linux/amd64 and linux/arm64"
+    )
+    assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
+    for source in IMAGES:
+        repository = source.replace("image-", "permitio/", 1)
+        assert scan.report(source)["incomplete"] == [], source
+        for tag in ("latest", "0.10.1-rc.1"):
+            for target in image_targets(repository, tag):
+                assert target in scan.scanned(), target
+    releases = [call for call in scan.gh_calls() if "/releases?" in call]
+    assert len(releases) == 1
+    assert releases[0].startswith("api repos/permitio/opal/releases?")
+    assert releases[0].endswith(" a-token")
+
+
+@pytest.mark.parametrize(
+    "releases",
+    [
+        pytest.param([("0.10.0", False), ("0.10.0-rc.7", True)], id="the newest is GA"),
+        pytest.param([], id="no release"),
+    ],
+)
+def test_without_a_newer_pre_release_only_latest_is_scanned(
+    scan: Scan, releases: list[tuple[str, bool]]
+) -> None:
+    scan.releases(*releases)
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.report("image-opal-server")["scanned"] == (
+        "permitio/opal-server:latest for linux/amd64 and linux/arm64"
+    )
+    assert [target for target in scan.scanned() if target.startswith("image")] == [
+        target
+        for source in IMAGES
+        for target in image_targets(source.replace("image-", "permitio/", 1), "latest")
+    ]
+
+
+def test_without_a_token_the_releases_are_not_read_and_only_latest_is_scanned(
+    scan: Scan,
+) -> None:
+    scan.releases(("0.10.1-rc.1", True))
+    result = scan.run(trufflehog="skip")
+
+    assert result.returncode == 0, result.output
+    assert scan.gh_calls() == []
+    assert "the releases were not read" in result.stdout
+    for source in IMAGES:
+        assert scan.report(source)["incomplete"] == [], source
+        assert ":latest for" in scan.report(source)["scanned"], source
+
+
+UNREAD_RELEASES = (
+    "gh api could not read the releases of permitio/opal, so the images of a newer pre-release"
+    " were not scanned"
+)
+
+
+def test_releases_that_cannot_be_read_leave_the_images_incomplete(scan: Scan) -> None:
+    """The latest images are still scanned and report what they found; the source is incomplete."""
+    (scan.findings / "releases.fail").write_text("")
+    scan.give("image-opal-server", [pyjwt()])
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    report = scan.report("image-opal-server")
+    assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
+    for source in IMAGES:
+        assert scan.report(source)["incomplete"] == [UNREAD_RELEASES], source
+
+
+@pytest.mark.parametrize("tag", ["v0.10.1-rc.1", "0.10.1 rc", "0.10.1/rc"])
+def test_a_newest_tag_that_is_not_an_image_tag_is_not_scanned(scan: Scan, tag: str) -> None:
+    scan.releases((tag, True))
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert not [target for target in scan.scanned() if target.endswith(f":{tag}")]
+    assert scan.report("image-opal-server")["incomplete"] == [
+        f'the newest release\'s tag "{tag}" is not an image tag, so its images were not scanned'
+    ]

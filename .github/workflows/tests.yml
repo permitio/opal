@@ -160,6 +160,8 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # No cache-from: the build takes no layers from a published image, so what the tests run
       # is what this tree's Dockerfile builds.
@@ -186,6 +188,30 @@ jobs:
           load: true
           tags: |
             permitio/opal-server:test
+
+      # The other two images the release publishes, for the image gate: the E2E runs the client
+      # and the server only.
+      - name: Build the standalone client
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: false
+          target: client-standalone
+          load: true
+          tags: |
+            permitio/opal-client-standalone:test
+
+      - name: Build the Cedar client
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: false
+          target: client-cedar
+          load: true
+          tags: |
+            permitio/opal-client-cedar:test
 
       - name: Check that the packages' tests are not in the images
         # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out, fixtures with
@@ -288,15 +314,16 @@ jobs:
           python-version: "3.14"
 
       - name: Gate the images on Trivy and Grype
-        # .github/scripts/image_gate.py scans both images with Trivy and with Grype and fails on a
-        # fixable HIGH or CRITICAL vulnerability that no waiver in force in
+        # .github/scripts/image_gate.py scans each image the release publishes with Trivy and with
+        # Grype and fails on a fixable HIGH or CRITICAL vulnerability that no waiver in force in
         # .github/image-waivers.toml covers. The job summary lists what blocked and what is waived.
         # The steps after it still run when the gate failed (they publish nothing), so a finding
         # the pull request did not cause does not hide what its E2E does; never after a cancel.
         id: gate
         run: >-
           .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
-          permitio/opal-client:test permitio/opal-server:test
+          permitio/opal-client:test permitio/opal-client-standalone:test
+          permitio/opal-client-cedar:test permitio/opal-server:test
 
       - name: Check that an image built FROM the client adds a package with pip install --user
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
@@ -370,6 +397,8 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build the server test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -465,6 +494,8 @@ jobs:
           cache-image: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Build the OPA stage for linux/amd64 and linux/arm64
         run: >-
           docker buildx build --platform linux/amd64,linux/arm64 --target opa-extractor
@@ -612,6 +643,17 @@ jobs:
             git log -1 --format=%B "$commit" >"$message"
             .github/scripts/commit-msg.sh "$message"
           done < <(git rev-list --reverse "$BASE..$HEAD")
+      # Every release the pull request adds to uv.lock is older than its cutoff in pyproject.toml:
+      # exclude-newer (the cooldown), or the package's own under exclude-newer-package. uv lock
+      # --check passes a lock that holds a younger file when the lock records the same settings.
+      - name: Check the age of the releases the pull request adds to uv.lock
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$RUNNER_TEMP/base-uv.lock
+          git show "$BASE:uv.lock" >"$base"
+          .github/scripts/lock_age.py "$base" uv.lock
       # The scripts that decide a check: ci-aggregate.sh (CI), prek-count.sh (this job),
       # example-stack-check.sh (the release's example stack) and commit-msg.sh (the commit-msg
       # hook), each run on made-up results.
@@ -656,8 +698,14 @@ jobs:
           package-manager-cache: false
       - name: Enable Corepack
         run: corepack enable
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+      # The audit reads the lockfile alone, before anything is installed, and fails on an advisory
+      # of moderate severity or more; to accept one, list its GHSA id under audit.ignore in
+      # documentation/pnpm-workspace.yaml, with the reason.
+      - name: Audit the lockfile
+        run: pnpm audit --audit-level=moderate
+      # No package runs a script at install, not even one allowBuilds allows: the build needs none.
+      - name: Install dependencies (frozen lockfile, no scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build documentation
         run: pnpm build
 
