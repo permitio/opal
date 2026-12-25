@@ -296,6 +296,24 @@ ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
 host keys recorded for it would be taken for other hosts' keys. Such a host
 is refused before each clone and fetch of a stored scope as well.
 
+Whatever the settings, `PUT /scopes` also refuses, with 422 and the reason, a
+source that every clone and fetch would refuse before git runs:
+
+- an scp-like URL with a password (`user:password@host:path`): use an SSH key;
+- a URL with a credential in its query string, fragment or a path parameter
+  (`?private_token=...`, `#access_token=...`, `;private_token=...`): give it
+  in the scope's `auth` instead;
+- a URL that is not `http(s)` whose user holds its password
+  (`ssh://pw:pw@host/repo.git`): remove the password, which git does not use
+  there;
+- a user, password or token with a newline or a NUL, in the URL or in `auth`;
+- an SSH URL whose host the server cannot tell: write it as
+  `ssh://[user@]host[:port]/path` or `[user@]host:path`.
+
+The reply never repeats the URL. A scope stored with such a source by an
+earlier release is still read: each of its syncs logs a WARNING with the same
+reason and counts `source_refused`, until a `PUT` fixes it.
+
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets
 [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)`=true`:

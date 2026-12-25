@@ -101,6 +101,51 @@ setting must change at once.
   removed. A call that the server does not answer in time raises `TimeoutError`, not
   `RpcChannelClosedException`.
 
+#### Scopes
+
+- **`PUT /scopes` answers 422 for a source that no sync can use.** It stored such a scope with
+  201, and every clone and fetch then refused it, so the scope never got its policy. These
+  sources are: an scp-like URL with a password, a URL with a credential in its query string,
+  fragment or a path parameter, a URL that is not `http(s)` whose user holds its password, a
+  user, password or token with a newline or a NUL, and an SSH URL whose host the server cannot
+  tell. The reply gives the reason the sync logs, never the URL. Every URL form that a sync can
+  use is accepted as before. A scope stored with such a source is still read, and each sync
+  refuses it as before. A service that writes such a scope again and again now gets 422 instead
+  of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+
+---
+
+## OPAL Helm chart 0.1.0
+
+[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
+Server and Client **0.10.0** images by digest. For a new deployment, follow the
+[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
+the release namespace before starting both components. If you need a client token,
+[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
+
+- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
+  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
+  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
+- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
+  of type `client`. Keep the private key on the server.
+
+The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
+OPAL authentication does not protect the OPA API. Restrict network access to that port and
+[configure OPA authorization][chart-auth] separately.
+
+**Upgrading from chart 0.0.30?** Schedule downtime and follow the
+[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
+overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
+PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
+broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
+and confirm a policy change reaches the client.
+
+[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
+[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
+
+---
+
+## OPAL - 0.10.1
 
 #### cedar-agent 0.3.0
 

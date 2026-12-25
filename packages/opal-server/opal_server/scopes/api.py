@@ -62,6 +62,7 @@ from opal_server.git_cli import (
     clone_under_way,
     drop_clone_lock,
     source_auth_problem,
+    source_refusal,
     ssh_key_unused,
     take_clone_lock,
 )
@@ -1672,6 +1673,39 @@ def verify_source_url_or_throw(scope_in: Scope) -> None:
         )
 
 
+def verify_source_can_sync_or_throw(scope_in: Scope) -> None:
+    """Refuse a policy source that every clone and fetch would refuse.
+
+    Refuse a source that every clone and fetch refuses before git runs,
+    whatever the server's settings (git_cli.source_refusal): an scp-like
+    URL with a password, a URL with a credential in its query string,
+    fragment or a path parameter, a URL that is not http(s) whose user holds
+    its password, a user, password or token with a newline or a NUL, or an
+    SSH URL whose host cannot be told. Such a scope would be stored and never
+    get its policy.
+
+    A PUT of such a scope, new or an update, gets the 422, with the reason
+    the sync would log, and nothing is stored. The reason names no part of
+    the URL, which can carry a credential. A scope stored with such a source
+    before this check is still read, and each of its syncs is refused as
+    before (a WARNING, counted as source_refused).
+
+    Args:
+        scope_in: The scope a PUT stores.
+
+    Raises:
+        HTTPException: 422 when no clone or fetch could use the source.
+    """
+    if not isinstance(scope_in.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types
+        return
+    reason = source_refusal(scope_in.policy)
+    if reason is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": reason},
+        )
+
+
 async def _previous_record(
     scopes: ScopeRepository, scope_in: Scope
 ) -> tuple[str | None, str | None, str | None, bool]:
@@ -1904,6 +1938,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         verify_source_auth_or_throw(scope_in)
         verify_branch_or_throw(scope_in)
         verify_source_url_or_throw(scope_in)
+        verify_source_can_sync_or_throw(scope_in)
 
         new_source_id = (
             GitPolicyFetcher.source_id(scope_in.policy)

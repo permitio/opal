@@ -179,7 +179,9 @@ class GitCliRefusedSourceError(GitCliLocalError):
     parse, a password in an scp-like URL, a credential in the query string,
     the fragment or the path, a newline or a NUL in a user or password), or
     cannot be used at all (a user and password for a URL that is not
-    http(s), an SSH username ssh would read as something else).
+    http(s), an SSH username ssh would read as something else, an SSH URL
+    whose host cannot be told). PUT /scopes refuses such a source first
+    (source_refusal).
 
     Nothing ran; only a change of the source makes it work.
     """
@@ -3413,6 +3415,36 @@ def ssh_key_unused(url: str, auth: object) -> bool:
     return isinstance(auth, SSHAuthData) and not _is_ssh_url(url)
 
 
+def source_refusal(source: GitPolicyScopeSource) -> str | None:
+    """Why no clone or fetch of ``source`` can ever run; None when one can.
+
+    The checks every clone and fetch makes of the source alone before git
+    runs, which no setting and nothing on the network changes: the auth
+    suits the URL (source_auth_problem), git can be given the URL without a
+    credential on its command line (_remote_for_git: no password in an
+    scp-like URL, no credential in the query string, the fragment or a path
+    parameter, and a password of a URL that is not http(s) that can be taken
+    out of it), no user, password or token holds a newline or a NUL
+    (_check_credential), and an SSH URL names a host ssh's host key can be
+    recorded under (_check_ssh_host). Each op then refuses the source with
+    GitCliRefusedSourceError and the same reason.
+
+    Args:
+        source: A scope's policy source.
+
+    Returns:
+        Why, as the op's error says it without ``fatal:``; it names no part
+        of the URL. None when the source passes these checks.
+    """
+    try:
+        remote = _remote_for_git(source.url, source)
+        _check_credential(remote)
+        _check_ssh_host(remote)
+    except GitCliRefusedSourceError as e:
+        return e.stderr_tail.removeprefix("fatal: ")
+    return None
+
+
 def _with_ssh_user(url: str, user: str) -> str:
     """Return ``url``, an SSH one, with ``user`` in it when it names no user.
 
@@ -3555,7 +3587,9 @@ def _take_url_credential(
         if any(p in u for p in passwords for u in users):
             raise GitCliRefusedSourceError(
                 128,
-                "fatal: the password cannot be taken out of the source's URL",
+                "fatal: the password cannot be taken out of the source's URL, as its user "
+                "holds it: remove the password, which git does not use for a URL that is "
+                "not http(s)",
             )
     return None
 
@@ -3630,14 +3664,28 @@ def _record_for(remote: _Remote, repo_path: Path) -> Path:
         GitCliRefusedSourceError: git would reach the remote through ssh,
             but its URL names no host this can tell.
     """
+    _check_ssh_host(remote)
     host_port = ssh_host_port(remote.url)
-    if host_port is not None:
-        return host_key_record(Path(repo_path).parent, *host_port)
-    if remote.is_ssh:
+    if host_port is None:
+        return Path(os.devnull)
+    return host_key_record(Path(repo_path).parent, *host_port)
+
+
+def _check_ssh_host(remote: _Remote) -> None:
+    """Refuse a remote git reaches through ssh whose host ssh_host_port cannot tell.
+
+    Its host key could be recorded under no host (host_key_record).
+
+    Raises:
+        GitCliRefusedSourceError: git would reach the remote through ssh,
+            but its URL names no host this can tell.
+    """
+    if remote.is_ssh and ssh_host_port(remote.url) is None:
         raise GitCliRefusedSourceError(
-            128, "fatal: the SSH host of the source's URL cannot be told"
+            128,
+            "fatal: the SSH host of the source's URL cannot be told: write it as "
+            "ssh://[user@]host[:port]/path or [user@]host:path",
         )
-    return Path(os.devnull)
 
 
 def _safe_directories() -> list[str]:
@@ -3809,13 +3857,29 @@ def _git_config(
         written = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
         config.append(("http.curloptResolve", f"{host}:{port}:{written}"))
     if remote.credential is not None:
-        if any("\n" in part or "\0" in part for part in remote.credential):
-            raise GitCliRefusedSourceError(
-                128,
-                "fatal: a user or password with a newline or a NUL cannot be given to git",
-            )
+        _check_credential(remote)
         config.append(("credential.helper", CREDENTIAL_HELPER))
     return config
+
+
+def _check_credential(remote: _Remote) -> None:
+    """Refuse a credential of ``remote`` that git's credential helper cannot be given.
+
+    git's credential protocol cannot carry a newline, and no environment
+    variable can hold a NUL.
+
+    Raises:
+        GitCliRefusedSourceError: a user or password holds a newline or a
+            NUL.
+    """
+    if remote.credential is None:
+        return
+    if any("\n" in part or "\0" in part for part in remote.credential):
+        raise GitCliRefusedSourceError(
+            128,
+            "fatal: a user, password or token with a newline or a NUL cannot be given "
+            "to git: take it out of the source's URL or auth",
+        )
 
 
 def _ssh_command(
