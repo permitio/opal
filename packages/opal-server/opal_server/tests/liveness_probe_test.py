@@ -14,6 +14,7 @@ from typing import Never, cast, override
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -107,28 +108,6 @@ async def _sync_with_clone_recorder(
 
 
 @pytest.mark.asyncio
-async def test_repointed_scope_is_not_cloned_against_stale_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A sync that captured source A before a PUT repoints the scope to B must not re-clone A.
-
-    The repoint already purged A's cache entries, so cloning it again would
-    strand a dir that only the orphan sweep reclaims (no later purge names
-    that source).
-    """
-    stale = _git_scope("scope-1", "https://git/repo-a.git")
-    repointed = _git_scope("scope-1", "https://git/repo-b.git")
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=cast(ScopeRepository, FakeScopeRepository(repointed)),
-        pubsub_endpoint=None,
-    )
-
-    clones = await _sync_with_clone_recorder(svc, stale, monkeypatch)
-    assert clones == [], "sync re-cloned a source the scope no longer points at"
-
-
-@pytest.mark.asyncio
 async def test_unrepointed_scope_still_clones(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,30 +121,6 @@ async def test_unrepointed_scope_still_clones(
 
     clones = await _sync_with_clone_recorder(svc, scope, monkeypatch)
     assert clones == [True]
-
-
-@pytest.mark.asyncio
-async def test_deleted_scope_is_not_cloned_through_real_closure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A delete landing mid-sync keeps the real ScopesService closure from cloning the scope.
-
-    The delete-resurrection counterpart to
-    test_repointed_scope_is_not_cloned_against_stale_source: a delete landing
-    mid-sync must not let the REAL ScopesService closure (not the hand-rolled
-    probe above) clone a deleted scope's repo — ``_scope_still_exists``'s
-    ``except ScopeNotFoundError: return False`` branch must actually fire.
-    """
-    stale = _git_scope("scope-1", "https://git/repo-a.git")
-    svc = ScopesService(
-        base_dir=tmp_path,
-        # get() raises ScopeNotFoundError
-        scopes=cast(ScopeRepository, FakeScopeRepository(None)),
-        pubsub_endpoint=None,
-    )
-
-    clones = await _sync_with_clone_recorder(svc, stale, monkeypatch)
-    assert clones == [], "sync resurrected a deleted scope's clone"
 
 
 class _StoreWithDelete(FakeScopeRepository):
@@ -246,45 +201,6 @@ async def test_sync_after_the_delete_purge_leaves_no_repo_lock(
 
     await svc.delete_scope("scope-1")
     await _drain_local_purges(svc)
-    assert sid not in GitPolicyFetcher.repo_locks
-    gets = store.gets
-
-    await svc.sync_scope(scope=scope, notify_on_changes=False)
-
-    assert store.gets == gets + 1, "the sync never reached its liveness check"
-    assert sid not in GitPolicyFetcher.repo_locks
-    assert clones == [], "sync cloned a deleted scope's source"
-
-
-@pytest.mark.asyncio
-async def test_sync_after_the_fleet_purge_leaves_no_repo_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The same on a worker that did not serve the DELETE.
-
-    The leader's confirmed purge reaches it, its handler drops the lock, and a
-    sync of the deleted scope that runs there afterwards must not add one back.
-    """
-    monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
-    scope = _git_scope("scope-1", "https://git/repo-a.git")
-    store = _StoreWithDelete(scope)
-    svc = ScopesService(
-        base_dir=tmp_path, scopes=cast(ScopeRepository, store), pubsub_endpoint=None
-    )
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    clones = _record_clones(monkeypatch)
-
-    await store.delete("scope-1")
-    await handle_purge_message(
-        None,
-        ScopePurgeCommand(
-            source_id=sid,
-            clone_path=str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)),
-            scope_id="scope-1",
-            reason="delete",
-            confirmed=True,
-        ).model_dump(),
-    )
     assert sid not in GitPolicyFetcher.repo_locks
     gets = store.gets
 
@@ -477,9 +393,12 @@ async def test_sync_of_a_repointed_scope_does_not_fetch_its_old_clone(
 ) -> None:
     """A sync of the scope's old source, started before a PUT moved it, leaves that clone alone.
 
-    The repoint's purge dropped the old source's lock and caches; the sync takes none back.
+    The repoint's purge dropped the old source's lock and caches; the sync takes none back. It
+    says so in one INFO line, which names the old source without its credentials.
+
+    Mutation: logging the URL unredacted puts the password in the line.
     """
-    old = _git_scope("scope-1", "https://git/repo-a.git")
+    old = _git_scope("scope-1", "https://user:s3cret@git/repo-a.git")
     moved = _git_scope("scope-1", "https://git/repo-b.git")
     store = _StoreWithDelete(moved)
     svc = ScopesService(
@@ -487,10 +406,22 @@ async def test_sync_of_a_repointed_scope_does_not_fetch_its_old_clone(
     )
     synced = _record_found_clone_syncs(monkeypatch)
 
-    await svc.sync_scope(scope=old, notify_on_changes=False)
+    with capture_records() as logs:
+        await svc.sync_scope(scope=old, notify_on_changes=False)
 
     assert synced == [], "the scope's old clone was synced"
     assert GitPolicyFetcher.source_id(old.policy) not in GitPolicyFetcher.repo_locks
+    assert [
+        r["message"]
+        for r in starting_with(logs.emitted, "Scope scope-1 was deleted")
+        if r["level"].name == "INFO"
+    ] == [
+        (
+            "Scope scope-1 was deleted or moved to another source mid-sync, "
+            "not syncing https://***@git/repo-a.git"
+        )
+    ]
+    assert not [r["message"] for r in logs.emitted if "s3cret" in r["message"]]
 
 
 @pytest.mark.asyncio

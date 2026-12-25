@@ -21,8 +21,9 @@ from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError
+from opal_server.git_cli import GitCliError, GitCliTimeoutError, OnGone
 from opal_server.git_fetcher import GitPolicyFetcher, _git_error_cause
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -35,8 +36,11 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _Emitted = list[tuple[str, dict[str, str] | None]]
 _CLONE_LINE = "Could not clone repo at "
 _FETCH_LINE = "Could not fetch policy for scope "
+_TIMEOUT_LINE = "Timed out fetching "
 _MISSING_LINE = "Did not find target branch on remote: "
 _MISSING_METRIC = "opal_server.scopes.missing_branches"
+# How a failed op ends, as its on_gone is told (git_cli.OnGone).
+_OP_FAILED = False
 
 
 @pytest.fixture(autouse=True)
@@ -159,6 +163,9 @@ async def test_a_clone_that_keeps_failing_logs_one_error_then_its_recovery(
 ) -> None:
     """With the backoff on or off: one ERROR, DEBUG after it, one INFO at the recovery.
 
+    The first failure's line keeps its text and its ERROR level at OPAL's
+    default log level: alerts key on that text at error status.
+
     Mutation: logging every failure at ERROR gives two ERROR lines; keying the
     first failure on the backoff logs two ERROR lines with it off; not dropping
     the record at the success logs the clone's next failure at DEBUG.
@@ -230,7 +237,69 @@ async def test_a_source_that_goes_away_logs_its_next_failure_at_error(tmp_path: 
     assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR"]
 
 
-# --- a fetch that keeps failing, through sync_scope -------------------------------
+@pytest.mark.asyncio
+async def test_a_worker_forked_after_the_preload_logs_its_own_first_error(tmp_path: Path) -> None:
+    """What the preload logged at ERROR is not taken for a repeat in the workers forked after it.
+
+    The gunicorn master runs reset_caches before it forks the workers, and
+    never syncs again: a worker that becomes the leader after another leader
+    saw the source work again must log the source's next failure, and the
+    next absence of its branch, at ERROR.
+
+    Mutation: leaving failures_logged out of reset_caches gives DEBUG for the
+    clone; leaving missing_branches out gives DEBUG for the branch.
+    """
+    failing = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
+    missing = GitPolicyFetcher(tmp_path, "s", _source("https://git.example.com/a.git", "gone"))
+    await failing.fetch_and_notify_on_changes()
+    missing._report_missing_branch()
+
+    GitPolicyFetcher.reset_caches()
+    with capture_records() as logs:
+        await failing.fetch_and_notify_on_changes()
+        missing._report_missing_branch()
+
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR"]
+    assert _levels(logs.emitted, _MISSING_LINE) == ["ERROR"]
+
+
+# --- a fetch that keeps failing -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_keeps_timing_out_logs_one_error_then_its_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_origin: GitOrigin, emitted: _Emitted
+) -> None:
+    """A fetch past its timeout logs as a git error does: ERROR, DEBUG, then INFO at the recovery.
+
+    Each timeout is counted.
+
+    Mutation: logging the timeout at ERROR every time gives two ERROR lines.
+    """
+    fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))
+    await fetcher.fetch_and_notify_on_changes()  # clones
+    real_cli_fetch = git_fetcher.cli_fetch
+
+    async def timed_out(*_args: object, on_gone: OnGone, **_kwargs: object) -> None:
+        on_gone(_OP_FAILED)
+        msg = "git fetch exceeded 60s"
+        raise GitCliTimeoutError(msg)
+
+    monkeypatch.setattr(git_fetcher, "cli_fetch", timed_out)
+    with capture_records() as failing:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    monkeypatch.setattr(git_fetcher, "cli_fetch", real_cli_fetch)
+    git_origin.commit("master")
+    with capture_records() as recovering:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert _levels(failing.emitted, _TIMEOUT_LINE) == ["ERROR", "DEBUG"]
+    assert len(starting_with(failing.deployed, _TIMEOUT_LINE)) == 1
+    assert git_op_failures(emitted) == [{"op": "fetch", "reason": "timeout"}] * 2
+    assert _recovered(recovering.emitted) == [
+        ("INFO", f"Source {git_origin.url} recovered after 2 failures")
+    ]
 
 
 @pytest.mark.asyncio

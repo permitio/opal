@@ -85,11 +85,23 @@ def clear_fetcher_caches() -> Iterator[None]:
 
 
 @pytest.fixture
-def scope_clone(tmp_path: Path) -> tuple[GitPolicyScopeSource, git.Repo]:
+def scope_clone(tmp_path: Path) -> Iterator[tuple[GitPolicyScopeSource, git.Repo]]:
     """A repo where NewCommitsCallbacks looks for the scope's clone."""
     source = _source()
-    repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
-    return source, repo
+    with git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source)) as repo:
+        yield source, repo
+
+
+@pytest.fixture
+def remote(tmp_path: Path) -> Iterator[git.Repo]:
+    """The origin of the scope's clone, at tmp_path / "remote", with one commit on main.
+
+    Closed after the test: the git cat-file processes of a repo left open end only
+    when the garbage collector takes it, which warns that they still run.
+    """
+    with git.Repo.init(tmp_path / "remote", initial_branch="main") as repo:
+        _commit(repo, "policy/a.rego", "package a\n")
+        yield repo
 
 
 @pytest.mark.asyncio
@@ -153,14 +165,14 @@ async def test_on_update_error_lines_stay_error(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("clear_fetcher_caches")
-async def test_sync_scope_incremental_push_logs_exactly_one_info_line(tmp_path: Path) -> None:
+async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
+    tmp_path: Path, remote: git.Repo
+) -> None:
     """End to end from sync_scope on the incremental force-fetch path.
 
     End to end from sync_scope on the incremental force-fetch path (repo
     found, fetched, new commits): a new INFO anywhere on it would show up.
     """
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     pubsub = RecordingPubSub()
     scope = Scope(scope_id=SCOPE_ID, policy=_source(url=str(tmp_path / "remote")))
     service = ScopesService(
@@ -188,7 +200,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(tmp_path: 
 @pytest.mark.parametrize("only_poll_updates", [False, True], ids=["refresh-all", "periodic-poll"])
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
-    tmp_path: Path, *, only_poll_updates: bool
+    tmp_path: Path, remote: git.Repo, *, only_poll_updates: bool
 ) -> None:
     """Refresh-all and the periodic poll go through sync_scopes, with one INFO per push.
 
@@ -196,8 +208,6 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
     INFO line, the pass's fetch of the clone (a line kept for the 0.10
     rollout), then one "Triggering policy update" per pushed scope.
     """
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     source = _source(url=str(tmp_path / "remote"), poll_updates=True)
     pubsub = RecordingPubSub()
     service = ScopesService(
@@ -224,11 +234,9 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("clear_fetcher_caches")
+@pytest.mark.usefixtures("clear_fetcher_caches", "remote")
 async def test_duplicate_refresh_logs_no_info_line(tmp_path: Path) -> None:
     """A refresh whose request predates the last fetch is skipped at DEBUG."""
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     scope = Scope(scope_id=SCOPE_ID, policy=_source(url=str(tmp_path / "remote")))
     service = ScopesService(
         base_dir=tmp_path / "opal",
@@ -316,7 +324,7 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("from_a_bundle_request", [True, False])
-@pytest.mark.usefixtures("clear_fetcher_caches")
+@pytest.mark.usefixtures("clear_fetcher_caches", "remote")
 async def test_a_coalesced_sync_of_a_missing_branch(
     tmp_path: Path, *, from_a_bundle_request: bool
 ) -> None:
@@ -330,8 +338,6 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     for every sync loses it in the second.
     """
     # It warms one branch and syncs another on the same clone.
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     url = str(tmp_path / "remote")
     await GitPolicyFetcher(
         tmp_path / "opal", "warm", _source(url=url)
@@ -358,7 +364,7 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     [(1, True), (-1, False)],
     ids=["fetch-after-the-request", "fetch-before-the-request"],
 )
-@pytest.mark.usefixtures("clear_fetcher_caches", "local_time_off_utc")
+@pytest.mark.usefixtures("clear_fetcher_caches", "local_time_off_utc", "remote")
 async def test_a_naive_req_time_is_read_as_local_time(
     tmp_path: Path, fetched_after_by: int, *, stood_in: bool
 ) -> None:
@@ -370,8 +376,6 @@ async def test_a_naive_req_time_is_read_as_local_time(
     Mutation: comparing the naive time as is raises TypeError; reading it as UTC
     gets one of the two cases wrong in each zone.
     """
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     url = str(tmp_path / "remote")
     await GitPolicyFetcher(
         tmp_path / "opal", "warm", _source(url=url)
@@ -415,11 +419,9 @@ def test_missing_branch_error_names_the_source_without_its_credential(tmp_path: 
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("clear_fetcher_caches")
+@pytest.mark.usefixtures("clear_fetcher_caches", "remote")
 async def test_hinted_hash_line_stays_info(tmp_path: Path) -> None:
     """A hinted commit absent from the clone triggers a fetch, at INFO."""
-    remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
-    _commit(remote, "policy/a.rego", "package a\n")
     source = _source(url=str(tmp_path / "remote"))
     fetcher = GitPolicyFetcher(tmp_path / "opal", SCOPE_ID, source)
     await fetcher.fetch_and_notify_on_changes()  # clones
@@ -431,23 +433,3 @@ async def test_hinted_hash_line_stays_info(tmp_path: Path) -> None:
     [hinted] = starting_with(logs.emitted, "Hinted commit hash was not found")
     assert hinted["level"].name == "INFO"
     assert starting_with(logs.deployed, "Hinted commit hash was not found")
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("clear_fetcher_caches")
-async def test_could_not_clone_line_stays_error(tmp_path: Path) -> None:
-    """A source's first clone failure stays ERROR: alerts key on this text at error status.
-
-    Its repeats are DEBUG (source_failure_log_levels_test). The URL must not
-    exist (an existing non-repo dir fails differently)
-    and holds no ':' (which git reads as an SSH remote).
-    """
-    missing_remote = str(tmp_path / "no-such-remote")
-    fetcher = GitPolicyFetcher(tmp_path / "opal", SCOPE_ID, _source(url=missing_remote))
-
-    with capture_records() as logs:
-        await fetcher.fetch_and_notify_on_changes()
-
-    [error] = starting_with(logs.emitted, "Could not clone repo at")
-    assert error["level"].name == "ERROR"
-    assert starting_with(logs.deployed, "Could not clone repo at")

@@ -4745,13 +4745,14 @@ class GitPolicyFetcher(PolicyFetcher):
     fetch_failures: ClassVar[dict[str, int]] = {}
     # The ids of the sources whose failed clone or fetch was logged at ERROR
     # since their last success: their next failures are logged at DEBUG
-    # (_failure_log_level), and their next success at INFO. Kept as
-    # fetch_failures is.
+    # (_failure_log_level), and their next success at INFO. Dropped by that
+    # success, with the source (forget_source_backoff), and before the fork
+    # (reset_caches).
     failures_logged: ClassVar[set[str]] = set()
     # source id -> the branches of it whose absence from the remote was logged
     # at ERROR (_report_missing_branch): logged at DEBUG while they stay
     # missing, and at INFO once a sync finds one there again. Dropped with the
-    # source (forget_source_backoff).
+    # source (forget_source_backoff), and before the fork (reset_caches).
     missing_branches: ClassVar[dict[str, set[str]]] = {}
     # The ids of the sources whose last clone or fetch was refused because they
     # are on a private address, or redirect to one; kept as fetch_failures is.
@@ -4912,16 +4913,17 @@ class GitPolicyFetcher(PolicyFetcher):
     def _failure_log_level(self) -> str:
         """Return the level of the log line of a failed clone or fetch of this source.
 
-        ERROR for the source's first failure since its last success, and for
-        every failure of a repository readiness waits for
-        (SCOPES_READY_REQUIRED_REPOS); DEBUG for the others, which
-        opal_server.scopes.git_op_failures counts all the same. A source that
-        keeps failing thus logs one ERROR, then nothing above DEBUG until its
-        next success, which logs one INFO line (_clear_source_backoff). For a
-        timeout and a git error; the failures that need a fix on this server's
-        side or a change of the source's settings (a refused host key, a clone
-        too large, a refused source, a local failure) log at their level every
-        time.
+        ERROR for the source's first failure since its last success or since
+        this worker was forked (reset_caches), and for every failure of a
+        repository readiness waits for (SCOPES_READY_REQUIRED_REPOS); DEBUG
+        for the others, which opal_server.scopes.git_op_failures counts all
+        the same. The failure line of a source that keeps failing is thus an
+        ERROR once, then DEBUG until its next success, which logs one INFO
+        line (_clear_source_backoff); the INFO lines of each clone attempt
+        stay INFO. For a timeout and a git error; the failures that need a
+        fix on this server's side or a change of the source's settings (a
+        refused host key, a clone too large, a refused source, a local
+        failure) log at their level every time.
         """
         first = self._source_id not in GitPolicyFetcher.failures_logged
         GitPolicyFetcher.failures_logged.add(self._source_id)
@@ -8078,7 +8080,16 @@ class GitPolicyFetcher(PolicyFetcher):
         ScopesPolicyWatcherTask.start() drops the inherited entries itself, so
         the one boot sync still attempts every source once.)
         ``_reset_git_executor_after_fork`` leaves it alone for the same
-        reason.
+        reason. ``fetch_failures`` is kept too: the leader's gauge and its
+        recovery line count the preload's failures.
+
+        ``failures_logged`` and ``missing_branches`` are cleared. This master
+        never syncs again, so every worker forked from it, respawned ones
+        too, would keep the preload's record for life: a worker that becomes
+        the leader after another leader saw the source work again would log
+        the source's next failure at DEBUG, and its outage would have no
+        ERROR. The cost: a source the preload saw fail logs its ERROR once
+        more, at the leader's first failed attempt.
         """
         for path in list(GitPolicyFetcher.repos):
             source_id = Path(path).name
@@ -8095,6 +8106,8 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.pending_branches.clear()
         GitPolicyFetcher.branch_attempts.clear()
         GitPolicyFetcher.repo_locks.clear()
+        GitPolicyFetcher.failures_logged.clear()
+        GitPolicyFetcher.missing_branches.clear()
 
 
 # --- the server user's known_hosts, for the log of a refused host key ----------
