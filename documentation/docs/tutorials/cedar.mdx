@@ -82,7 +82,8 @@ the full list.
 - **A policy.** The client logs an ERROR, `cedar-agent refused policy <file>`, with the agent's
   reason. It still writes the other policies of the update, and the agent keeps the policy it had
   under that name, if any. The update counts as failed: `/healthy` reports unhealthy until a
-  policy update succeeds.
+  policy update succeeds, and a client that starts on such a commit is not ready until then. See
+  [When the engine refuses a policy file](/getting-started/running-opal/run-opal-server/policy-repo-location#when-the-engine-refuses-a-policy-file).
 - **Data.** The agent answers HTTP 400 and keeps the data it had. The client tries again, then
   logs the error with the agent's reason, and the data update counts as failed.
 - **A setting or a file to load at the start.** The agent does not start. The client logs

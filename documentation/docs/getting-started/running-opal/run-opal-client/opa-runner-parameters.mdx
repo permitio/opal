@@ -94,6 +94,27 @@ A client becomes ready with a commit that takes the module out of the repository
 
 With [`OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED`](/getting-started/configuration#opal_opa_health_check_policy_enabled) on, OPAL client allows the package of its [healthcheck policy](/tutorials/healthcheck_policy_and_update_callbacks#healthcheck), `system.opal`, in the OPA it starts: it adds the setting to OPA's `OPA_RUN_SET` environment variable. It does not change an `allowed_packages` list of your own, in OPA's configuration file or in `OPA_RUN_SET`: add `system.opal` to that list.
 
+#### OPA's check for new versions {#opa-version-check}
+
+OPA checks whether a newer release of OPA is out: when it starts, and every few hours after, it
+asks GitHub's API (`https://api.github.com/repos/open-policy-agent/opa/releases/latest`). The
+request sends nothing about your OPA, and OPA starts and decides the same whether or not it is
+answered. To keep OPA from asking, as in a network that does not reach GitHub, set this variable
+on the OPAL client's container:
+
+```sh
+OPA_RUN_SKIP_VERSION_CHECK=true
+```
+
+OPA reads each `opa run` option from a variable named `OPA_RUN_` and the option's name in
+capitals, with `_` for `-`, and OPAL client starts OPA with its own environment (see above). OPA
+ignores such a variable for an option on its command line, where OPAL client always passes
+`--addr`, `--authentication`, `--authorization` and `--log-level`, and each other option set in
+`OPAL_INLINE_OPA_CONFIG`. `OPAL_INLINE_OPA_CONFIG` has no key for the version check: it ignores a
+key it does not know. `OPA_RUN_DISABLE_TELEMETRY=true`, from the option's older name
+`--disable-telemetry`, still works in OPA 1.23.3, but OPA has deprecated it. An OPA that OPAL
+client does not start takes `--skip-version-check` on its own command line.
+
 #### Control how OPAL interacts with the policy store
 
 Use the `POLICY_STORE_*` [config options](/getting-started/configuration) to control how OPAL-client interacts the policy store (e.g. OPA)
