@@ -5669,8 +5669,26 @@ class GitPolicyFetcher(PolicyFetcher):
         honor_backoff: bool,
         fresh_within: float | None = None,
     ) -> bool | _SyncAgain:
-        """_sync_once's part under the clone's lock_source."""
+        """_sync_once's part under the clone's lock_source.
+
+        A sync that minted the clone's lock checks first that its scope is
+        still stored on this source (_scope_still_on_source). The source had
+        no lock: this is its first sync in this process, or the purge of a
+        delete or a repoint dropped the lock, and this sync read its scope
+        before that change. A sync of a scope gone from the source neither
+        fetches nor clones, and drops the lock it minted, which nothing else
+        would drop: no later purge names the source. A sync that took a lock
+        already in the table checks only before a clone: the purge of a
+        delete that lands meanwhile waits behind it for that lock and drops
+        what it leaves, and a purge keeps the lock only of a source a stored
+        scope still uses.
+        """
         async with GitPolicyFetcher.lock_source(self._source_id) as minted_lock:
+            if minted_lock and not await self._scope_still_on_source():
+                # Popped under the lock: a sync of a scope stored on the
+                # source since, waiting for it, re-mints one (lock_source).
+                GitPolicyFetcher.repo_locks.pop(self._source_id, None)
+                return False
             # Re-checked under the lock: N syncs of one source that honour the
             # backoff and arrive together — phase 2 syncs a few of a clone's
             # scopes at once, and bundle requests ask for syncs — all pass the
@@ -5707,7 +5725,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     logger.info("Repo not found at {path}", path=self._repo_path)
 
                 # fallthrough to clean clone
-                if not await self._scope_alive_before_clone(minted_lock=minted_lock):
+                if not minted_lock and not await self._scope_still_on_source():
                     return False
                 await self._clone()
                 return False
@@ -6116,40 +6134,33 @@ class GitPolicyFetcher(PolicyFetcher):
             err=repr(exc),
         )
 
-    async def _scope_alive_before_clone(self, *, minted_lock: bool) -> bool:
-        """Return whether the scope is still alive, to clone its source.
+    async def _scope_still_on_source(self) -> bool:
+        """Return whether the scope is still stored on this source (the liveness probe).
 
-        Liveness check before clone (the resurrection point): a
-        DELETE that landed during this sync already broadcast its
-        purge; cloning now would resurrect the dead scope's repo
-        and re-populate the caches. Runs under lock_source, so it
-        is serialized against any purge on THIS process. Fails open:
-        a store hiccup must not block the sync.
+        A scope deleted, or moved to another source, while this sync waited
+        for the clone's lock had its source purged: fetching or cloning it now
+        would bring back the dead scope's clone and fill the caches its purge
+        emptied. Runs under lock_source, so it is serialized against any purge
+        on THIS process. Fails open: a store hiccup must not block the sync.
         """
         if self._liveness_probe is None:
             return True
         try:
             alive = await self._liveness_probe()
-        except Exception as e:  # noqa: BLE001  # fails open: logged, and the sync clones
+        except Exception as e:  # noqa: BLE001  # fails open: logged, and the sync goes on
             logger.warning(
-                "Liveness probe for scope {scope} failed, proceeding with clone: {err}",
+                "Liveness probe for scope {scope} failed, syncing it anyway: {err}",
                 scope=self._scope_id,
                 err=describe_error(e),
             )
-            alive = True
+            return True
         if not alive:
             logger.info(
-                "Scope {scope} was deleted mid-sync, skipping clone",
+                "Scope {scope} was deleted or moved to another source mid-sync, not syncing {url}",
                 scope=self._scope_id,
+                url=redact_url(self._source.url),
             )
-            if minted_lock:
-                # The delete's purge ran before this sync took the
-                # lock and popped the entry then; nothing pops the
-                # one this sync added. Popped under the lock, so a
-                # waiter re-mints (lock_source).
-                GitPolicyFetcher.repo_locks.pop(self._source_id, None)
-            return False
-        return True
+        return alive
 
     async def _mark_repack_due(self) -> None:
         """Mark this clone due for a repack, or for the repack's ref steps alone.

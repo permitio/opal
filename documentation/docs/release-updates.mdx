@@ -301,6 +301,16 @@ and confirm a policy change reaches the client.
   gets a WARNING that says the client is not ready until a data update is saved, and what to set.
   See [Cedar data](/tutorials/cedar#data).
 
+- **Scopes: a sync of a scope deleted or moved while it waited leaves the old clone alone.** A
+  sync that read the scope before a delete or a repoint, and got the clone's lock only after
+  that change's purge, fetched the clone if it was still on disk and kept a lock for it that
+  nothing removed. The first sync of a source in a process, and one after its purge, now checks
+  first that its scope is still stored on that source (one read of the scope store, bounded by
+  [`OPAL_SCOPES_STORE_READ_TIMEOUT`](/getting-started/configuration#opal_scopes_store_read_timeout)),
+  and otherwise neither fetches nor clones. Its INFO line is now `Scope <id> was deleted or
+  moved to another source mid-sync, not syncing <url>`, where it was `Scope <id> was deleted
+  mid-sync, skipping clone`.
+
 #### Thanks
 
 - `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of

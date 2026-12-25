@@ -689,8 +689,13 @@ class ScopesService:
             # fetcher is syncing: after a repoint the old source was
             # already purged, so cloning it again would strand a dir that
             # nothing reclaims (no later purge names that source).
+            # Bounded: the fetcher asks under the clone's lock_source, and
+            # the Redis client has no socket timeout. A TimeoutError fails
+            # open there, as any other error of the read does.
+            timeout = opal_server_config.SCOPES_STORE_READ_TIMEOUT
+            read = self._scopes.get(scope_id)
             try:
-                fresh = await self._scopes.get(scope_id)
+                fresh = await (asyncio.wait_for(read, timeout=timeout) if timeout > 0 else read)
             except ScopeNotFoundError:
                 return False
             if not isinstance(fresh.policy, GitPolicyScopeSource):  # ty: ignore[redundant-condition-strict]  # guards other source types

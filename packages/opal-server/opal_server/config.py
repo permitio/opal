@@ -1998,7 +1998,11 @@ class OpalServerConfig(Confi):
         10.0,
         description="Timeout for a scope-store read taken while holding a source's "
         "lock — the sibling check a delete/repoint purge runs before authorizing "
-        "the fleet-wide cache purge. The Redis client is built without a socket timeout, so "
+        "the fleet-wide cache purge, and a sync's check that its scope is still "
+        "stored on the source, made before a clone, and at the start of a "
+        "source's first sync in a process and of its first sync after a purge "
+        "(on expiry that check fails open: the sync goes on). The Redis client "
+        "is built without a socket timeout, so "
         "without "
         "this an unreachable store would pin that lock for the life of the process "
         "and block every later sync, purge and delete for the source. On expiry "
