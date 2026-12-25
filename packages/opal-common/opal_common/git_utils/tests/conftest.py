@@ -5,14 +5,21 @@ import secrets
 import shutil
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast, override
 
 import pytest
 from git import Actor, Repo
-from git.objects import Commit
+from git.objects import Commit, Tree
+from opal_common.git_utils.commit_viewer import (
+    CommitViewer,
+    NodeFilter,
+    VersionedDirectory,
+    VersionedFile,
+    VersionedNode,
+)
 
 REGO_CONTENTS = """
 # Role-based Access Control (RBAC)
@@ -90,6 +97,57 @@ class Helpers:
             for path in Path(git_dir).rglob("*")
             if path.is_file() and secret.encode() in path.read_bytes()
         )
+
+
+class WalkPerLookupViewer(CommitViewer):
+    """CommitViewer as it was before it kept the nodes it walked.
+
+    Every listing and lookup walks the commit's tree from its root. The
+    reference the tests hold CommitViewer's answers to; files(),
+    directories() and paths list through nodes(), as they always did.
+    """
+
+    @override
+    def nodes(self, predicate: NodeFilter | None = None) -> Generator[VersionedNode]:
+        walk = self._nodes_in_tree(self._root)
+        if predicate is None:
+            return walk
+        return (node for node in walk if predicate(node))
+
+    @override
+    def get_node(self, path: Path) -> VersionedNode | None:
+        return next(self.nodes(lambda n: n.path == path), None)
+
+    @override
+    def get_directory(self, path: Path) -> VersionedDirectory | None:
+        return next(self.directories(lambda n: n.path == path), None)
+
+    @override
+    def get_file(self, path: Path) -> VersionedFile | None:
+        return next(self.files(lambda n: n.path == path), None)
+
+    @override
+    def exists(self, path: Path) -> bool:
+        return path in self.paths
+
+
+@pytest.fixture
+def root_walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The walks of a commit's whole tree that start while the test runs.
+
+    One entry per walk: the sha of the commit whose tree a viewer started
+    to walk.
+    """
+    walk = CommitViewer._nodes_in_tree
+    walks: list[str] = []
+
+    def _walk(viewer: CommitViewer, root: Tree) -> Generator[VersionedNode]:
+        if root.path == "":  # a commit's own tree; its subtrees have their paths
+            walks.append(viewer._commit.hexsha)
+        yield from walk(viewer, root)
+
+    monkeypatch.setattr(CommitViewer, "_nodes_in_tree", _walk)
+    return walks
 
 
 @pytest.fixture

@@ -1,4 +1,5 @@
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from itertools import islice
 from pathlib import Path
 from types import TracebackType  # noqa: TC003  # inspect.signature evaluates annotations
 from typing import TYPE_CHECKING, Self, cast
@@ -150,6 +151,11 @@ class CommitViewer:
 
     The viewer also allows us to filter out certain paths of the commit
     tree.
+
+    A commit never changes, so the viewer walks its tree at most once: it
+    keeps each node it walks, in walk order and by path, and answers every
+    listing and lookup from them, walking further only as far as one needs.
+    A viewer is for one thread at a time.
     """
 
     def __init__(self, commit: Commit) -> None:
@@ -163,6 +169,13 @@ class CommitViewer:
         self._repo: Repo = commit.repo
         self._commit = commit
         self._root = commit.tree
+        self._walk: Iterator[VersionedNode] = self._nodes_in_tree(self._root)
+        self._walked: list[VersionedNode] = []
+        # The first node of each kind a walk meets at a path, as a lookup that
+        # walked the tree from its root returned.
+        self._node_at: dict[Path, VersionedNode] = {}
+        self._file_at: dict[Path, VersionedFile] = {}
+        self._directory_at: dict[Path, VersionedDirectory] = {}
 
     def __enter__(self) -> Self:
         return self
@@ -186,7 +199,7 @@ class CommitViewer:
         Yields:
             the next node found (only for nodes passing the filter).
         """
-        nodes_generator = self._nodes_in_tree(self._root)
+        nodes_generator = self._walked_nodes()
         if predicate is None:
             return nodes_generator
         return (node for node in nodes_generator if predicate(node))
@@ -230,15 +243,15 @@ class CommitViewer:
 
     def get_node(self, path: Path) -> VersionedNode | None:
         """Returns the node in the given path, None if it doesn't exist."""
-        return next(self.nodes(lambda n: n.path == path), None)
+        return self._first_at(self._node_at, path)
 
     def get_directory(self, path: Path) -> VersionedDirectory | None:
         """Returns the directory in the given path, None if it doesn't exist."""
-        return next(self.directories(lambda n: n.path == path), None)
+        return self._first_at(self._directory_at, path)
 
     def get_file(self, path: Path) -> VersionedFile | None:
         """Returns the file in the given path, None if it doesn't exist."""
-        return next(self.files(lambda n: n.path == path), None)
+        return self._first_at(self._file_at, path)
 
     @property
     def paths(self) -> list[Path]:
@@ -247,7 +260,46 @@ class CommitViewer:
 
     def exists(self, path: Path) -> bool:
         """Checks if a certain path exists in the repo in the current commit."""
-        return path in self.paths
+        return self.get_node(path) is not None
+
+    def _first_at[N: VersionedNode](self, found: dict[Path, N], path: Path) -> N | None:
+        """The node ``found`` holds for ``path``, walking the tree only as far as it takes."""
+        while path not in found and self._walk_further():
+            pass
+        return found.get(path)
+
+    def _walked_nodes(self) -> Generator[VersionedNode]:
+        """Every node of the tree in walk order: those walked already, then the walk's next."""
+        index = 0
+        while index < len(self._walked) or self._walk_further():
+            yield self._walked[index]
+            index += 1
+
+    def _walk_further(self) -> bool:
+        """Walks to the tree's next node and keeps it.
+
+        Returns:
+            False once the whole tree was walked.
+
+        Raises:
+            Exception: what the walk raised, such as for a tree the repository
+                cannot read. The next call walks from the root again, past the
+                nodes kept, to the same place, as each lookup used to.
+        """
+        try:
+            node = next(self._walk, None)
+        except BaseException:
+            self._walk = islice(self._nodes_in_tree(self._root), len(self._walked), None)
+            raise
+        if node is None:
+            return False
+        self._walked.append(node)
+        self._node_at.setdefault(node.path, node)
+        if isinstance(node, VersionedFile):
+            self._file_at.setdefault(node.path, node)
+        elif isinstance(node, VersionedDirectory):
+            self._directory_at.setdefault(node.path, node)
+        return True
 
     def _nodes_in_tree(self, root: Tree) -> Generator[VersionedNode]:
         """A generator returning all the nodes (files and directories) under a certain git Tree.
