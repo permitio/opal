@@ -2140,7 +2140,7 @@ _Added in OPAL v0.10.0_
 
 #### OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS
 
-Default: unset
+Default: `None`
 
 For data source entries with `conditional_requests` in their `config` (see [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)): how many seconds after its last full fetch of an entry the client stops sending the validators of that fetch, and fetches the entry in full again. A full fetch also writes the data to the policy store again, so this bounds how long the store may lack data that the client could not tell it lost. Unset: no such limit. It must be a number above 0.
 

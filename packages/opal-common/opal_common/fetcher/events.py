@@ -1,11 +1,9 @@
-from typing import TYPE_CHECKING, Any, ClassVar, get_args
+from typing import Any, ClassVar, get_args
 
 from opal_common.fetcher.conditional import CacheValidators
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-if TYPE_CHECKING:
-    from pydantic.fields import FieldInfo
+from pydantic.fields import FieldInfo  # noqa: TC002  # module_annotations_test evaluates annotations
 
 
 def _declared_types(annotation: object) -> tuple[object, ...]:
