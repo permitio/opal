@@ -75,8 +75,8 @@ class BasePolicyWatcherTask:
         if broadcaster is None:
             return
         # The webhooks that reach other workers during a backbone gap never reach this
-        # leader: after each gap, it pulls once in their place.
-        remove_hook = broadcaster.on_reconnect(self._pull_after_gap)
+        # leader: it catches up after each gap, through this one hook.
+        remove_hook = broadcaster.on_reconnect(self._catch_up_after_gap)
         try:
             # The library's reader reconnects by itself, and ends only when it gives up
             # (OPAL_BROADCAST_RECONNECT_MAX_RETRIES): the watcher then stops.
@@ -86,7 +86,14 @@ class BasePolicyWatcherTask:
             remove_hook()
         self.signal_stop()
 
-    async def _pull_after_gap(self) -> None:
+    async def _catch_up_after_gap(self) -> None:
+        """Pull the policy repo once in place of the webhooks a backbone gap lost.
+
+        Whatever BROADCAST_RESYNC_ON_RECONNECT is: one check of the policy
+        source reconnects no client, and nothing else brings a missed webhook's
+        commit before the next poll. It only starts the check: the broadcaster
+        waits for its hooks.
+        """
         logger.info("Broadcaster backbone gap ended; pulling the policy repo for missed webhooks")
         await self._on_webhook(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)
 

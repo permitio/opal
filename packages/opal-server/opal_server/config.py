@@ -116,7 +116,9 @@ class OpalServerConfig(Confi):
         "worker's connected clients to reconnect so they re-fetch full policy + data "
         "state (guarantees cross-instance consistency). With scopes on, the "
         "leader also runs one sync pass of every scope, so a refresh published "
-        "during the gap is not lost (a source in backoff waits for its delay).",
+        "during the gap is not lost (a source in backoff waits for its delay). "
+        "Without scopes, the leader pulls the policy repository once after each gap "
+        "whatever this setting is.",
     )
     BROADCAST_RESYNC_SETTLE_SECONDS = confi.float(
         "BROADCAST_RESYNC_SETTLE_SECONDS",

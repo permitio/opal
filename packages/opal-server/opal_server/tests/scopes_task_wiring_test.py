@@ -15,8 +15,8 @@ from typing import Any, cast
 
 import pygit2
 import pytest
-from fastapi_websocket_pubsub import PubSubEndpoint
-from fastapi_websocket_pubsub.event_notifier import Subscription
+from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
+from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
@@ -29,6 +29,7 @@ from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_h
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
 type _Callback = Callable[[Subscription, object], Awaitable[object]]
 
@@ -109,10 +110,10 @@ def _task(
     t._purger = cast(LeaderScopePurger, service if purger is None else purger)
     t._tasks = []
     t._webhook_tasks = []
+    t._should_stop = None
     t._purger_sub_id = None
     t._passes = _SyncPassQueue(t._run_pass)
     t._orphans = cast(OrphanCloneSweeper, _IdleSweep())
-    t._remove_gap_listener = None
     return t
 
 
@@ -599,37 +600,31 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
 
 
 # --- The leader's sync pass after a broadcaster backbone gap. ---
+#
+# These run the real BasePolicyWatcherTask.start, which adds the leader's hook for a gap, on the
+# library's EventBroadcaster over a backbone the test takes down by hand.
 
 
-class _GapBroadcaster:
-    """Stands in for the library's EventBroadcaster: the test ends a gap by hand.
-
-    Only ``on_reconnect`` of it is used, which takes a hook and returns the function that
-    removes it, as the library's does.
-    """
-
-    def __init__(self) -> None:
-        self.listeners: list[Callable[[], Awaitable[None]]] = []
-
-    def on_reconnect(self, callback: Callable[[], Awaitable[None]]) -> Callable[[], None]:
-        self.listeners.append(callback)
-        return lambda: self.listeners.remove(callback)
-
-    async def gap(self) -> None:
-        for listener in list(self.listeners):
-            await listener()
-
-
-class _GapEndpoint(_FakeEndpoint):
-    def __init__(self, broadcaster: object) -> None:
-        super().__init__()
-        self.broadcaster = broadcaster
+def _gap_endpoint(backbone: SharedBackbone) -> PubSubEndpoint:
+    notifier = EventNotifier()
+    broadcaster = EventBroadcaster(
+        "memory://",
+        notifier,
+        channel=CHANNEL,
+        broadcast_type=backbone.factory,
+        max_retries=0,
+        backoff_min=0.01,
+        backoff_max=0.02,
+        operation_timeout=1.0,
+        settle_seconds=0,
+    )
+    return PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
 
 
 def _gap_task(
     monkeypatch: pytest.MonkeyPatch,
     service: _BlockingService,
-    broadcaster: object,
+    endpoint: PubSubEndpoint,
     *,
     resync: bool = True,
 ) -> ScopesPolicyWatcherTask:
@@ -648,105 +643,180 @@ def _gap_task(
         async def stop(self) -> None:
             return None
 
-    return _task(service, purger=_Purger(), endpoint=_GapEndpoint(broadcaster))
+    return _task(service, purger=_Purger(), endpoint=endpoint)
 
 
-@pytest.mark.usefixtures("_noop_base_start")
+class _Gaps:
+    """Ends backbone gaps, each once the hooks the leader added for it ran.
+
+    Its own hook is added after the leader's, once the leader listens, and
+    the library runs the hooks of a gap one after the other, in the order
+    added.
+    """
+
+    def __init__(self, backbone: SharedBackbone, broadcaster: EventBroadcaster) -> None:
+        self._backbone = backbone
+        self._broadcaster = broadcaster
+        self.ended = 0
+        broadcaster.on_reconnect(self._count)
+
+    async def _count(self) -> None:
+        self.ended += 1
+
+    async def gap(self) -> None:
+        ended = self.ended
+        self._backbone.fault()
+        await _until(lambda: self._broadcaster.in_gap)
+        self._backbone.recover()
+        await _until(lambda: self.ended == ended + 1)
+
+
+async def _leader_listens(t: ScopesPolicyWatcherTask, backbone: SharedBackbone) -> _Gaps:
+    """Wait until the started leader listens to the backbone; its gaps, from then on."""
+    broadcaster = t._pubsub_endpoint.broadcaster
+    assert broadcaster is not None
+    await _until(lambda: broadcaster.is_connected)
+    return _Gaps(backbone, broadcaster)
+
+
+async def _settled(t: ScopesPolicyWatcherTask) -> None:
+    """Wait until no pass runs or waits, and no webhook trigger runs."""
+    queue = t._passes
+    await _until(
+        lambda: (
+            queue._queued is None
+            and (queue._drain_task is None or queue._drain_task.done())
+            and all(trigger.done() for trigger in t._webhook_tasks)
+        )
+    )
+
+
 @pytest.mark.asyncio
-async def test_leader_runs_a_sync_pass_after_a_backbone_gap(
+async def test_one_backbone_gap_gives_one_pass_that_honours_the_backoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The leader runs one full pass that honours the backoff after a backbone gap.
+    """After a backbone gap the leader runs exactly one full pass, which honours the backoff.
 
-    A backbone gap can lose a refresh published during it: the leader
-    runs one full pass that honours the backoff once the backbone is back.
+    A backbone gap can lose a refresh published during it. The base
+    watcher's pull is trigger(topic, None), POST /scopes/refresh's pass,
+    which skips the backoff: in scopes mode it is not a second hook.
 
-    Mutation: not registering the listener in start() must fail here.
+    Mutation: the base watcher's pull as a hook of its own (a second pass,
+    or the queued one without the backoff), or no hook, must fail here.
     """
     service = _BlockingService()
     service.release.set()
-    broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster)
+    backbone = SharedBackbone()
+    t = _gap_task(monkeypatch, service, _gap_endpoint(backbone))
     await t.start()
     try:
-        await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
+        gaps = await _leader_listens(t, backbone)
+        await _until(lambda: service.flags)
+        await _settled(t)
         assert service.flags == [(False, True)]  # the boot pass
 
-        await broadcaster.gap()
-        await _until(lambda: len(service.flags) == 2)
-        assert service.flags[1] == (False, True)
-    finally:
-        await t.stop()
-
-
-@pytest.mark.usefixtures("_noop_base_start")
-@pytest.mark.asyncio
-async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Gaps during a pass join the one pass queued after it, which the listener does not wait for.
-
-    The gap resync goes through the pass queue: gaps during a pass join
-    the one pass that starts after it, and the listener does not wait for
-    that pass, so the broadcaster's recovery is not held for it.
-    """
-    service = _BlockingService()
-    broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster)
-    await t.start()
-    try:
-        await _until(lambda: len(service.flags) == 1)  # the boot pass, blocked
-        await asyncio.wait_for(broadcaster.gap(), timeout=30)
-        await asyncio.wait_for(broadcaster.gap(), timeout=30)
-        for _ in range(50):
-            await asyncio.sleep(0)
-        assert len(service.flags) == 1
-
-        service.release.set()
-        await _until(lambda: len(service.flags) == 2)
-        for _ in range(50):
-            await asyncio.sleep(0)
+        await gaps.gap()
+        await _settled(t)
         assert service.flags == [(False, True), (False, True)]
     finally:
         await t.stop()
 
 
-@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_pass_after_a_backbone_gap_with_broadcast_resync_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With BROADCAST_RESYNC_ON_RECONNECT off, a backbone gap starts no pass.
+
+    Mutation: the base watcher's pull as the hook, or the pass without the
+    setting's check, must fail here.
+    """
     service = _BlockingService()
     service.release.set()
-    broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster, resync=False)
+    backbone = SharedBackbone()
+    t = _gap_task(monkeypatch, service, _gap_endpoint(backbone), resync=False)
     await t.start()
     try:
-        assert broadcaster.listeners == []
+        gaps = await _leader_listens(t, backbone)
+        await _until(lambda: service.flags)
+        await gaps.gap()
+        await _settled(t)
+        assert service.flags == [(False, True)]  # the boot pass alone
     finally:
         await t.stop()
 
 
-@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_no_gap_resync_without_a_broadcaster(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server with no broadcaster has no backbone, and start() does not fail."""
+async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gaps during a pass join the one pass queued after it, which the hook does not wait for.
+
+    The gap's pass goes through the pass queue: gaps during a pass join the
+    one pass that starts after it, and the hook does not wait for that
+    pass, so the broadcaster's recovery is not held for it (a hook that
+    waited would hold the test's own, which runs after it).
+    """
     service = _BlockingService()
-    service.release.set()
-    t = _gap_task(monkeypatch, service, None)
+    backbone = SharedBackbone()
+    t = _gap_task(monkeypatch, service, _gap_endpoint(backbone))
     await t.start()
-    await t.stop()
+    try:
+        gaps = await _leader_listens(t, backbone)
+        await _until(lambda: len(service.flags) == 1)  # the boot pass, blocked
+        await gaps.gap()
+        await gaps.gap()
+        assert len(service.flags) == 1
+
+        service.release.set()
+        await _until(lambda: len(service.flags) == 2)
+        await _settled(t)
+        assert service.flags == [(False, True), (False, True)]
+    finally:
+        await t.stop()
 
 
-@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_stop_removes_the_gap_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_gap_pass_without_a_broadcaster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with no broadcaster has no backbone: start() runs the boot pass, and stop() ends."""
     service = _BlockingService()
     service.release.set()
-    broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster)
+    t = _gap_task(monkeypatch, service, PubSubEndpoint(notifier=EventNotifier()))
     await t.start()
-    assert len(broadcaster.listeners) == 1
-    await t.stop()
-    assert broadcaster.listeners == []
-    await t.stop()  # a second stop is a no-op
-    assert broadcaster.listeners == []
+    try:
+        await _until(lambda: service.flags)
+        await _settled(t)
+        assert service.flags == [(False, True)]
+    finally:
+        await t.stop()
+
+
+@pytest.mark.asyncio
+async def test_stop_removes_the_gap_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gap after stop() reaches no hook of the stopped leader.
+
+    The worker's own reader (here the test's listening context) outlives
+    the leader, and a later leader in the same worker adds its own hook.
+
+    Mutation: not removing the hook when the watcher's listening ends must
+    fail here.
+    """
+    service = _BlockingService()
+    service.release.set()
+    backbone = SharedBackbone()
+    endpoint = _gap_endpoint(backbone)
+    broadcaster = endpoint.broadcaster
+    assert broadcaster is not None
+    t = _gap_task(monkeypatch, service, endpoint)
+    await t.start()
+    try:
+        gaps = await _leader_listens(t, backbone)
+    except BaseException:
+        await t.stop()
+        raise
+    async with broadcaster.get_listening_context():
+        await t.stop()
+        with capture_records() as logs:
+            await gaps.gap()
+    assert not [r for r in logs.emitted if "backbone gap ended" in r["message"]]
 
 
 @pytest.mark.usefixtures("_noop_base_start")

@@ -2,7 +2,8 @@
 
 A webhook can reach any worker, which publishes it on the webhook topic for the leader. One
 published during a backbone gap never reaches the leader, so after each gap the leader pulls
-the policy repo once in its place. A broadcaster that gives up stops the watcher.
+the policy repo once in its place (in scopes mode it runs a sync pass instead: see
+scopes_task_wiring_test). A broadcaster that gives up stops the watcher.
 """
 
 import asyncio
@@ -45,8 +46,18 @@ def _endpoint(backbone: SharedBackbone, max_retries: int = 0) -> PubSubEndpoint:
     return PubSubEndpoint(broadcaster=broadcaster, notifier=notifier)
 
 
+@pytest.mark.parametrize("resync", [True, False])
 @pytest.mark.asyncio
-async def test_the_leader_pulls_once_after_a_backbone_gap() -> None:
+async def test_the_leader_pulls_once_after_a_backbone_gap(
+    monkeypatch: pytest.MonkeyPatch, *, resync: bool
+) -> None:
+    """One pull per gap, with OPAL_BROADCAST_RESYNC_ON_RECONNECT on or off.
+
+    The setting is about the clients' reconnect; one check of the policy
+    source reconnects none, and nothing else brings a missed webhook's
+    commit before the next poll.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", resync)
     backbone = SharedBackbone()
     endpoint = _endpoint(backbone)
     broadcaster = endpoint.broadcaster
