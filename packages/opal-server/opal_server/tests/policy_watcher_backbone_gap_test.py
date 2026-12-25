@@ -105,7 +105,12 @@ async def test_a_broadcaster_that_gives_up_stops_the_watcher() -> None:
 async def test_without_a_broadcaster_the_watcher_only_subscribes() -> None:
     endpoint = PubSubEndpoint(notifier=EventNotifier())
     watcher = _Watcher(endpoint)
+    webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     async with watcher:
-        await endpoint.publish([opal_server_config.POLICY_REPO_WEBHOOK_TOPIC], None)
+        # It subscribes in a task of its own, and a publish without a broadcaster is delivered
+        # at once.
+        await until(lambda: webhook in endpoint.notifier._topics)
+        await endpoint.publish([webhook], None)
         await until(lambda: watcher.pulls)
+        assert watcher.pulls == [(webhook, None)]
         assert not watcher._init_should_stop().is_set()

@@ -31,13 +31,13 @@ three settings.
 import asyncio
 import logging
 import time
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import pytest
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcCaller, RpcChannel, RpcChannelClosedException
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
@@ -262,12 +262,16 @@ class _FakePeerChannel:
     def __init__(self, channel_id: str) -> None:
         self.id = channel_id
         self.context = {"claims": {}}
-        self.other = self
         self.notified: list[str] = []
 
-    async def notify(self, subscription: Subscription, data: object) -> None:
+    async def call(self, method: str, arguments: dict[str, Any], **_options: object) -> None:
+        """Take a call the server makes on the peer: ``notify``, for each message."""
+        assert method == "notify", method
+        await self.notify(arguments["subscription"]["topic"], arguments["data"])
+
+    async def notify(self, topic: str, data: object) -> None:
         del data  # what it records is the topic
-        self.notified.append(subscription.topic)
+        self.notified.append(topic)
 
     def isClosed(self) -> bool:
         return False
@@ -404,7 +408,7 @@ async def test_a_topic_the_peer_holds_is_still_checked_against_its_token() -> No
         "allowed_scopes": ["tenant-a"],
     }
 
-    with capture_records() as logs, pytest.raises(Unauthorized):
+    with capture_records() as logs, pytest.raises(RpcRefusedError):
         await peer.subscribe(["policy_data"])
 
     [line] = starting_with(logs.emitted, "Refused a pub/sub subscribe")
@@ -521,7 +525,8 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(
 ) -> None:
     """One line for the call, not one for each topic, which held the event loop while it wrote them.
 
-    Mutation: the library's own unsubscribe logs a WARNING for each.
+    The library's notifier logs it, at DEBUG. With no limit on the topics of a call, an
+    unsubscribe is not held to the topics a peer may hold either.
     """
     limits(per_subscribe=0)
     pubsub = _pubsub()
@@ -536,12 +541,13 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(
             answer = await _remote(peer).unsubscribe(topics=topics)
             assert answer.result is True
             assert _peer_topics(pubsub) == ["kept"]
-    (line,) = starting_with(logs.emitted, "A pub/sub peer unsubscribed from")
-    assert "20000 topics" in line["message"]
+    (line,) = [r for r in caplog.records if "does not hold" in r.getMessage()]
+    assert line.levelno == logging.DEBUG
+    assert "does not hold 20000 of the topics" in line.getMessage()
     assert not [
         r for r in logs.emitted if r["level"].no >= 30 and "subscri" in r["message"].lower()
     ]
-    # The library logged a WARNING for each such topic.
+    # Nor a WARNING for each such topic.
     assert not [
         r for r in caplog.records if r.levelno >= logging.WARNING and "never/" in r.getMessage()
     ]

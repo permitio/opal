@@ -19,6 +19,7 @@ with opal-client's own updaters.
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncGenerator, Iterable
 from typing import Any
 from uuid import uuid4
@@ -28,6 +29,7 @@ import websockets
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from fastapi_websocket_rpc.schemas import RpcMessage, RpcRequest
 from opal_client.config import opal_client_config
@@ -35,7 +37,6 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.authentication.types import JWTClaims
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.schemas.policy import PolicyBundle
@@ -53,13 +54,13 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     TIMEOUT,
     _app,
     _assert_cut,
+    _assert_reason_names_no_topic,
     _long,
     _Peer,
     _peer,
     _publish,
     _pubsub,
     _pubsub_without_auth,
-    _refusal_text,
     _response,
     _serving,
     _subscribed,
@@ -119,7 +120,7 @@ def test_a_token_that_is_not_a_datasource_may_publish_statistics(
 def test_a_token_that_is_not_a_datasource_and_has_no_scopes_may_publish_nothing_else(
     topics: list[str] | str, claims: JWTClaims
 ) -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _check(topics, claims)
 
 
@@ -150,13 +151,13 @@ def test_a_scoped_token_may_publish_on_its_own_scopes_topics(topics: list[str] |
     ],
 )
 def test_a_scoped_token_may_not_publish_outside_its_scopes(topics: list[str]) -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
 def test_a_scope_id_with_colons_is_matched_whole() -> None:
     _check(["org:a:data:policy_data"], {"allowed_scopes": ["org:a"]})
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _check(["org:a:data:policy_data"], {"allowed_scopes": ["org"]})
 
 
@@ -164,7 +165,7 @@ def test_a_topic_two_scopes_could_own_needs_both() -> None:
     # Scope "tenant-a"'s topic "x:data:y", or scope "tenant-a:data:x"'s "y".
     topic = "tenant-a:data:x:data:y"
     for owner in ["tenant-a", "tenant-a:data:x"]:
-        with pytest.raises(Unauthorized):
+        with pytest.raises(RpcRefusedError):
             _check([topic], {"allowed_scopes": [owner]})
     _check([topic], {"allowed_scopes": ["tenant-a", "tenant-a:data:x"]})
 
@@ -176,19 +177,19 @@ def test_a_datasource_token_may_publish_on_any_topic(topics: list[str]) -> None:
 
 @pytest.mark.parametrize("topics", [[1], [None], [["policy_data"]], 5, {"a": STATS}])
 def test_topics_that_are_not_strings_are_refused(topics: object) -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
 def test_the_statistics_channel_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_common_config, "STATISTICS_ADD_CLIENT_CHANNEL", "custom_stats")
     _check(["custom_stats"], {"peer_type": "client"})
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _check([STATS], {"peer_type": "client"})
 
 
 def test_a_refusal_is_logged_with_the_topics_refused() -> None:
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         _check([STATS, A_DATA, "policy_data"], {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
@@ -204,16 +205,16 @@ def test_a_refusal_cuts_each_long_topic_refused() -> None:
     test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes.
     """
     topics = _long("policy_data/t", 300_000, 11)
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refusal:
         _check(topics, {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     _assert_cut(line, topics)
-    _assert_cut(_refusal_text(refusal), topics)
+    _assert_reason_names_no_topic(refusal, topics)
 
 
 def test_a_refusal_cuts_a_long_topic_that_is_not_a_string() -> None:
     topic = ["x" * 300_000]
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         _check([topic], {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert f"{repr(topic)[:100]}...(300004 chars)" in line
@@ -670,48 +671,63 @@ async def test_the_refused_connection_closes_with_a_reason_that_names_the_settin
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("client_publishes_off")
-async def test_a_refused_opal_client_logs_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The log of the client whose connection published the update says what to change."""
+async def test_a_refused_opal_client_logs_the_setting(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log of the client whose connection published the update says what to change.
+
+    The RPC library logs the close (``RPC connection closed (1008): <reason>``); a deployed
+    client forwards its lines to its own log.
+    """
     pubsub = _pubsub()
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
-    refused = "The server closed the pub/sub connection"
-    with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            data_updater = DataUpdater(
-                token=token,
-                pubsub_url=f"ws://{host}/ws",
-                fetch_on_connect=False,
-                data_topics=["policy_data"],
-                policy_store=MockPolicyStoreClient(),
-            )
-            await data_updater.start()
-            try:
-                await _wait_for(lambda: A_DATA in _subscribed(pubsub))
-                client = data_updater._client
-                assert client is not None
-                await asyncio.wait_for(client.wait_until_ready(), TIMEOUT)
-                with pytest.raises(RpcChannelClosedException):
-                    await client.publish(topics=[A_DATA], data={}, notifier_id=uuid4().hex)
-                await _wait_for(lambda: bool(starting_with(logs.deployed, refused)))
-            finally:
-                await data_updater.stop()
-    [line] = starting_with(logs.deployed, refused)
-    assert line["level"].name == "WARNING"
-    assert SETTING in line["message"]
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc.RPC_CLIENT")
+
+    def closes() -> list[logging.LogRecord]:
+        return [
+            record
+            for record in caplog.records
+            if record.name == "fastapi_ws_rpc.RPC_CLIENT"
+            and record.getMessage().startswith("RPC connection closed (1008)")
+        ]
+
+    async with _serving(_app(pubsub)) as host:
+        data_updater = DataUpdater(
+            token=token,
+            pubsub_url=f"ws://{host}/ws",
+            fetch_on_connect=False,
+            data_topics=["policy_data"],
+            policy_store=MockPolicyStoreClient(),
+        )
+        await data_updater.start()
+        try:
+            await _wait_for(lambda: A_DATA in _subscribed(pubsub))
+            client = data_updater._client
+            assert client is not None
+            await asyncio.wait_for(client.wait_until_ready(), TIMEOUT)
+            with pytest.raises(RpcChannelClosedException):
+                await client.publish(topics=[A_DATA], data={}, notifier_id=uuid4().hex)
+            await _wait_for(lambda: bool(closes()))
+        finally:
+            await data_updater.stop()
+    [line] = closes()
+    assert line.levelno == logging.WARNING
+    assert SETTING in line.getMessage()
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("client_publishes_off")
 async def test_the_error_and_the_log_line_name_the_topics_and_the_setting() -> None:
     publisher = _publisher(_pubsub(), peer_type="client", allowed_scopes=["tenant-a"])
-    with capture_records() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_records() as logs, pytest.raises(RpcRefusedError) as refusal:
         await publisher.publish([STATS, A_DATA], {})
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
     assert line["level"].name == "WARNING"
-    for text in (line["message"], _refusal_text(refusal)):
-        assert SETTING in text
-        assert f"['{A_DATA}']" in text
+    assert SETTING in line["message"]
+    assert f"['{A_DATA}']" in line["message"]
+    assert SETTING in refusal.value.reason
+    _assert_reason_names_no_topic(refusal, [A_DATA])
 
 
 @pytest.mark.asyncio
@@ -719,11 +735,11 @@ async def test_the_error_and_the_log_line_name_the_topics_and_the_setting() -> N
 async def test_a_refusal_on_the_tokens_own_scope_cuts_each_long_topic() -> None:
     topics = _long("tenant-a:data:t", 1000, 11)
     publisher = _publisher(_pubsub(), peer_type="client", allowed_scopes=["tenant-a"])
-    with capture_records() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_records() as logs, pytest.raises(RpcRefusedError) as refusal:
         await publisher.publish(topics, {})
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish")
     _assert_cut(line["message"], topics)
-    _assert_cut(_refusal_text(refusal), topics)
+    _assert_reason_names_no_topic(refusal, topics)
 
 
 def test_client_tokens_may_publish_in_their_own_scopes_by_default(

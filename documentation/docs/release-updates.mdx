@@ -61,7 +61,9 @@ setting must change at once.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
-  outage. The client waits before it connects again: a random time of up to a second, twice as
+  outage. A call of a method the server does not have now gets 1008 too, with the reason
+  `The requested RPC method is not available.`, and a call that fails on the server gets 1011
+  with the reason `internal error`; 0.10.0 closed both with 1000 and no reason. The client waits before it connects again: a random time of up to a second, twice as
   long after each failure that follows, at most 30 seconds after a refusal (a 1008 or 1013) and
   120 seconds after another failure. A failure is a refusal, a failed attempt to connect, or the
   close of a connection that lasted less than a minute: the client keeps counting across such

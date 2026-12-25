@@ -33,7 +33,7 @@ import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
-from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc import RpcChannel, RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from fastapi_websocket_rpc.schemas import RpcResponse
 from opal_client.config import opal_client_config
@@ -42,7 +42,6 @@ from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm, JWTClaims
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
@@ -181,11 +180,16 @@ async def _check(topics: list[str] | str, claims: object) -> None:
     await PubSub._restrict_scope_topics_to_allowed_scopes(topics, channel)
 
 
-def _refusal_text(refusal: pytest.ExceptionInfo[Unauthorized]) -> str:
-    """The text of a refusal's ``error``."""
-    detail = refusal.value.detail
-    assert isinstance(detail, dict)
-    return detail["error"]
+def _assert_reason_names_no_topic(
+    refusal: pytest.ExceptionInfo[RpcRefusedError], topics: Iterable[str]
+) -> None:
+    """The reason the peer's connection closes with fits a close frame and names no topic.
+
+    None of ``topics``: the server's own line names them.
+    """
+    reason = refusal.value.reason
+    assert len(reason.encode()) <= 123
+    assert [topic for topic in topics if topic in reason] == []
 
 
 # --- the restriction itself ---------------------------------------------------
@@ -239,14 +243,14 @@ async def test_topics_outside_every_scope_are_not_affected(topics: list[str]) ->
     ],
 )
 async def test_another_scopes_topics_are_refused(topics: list[str] | str) -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         await _check(topics, {"allowed_scopes": ["tenant-a"]})
 
 
 @pytest.mark.asyncio
 async def test_a_token_with_several_scopes_may_use_each() -> None:
     await _check([A_DATA, B_POLICY], {"allowed_scopes": ["tenant-a", "tenant-b"]})
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         await _check(
             [A_DATA, "tenant-c:data:policy_data"],
             {"allowed_scopes": ["tenant-a", "tenant-b"]},
@@ -256,9 +260,9 @@ async def test_a_token_with_several_scopes_may_use_each() -> None:
 @pytest.mark.asyncio
 async def test_a_scope_id_with_colons_is_matched_whole() -> None:
     await _check(["org:a:data:policy_data"], {"allowed_scopes": ["org:a"]})
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         await _check(["org:a:data:policy_data"], {"allowed_scopes": ["org"]})
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         await _check(["org:data:policy_data"], {"allowed_scopes": ["org:a"]})
 
 
@@ -275,14 +279,14 @@ async def test_a_scope_id_with_colons_is_matched_whole() -> None:
 )
 async def test_a_topic_two_scopes_could_own_needs_both(topic: str, owners: list[str]) -> None:
     for owner in owners:
-        with pytest.raises(Unauthorized):
+        with pytest.raises(RpcRefusedError):
             await _check([topic], {"allowed_scopes": [owner]})
     await _check([topic], {"allowed_scopes": owners})
 
 
 @pytest.mark.asyncio
 async def test_an_empty_allowed_scopes_refuses_every_scopes_topics() -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         await _check([A_POLICY], {"allowed_scopes": []})
     await _check(["policy_data"], {"allowed_scopes": []})
 
@@ -290,14 +294,14 @@ async def test_an_empty_allowed_scopes_refuses_every_scopes_topics() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claim", ["tenant-a", None, {"tenant-a": True}])
 async def test_an_allowed_scopes_claim_that_is_not_a_list_is_refused(claim: object) -> None:
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         await _check([A_POLICY], {"allowed_scopes": claim})
     assert [line for line in logs.text if "WARNING" in line and "not a list" in line]
 
 
 @pytest.mark.asyncio
 async def test_a_refusal_is_logged_with_the_topics_refused() -> None:
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         await _check([A_DATA, B_DATA], {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
@@ -311,12 +315,12 @@ async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(
     count: int, shown: int, suffix: str
 ) -> None:
     topics = _numbered("tenant-b:data:t", count)
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refusal:
         await _check(topics, {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "outside the token's scopes ['tenant-a']: [" in line
     _assert_names(line, topics, shown, suffix)
-    _assert_names(_refusal_text(refusal), topics, shown, suffix)
+    _assert_reason_names_no_topic(refusal, topics)
     assert len(line) < 1000
 
 
@@ -326,11 +330,11 @@ async def test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes(
     length: int, count: int
 ) -> None:
     topics = _long("tenant-b:data:t", length, count)
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refusal:
         await _check(topics, {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
     _assert_cut(line, topics)
-    _assert_cut(_refusal_text(refusal), topics)
+    _assert_reason_names_no_topic(refusal, topics)
 
 
 @pytest.mark.asyncio
@@ -369,7 +373,7 @@ UNSCOPED_CLAIMS = [
 def test_an_unscoped_token_may_not_use_a_scopes_topics(
     topics: list[str] | str, claims: JWTClaims
 ) -> None:
-    with pytest.raises(Unauthorized):
+    with pytest.raises(RpcRefusedError):
         _refuse_scope_topics_to_unscoped_tokens(topics, claims)
 
 
@@ -412,15 +416,15 @@ def test_a_datasource_token_or_one_with_allowed_scopes_is_left_to_the_other_chec
 def test_an_unscoped_tokens_refusal_cuts_each_long_scope_topic() -> None:
     """Each case of the cut is in test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes."""
     topics = _long("tenant-b:data:t", 300_000, 11)
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refusal:
         _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     _assert_cut(line, topics)
-    _assert_cut(_refusal_text(refusal), topics)
+    _assert_reason_names_no_topic(refusal, topics)
 
 
 def test_an_unscoped_tokens_refusal_is_logged_with_the_scope_topics() -> None:
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         _refuse_scope_topics_to_unscoped_tokens(
             ["policy_data", A_DATA, "policy:."], {"peer_type": "client"}
         )

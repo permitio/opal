@@ -12,9 +12,9 @@ subscribes to it. With authentication off nothing is checked.
 """
 
 import pytest
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.authentication.types import JWTClaims
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
@@ -22,12 +22,12 @@ from opal_server.pubsub import _refuse_server_topic_subscribes
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     _app,
+    _assert_reason_names_no_topic,
     _Peer,
     _peer,
     _publish,
     _pubsub,
     _pubsub_without_auth,
-    _refusal_text,
     _serving,
     _subscribed,
     _token,
@@ -85,7 +85,7 @@ def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
     topic: str, claims: JWTClaims
 ) -> None:
     for topics in ([topic], topic, ["policy_data", topic]):
-        with pytest.raises(Unauthorized):
+        with pytest.raises(RpcRefusedError):
             _refuse_server_topic_subscribes(topics, claims)
 
 
@@ -100,7 +100,7 @@ def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_to
     topic: str, claims: JWTClaims
 ) -> None:
     for topics in ([topic], topic, ["policy_data", topic]):
-        with pytest.raises(Unauthorized):
+        with pytest.raises(RpcRefusedError):
             _refuse_server_topic_subscribes(topics, claims)
 
 
@@ -114,13 +114,13 @@ def test_a_datasource_token_with_allowed_scopes_is_left_its_other_topics(
 def test_a_scoped_datasource_tokens_refusal_names_its_claim() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     claims = {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]}
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refused:
         _refuse_server_topic_subscribes([webhook], claims)
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert "'datasource'" in line
     assert "['tenant-a']" in line
-    assert "without an 'allowed_scopes' claim" in _refusal_text(refused)
+    assert refused.value.reason == "the token may not use opal-server's own topics"
 
 
 @pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS, ids=NOT_DATASOURCE_IDS)
@@ -146,14 +146,14 @@ def test_the_server_topics_are_the_configured_ones(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(config, key, f"custom-{key}")
     claims = {"peer_type": "client"}
     for _, key in SERVER_TOPIC_KEYS:
-        with pytest.raises(Unauthorized):
+        with pytest.raises(RpcRefusedError):
             _refuse_server_topic_subscribes([f"custom-{key}"], claims)
     _refuse_server_topic_subscribes(SERVER_TOPICS, claims)
 
 
 def test_a_refusal_is_logged_with_the_server_topics_refused() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    with capture_logs() as logs, pytest.raises(Unauthorized):
+    with capture_logs() as logs, pytest.raises(RpcRefusedError):
         _refuse_server_topic_subscribes(["policy_data", webhook], {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
@@ -164,11 +164,11 @@ def test_a_refusal_is_logged_with_the_server_topics_refused() -> None:
 
 def test_a_refusal_names_at_most_ten_of_the_topics_refused() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
+    with capture_logs() as logs, pytest.raises(RpcRefusedError) as refused:
         _refuse_server_topic_subscribes([webhook] * 12, {"peer_type": "client"})
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "(the first 10 of 12)" in line
-    assert "(the first 10 of 12)" in _refusal_text(refused)
+    _assert_reason_names_no_topic(refused, [webhook])
 
 
 # --- end to end, on the server's /ws route --------------------------------------

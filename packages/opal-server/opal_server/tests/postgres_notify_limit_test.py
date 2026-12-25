@@ -33,8 +33,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_pubsub import TopicList
-from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.config import opal_common_config
@@ -45,7 +45,6 @@ from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
-    TooBigForTheBackbone,
     json_size,
     largest_broadcast_bytes,
 )
@@ -336,8 +335,8 @@ class _Listener(_FakePeerChannel):
         self.received: list[object] = []
 
     @override
-    async def notify(self, subscription: Subscription, data: object) -> None:
-        del subscription  # what it records is the data
+    async def notify(self, topic: str, data: object) -> None:
+        del topic  # what it records is the data
         self.received.append(data)
 
 
@@ -389,12 +388,14 @@ async def test_a_ws_publish_too_big_for_notify_is_refused_before_local_delivery(
     publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), claims)
 
     with capture_records() as logs:
-        with pytest.raises(TooBigForTheBackbone) as refusal:
+        with pytest.raises(RpcRefusedError) as refusal:
             await publisher.publish([topic], _BIG)
         assert await publisher.publish([topic], _SMALL) is True
 
     assert await _delivered(pubsub, listener) == [_SMALL]
-    assert "8000" in refusal.value.detail
+    # What the peer's connection closes with.
+    assert refusal.value.code == 1008
+    assert "8000" in refusal.value.reason
     [line] = starting_with(logs.emitted, f"A data update on topics ['{topic}']")
     assert line["level"].name == "ERROR"
     assert _TOO_BIG in line["message"]

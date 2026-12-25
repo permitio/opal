@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine
     from types import TracebackType
 
-    from fastapi_websocket_pubsub import Topic
+    from fastapi_websocket_pubsub import Subscription, Topic
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_common.sources.base_policy_source import BasePolicySource
 
@@ -59,6 +59,10 @@ class BasePolicyWatcherTask:
         trigger.add_done_callback(_log_failed_trigger)
         self._webhook_tasks.append(trigger)
 
+    async def _on_webhook_message(self, subscription: Subscription, data: object) -> None:
+        """Take a message on the webhook topic; the pub/sub library passes its subscription."""
+        await self._on_webhook(subscription.topic, data)
+
     async def _listen_to_webhook_notifications(self) -> None:
         # Webhook api route can be hit randomly in all workers, so it publishes a message to
         # the webhook topic. This listener, running in the leader's context, would actually
@@ -69,7 +73,7 @@ class BasePolicyWatcherTask:
         )
         await self._pubsub_endpoint.subscribe(
             [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC],
-            self._on_webhook,
+            self._on_webhook_message,
         )
         broadcaster = self._pubsub_endpoint.broadcaster
         if broadcaster is None:

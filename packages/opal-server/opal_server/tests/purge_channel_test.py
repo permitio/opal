@@ -11,9 +11,9 @@ import redis.exceptions
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from fastapi_websocket_rpc import RpcRefusedError
 from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from opal_common.authentication.signer import JWTSigner
-from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource
@@ -200,7 +200,7 @@ def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch: pytest.Mo
 async def test_purge_channel_restriction_for_an_external_peer(
     topics: list[str], *, rejected: bool
 ) -> None:
-    expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
+    expectation = pytest.raises(RpcRefusedError) if rejected else contextlib.nullcontext()
     with expectation:
         await PubSub._reject_external_purge_channel(topics, cast(RpcChannel, object()))
 

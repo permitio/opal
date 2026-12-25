@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from threading import Lock
-from typing import TYPE_CHECKING, Annotated, override
+from typing import TYPE_CHECKING, Annotated, NoReturn, override
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
@@ -17,7 +17,11 @@ from fastapi_websocket_pubsub import (
     TopicList,
 )
 from fastapi_websocket_pubsub.event_notifier import SubscriberId, TopicLimits
-from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods, parse_topics
+from fastapi_websocket_pubsub.rpc_event_methods import (
+    NOT_TOPICS,
+    RpcEventServerMethods,
+    parse_topics,
+)
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     DeliveryLimits,
     PendingDeliveries,
@@ -89,12 +93,9 @@ class _RefusedError(RpcRefusedError):
 
     The pub/sub library closes the connection with code 1008 and the reason, and logs it. A
     websocket close takes a reason of at most 123 bytes. It goes to the peer's log: it names
-    what to change, and nothing the peer sent. ``description`` says more, for the server.
+    what to change, and nothing the peer sent. The server's own line (``log_refusal``) says
+    what was refused.
     """
-
-    def __init__(self, description: str, reason: str) -> None:
-        super().__init__(reason)
-        self.description = description
 
 
 class ClientInfo(BaseModel):
@@ -323,11 +324,6 @@ def _refuse_publishes_outside_peer_topics(topics: object, claims: JWTClaims) -> 
         statistics_channel=opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL,
     )
     raise _RefusedError(
-        description=(
-            f"This token may not publish on topics {shown_topics}: only a "
-            "datasource token without an 'allowed_scopes' claim may publish "
-            "outside a token's own scopes' topics"
-        ),
         reason=(
             _SCOPE_TOPIC_REFUSED
             if "allowed_scopes" in claims
@@ -383,10 +379,6 @@ def _refuse_large_publishes(
         max_bytes=max_bytes,
     )
     raise _RefusedError(
-        description=(
-            f"This token may publish at most {max_bytes} bytes of data; the publish "
-            f"on topics {shown_topics} has {size}"
-        ),
         reason=(
             "the publish is larger than the server's "
             f"OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES ({max_bytes})"
@@ -432,9 +424,6 @@ def _refuse_scope_topics_to_unscoped_tokens(
         peer_type=peer_type,
     )
     raise _RefusedError(
-        description=(
-            f"A token without an 'allowed_scopes' claim may not use scope topics {shown_topics}"
-        ),
         reason="the token needs an allowed_scopes claim that names the scope",
     )
 
@@ -495,10 +484,6 @@ def _refuse_server_topic_subscribes(topics: object, claims: JWTClaims) -> None:
         allowed_scopes=claims.get("allowed_scopes"),
     )
     raise _RefusedError(
-        description=(
-            f"Topics {shown_topics} are server-internal: only a datasource token "
-            "without an 'allowed_scopes' claim may subscribe to them"
-        ),
         reason=_SERVER_TOPIC_REFUSED,
     )
 
@@ -542,10 +527,6 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(topics: object, claims: JWTClai
         allowed_scopes=claims.get("allowed_scopes"),
     )
     raise _RefusedError(
-        description=(
-            f"Topics {shown_topics} belong to no scope: a token with an "
-            "'allowed_scopes' claim may subscribe only to its scopes' topics"
-        ),
         reason=_SCOPE_TOPIC_REFUSED,
     )
 
@@ -598,13 +579,123 @@ def _peer_of(websocket: WebSocket, claims: JWTClaims | HTTPException) -> str:
     return "unknown" if websocket.client is None else websocket.client.host
 
 
+def _topics_argument(topics: object) -> list[str]:
+    """The ``topics`` a ``/ws`` peer sent, as a list of strings: a list of them, one, or None.
+
+    Raises:
+        RpcRefusedError: ``topics`` is anything else.
+    """
+    if topics is None:
+        return []
+    if isinstance(topics, str):
+        return [topics]
+    if isinstance(topics, list) and all(isinstance(topic, str) for topic in topics):
+        return list(topics)
+    log_refusal(
+        "topics that are not a list of strings",
+        "Refused a pub/sub call whose topics are not a list of strings: {kind}",
+        kind=type(topics).__name__,
+    )
+    raise _RefusedError(reason=NOT_TOPICS)
+
+
+def _refuse_long_topics(topics: list[str], limit: int | None) -> None:
+    """Refuse a call that names a topic longer than ``limit`` characters; None for no limit.
+
+    The limit is ``OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH``. A subscriber gets each message with its
+    topic, and the notifier keeps every topic a peer holds, so a topic's length counts against
+    the room the publish limit leaves in a client's message and against memory.
+
+    Raises:
+        RpcRefusedError: a topic is longer than the limit.
+    """
+    if limit is None:
+        return
+    topic = next((topic for topic in topics if len(topic) > limit), None)
+    if topic is None:
+        return
+    log_refusal(
+        "OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
+        "Refused a pub/sub call naming the topic {topic}: it is {length} characters, more than "
+        "the {limit} OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH allows; closing the peer's connection",
+        topic=topic_for_log(topic),
+        length=len(topic),
+        limit=limit,
+    )
+    raise _RefusedError(
+        reason=(
+            f"a topic is longer than the server's OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH ({limit}) "
+            "allows"
+        )
+    )
+
+
+def _refuse_topics(call: str, count: int, *, what: str, limit: int, setting: str) -> NoReturn:
+    """Refuse a ``call`` that comes to ``count`` topics, where ``what`` at most ``limit``.
+
+    Args:
+        call: "subscribe", "unsubscribe" or "publish".
+        count: The topics the call comes to.
+        what: Which limit, as the log line reads it.
+        limit: The most topics the setting allows.
+        setting: The setting that sets the limit.
+
+    Raises:
+        RpcRefusedError: always.
+    """
+    log_refusal(
+        setting,
+        "Refused a pub/sub {call}: it comes to {count} topics, and {what} at most {limit} "
+        "({setting}); closing the peer's connection",
+        call=call,
+        count=count,
+        what=what,
+        limit=limit,
+        setting=setting,
+    )
+    raise _RefusedError(
+        reason=f"{count} topics are more than the server's {setting} ({limit}) allows"
+    )
+
+
 class _PeerNotifier(WebSocketRpcEventNotifier):
     """The library's notifier, which counts the messages a ``/ws`` peer left unacknowledged.
 
     The library delivers to each peer apart, holds each to its ``DeliveryLimits`` and closes a
     peer past one with code 1013. A connection that ends with messages pending counts each of
     them in ``opal_server.pubsub.notify_channel_closed``, and logs one line.
+
+    A peer that would hold more topics than ``OPAL_PUBSUB_CLIENT_MAX_TOPICS`` is refused with
+    OPAL's line and reason, which name the setting.
     """
+
+    @override
+    def _limit_held(
+        self, subscriber_id: SubscriberId, topics: TopicList, channel: RpcChannel
+    ) -> None:
+        """Refuse topics that would take the peer past ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``.
+
+        The library's check, which keeps a count of the topics each peer holds; the topics it
+        holds already count once.
+
+        Raises:
+            RpcRefusedError: the peer would hold more topics than the limit.
+        """
+        try:
+            super()._limit_held(subscriber_id, topics, channel)
+        except RpcRefusedError:
+            limit = self.topic_limits.max_topics
+            if limit is None:
+                raise
+            # Counted again only for the refusal: the peer's topics are many by now.
+            count = len(self.topics_of(subscriber_id) | set(topics))
+            _refuse_topics(
+                "subscribe",
+                count,
+                what="a peer may hold",
+                limit=limit,
+                setting="OPAL_PUBSUB_CLIENT_MAX_TOPICS",
+            )
 
     @override
     def undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
@@ -620,13 +711,15 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 class _PeerRpcMethods(RpcEventServerMethods):
     """The RPC methods a ``/ws`` peer calls, with OPAL's checks on subscribe, unsubscribe, publish.
 
-    The library refuses topics that are no list of strings, a topic longer than
-    ``OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH`` and a peer that would hold more than
-    ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``, and runs the notifier's channel restrictions. Here a call
-    may name at most ``OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`` topics, and the token's
-    rules apply: which topics it may subscribe and publish to, and how much data it may
-    publish (``max_publish_bytes``, None for no limit). With authentication off these rules
-    check nothing, as ``require_peer_type`` checks nothing.
+    Every call's topics must be a list of strings, none longer than
+    ``OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH``, and one call may name at most
+    ``OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE``; a subscribe may not take the peer past
+    ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``. These apply with authentication on or off, and run before
+    the library's own checks, so that the line and the reason name the setting. Then the token's
+    rules apply: which topics it may subscribe and publish to, and how much data it may publish
+    (``max_publish_bytes``, None for no limit). With authentication off these rules check
+    nothing, as ``require_peer_type`` checks nothing. The library runs the notifier's channel
+    restrictions.
 
     A refused call raises ``RpcRefusedError``: the library closes the peer's connection with
     code 1008 and the reason.
@@ -660,29 +753,42 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._worker_id = worker_id
 
     def _topics(self, topics: object, call: str) -> list[str]:
-        """The topics of a call, each once, once the library and the per-call limit allow them.
+        """The topics of a call, each once, once the limits on topics allow them.
+
+        Args:
+            topics: The topics, as the peer sent them.
+            call: "subscribe", "unsubscribe" or "publish"; only a subscribe is held to the
+                topics a peer may hold.
 
         Raises:
             RpcRefusedError: the topics are malformed or past a limit.
         """
-        names = parse_topics(topics, self.event_notifier.topic_limits)
-        limit = self._max_topics_per_call
-        if limit is not None and len(names) > limit:
-            setting = "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE"
-            log_refusal(
-                setting,
-                "Refused a pub/sub {call}: it names {count} topics, and one call may name at "
-                "most {limit} ({setting}); closing the peer's connection",
-                call=call,
-                count=len(names),
-                limit=limit,
-                setting=setting,
+        names = list(dict.fromkeys(_topics_argument(topics)))
+        limits = self.event_notifier.topic_limits
+        _refuse_long_topics(names, limits.max_length)
+        per_call = self._max_topics_per_call
+        if per_call is not None and len(names) > per_call:
+            _refuse_topics(
+                call,
+                len(names),
+                what=f"one {call} may name",
+                limit=per_call,
+                setting="OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
             )
-            raise _RefusedError(
-                description=f"{len(names)} topics, and one {call} may name at most {limit}",
-                reason=f"{len(names)} topics are more than the server's {setting} ({limit}) allows",
+        held = limits.max_topics
+        if call == "subscribe" and held is not None and len(names) > held:
+            # The library refuses such a call before it counts what the peer holds
+            # (_PeerNotifier._limit_held).
+            count = len(self.event_notifier.topics_of(self.subscriber_id) | set(names))
+            _refuse_topics(
+                call,
+                count,
+                what="a peer may hold",
+                limit=held,
+                setting="OPAL_PUBSUB_CLIENT_MAX_TOPICS",
             )
-        return names
+        # And the library's check of the text: an event cannot carry half of a surrogate pair.
+        return parse_topics(names)
 
     @override
     async def subscribe(self, topics: TopicList | str | None = None) -> bool:
@@ -703,10 +809,16 @@ class _PeerRpcMethods(RpcEventServerMethods):
     async def unsubscribe(self, topics: TopicList | str | None = None) -> bool:
         """Unsubscribe the peer from ``topics``, held to the topics one call may name.
 
+        Not through the library's unsubscribe, which holds a call to
+        ``OPAL_PUBSUB_CLIENT_MAX_TOPICS`` too: that setting limits the topics a peer holds. Topics
+        the peer does not hold are skipped, with one DEBUG line for the call.
+
         Raises:
             RpcRefusedError: the call is past a limit.
         """
-        return await super().unsubscribe(self._topics(topics, "unsubscribe"))
+        names = self._topics(topics, "unsubscribe")
+        await self.event_notifier.unsubscribe(self.subscriber_id, names, self.channel)
+        return True
 
     @override
     async def publish(
@@ -749,7 +861,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
                 [topic for topic in names if topic != statistics_channel], data
             )
         except (DataUpdateTooLarge, TooBigForTheBackbone) as error:
-            raise _RefusedError(description=str(error.detail), reason=str(error.detail)) from error
+            raise _RefusedError(reason=str(error.detail)) from error
         # Every topic passes the restrictions before the statistics record is published.
         await self.event_notifier.restrict(names, self.channel)
         if statistics_channel in names:
@@ -806,10 +918,6 @@ class _PeerRpcMethods(RpcEventServerMethods):
             statistics_channel=statistics_channel,
         )
         raise _RefusedError(
-            description=(
-                f"This token may not publish on topics {shown_topics}: only a datasource "
-                "token may publish updates while OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE is off"
-            ),
             reason=(
                 "client tokens may not publish updates here unless the server sets "
                 "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE=true"
@@ -1248,7 +1356,7 @@ class PubSub:
                 claim=topic_for_log(claim),
             )
             not_a_list = "the token's permitted_topics claim is not a list of topics"
-            raise _RefusedError(not_a_list, reason=not_a_list)
+            raise _RefusedError(reason=not_a_list)
         permitted = set(claim)
         topic_list = [topics] if isinstance(topics, str) else topics
         refused_topics = [topic for topic in topic_list if topic not in permitted]
@@ -1262,7 +1370,6 @@ class PubSub:
                 topics=shown_topics,
             )
             raise _RefusedError(
-                description=f"Invalid 'topics' to subscribe {shown_topics}",
                 reason="the token's permitted_topics claim does not name every topic",
             )
 
@@ -1313,11 +1420,6 @@ class PubSub:
                 topics=topics_for_log(refused_topics),
             )
             raise _RefusedError(
-                description=(
-                    f"Topic '{opal_server_config.SCOPES_PURGE_CHANNEL}' (and "
-                    "ALL_TOPICS, which would receive it) is server-internal and "
-                    "may not be published or subscribed by external peers"
-                ),
                 reason=_SERVER_TOPIC_REFUSED,
             )
 
@@ -1360,7 +1462,6 @@ class PubSub:
                 allowed_scopes=allowed_scopes,
             )
             raise _RefusedError(
-                description="The token's 'allowed_scopes' claim is not a list",
                 reason="the token's allowed_scopes claim is not a list",
             )
         topic_list = [topics] if isinstance(topics, str) else list(topics)
@@ -1379,6 +1480,5 @@ class PubSub:
                 topics=shown_topics,
             )
             raise _RefusedError(
-                description=f"Topics outside the token's scopes: {shown_topics}",
                 reason=_SCOPE_TOPIC_REFUSED,
             )
