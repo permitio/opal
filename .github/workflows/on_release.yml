@@ -4,8 +4,8 @@
 # is on Docker Hub. Nothing is published before a person approves the release in the release
 # environment, once every build passed; the publish jobs then run in the docker-hub and pypi
 # environments, which only release tags may use. Once what was published is verified, latest moves
-# to the images of a GA release, and each image gets a build provenance attestation signed by this
-# workflow.
+# to the images of a GA release, and each image and each package file gets a build provenance
+# attestation signed by this workflow.
 #
 # A version is published once. When a job failed, re-run the failed jobs: they publish the same
 # builds. A re-run of every job builds new ones, and stops where the version is already published.
@@ -698,11 +698,12 @@ jobs:
   # tested archive's, so a tag moved since cannot change what is checked: it holds exactly the
   # linux/amd64 and linux/arm64 images, each with an SLSA provenance that names this repository,
   # the release commit and the image's Dockerfile target, and an SPDX SBOM that lists
-  # opal-common. Each package file on PyPI has an attestation published by this workflow in the
-  # pypi environment.
+  # opal-common. PyPI holds exactly the sdists and wheels build-packages made, as a user gets
+  # them: each file is downloaded from PyPI, and its sha256 and the one PyPI lists are the built
+  # file's. Each has an attestation published by this workflow in the pypi environment.
   verify:
     if: github.event_name == 'release'
-    needs: [version, publish-images, publish-packages]
+    needs: [version, build-packages, publish-images, publish-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -725,6 +726,13 @@ jobs:
           pattern: digest-*
           path: ${{ runner.temp }}/digests
 
+      # The files publish-packages uploaded, by build-packages' artifact ID.
+      - name: Fetch the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-packages.outputs.packages }}
+          path: ${{ runner.temp }}/packages
+
       - name: Check each image's platforms, provenance and SBOM
         env:
           DIGESTS: ${{ runner.temp }}/digests
@@ -739,12 +747,13 @@ jobs:
           done
           exit "$code"
 
-      - name: Check each package file's PyPI attestation
+      - name: Check each package file's bytes and PyPI attestation
         env:
           PYPI_VERSION: ${{ needs.version.outputs.pypi }}
+          PACKAGES: ${{ runner.temp }}/packages
         run: >-
           .github/scripts/verify_release.py packages "$PYPI_VERSION"
-          --project opal-common --project opal-client --project opal-server
+          --project opal-common --project opal-client --project opal-server --built "$PACKAGES"
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
 
   # On a release only, after verify, so once every image and package of the version is published:
@@ -825,11 +834,12 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # No artifact-metadata: actions/attest writes a storage record only for an attestation it
+    # pushes to the registry.
     permissions:
       contents: read  # the checkout that holds the script which names the SBOM's predicate
       id-token: write  # the GitHub ID token the signing certificate is issued for
       attestations: write  # keeps each attestation with the repository
-      artifact-metadata: write  # the storage record actions/attest writes for each attestation
     strategy:
       fail-fast: false
       matrix:
@@ -915,6 +925,56 @@ jobs:
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
             --source-ref "$GITHUB_REF" --predicate-type "$predicate"
 
+  # On a release only, after verify, which found on PyPI exactly the files build-packages made: a
+  # build provenance attestation for each sdist and wheel. PyPI keeps the attestation that trusted
+  # publishing made, which PyPI's tools read; this one is kept by GitHub's attestations API, where
+  # `gh attestation verify` reads it for a file (the security page shows how). As attest-images,
+  # it runs in no environment, so its ID token uploads nothing to PyPI, and no job but notify
+  # waits for it: re-running the failed jobs while the packages artifact is kept (14 days) signs
+  # what was published.
+  attest-packages:
+    if: github.event_name == 'release'
+    needs: [build-packages, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write  # the GitHub ID token the signing certificate is issued for
+      attestations: write  # keeps the attestation with the repository
+    steps:
+      # The files verify compared with PyPI's, by build-packages' artifact ID.
+      - name: Fetch the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-packages.outputs.packages }}
+          path: ${{ runner.temp }}/packages
+
+      # One attestation whose subjects are every sdist and wheel, each by its sha256.
+      - name: Attest the packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/packages/opal-*/dist/*
+
+      # The check the security page gives, for each file: an attestation of this repository,
+      # signed by this workflow from the release's tag, for exactly the file's bytes.
+      - name: Check the attestations through GitHub's API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ runner.temp }}/packages
+        run: |
+          shopt -s nullglob
+          files=("$PACKAGES"/opal-*/dist/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no package file in $PACKAGES; nothing was checked"
+            exit 1
+          fi
+          code=0
+          for file in "${files[@]}"; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
+              --source-ref "$GITHUB_REF" || code=1
+          done
+          exit "$code"
+
   # On a release, once every job above has ended, whatever its result: a notice to the R&D Slack
   # channel. It announces the release when every job passed; otherwise it says the release did not
   # finish and names each job that failed, was cancelled or did not run. publish-job names both jobs
@@ -934,6 +994,7 @@ jobs:
       - verify
       - move-latest
       - attest-images
+      - attest-packages
     if: ${{ always() && github.event_name == 'release' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -968,7 +1029,8 @@ jobs:
                 { "job": "publish-packages", "when-failed": "The images are on Docker Hub. Run the failed jobs again: they publish the same builds." },
                 { "job": "verify", "when-failed": "`latest` did not move to this version." },
                 { "job": "move-latest", "when-failed": "The version is out, but `latest` may point to the one before it." },
-                { "job": "attest-images", "when-failed": "The version is out, but some images may have no attestation." }
+                { "job": "attest-images", "when-failed": "The version is out, but some images may have no attestation." },
+                { "job": "attest-packages", "when-failed": "The version is out, but its package files may have no GitHub attestation." }
               ]
             }
 

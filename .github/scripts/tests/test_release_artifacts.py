@@ -67,6 +67,14 @@ CONSUMERS = {
             "build-packages",
             ["${{ needs.build-packages.outputs.packages }}"],
         ),
+        "verify": (
+            "build-packages",
+            ["${{ needs.build-packages.outputs.packages }}"],
+        ),
+        "attest-packages": (
+            "build-packages",
+            ["${{ needs.build-packages.outputs.packages }}"],
+        ),
     },
     "rebuild_images.yml": {
         "test": (
@@ -89,9 +97,14 @@ BUILD_CASES = [(file_name, job_id) for file_name, builds in BUILDS.items() for j
 
 @pytest.mark.parametrize(("file_name", "job_id"), CASES)
 def test_downloads_what_its_build_uploaded_by_id(file_name: str, job_id: str) -> None:
+    """Every download but verify's of the pushed digests, which goes by pattern, is a build's."""
     job = load(file_name)["jobs"][job_id]
     build, expected = CONSUMERS[file_name][job_id]
-    (download,) = steps_using(job, "actions/download-artifact")
+    (download,) = [
+        step
+        for step in steps_using(job, "actions/download-artifact")
+        if not str(step["with"].get("pattern", "")).startswith("digest-")
+    ]
 
     assert build in needs_of(job)
     assert "name" not in download["with"]

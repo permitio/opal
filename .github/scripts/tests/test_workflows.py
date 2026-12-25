@@ -82,7 +82,8 @@ WRITE_PERMISSIONS = {
     ("on_release.yml", "move-latest", "id-token"),
     ("on_release.yml", "attest-images", "id-token"),
     ("on_release.yml", "attest-images", "attestations"),
-    ("on_release.yml", "attest-images", "artifact-metadata"),
+    ("on_release.yml", "attest-packages", "id-token"),
+    ("on_release.yml", "attest-packages", "attestations"),
     ("rebuild_images.yml", "publish", "id-token"),
     ("rebuild_images.yml", "attest-images", "id-token"),
     ("rebuild_images.yml", "attest-images", "attestations"),
@@ -1811,7 +1812,15 @@ class TestRelease:
         "publish-packages": "pypi",
     }
     RELEASE_ONLY = frozenset(
-        {"approve", "publish-images", "publish-packages", "verify", "move-latest", "attest-images"}
+        {
+            "approve",
+            "publish-images",
+            "publish-packages",
+            "verify",
+            "move-latest",
+            "attest-images",
+            "attest-packages",
+        }
     )
 
     @pytest.fixture
@@ -1971,6 +1980,24 @@ class TestRelease:
         for project in PACKAGE_NAMES:
             assert f"--project {project}" in runs
 
+    def test_verify_compares_pypi_with_the_files_publish_uploaded(
+        self, jobs: dict[str, Job]
+    ) -> None:
+        """The packages' artifact, by build-packages' ID, is what the bytes on PyPI must match."""
+        job = jobs["verify"]
+        (download,) = [
+            map_of(step, "with")
+            for step in steps_of(job)
+            if uses_of(step).startswith("actions/download-artifact@")
+            and "artifact-ids" in map_of(step, "with")
+        ]
+        (check,) = [step for step in steps_of(job) if "verify_release.py packages" in run_of(step)]
+
+        assert "build-packages" in needs_of(job)
+        assert download["artifact-ids"] == "${{ needs.build-packages.outputs.packages }}"
+        assert map_of(check, "env")["PACKAGES"] == download["path"]
+        assert '--built "$PACKAGES"' in run_of(check)
+
     def test_the_digest_each_image_was_pushed_as_reaches_verify(self, jobs: dict[str, Job]) -> None:
         (upload,) = [
             step
@@ -1981,6 +2008,7 @@ class TestRelease:
             step
             for step in steps_of(jobs["verify"])
             if uses_of(step).startswith("actions/download-artifact@")
+            and "pattern" in map_of(step, "with")
         ]
 
         assert map_of(upload, "with")["name"] == "digest-${{ matrix.name }}"

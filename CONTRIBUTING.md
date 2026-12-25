@@ -270,8 +270,8 @@ The `on_release.yml` workflow then:
 3. Waits for a person from R&D or a maintainer to approve the release (the `release`
    environment). Nothing is published before that approval.
 4. Publishes the images to Docker Hub and the packages to PyPI, then verifies the published
-   digests, moves the images' `latest` tag when this is the latest final release, and attests the
-   images.
+   digests and the bytes of each package file PyPI serves, moves the images' `latest` tag when
+   this is the latest final release, and attests the images and the package files.
 
 When a job fails, use "Re-run failed jobs" within 14 days: it publishes the same builds. "Re-run
 all jobs" builds new ones, and stops at a version that is already published: release a new version

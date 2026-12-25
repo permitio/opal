@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check what a release published.
 
-Each image's provenance and SBOM, and each package file's PyPI attestation, are checked.
+Each image's provenance and SBOM, and each package file's bytes and PyPI attestation, are checked.
 
 ``verify_release.py image <repository>@sha256:<digest> --target <target> --commit <sha>
 --repository <owner/name>`` reads the image index that was tested and pushed, by its digest,
@@ -10,20 +10,22 @@ linux/amd64 and linux/arm64 images (besides their attestations), and each carrie
 provenance that names the repository as its source, exactly the commit as its revision, and
 exactly the Dockerfile target, and an SPDX SBOM that lists opal-common.
 
-``verify_release.py packages <version> --project <name>... --repository <owner/name>
---workflow <file> --environment <name>`` lists each project's files of that version with PyPI's
-JSON API and reads each file's provenance from PyPI's integrity API. It passes when every file
-has an attestation bundle published by GitHub from that repository, workflow and environment, as
-trusted publishing makes. It checks who published each file, not the file's bytes: a file left
-on PyPI by an earlier upload of the same version from the same workflow passes too.
+``verify_release.py packages <version> --project <name>... --built <folder> --repository
+<owner/name> --workflow <file> --environment <name>`` lists each project's files of that version
+with PyPI's JSON API, downloads each one from PyPI, and reads its provenance from PyPI's integrity
+API. It passes when PyPI holds exactly the files the release built, the ones under
+``<folder>/<project>/dist/``, each with the sha256 of the built file both in PyPI's JSON and in
+the bytes PyPI serves, and when every file has an attestation bundle published by GitHub from
+that repository, workflow and environment, as trusted publishing makes.
 
-Exit codes: 0 when everything checked passes; 1 when an attestation is missing or names something
-else; 2 when the check did not run: wrong arguments, a tool that is missing or fails or times
-out, an HTTP answer other than 200 and 404, or an answer that is not what the registry or PyPI
-sends.
+Exit codes: 0 when everything checked passes; 1 when a file or an attestation is missing, or names
+or holds something else; 2 when the check did not run: wrong arguments, no built files, a tool
+that is missing or fails or times out, an HTTP answer other than 200 and 404, or an answer that is
+not what the registry or PyPI sends.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -36,6 +38,8 @@ from typing import Any
 PLATFORMS = {"linux/amd64", "linux/arm64"}
 SBOM_PACKAGE = "opal-common"
 PYPI = "https://pypi.org"
+# Where PyPI's JSON says its files are served from; a file anywhere else is not downloaded.
+PYPI_FILES = "https://files.pythonhosted.org/"
 TIMEOUT_SECONDS = 120
 # curl's own limits stay inside TIMEOUT_SECONDS: each try at most 30 s, all of them 90 s.
 CURL_LIMITS = ["--max-time", "30", "--retry", "2", "--retry-max-time", "90"]
@@ -224,8 +228,8 @@ def check_image(image: str, target: str, commit: str, repository: str) -> list[s
     return problems
 
 
-def fetch_json(url: str) -> object | None:
-    """Fetch a URL with GET and decode its JSON body.
+def fetch(url: str) -> bytes | None:
+    """Fetch a URL with GET and return its body.
 
     The body goes to a file, which curl empties before each retry; on stdout a retried answer's
     body would stay in front of the next one's.
@@ -234,10 +238,10 @@ def fetch_json(url: str) -> object | None:
         url: The URL to fetch. It must be https.
 
     Returns:
-        The decoded body, or None when the answer is 404.
+        The body, or None when the answer is 404.
 
     Raises:
-        NotRunError: curl fails, the answer is neither 200 nor 404, or a 200 answer is not JSON.
+        NotRunError: curl fails, or the answer is neither 200 nor 404.
     """
     with tempfile.NamedTemporaryFile(prefix="verify-release-", delete_on_close=False) as body_file:
         body_file.close()
@@ -268,6 +272,24 @@ def fetch_json(url: str) -> object | None:
     if status != "200":
         message = f"{url} answered HTTP {status}"
         raise NotRunError(message)
+    return body
+
+
+def fetch_json(url: str) -> object | None:
+    """Fetch a URL with GET and decode its JSON body.
+
+    Args:
+        url: The URL to fetch. It must be https.
+
+    Returns:
+        The decoded body, or None when the answer is 404.
+
+    Raises:
+        NotRunError: curl fails, the answer is neither 200 nor 404, or a 200 answer is not JSON.
+    """
+    body = fetch(url)
+    if body is None:
+        return None
     try:
         return json.loads(body)
     except ValueError as e:
@@ -275,37 +297,126 @@ def fetch_json(url: str) -> object | None:
         raise NotRunError(message) from e
 
 
-def check_package(project: str, version: str, publisher: dict[str, str]) -> list[str]:
+def built_files(built: Path, project: str) -> dict[str, str]:
+    """Return the sha256 of each file the release built for a project, by file name.
+
+    Args:
+        built: The folder that holds each project's built files under ``<project>/dist/``.
+        project: The PyPI project name.
+
+    Returns:
+        The hex sha256 of each file, keyed by its name.
+
+    Raises:
+        NotRunError: The project's folder holds no file.
+    """
+    folder = built / project / "dist"
+    paths = sorted(path for path in folder.glob("*") if path.is_file())
+    if not paths:
+        message = f"no built file of {project} in {folder}"
+        raise NotRunError(message)
+    digests: dict[str, str] = {}
+    for path in paths:
+        with path.open("rb") as file:
+            digests[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
+    return digests
+
+
+def served_files(release: object, project: str, version: str) -> dict[str, tuple[str, str]]:
+    """Return the URL and the listed sha256 of each file in PyPI's JSON for a version.
+
+    Args:
+        release: PyPI's JSON for the version.
+        project: The PyPI project name, for the messages.
+        version: The version, for the messages.
+
+    Returns:
+        Each file's URL and the hex sha256 PyPI lists for it, keyed by its name.
+
+    Raises:
+        NotRunError: The JSON is not PyPI's, or names a file that PyPI does not serve.
+    """
+    urls = release.get("urls") if isinstance(release, dict) else None
+    if not isinstance(urls, list):
+        message = f"PyPI's JSON for {project} {version} lists no files"
+        raise NotRunError(message)
+    files: dict[str, tuple[str, str]] = {}
+    for entry in urls:
+        try:
+            filename, url, listed = entry["filename"], entry["url"], entry["digests"]["sha256"]
+        except (KeyError, TypeError) as e:
+            message = f"PyPI's JSON for {project} {version} lists no files: {e!r}"
+            raise NotRunError(message) from e
+        if not isinstance(filename, str) or not isinstance(listed, str):
+            message = f"PyPI's JSON for {project} {version} lists no files: {entry!r}"
+            raise NotRunError(message)
+        if not isinstance(url, str) or not url.startswith(PYPI_FILES):
+            message = f"PyPI's JSON serves {filename} from {url!r}, not from {PYPI_FILES}"
+            raise NotRunError(message)
+        files[filename] = (url, listed)
+    return files
+
+
+def byte_problems(served: dict[str, tuple[str, str]], built: dict[str, str]) -> list[str]:
+    """Return how the files PyPI serves differ from the ones the release built.
+
+    Each file that both hold is downloaded from PyPI and hashed.
+
+    Args:
+        served: Each file's URL and listed sha256 in PyPI's JSON, keyed by its name.
+        built: The sha256 of each built file, keyed by its name.
+
+    Returns:
+        The problems found; empty when PyPI serves exactly the built files.
+
+    Raises:
+        NotRunError: A file cannot be downloaded.
+    """
+    missing = sorted(built.keys() - served.keys())
+    extra = sorted(served.keys() - built.keys())
+    problems = [f"{name}: built by this run, not on PyPI" for name in missing]
+    problems += [f"{name}: on PyPI, not built by this run" for name in extra]
+    for name in sorted(served.keys() & built.keys()):
+        url, listed = served[name]
+        if listed != built[name]:
+            problems.append(f"{name}: PyPI lists sha256 {listed}, this run built {built[name]}")
+        body = fetch(url)
+        if body is None:
+            problems.append(f"{name}: PyPI does not serve it (HTTP 404 from {url})")
+            continue
+        downloaded = hashlib.sha256(body).hexdigest()
+        if downloaded != built[name]:
+            problems.append(
+                f"{name}: PyPI serves sha256 {downloaded}, this run built {built[name]}"
+            )
+    return problems
+
+
+def check_package(project: str, version: str, built: Path, publisher: dict[str, str]) -> list[str]:
     """Return the problems with one project's files of a version.
 
     Args:
         project: The PyPI project name.
         version: The version whose files are checked.
+        built: The folder that holds each project's built files under ``<project>/dist/``.
         publisher: The publisher fields that one attestation bundle must carry.
 
     Returns:
         The problems found; empty when there are none.
 
     Raises:
-        NotRunError: PyPI cannot be read, or answers in an unexpected shape.
+        NotRunError: PyPI cannot be read, answers in an unexpected shape, or no file was built.
     """
+    expected = built_files(built, project)
     quoted = urllib.parse.quote(project)
     release = fetch_json(f"{PYPI}/pypi/{quoted}/{urllib.parse.quote(version)}/json")
     if release is None:
         return [f"{project} {version}: not on PyPI (HTTP 404); is it published?"]
-    urls = release.get("urls") if isinstance(release, dict) else None
-    if not isinstance(urls, list):
-        message = f"PyPI's JSON for {project} {version} lists no files"
-        raise NotRunError(message)
-    try:
-        files = [entry["filename"] for entry in urls]
-    except (KeyError, TypeError) as e:
-        message = f"PyPI's JSON for {project} {version} lists no files: {e!r}"
-        raise NotRunError(message) from e
-    if not files:
+    served = served_files(release, project, version)
+    if not served:
         return [f"{project} {version}: PyPI lists no files"]
-    problems: list[str] = []
-    for filename in files:
+    problems = byte_problems(served, expected)
+    for filename in served:
         url = (
             f"{PYPI}/integrity/{quoted}/{urllib.parse.quote(version)}/"
             f"{urllib.parse.quote(filename)}/provenance"
@@ -348,9 +459,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     image.add_argument("--target", required=True)
     image.add_argument("--commit", required=True)
     image.add_argument("--repository", required=True)
-    packages = commands.add_parser("packages", help="the packages' PyPI attestations")
+    packages = commands.add_parser("packages", help="the packages' bytes and PyPI attestations")
     packages.add_argument("version")
     packages.add_argument("--project", action="append", required=True)
+    packages.add_argument(
+        "--built",
+        type=Path,
+        required=True,
+        help="the folder with each project's built files under <project>/dist/",
+    )
     packages.add_argument("--repository", required=True)
     packages.add_argument("--workflow", required=True)
     packages.add_argument("--environment", required=True)
@@ -386,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             problems = []
             for project in args.project:
-                problems += check_package(project, args.version, publisher)
+                problems += check_package(project, args.version, args.built, publisher)
     except NotRunError as e:
         sys.stdout.write(f"verify-release: {what}: DID NOT RUN: {e}\n")
         return 2

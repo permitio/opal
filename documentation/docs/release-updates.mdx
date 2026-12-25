@@ -176,6 +176,13 @@ and confirm a policy change reaches the client.
   its router's startup handlers itself, such as a parent app that mounts it, now starts nothing
   that way: enter `app.router.lifespan_context(app)` instead.
 
+#### Package attestations
+
+- **Each sdist and wheel on PyPI has a signed build provenance attestation**, as each image has
+  since 0.10.0, so `gh attestation verify` checks a package file too. Before it signs them, the
+  release downloads every file back from PyPI and checks that its bytes are the ones it built and
+  tested. See [The packages](/overview/security#the-packages).
+
 #### Fixed
 
 - **Cedar: a policy file with a space in its name stays loaded after a full policy update.**
