@@ -38,10 +38,11 @@
 #   image-opal-client-standalone  the same on permitio/opal-client-standalone:latest
 #   image-opal-client-cedar       the same on permitio/opal-client-cedar:latest
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
-#                      permitio/opal-client-cedar was built from, which has no crate list inside
-#                      it: docker/cedar-agent/source.toml names its tag and commit, git ls-remote
-#                      checks that the tag points to that commit, and the lock is fetched at that
-#                      commit from raw.githubusercontent.com, as image_gate.py fetches it
+#                      permitio/opal-client-cedar was built from, which had no crate list inside
+#                      it before 0.3.0: docker/cedar-agent/source.toml names its tag and commit,
+#                      git ls-remote checks that the tag points to that commit, and the lock is
+#                      fetched at that commit from raw.githubusercontent.com, as image_gate.py
+#                      fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
 #                      the log prints their count only, and the Slack message lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository

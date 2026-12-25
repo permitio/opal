@@ -234,8 +234,8 @@ USER opal
 # Extract the Cedar Agent binary from the existing image
 # CEDAR AGENT DOWNLOAD STAGE -----------------------
 # Stage to locate and extract the cedar-agent binary. Pinned by digest (the multi-arch index of
-# permitio/cedar-agent:0.2.2); change it with the tag.
-FROM permitio/cedar-agent:0.2.2@sha256:2a7713bce95220eb2ad870ba311f1ae8a4d6e607d13720747d75b96cb0c551ca AS cedar-extractor
+# permitio/cedar-agent:0.3.0); change it with the tag.
+FROM permitio/cedar-agent:0.3.0@sha256:63f5ddd3e9bf2ccb6bde1c76742496583b144ca865064aa778b1162461f3d4ee AS cedar-extractor
 
 FROM client-standalone AS client-cedar
 

@@ -1,6 +1,6 @@
 import json
 from typing import cast, override
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 import aiohttp
 from aiofiles.threadpool.text import (
@@ -29,6 +29,16 @@ from opal_common.schemas.policy import (
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.start_refusal import refuse_to_start
 from tenacity import retry
+
+
+def _policy_path(policy_id: str) -> str:
+    """The policy id as one segment of a URL path, which cedar-agent decodes back to the id.
+
+    Every character but letters, digits and ``_.-~`` is percent-encoded: ``/`` too, as the id is
+    one segment, and a space as ``%20``. In a path, ``+`` is a plus sign and not a space, so
+    cedar-agent would store ``a b.cedar`` sent as ``a+b.cedar`` under the id ``a+b.cedar``.
+    """
+    return quote(policy_id, safe="")
 
 
 def _raise_if_refused(policy_ids: list[str]) -> None:
@@ -117,7 +127,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             try:
                 headers = await self._get_auth_headers()
                 async with session.put(
-                    f"{self._cedar_url}/policies/{quote_plus(policy_id)}",
+                    f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
                     json={
                         "content": policy_code,
                     },
@@ -146,12 +156,15 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers = await self._get_auth_headers()
 
                 async with session.get(
-                    f"{self._cedar_url}/policies/{quote_plus(policy_id)}",
+                    f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
                     headers=headers,
                 ) as cedar_response:
+                    if cedar_response.status == status.HTTP_404_NOT_FOUND:
+                        return None
+                    await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                     result = await cedar_response.json()
-                    # read as from OPA's reply: the module's text in result.raw
-                    return cast("str | None", result.get("result", {}).get("raw", None))
+                    # cedar-agent answers with the policy, {"id": ..., "content": ...}
+                    return cast("str | None", result.get("content"))
             except aiohttp.ClientError as e:
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
@@ -196,7 +209,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers = await self._get_auth_headers()
 
                 async with session.delete(
-                    f"{self._cedar_url}/policies/{quote_plus(policy_id)}",
+                    f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
                     headers=headers,
                 ) as cedar_response:
                     return await proxy_response_unless_invalid(

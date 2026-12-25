@@ -15,7 +15,7 @@ from typing import (
     cast,
     override,
 )
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp
 import jsonpatch
@@ -82,6 +82,16 @@ class _OAuthToken(TypedDict):
     expires: float
     #: Whether the OAuth server did not say how long the token is valid.
     is_lifetime_assumed: bool
+
+
+def _policy_path(policy_id: str) -> str:
+    """The policy module id as the end of a URL path, which OPA decodes back to the id.
+
+    Every character but letters, digits, ``_.-~`` and ``/`` is percent-encoded. Unencoded, a ``?``
+    or a ``#`` would start the query or the fragment and cut the id there, and a ``%`` with two
+    hex digits after it (``a%20b.rego``) would reach OPA as the character they encode.
+    """
+    return quote(policy_id, safe="/")
 
 
 def should_ignore_path(path: str, ignore_paths: list[str]) -> bool:
@@ -878,7 +888,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers = await self._get_auth_headers()
 
                 async with session.put(
-                    f"{self._opa_url}/policies/{policy_id}",
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
                     data=_request_body(policy_code),
                     headers={"content-type": "text/plain", **headers},
                     **self._ssl_context_kwargs,
@@ -904,7 +914,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers = await self._get_auth_headers()
 
                 async with session.get(
-                    f"{self._opa_url}/policies/{policy_id}",
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:
@@ -953,7 +963,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 headers = await self._get_auth_headers()
 
                 async with session.delete(
-                    f"{self._opa_url}/policies/{policy_id}",
+                    f"{self._opa_url}/policies/{_policy_path(policy_id)}",
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:

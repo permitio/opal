@@ -133,6 +133,40 @@ and confirm a policy change reaches the client.
 
 ---
 
+## OPAL - 0.10.1
+
+#### cedar-agent 0.3.0
+
+- **The `permitio/opal-client-cedar` image ships cedar-agent 0.3.0**, where 0.10.0 shipped 0.2.2.
+  It moves from Cedar 2.5 to Cedar 4.16, and refuses policies, data and settings that 0.2.2
+  accepted or ignored: among them two entities with the same `uid` and different contents, a
+  `uid` written as a string, a record with the same key twice, an attribute named `is` that is
+  not in quotes, and a `CEDAR_AGENT_*` variable with an invalid value. With a schema that has
+  action groups, and for `==` between two IP ranges, decisions can change. Before you upgrade,
+  load your own policies and data into the new image. See
+  [cedar-agent 0.3.0](/tutorials/cedar#cedar-agent-030) for what to check.
+- **When the agent does not enforce its token, opal-client no longer lists the other
+  `CEDAR_AGENT_*` variables that are set.** cedar-agent 0.3.0 does not start with an invalid one,
+  where 0.2.2 ignored them all, the token included, and opal-client logs the agent's reason. See
+  [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
+
+#### Fixed
+
+- **Cedar: a policy file with a space in its name stays loaded after a full policy update.**
+  opal-client wrote the name into the URL with `+` for the space, and in a URL path a `+` is a
+  plus sign, so cedar-agent stored `a b.cedar` as `a+b.cedar`. The full update then deleted it,
+  as a policy that the repository does not have, right after it was written, so the policies in
+  such a file were not in force. Every cedar-agent version was affected. In an agent of your own, a
+  policy that an earlier version stored as `a+b.cedar` is deleted by the first full update, which
+  stores it as `a b.cedar`.
+- **OPA: a policy file with `?`, `#`, or `%` and two hex digits in its name is stored under its
+  name.** opal-client put the name into the URL as it was, so OPA stored `what?now.rego` as
+  `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
+- **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
+  with that id. It read the agent's answer as OPA's, and always returned `None`.
+
+---
+
 ## OPAL - 0.10.0
 
 OPAL 0.10.0 refuses more by default, fetches scope sources with git only, runs on Python 3.14 and

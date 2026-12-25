@@ -2,8 +2,7 @@
 
 With ``"authentication": "token"`` the client gives cedar-agent its token in
 CEDAR_AGENT_AUTHENTICATION. An agent that does not apply it (older than
-0.1.4, or one that dropped its CEDAR_AGENT_* variables because one did not
-parse) would serve anyone. Once the agent reports healthy, the client sends
+0.1.4) would serve anyone. Once the agent reports healthy, the client sends
 one request without the token; unless it is refused (401 or 403), the client
 logs an ERROR that names the cause, stops the agent and does not start
 anything that depends on it. An agent that refuses the request starts as
@@ -86,7 +85,6 @@ def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[...,
         port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
         monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}")
-        monkeypatch.setenv("CEDAR_AGENT_LOG_LEVEL", "not-a-level")
         options = CedarServerOptions(
             authentication="token",
             authentication_token=token,
@@ -142,7 +140,6 @@ async def test_an_agent_that_ignores_its_token_is_stopped(
     errors = [line for line in logs.text if "ERROR" in line and "token" in line]
     assert len(errors) == 1
     assert "CEDAR_AGENT_AUTHENTICATION" in errors[0]
-    assert "CEDAR_AGENT_LOG_LEVEL" in errors[0]
     assert TOKEN not in logs.combined
 
 

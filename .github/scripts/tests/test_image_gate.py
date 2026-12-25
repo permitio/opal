@@ -802,8 +802,8 @@ def test_an_image_named_twice_stops_the_gate(gate: Gate) -> None:
     assert gate.logged("docker") == []
 
 
-# The Cedar image's cedar-agent binary has no crate list inside it, so neither scanner sees its
-# Rust crates; the gate scans the Cargo.lock it was built from.
+# The Cedar image's cedar-agent binary had no crate list inside it before 0.3.0, so neither scanner
+# saw its Rust crates; the gate scans the Cargo.lock it was built from.
 
 HASHBROWN = trivy("CVE-2026-8", "high", "0.15.1", package="hashbrown", version="0.15.0")
 
