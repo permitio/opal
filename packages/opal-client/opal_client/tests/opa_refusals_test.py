@@ -1,0 +1,129 @@
+"""Which calls opal-client makes to OPA again.
+
+A call that OPA refuses (a 4xx status but 401, 408, 425 and 429) is made once: OPA would refuse it
+again, as it does bad data or a policy that does not compile. One that did not reach OPA, that it
+could not serve then, or that it answered with 401 is made again, as OPAL_POLICY_STORE_CONN_RETRY
+says: the next attempt takes a new OAuth token if the old one has expired meanwhile.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from opal_client.config import opal_client_config
+from opal_client.policy_store.opa_client import OpaClient
+from opal_common.http_utils import UnexpectedStatusError
+from opal_common.schemas.policy import DataModule, PolicyBundle
+from tenacity import RetryError
+
+
+class _Opa:
+    """Answers every request with ``status``, and records them."""
+
+    def __init__(self) -> None:
+        self.status = 400
+        self.requests: list[str] = []
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._answer)
+        self.server = TestServer(app)
+
+    def url(self) -> str:
+        return str(self.server.make_url("")).rstrip("/")
+
+    async def _answer(self, request: web.Request) -> web.Response:
+        self.requests.append(f"{request.method} {request.path}")
+        return web.json_response(
+            {"code": "refused", "message": "OPA does not take this request"}, status=self.status
+        )
+
+
+@pytest_asyncio.fixture
+async def opa() -> AsyncIterator[_Opa]:
+    stand_in = _Opa()
+    async with stand_in.server:
+        yield stand_in
+
+
+@pytest.fixture
+def no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skips the waits between attempts, which the client fixes when it is imported."""
+    real_sleep = asyncio.sleep
+
+    async def no_wait(_delay: float, *_args: object, **_kwargs: object) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+
+
+def _commit_of_a_data_file() -> PolicyBundle:
+    return PolicyBundle(
+        manifest=["users/data.json"],
+        hash="2",
+        old_hash="1",
+        data_modules=[DataModule(path="users", data='{"bob": "viewer"}')],
+        policy_modules=[],
+    )
+
+
+#: Each call of the client to OPA whose answer it checks.
+CALLS: dict[str, Callable[[OpaClient], Awaitable[object]]] = {
+    "set_policy": lambda store: store.set_policy("app.rego", "package app"),
+    "delete_policy": lambda store: store.delete_policy("app.rego"),
+    "get_policies": lambda store: store.get_policies(),
+    "set_policy_data": lambda store: store.set_policy_data({"bob": "viewer"}, path="/users"),
+    "patch_policy_data": lambda store: store.patch_policy_data(
+        [{"op": "add", "path": "/bob", "value": "viewer"}], path="/users"
+    ),
+    "delete_policy_data": lambda store: store.delete_policy_data("/users"),
+    "set_policies-data-file": lambda store: store.set_policies(_commit_of_a_data_file()),
+}
+
+#: The statuses that are an answer to a call: a policy that does not compile, a module that
+#: another one needs, or there is no such module or data.
+_ANSWERS = {
+    ("set_policy", 400),
+    ("delete_policy", 400),
+    ("delete_policy", 404),
+    ("delete_policy_data", 404),
+}
+
+REFUSALS = [
+    (call, status)
+    for call in CALLS
+    for status in (400, 403, 404, 409, 413, 422)
+    if (call, status) not in _ANSWERS
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("call", "status"), REFUSALS)
+async def test_a_call_that_opa_refuses_is_made_once(opa: _Opa, call: str, status: int) -> None:
+    """Mutation: with tenacity's default, which retries every error, it is made twice."""
+    opa.status = status
+
+    with pytest.raises(UnexpectedStatusError) as refused:
+        await CALLS[call](OpaClient(opa.url()))
+
+    assert refused.value.status == status
+    assert len(opa.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", CALLS)
+@pytest.mark.parametrize("status", [401, 429, 503])
+@pytest.mark.usefixtures("no_waits")
+async def test_a_call_that_opa_cannot_serve_now_is_made_again(
+    opa: _Opa, call: str, status: int
+) -> None:
+    opa.status = status
+
+    with pytest.raises(RetryError) as failed:
+        await CALLS[call](OpaClient(opa.url()))
+
+    last = failed.value.last_attempt.exception()
+    assert isinstance(last, UnexpectedStatusError)
+    assert last.status == status
+    assert len(opa.requests) == opal_client_config.POLICY_STORE_CONN_RETRY.attempts

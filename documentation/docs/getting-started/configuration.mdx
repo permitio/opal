@@ -1666,6 +1666,8 @@ The authentication method for connecting to the policy store. Options: `none`, `
 
 The client does not start while a setting the method needs is unset.
 
+With `token` or `oauth`, the requests to the policy store take no credentials from `~/.netrc` (or the file `NETRC` names), which aiohttp would refuse to send beside the token: before 0.10.1, an entry for the store's host, or a `default` entry, made every request fail. They go through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials from its URL or `~/.netrc`. With `none` or `tls`, the requests still carry the `~/.netrc` credentials for the store's host, as HTTP Basic credentials. The policy bundle the client fetches from the server takes none from `~/.netrc` either, since it carries `OPAL_CLIENT_TOKEN`.
+
 #### OPAL_POLICY_STORE_AUTH_TOKEN
 
 Default: `None`
@@ -1681,6 +1683,8 @@ The authentication server OPAL client will use to authenticate against for retri
 The server answers with a JSON object that has the token as `access_token`, and the seconds it is valid as `expires_in`. The client gets a new token shortly before that time is over. Without `expires_in`, it uses a token for 60 seconds, and when OPA answers 401 to it sooner, it gets a new one and sends the request once more.
 
 The client sends `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID` and `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET` as HTTP Basic credentials, and no credentials from `~/.netrc` (or the file `NETRC` names). The request goes through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials from its URL or `~/.netrc`.
+
+A token request that the server refuses (a 4xx status other than 408, 425 and 429, such as 400 or 401 for credentials it does not take) is made once, and so is the request to OPA that needed the token. One that did not reach the server, or that it could not serve then, is made again as [`OPAL_POLICY_STORE_CONN_RETRY`](#opal_policy_store_conn_retry) says.
 
 #### OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID
 
@@ -1742,7 +1746,7 @@ _Added in OPAL v0.7.8_
 
 Default: `{"wait_strategy": "fixed", "wait_time": 2, "attempts": 2}`
 
-Retry options when connecting to the policy store (i.e., the agent that handles the policy, e.g., OPA). Keys: `wait_strategy` (`fixed`, `exponential` or `random_exponential`), `wait_time` in seconds, `attempts`, and `max_wait`, the most to wait between attempts with an exponential strategy (no limit by default). With Cedar, a request that cedar-agent refuses (a 4xx status other than 408, 425 and 429, such as 400 for data it cannot load) is made once: it would be refused again.
+Retry options when connecting to the policy store (i.e., the agent that handles the policy, e.g., OPA). Keys: `wait_strategy` (`fixed`, `exponential` or `random_exponential`), `wait_time` in seconds, `attempts`, and `max_wait`, the most to wait between attempts with an exponential strategy (no limit by default). A request that the policy store refuses is made once: it would be refused again. For cedar-agent, that is a 4xx status other than 408, 425 and 429, such as 400 for data it cannot load. For OPA, since 0.10.1, it is a 4xx status other than 401, 408, 425 and 429, such as 400 for data it does not take; a 401 is made again, with a new OAuth token if the old one has expired meanwhile.
 
 #### OPAL_POLICY_STORE_LIVENESS_PROBE_ENABLED
 
@@ -1802,6 +1806,10 @@ not one each.
 - If the id is new at several reads in a row, several OPAs may answer at
   `OPAL_POLICY_STORE_URL`, each of which needs an OPAL Client of its own. The client logs a
   warning, and waits longer and longer between reads, up to 120 seconds.
+- When the client cannot read the id before its first load (OPA does not answer yet, as a sidecar
+  that starts after the client), it cannot tell whether OPA restarted during that load. So the
+  first read that succeeds refills OPA once, even when the client's own retries have loaded it
+  meanwhile: `/ready` then answers 503 again until that refill is done.
 - Not noticed: a program that embeds OPA with a fixed instance id. An OPA that keeps its store on
   disk across a restart gets one refill it does not need.
 

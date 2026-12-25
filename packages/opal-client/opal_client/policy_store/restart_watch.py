@@ -36,7 +36,8 @@ def _read_failure(error: Exception) -> tuple[str, str]:
     """The log level and the advice for a read of the id that failed with ``error``.
 
     INFO when OPA did not answer, which the liveness probe reports already, WARNING otherwise.
-    An error of the OAuth server comes wrapped in a RetryError, and gets no advice about OPA's.
+    An error of the OAuth server (an OAuthTokenError, or a RetryError when the server may recover)
+    gets no advice about OPA's.
     """
     if isinstance(error, UnexpectedStatusError) and error.status in {
         HTTPStatus.UNAUTHORIZED,
@@ -53,10 +54,13 @@ class OpaRestartWatch:
 
     It reads the id at the interval, one read at a time, and waits for a refill before it reads
     again: ids that change while a refill runs bring one more refill, not one each. It takes a
-    new id as filled once its refill ran; a refill that fails runs again at the next read.
+    new id as filled once its refill ran.
 
-    It waits longer and longer between reads while refills fail, and while the id is new at each
-    read, as when several OPAs answer at one URL.
+    The client's refill hands the reload to the policy and data updaters, which retry a load that
+    fails on their own, so it does not raise. Should a refill raise all the same, it runs again at
+    a later read, and the reads wait longer and longer while refills keep failing, so that a bug
+    does not turn /ready to 503 and reload everything at each interval. They also wait longer
+    while the id is new at each read, as when several OPAs answer at one URL.
     """
 
     def __init__(

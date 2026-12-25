@@ -26,9 +26,9 @@ from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.restart_watch import OpaRestartWatch
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_client.tests.fake_opa_data import FakeOpaData
-from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.redaction_fixtures import capture_logs
+from tenacity import wait_none
 
 #: An interval the watch never reaches in a test that makes each read itself.
 NEVER = 3600
@@ -49,8 +49,6 @@ class _FakeOpa:
         #: Whether the answers leave the id out.
         self.without_id = False
         self.reads = 0
-        #: The Authorization header of each read.
-        self.authorizations: list[str | None] = []
         self.data = FakeOpaData()
         self.port = 0
         self._server: TestServer | None = None
@@ -75,9 +73,8 @@ class _FakeOpa:
             await self._server.close()
             self._server = None
 
-    async def _config(self, request: web.Request) -> web.Response:
+    async def _config(self, _request: web.Request) -> web.Response:
         self.reads += 1
-        self.authorizations.append(request.headers.get("Authorization"))
         if self.status != 200:
             return web.json_response(
                 {"code": "unauthorized", "message": "request rejected by administrative policy"},
@@ -362,25 +359,51 @@ async def test_an_id_new_at_each_read_spaces_the_reads_out_and_warns_once(
 
 
 @pytest.mark.asyncio
-async def test_the_instance_id_is_read_with_the_policy_store_credentials(
-    fake_opa: _FakeOpa,
+async def test_stop_cancels_a_refill_that_runs(fake_opa: _FakeOpa) -> None:
+    refills = _Refills()
+    refills.holds = True
+    watch = _watch(OpaClient(opa_server_url=fake_opa.url), refills, SHORT)
+    await watch.start()
+    fake_opa.instance_id = "second-opa"
+    async with asyncio.timeout(STUCK):
+        await refills.started.wait()
+        await watch.stop()
+
+    assert refills.count == 1
+    assert refills.running == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_status", [403, 503])
+async def test_a_token_that_the_oauth_server_does_not_give_gets_no_advice_about_opa(
+    fake_opa: _FakeOpa, monkeypatch: pytest.MonkeyPatch, token_status: int
 ) -> None:
-    opa = OpaClient(
-        opa_server_url=fake_opa.url, opa_auth_token="opa-token", auth_type=PolicyStoreAuth.TOKEN
-    )
+    """OPA's authorization policy plays no part: OPA is not asked."""
+    monkeypatch.setattr(OpaClient._get_oauth_token.retry, "wait", wait_none())
 
-    assert await opa.get_instance_id() == "first-opa"
-    assert fake_opa.authorizations == ["Bearer opa-token"]
+    async def token(_request: web.Request) -> web.Response:
+        return web.json_response({"error": "unavailable"}, status=token_status)
 
-    fake_opa.status = 401
-    with pytest.raises(UnexpectedStatusError) as refused:
-        await opa.get_instance_id()
-    assert refused.value.status == 401
+    app = web.Application()
+    app.router.add_post("/token", token)
+    async with TestServer(app) as oauth_server:
+        opa = OpaClient(
+            opa_server_url=fake_opa.url,
+            auth_type=PolicyStoreAuth.OAUTH,
+            oauth_client_id="client",
+            oauth_client_secret="secret",
+            oauth_server=str(oauth_server.make_url("/token")),
+        )
+        watch = _watch(opa, _Refills())
+        with capture_logs() as logs:
+            await watch.start()
+        await watch.stop()
 
-    fake_opa.status = 200
-    fake_opa.without_id = True
-    with pytest.raises(ValueError, match="no instance id"):
-        await opa.get_instance_id()
+    assert fake_opa.reads == 0
+    [failed] = [line for line in logs.text if "Could not read OPA's instance id" in line]
+    assert "WARNING" in failed
+    assert f"status {token_status}" in failed
+    assert "system.authz" not in failed
 
 
 # The client's use of the watch

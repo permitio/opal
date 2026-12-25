@@ -1,6 +1,6 @@
 import json
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, TypedDict, cast, override
+from typing import TYPE_CHECKING, cast, override
 from urllib.parse import quote
 
 import aiohttp
@@ -19,13 +19,14 @@ from opal_client.policy_store.opa_client import (
     RETRY_CONFIG,
     _error_reply_detail,
     _refuse_other_statuses,
+    _RetryConfig,
     affects_transaction,
     proxy_response_unless_invalid,
     should_ignore_path,
 )
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.update_retry import store_may_recover
-from opal_common.http_utils import UnexpectedStatusError
+from opal_common.http_utils import ProxyOptions, UnexpectedStatusError, env_proxy_options
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import (
     PolicyBundle,  # noqa: TC002  # store method annotations are evaluated at runtime
@@ -36,15 +37,6 @@ from tenacity import retry, retry_if_exception
 
 if TYPE_CHECKING:
     from opal_common.schemas.policy import DataModule
-    from tenacity.retry import retry_base
-    from tenacity.stop import stop_base
-    from tenacity.wait import wait_base
-
-
-class _RetryConfig(TypedDict):
-    wait: wait_base
-    stop: stop_base
-    retry: retry_base
 
 
 #: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach cedar-agent or that
@@ -182,6 +174,28 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             headers["Authorization"] = self._token
         return headers
 
+    def _session(self) -> aiohttp.ClientSession:
+        """A session for a request to cedar-agent with the options of ``_request_options``.
+
+        With token auth, the session has no ``trust_env``, which would also read ``~/.netrc`` for
+        the agent's host and refuse the request when it has credentials there beside the
+        Authorization header. Without a token, ``trust_env`` sends the netrc file's credentials
+        for the agent's host, as before.
+        """
+        return aiohttp.ClientSession(trust_env=self._auth_type != PolicyStoreAuth.TOKEN)
+
+    async def _request_options(self) -> ProxyOptions:
+        """The headers of ``_get_auth_headers`` and the proxy options of a request to cedar-agent.
+
+        With token auth, the session has no ``trust_env``: the proxy is taken from the
+        environment, as ``trust_env`` would, with its credentials in a Proxy-Authorization header
+        (see ``env_proxy_options``). Without, ``trust_env`` takes it.
+        """
+        headers = await self._get_auth_headers()
+        if self._auth_type == PolicyStoreAuth.TOKEN:
+            return await env_proxy_options(self._cedar_url, headers)
+        return {"headers": headers, "proxy": None, "proxy_headers": None}
+
     @override
     @affects_transaction
     @retry(**_RETRY_CONFIG)
@@ -198,17 +212,15 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 policy_id,
             )
             return None
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
                 async with session.put(
                     f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
                     json={
                         "content": policy_code,
                     },
-                    headers=headers,
+                    **options,
                 ) as cedar_response:
                     return await proxy_response_unless_invalid(
                         cedar_response,
@@ -226,15 +238,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     @retry(**_RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
 
                 async with session.get(
                     f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
-                    headers=headers,
+                    **options,
                 ) as cedar_response:
                     if cedar_response.status == status.HTTP_404_NOT_FOUND:
                         return None
@@ -249,15 +259,11 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**_RETRY_CONFIG)
     async def get_policies(self) -> dict[str, str]:
         """Return the policies in cedar-agent by id."""
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
 
-                async with session.get(
-                    f"{self._cedar_url}/policies", headers=headers
-                ) as cedar_response:
+                async with session.get(f"{self._cedar_url}/policies", **options) as cedar_response:
                     await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                     result = await cedar_response.json()
                     return {policy["id"]: policy["content"] for policy in result}
@@ -279,15 +285,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             )
             return None
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
 
                 async with session.delete(
                     f"{self._cedar_url}/policies/{_policy_path(policy_id)}",
-                    headers=headers,
+                    **options,
                 ) as cedar_response:
                     return await proxy_response_unless_invalid(
                         cedar_response,
@@ -319,15 +323,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**_RETRY_CONFIG)
     async def _put_data(self, policy_data: JsonableValue) -> Response:
         """Replaces all of cedar-agent's data with ``policy_data``."""
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
                 async with session.put(
                     f"{self._cedar_url}/data",
                     json=policy_data,
-                    headers=headers,
+                    **options,
                 ) as cedar_response:
                     return await _proxy_data_reply(cedar_response)
             except aiohttp.ClientError as e:
@@ -361,15 +363,11 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             msg = "Cedar can only change the entire data structure at once."
             raise ValueError(msg)
 
-        async with aiohttp.ClientSession(
-            trust_env=True,
-        ) as session:
+        async with self._session() as session:
             try:
-                headers = await self._get_auth_headers()
+                options = await self._request_options()
 
-                async with session.delete(
-                    f"{self._cedar_url}/data", headers=headers
-                ) as cedar_response:
+                async with session.delete(f"{self._cedar_url}/data", **options) as cedar_response:
                     return await proxy_response_unless_invalid(
                         cedar_response,
                         accepted_status_codes=[
@@ -395,13 +393,11 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             msg = "Cedar can only change the entire data structure at once."
             raise ValueError(msg)
         try:
-            headers = await self._get_auth_headers()
+            options = await self._request_options()
 
             async with (
-                aiohttp.ClientSession(
-                    trust_env=True,
-                ) as session,
-                session.get(f"{self._cedar_url}/data", headers=headers) as cedar_response,
+                self._session() as session,
+                session.get(f"{self._cedar_url}/data", **options) as cedar_response,
             ):
                 await _refuse_other_statuses(cedar_response, [status.HTTP_200_OK])
                 return await cedar_response.json()

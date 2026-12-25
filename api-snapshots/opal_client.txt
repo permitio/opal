@@ -541,6 +541,7 @@ opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.set_poli
 opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.set_policy_data async function (policy_data, path=..., transaction_id=...)
 opal_client.policy_store.mock_policy_store_client:MockPolicyStoreClient.wait_for_data async function ()
 opal_client.policy_store.opa_client module
+opal_client.policy_store.opa_client:OAuthTokenError class (Exception)
 opal_client.policy_store.opa_client:OpaClient class (opal_client.policy_store.liveness_probe.LivenessProbeMixin, opal_client.policy_store.base_policy_store_client.BasePolicyStoreClient)
 opal_client.policy_store.opa_client:OpaClient.__init__ function (opa_server_url=..., *, opa_auth_token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., cache_policy_data=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
 opal_client.policy_store.opa_client:OpaClient.delete_policy async function (policy_id, transaction_id=...)

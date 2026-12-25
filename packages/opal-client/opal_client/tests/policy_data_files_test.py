@@ -33,6 +33,7 @@ from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.fake_opa_data import FakeOpaData, FakeOpaPolicies
 from opal_client.utils import policy_store_json
 from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DataModule, DeletedFiles, PolicyBundle, RegoModule
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import RetryError, wait_none
@@ -974,8 +975,9 @@ async def test_a_commit_that_opa_refused_leaves_the_data_of_data_updates(
     opa.rules = {("x", "taken")}
     await client.load({"x/data.json": {"mode": "file"}})
     await client.store.set_policy_data("update", path="/x/mode")
-    with pytest.raises(RetryError):
+    with pytest.raises(UnexpectedStatusError) as refused:
         await client.update({"x/data.json": {"mode": "new", "taken": 2}})
+    assert refused.value.status == 400
 
     await client.update({"x/data.json": {"k": 1}})
 

@@ -24,7 +24,7 @@ from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.api import init_policy_router
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.api import init_policy_store_router
-from opal_client.policy_store.opa_client import OpaClient
+from opal_client.policy_store.opa_client import OAuthTokenError, OpaClient
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
@@ -41,6 +41,7 @@ from opal_common.authentication.startup_check import (
 from opal_common.authentication.types import JWTClaims  # noqa: TC002  # FastAPI reads it
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.logger import configure_logs, logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.middleware import configure_middleware
@@ -1081,7 +1082,8 @@ class OpalClient:
                 policy_id=healthcheck_policy_relpath,
                 policy_code=healthcheck_policy_code,
             )
-        except (aiohttp.ClientError, RetryError) as err:
+        # what OPA refused is not made again, so it comes without a RetryError around it
+        except (aiohttp.ClientError, RetryError, UnexpectedStatusError, OAuthTokenError) as err:
             logger.error(  # noqa: TRY400  # re-raised: the caller logs and shuts down
                 "Failed to connect to OPA agent while init healthcheck policy -- {err}",
                 err=describe_error(err),
