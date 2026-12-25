@@ -2776,8 +2776,10 @@ class _Expression:
                 return part in text
             case "contains", [list() as items, item]:
                 return item in items
-        msg = f"{name}() with {len(arguments)} arguments is outside the subset: {self.expression!r}"
-        raise ValueError(msg)
+            case _:
+                count = len(arguments)
+                msg = f"{name}() with {count} arguments is outside the subset: {self.expression!r}"
+                raise ValueError(msg)
 
 
 def evaluate(expression: str, context: Map) -> Data:
