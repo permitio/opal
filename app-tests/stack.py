@@ -46,7 +46,6 @@ JWT_ISSUER = "https://opal.ac/"
 DATA_SOURCE_URL = "http://opal_server:7002/policy-data"
 
 # Log lines the checks look for.
-CLIENT_CONNECTED = "Connected to PubSub server"
 CLIENT_GOT_POLICY = "Got policy bundle"
 CLIENT_LOADED_STATIC_DATA = "PUT /v1/data/static -> 204"
 # A client's two connections to the servers, by the logger of each, and what an

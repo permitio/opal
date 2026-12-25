@@ -109,7 +109,7 @@ The suite replaced `run.sh`. Each of its functions maps to a test, a fixture or 
 | `generate_opal_keys` | `auth` fixture (`stack.create_auth`): a passphrase-protected RSA key pair, and a client and a data source token from `/token` on a standalone server of the image under test |
 | `prepare_policy_repo` | `policy_repo` fixture: `Gitea.create_admin`, `Gitea.create_policy_repo` (the policy files on `main` and on a `test-*` branch the servers track) |
 | `compose` | `stack.Compose` |
-| `check_clients_logged` for "Connected to PubSub server", "Got policy bundle" and "PUT /v1/data/static -> 204" | `fleet` fixture: the stack is up once each client has logged all three |
+| `check_clients_logged` for "Connected to server", "Got policy bundle" and "PUT /v1/data/static -> 204" | `fleet` fixture: the stack is up once each client has logged all three |
 | `check_no_error` | `test_no_client_logs_an_error_at_startup` |
 | `check_clients_logged` | `Fleet.wait_for_each_client` |
 | `check_servers_logged`, `wait_for_servers_logged` | `Fleet.wait_for_servers` |
