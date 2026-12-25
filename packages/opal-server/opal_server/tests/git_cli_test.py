@@ -1565,6 +1565,31 @@ def test_kill_grace_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
             validate_git_cli_settings()
 
 
+def test_a_clone_size_leaves_out_the_reflogs_set_aside_for_removal(tmp_path: Path) -> None:
+    """A clone's size leaves out the reflogs a repack set aside for removal.
+
+    SCOPES_GIT_MAX_CLONE_BYTES counts the git directory without the reflogs
+    a repack moved aside (git_cli.REFLOGS_SET_ASIDE): every fetch walks the
+    clone twice, and those are a file per ref, on their way out.
+
+    Mutation: counting the set-aside directory, or leaving out the live
+    logs/ directory, fails it.
+    """
+    git_dir = tmp_path / "clone" / ".git"
+    (git_dir / "objects" / "pack").mkdir(parents=True)
+    (git_dir / "objects" / "pack" / "pack-1.pack").write_bytes(b"x" * 8192)
+    (git_dir / "logs").mkdir()
+    (git_dir / "logs" / "HEAD").write_bytes(b"y" * 4096)
+    before = git_cli.git_dir_bytes(git_dir)
+    aside = git_dir / f"{git_cli.REFLOGS_SET_ASIDE}a1b2"
+    (aside / "refs" / "remotes" / "origin").mkdir(parents=True)
+    for n in range(50):
+        (aside / "refs" / "remotes" / "origin" / f"b{n}").write_bytes(b"z" * 4096)
+
+    assert git_cli.git_dir_bytes(git_dir) == before
+    assert before == sum(git_cli._disk_bytes(git_dir / d) for d in ("objects", "logs"))
+
+
 @pytest.mark.parametrize("unreadable", [".git", ".git/objects"])
 def test_a_clone_size_that_cannot_be_read_counts_as_nothing_with_one_warning(
     unreadable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

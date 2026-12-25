@@ -664,6 +664,11 @@ def git_dir_bytes(git_dir: Path) -> int:
     the directory's own left out), as SCOPES_GIT_MAX_CLONE_BYTES counts it; 0
     for one that is gone or cannot be read (_warn_size_unread).
 
+    Not the reflogs a repack set aside for removal (REFLOGS_SET_ASIDE): OPAL's
+    own leftovers, on their way out, and a file per ref, which every fetch
+    would walk twice (250,000 of them added 3 s to a preload's fetch) and
+    which could put a clone past the limit.
+
     Off the event loop: it walks the clone.
     """
     try:
@@ -674,7 +679,11 @@ def git_dir_bytes(git_dir: Path) -> int:
     except OSError as e:
         _warn_size_unread(git_dir, e)
         return 0
-    return sum(_disk_bytes(Path(git_dir) / name) for name in names)
+    return sum(
+        _disk_bytes(Path(git_dir) / name)
+        for name in names
+        if not name.startswith(REFLOGS_SET_ASIDE)
+    )
 
 
 def _read_clones(clones_dir: Path) -> _ClonesSize:
