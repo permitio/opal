@@ -19,6 +19,7 @@ against a stand-in that closes a connection on the command sent on it.
 
 import asyncio
 import socket
+import tempfile
 import uuid
 import warnings
 from collections.abc import AsyncIterator
@@ -242,10 +243,18 @@ async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     ] == []
 
 
-async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+# What the stand-in Redis answers each command with; anything else gets OK.
+_ANSWERS = {
+    b"SCAN": b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n",
+    b"GET": b"$5\r\nvalue\r\n",
+    b"EVAL": b":1\r\n",
+}
+
+
+async def _answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
-        while await _read_command(reader) is not None:
-            writer.write(b"+OK\r\n")
+        while (command := await _read_command(reader)) is not None:
+            writer.write(_ANSWERS.get(command[0].upper(), b"+OK\r\n"))
             await writer.drain()
     finally:
         writer.close()
@@ -270,15 +279,14 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
 ) -> None:
     """A store connection has a command timeout, a connect timeout and TCP keepalive.
 
-    redis-py 8 sets these by default; 6 and 7 set no timeout and no
-    keepalive, so a Redis lost without a reset (a partition, a failover)
-    held a store command until the system gave up on the connection. The
-    URL's query still sets its own.
+    Without them, a Redis lost without a reset (a partition, a failover)
+    holds a store command until the system gives up on the connection. The
+    store takes them from redis-py 8's defaults, and the URL's query still
+    sets its own.
 
-    Mutation: without them, under redis-py 6 or 7 both timeouts are None
-    and the socket has no keepalive.
+    It fails on a redis-py that changes those defaults, at a lock update.
     """
-    server = await asyncio.start_server(_answer_ok, "127.0.0.1", 0)
+    server = await asyncio.start_server(_answer, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     db = RedisDB(f"redis://127.0.0.1:{port}{query}")
     connection = db.redis_connection.connection_pool.make_connection()
@@ -294,14 +302,6 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
     assert connection.socket_timeout == socket_timeout
     assert connection.socket_connect_timeout == connect_timeout
     assert has_keepalive is keepalive
-
-
-# What the stand-in Redis answers each command with; anything else gets OK.
-_ANSWERS = {
-    b"SCAN": b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n",
-    b"GET": b"$5\r\nvalue\r\n",
-    b"EVAL": b":1\r\n",
-}
 
 
 @pytest.mark.parametrize(
@@ -364,3 +364,22 @@ async def test_a_redis_that_refuses_connections_still_fails_the_command() -> Non
             await db.get("any")
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_store_whose_url_names_a_unix_socket_reads_from_it() -> None:
+    """A store on a ``unix://`` URL sends its commands to that socket.
+
+    Mutation: with socket_keepalive passed to from_url, which redis-py's Unix
+    socket connection does not take, the command fails with TypeError.
+    """
+    with tempfile.TemporaryDirectory(prefix="opal-redis-") as directory:
+        path = f"{directory}/redis.sock"
+        server = await asyncio.start_unix_server(_answer, path)
+        db = RedisDB(f"unix://{path}")
+        try:
+            assert await db.get("key") == b"value"
+        finally:
+            await db.close()
+            server.close()
+            await server.wait_closed()

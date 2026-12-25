@@ -1862,6 +1862,13 @@ class TestHashedInstalls:
         assert "pytest" in group_pins("server-test")
         assert loose == []
 
+    @pytest.mark.parametrize("package", PACKAGE_NAMES)
+    def test_a_package_declares_no_source_of_its_own(self, package: str) -> None:
+        """The root's workspace sources, which uv applies to every member, are the only ones."""
+        tool_uv = map_of(map_of(toml(PACKAGES / package / "pyproject.toml"), "tool"), "uv")
+
+        assert "sources" not in tool_uv
+
     def test_the_seed_image_installs_the_beds_group_of_the_lock(self) -> None:
         seed = map_of(map_of(load(self.BED / "docker-compose.yml"), "services"), "seed")
         build = map_of(seed, "build")
@@ -3457,10 +3464,11 @@ class TestE2eRedis:
             if uses_of(step).startswith("docker/build-push-action@")
         ]
         (gate,) = [index for index, step in enumerate(steps) if "image_gate.py" in run_of(step)]
+        targets = [text_of(map_of(steps[index], "with"), "target") for index in builds]
 
         assert redis["working-directory"] == "app-tests"
         assert redis["env"] == {"OPAL_IMAGE_TAG": "test"}
-        assert len(builds) == 2
+        assert targets == ["client", "server", "client-standalone", "client-cedar"]
         assert max(builds) < gate < steps.index(redis)
 
     def test_the_paths_rule_runs_on_pull_requests_before_the_builds(
