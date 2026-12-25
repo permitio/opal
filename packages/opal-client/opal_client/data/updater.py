@@ -327,7 +327,9 @@ class DataUpdater:
             We spin off the data update in the background so that multiple updates
             can run concurrently. Internally, the `_update_policy_data` method uses
             a hierarchical lock to avoid race conditions when multiple updates try
-            to write to the same destination path.
+            to write to the same destination path. Its entries take their place in
+            the order as its task starts, before it waits for anything: the tasks
+            start in the order the updates came.
         """
         # Ensure we have a unique update ID
         if update.id is None:
@@ -767,8 +769,12 @@ class DataUpdater:
         """Performs the core data update process for the given DataUpdate object.
 
         Steps:
-          1. Iterate over the DataUpdate entries.
-          2. For each entry, check if any of its topics match our client's topics.
+          1. Give each entry whose topics match the client's topics its place in the order,
+             as the update comes. An entry of a later update may be saved before the last
+             entries of this one have their turn, and they must not undo it: until its turn
+             is over, an entry counts as not saved yet (see pending_entries).
+          2. For each entry in turn, when it is a patch, wait while an older patch of the
+             same data waits for its turn: patches are applied in the order they came.
           3. Acquire a lock for the destination path, so we don't fetch and overwrite
              concurrently.
              - Note: This means that fetches that can technically happen concurrently wait on
@@ -777,7 +783,8 @@ class DataUpdater:
           4. Take one of the DATA_UPDATER_MAX_CONCURRENT_UPDATES slots, so at most that many
              entries hold fetched data at once. The slot is taken after the lock, so entries
              waiting for a busy path hold no slot.
-          5. Fetch the data from the source (if applicable).
+          5. Fetch the data from the source (if applicable), unless newer data that was saved
+             replaces all the entry writes.
           6. Write the data into the policy store.
           7. Collect a report (success/failure, hash of the data, etc.). An entry that was
              not saved is fetched again later (see _retry), and reported once more when it
@@ -798,7 +805,57 @@ class DataUpdater:
         reports: list[DataEntryReport] = []
         # Set once they are sent: an entry that is saved later is reported after them
         reported = asyncio.Event()
+        turns = self._queue_entries(update, config_load, reported)
+        try:
+            for entry, turn in turns:
+                if isinstance(turn, PendingEntry):
+                    await self._wait_for_older_patches(turn)
 
+                transaction_context = self._policy_store.transaction_context(
+                    update.id,
+                    transaction_type=TransactionType.data,
+                )
+
+                # The per-destination lock keeps writes to one path from overlapping. The
+                # slot, which caps the peak in-flight working set, is taken after it, so
+                # entries queued on one busy path cannot use up the slots and hold back
+                # entries for other paths.
+                async with (
+                    transaction_context as store_transaction,
+                    self._dst_lock.lock(self._lock_path(entry)),
+                    self._update_slot,
+                ):
+                    if self._is_replaced(config_load):
+                        break
+                    if isinstance(turn, PendingEntry):
+                        reports.append(await self._fetch_and_save_data(turn, store_transaction))
+                        self._pending.end_turns(turn)
+                    else:
+                        reports.append(self._refuse(entry, turn, store_transaction))
+        finally:
+            self._pending.end_turns(*(turn for _, turn in turns if isinstance(turn, PendingEntry)))
+
+        try:
+            await self._send_reports(reports, update)
+        finally:
+            reported.set()
+
+    def _queue_entries(
+        self, update: DataUpdate, config_load: int | None, reported: asyncio.Event
+    ) -> list[tuple[DataSourceEntry, PendingEntry | str]]:
+        """Gives each entry of an update that comes now its place in the order.
+
+        Args:
+            update (DataUpdate): The update.
+            config_load (int, optional): For entries of the data sources configuration,
+                which load of it they came in.
+            reported (asyncio.Event): Set once the update's first report was sent.
+
+        Returns:
+            Each entry whose topics match the client's topics, in the update's order, with the
+            entry that waits for its turn, or with why the client refuses it.
+        """
+        turns: list[tuple[DataSourceEntry, PendingEntry | str]] = []
         for entry in update.entries:
             if not self._subscribed_to(entry):
                 logger.debug(
@@ -806,33 +863,41 @@ class DataUpdater:
                     url=redact_url(entry.url),
                 )
                 continue
-
-            transaction_context = self._policy_store.transaction_context(
-                update.id,
-                transaction_type=TransactionType.data,
+            refusal = self._refusal_reason(entry)
+            if refusal is not None:
+                turns.append((entry, refusal))
+                continue
+            write = Write(
+                entry,
+                self._pending.next_order(),
+                split_root_data=opal_client_config.SPLIT_ROOT_DATA,
             )
+            item = PendingEntry(
+                entry=entry,
+                update=update.model_copy(update={"entries": [entry]}),
+                write=write,
+                config_load=config_load,
+                reported=reported,
+            )
+            turns.append((entry, item))
+        # once nothing can fail: each waits for its turn until its update ends it
+        for _, turn in turns:
+            if isinstance(turn, PendingEntry):
+                self._pending.queue(turn)
+        return turns
 
-            # The per-destination lock keeps writes to one path from overlapping. The
-            # slot, which caps the peak in-flight working set, is taken after it, so
-            # entries queued on one busy path cannot use up the slots and hold back
-            # entries for other paths.
-            async with (
-                transaction_context as store_transaction,
-                self._dst_lock.lock(self._lock_path(entry)),
-                self._update_slot,
-            ):
-                if self._is_replaced(config_load):
-                    break
-                reports.append(
-                    await self._fetch_and_save_data(
-                        entry, update, config_load, reported, store_transaction
-                    )
-                )
+    async def _wait_for_older_patches(self, item: PendingEntry) -> None:
+        """Waits while an older patch of the same data waits for its turn, if ``item`` is a patch.
 
-        try:
-            await self._send_reports(reports, update)
-        finally:
-            reported.set()
+        The older patch's turn comes soon, and it needs the lock of its path, so this waits
+        before ``item`` takes a lock. A late one is waited for as late patches are (see
+        _keep_late).
+        """
+        while True:
+            older = self._pending.patch_before(item)
+            if older is None or not self._pending.is_queued(older):
+                return
+            await older.turn_over.wait()
 
     def _is_replaced(self, config_load: int | None) -> bool:
         """Whether a newer data sources configuration was loaded after ``config_load``."""
@@ -877,28 +942,50 @@ class DataUpdater:
                 operator_callbacks=callbacks.operators,
             )
 
-    async def _fetch_and_save_data(
+    @staticmethod
+    def _not_fetched(
+        entry: DataSourceEntry, error: str, store_transaction: PolicyStoreTransactionContextManager
+    ) -> DataEntryReport:
+        """Notes in the store's transaction that an entry was not fetched, and reports it."""
+        # url is persisted into the transaction log and the OPA-failed error
+        # log; redact it - the functional fetch uses the real entry.url.
+        store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
+            url=redact_url(entry.url), status=False, error=error
+        )
+        return DataEntryReport(entry=entry, fetched=False, saved=False)
+
+    def _refuse(
         self,
         entry: DataSourceEntry,
-        update: DataUpdate,
-        config_load: int | None,
-        reported: asyncio.Event,
+        refusal: str,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport:
+        """Logs and reports an entry the client will not apply, for the reason ``refusal``."""
+        logger.warning(
+            "Refused data entry for {entry}: {reason}{ready}",
+            entry=self._name(entry),
+            reason=refusal,
+            ready=self._ready_waits(entry),
+        )
+        return self._not_fetched(entry, refusal, store_transaction)
+
+    async def _fetch_and_save_data(
+        self,
+        item: PendingEntry,
         store_transaction: PolicyStoreTransactionContextManager,
     ) -> DataEntryReport:
         """Orchestrates fetching data from a source and saving it into the policy store.
 
         Flow:
-          1. Attempt to fetch data via the data fetcher (e.g., HTTP).
-          2. If data is fetched successfully, store it in the policy store.
-          3. If either failed, and may succeed later, have the entry fetched again.
-          4. Return a DataEntryReport indicating success/failure of each step.
+          1. If newer data that was saved before the entry's turn replaces all it writes,
+             report it as saved: the store is as if it had been saved when it came.
+          2. Attempt to fetch data via the data fetcher (e.g., HTTP).
+          3. If data is fetched successfully, store it in the policy store.
+          4. If either failed, and may succeed later, have the entry fetched again.
+          5. Return a DataEntryReport indicating success/failure of each step.
 
         Args:
-            entry (DataSourceEntry): The configuration details of the data source entry.
-            update (DataUpdate): The update the entry came in.
-            config_load (int, optional): For an entry of the data sources configuration,
-                which load of it the entry came in.
-            reported (asyncio.Event): Set once the update's first report was sent.
+            item (PendingEntry): The entry whose turn it is.
             store_transaction (PolicyStoreTransactionContextManager): An active
                 transaction to the policy store.
 
@@ -906,41 +993,16 @@ class DataUpdater:
             DataEntryReport: Whether data was fetched, saved, and the computed hash for the
                 data if it was fetched.
         """
-
-        def not_fetched(error: str) -> DataEntryReport:
-            # url is persisted into the transaction log and the OPA-failed error
-            # log; redact it - the functional fetch uses the real entry.url.
-            store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
-                url=redact_url(entry.url), status=False, error=error
-            )
-            return DataEntryReport(entry=entry, fetched=False, saved=False)
-
-        refusal = self._refusal_reason(entry)
-        if refusal is not None:
-            logger.warning(
-                "Refused data entry for {entry}: {reason}{ready}",
-                entry=self._name(entry),
-                reason=refusal,
-                ready=self._ready_waits(entry),
-            )
-            return not_fetched(refusal)
-
-        item = PendingEntry(
-            entry=entry,
-            update=update.model_copy(update={"entries": [entry]}),
-            write=Write(
-                entry,
-                self._pending.next_order(),
-                split_root_data=opal_client_config.SPLIT_ROOT_DATA,
-            ),
-            config_load=config_load,
-            reported=reported,
-        )
+        entry = item.entry
+        if item.gone.is_set():
+            return DataEntryReport(entry=entry, fetched=False, saved=True)
         if item.write.is_patch:
             item.deadline = asyncio.get_running_loop().time() + _PATCH_WAIT_SECONDS
         if self._pending.patch_before(item) is not None:
             self._keep_late(item)
-            return not_fetched("an earlier update of the same data is not saved yet")
+            return self._not_fetched(
+                entry, "an earlier update of the same data is not saved yet", store_transaction
+            )
         try:
             result = await self._fetch_data(entry, self._data_fetcher)
         except Exception as e:
@@ -954,8 +1016,8 @@ class DataUpdater:
                     "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
                 )
             self._after_failed_fetch(item, e)
-            return not_fetched(describe_error(e, entry.url))
-        if self._is_replaced(config_load):
+            return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
+        if self._is_replaced(item.config_load):
             return DataEntryReport(entry=entry, fetched=True, saved=False)
         return await self._save_data(item, result, store_transaction)
 

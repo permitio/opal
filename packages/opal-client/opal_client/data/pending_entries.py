@@ -12,6 +12,11 @@ older value after a newer one. So:
   remove an item by its place, which is right only in the order the patches came. It waits until
   ten minutes after the older one came, if that cannot be fetched or the store refuses it: what
   it lacks may never come.
+- Each entry of an update takes its place in the order when the update comes, and *waits for its
+  turn* until the entries of the update before it were tried. Meanwhile it counts as one that is
+  not saved yet, so that an entry of a later update that is saved first is not undone by it. A
+  patch also waits until the turn of an older patch of the same data is over, as it would for one
+  that is late.
 
 The caller holds the lock of an entry's path when it passes the entry here, so entries that
 overlap come one at a time.
@@ -317,6 +322,8 @@ class PendingEntry:
     task: asyncio.Task[object] | None = None
     # set when it is late no more
     gone: asyncio.Event = field(default_factory=asyncio.Event)
+    # set once it no longer waits for its turn: it was saved, is late, or was forgotten
+    turn_over: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def is_fetched(self) -> bool:
@@ -359,41 +366,70 @@ def _is_waited_for(late: PendingEntry) -> bool:
     return late.write.is_patch and not late.passed.is_set()
 
 
+def _order(item: PendingEntry) -> int:
+    return item.write.order
+
+
 class PendingEntries:
-    """The entries that are late, and the newer data that is kept for them."""
+    """The entries that are late or wait for their turn, and the newer data kept for them."""
 
     def __init__(self) -> None:
-        # both in the order they came
+        # all three in the order they came
         self._late: list[PendingEntry] = []
+        self._queued: dict[PendingEntry, None] = {}
         self._saved: list[Write] = []
         self._orders = count()
         # how many data sources configurations were loaded
         self.config_load = 0
 
     def __len__(self) -> int:
+        """How many entries are late."""
         return len(self._late)
 
     def __contains__(self, item: PendingEntry) -> bool:
-        return item in self._late
+        """Whether ``item`` is late or waits for its turn."""
+        return item in self._queued or item in self._late
 
     def next_order(self) -> int:
-        """The order of an entry whose turn it is: after all that had their turn before it."""
+        """The order of an entry that comes now: after all that came before it."""
         return next(self._orders)
 
+    def queue(self, item: PendingEntry) -> None:
+        """Has ``item``, whose order was just given, wait for its turn."""
+        self._queued[item] = None
+
+    def is_queued(self, item: PendingEntry) -> bool:
+        """Whether ``item`` waits for its turn."""
+        return item in self._queued
+
+    def end_turns(self, *items: PendingEntry) -> None:
+        """Forgets those of ``items`` that still wait for their turn, as their update ended."""
+        self.drop(*(item for item in items if item in self._queued))
+
     def older_than(self, item: PendingEntry) -> list[PendingEntry]:
-        """The late entries that came before ``item`` and change the same data, in order."""
-        return [
+        """The entries not saved yet that came before ``item`` and change the same data, in order.
+
+        They are the late ones, and those that wait for their turn.
+        """
+        older = [
             late
             for late in self._late
             if late.write.order < item.write.order and late.write.overlaps(item.write)
         ]
+        for queued in self._queued:
+            if queued.write.order >= item.write.order:
+                # the rest came after it as well
+                break
+            if queued.write.overlaps(item.write):
+                older.append(queued)
+        return sorted(older, key=_order)
 
     def newer_than(self, item: PendingEntry) -> list[Write]:
         """The saved data that ``item`` would undo, in order."""
         return [write for write in self._saved if item in write.older]
 
     def patch_before(self, item: PendingEntry) -> PendingEntry | None:
-        """The late patch that ``item``, a patch, must be applied after, if there is one."""
+        """The patch not saved yet that ``item``, a patch, must come after, if there is one."""
         if not item.write.is_patch:
             return None
         older = reversed(self.older_than(item))
@@ -401,12 +437,13 @@ class PendingEntries:
 
     def keep(self, item: PendingEntry) -> None:
         """Makes ``item`` late, in place of an older one that makes the same fetch."""
+        self._end_turn({item})
         for older in self._late:
             if item.is_same_fetch_as(older):
                 item.retries, item.announced = older.retries, older.announced
                 self.drop(older)
                 break
-        insort(self._late, item, key=lambda late: late.write.order)
+        insort(self._late, item, key=_order)
 
     def prepare(self, item: PendingEntry, data: object) -> None:
         """Keeps the data that is about to be saved, if an older entry could undo it."""
@@ -420,7 +457,7 @@ class PendingEntries:
         """Notes that the store has ``item``.
 
         Returns:
-            The older entries that it replaces, which are late no more.
+            The older entries that it replaces, which are no longer late or wait for their turn.
         """
         write = item.write
         older = self.older_than(item)
@@ -437,12 +474,13 @@ class PendingEntries:
         return replaced
 
     def drop(self, *items: PendingEntry) -> None:
-        """Forgets late entries, with the newer data that no other needs, and ends their tasks.
+        """Forgets entries not saved yet, with the newer data no other needs, and ends their tasks.
 
         One that is being saved ends by itself: a document can take several requests, and the
-        store must not be left with a half of it.
+        store must not be left with a half of it. One that waits for its turn has no task: its
+        update skips it.
         """
-        dropped = set(items).intersection(self._late)
+        dropped = {item for item in items if item in self}
         if not dropped:
             return
         self._take_out(dropped)
@@ -464,7 +502,14 @@ class PendingEntries:
         item.passed.set()
         self._late.append(item)
 
+    def _end_turn(self, items: set[PendingEntry]) -> None:
+        for item in items:
+            if item in self._queued:
+                del self._queued[item]
+                item.turn_over.set()
+
     def _take_out(self, items: set[PendingEntry]) -> None:
+        self._end_turn(items)
         self._late = [late for late in self._late if late not in items]
         for late in self._late:
             if late.refused and any(
@@ -509,15 +554,19 @@ class PendingEntries:
         ]
 
     def start_config_load(self) -> int:
-        """Forgets the late entries of the data sources configurations loaded before.
+        """Forgets the entries of the data sources configurations loaded before not saved yet.
 
         Returns:
             The number of the load that replaces them.
         """
         self.config_load += 1
-        self.drop(*(late for late in self._late if late.config_load is not None))
+        self.drop(*(item for item in [*self._late, *self._queued] if item.config_load is not None))
         return self.config_load
 
     def clear(self) -> None:
-        """Forgets every entry."""
+        """Forgets every late entry.
+
+        Those that wait for their turn are forgotten as their update ends: until then, newer
+        data that is saved is still put into what they write.
+        """
         self.drop(*self._late)

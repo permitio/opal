@@ -185,6 +185,8 @@ opal_client.data.pending_entries:PendingEntries.__len__ function ()
 opal_client.data.pending_entries:PendingEntries.clear function ()
 opal_client.data.pending_entries:PendingEntries.config_load attribute
 opal_client.data.pending_entries:PendingEntries.drop function (*args)
+opal_client.data.pending_entries:PendingEntries.end_turns function (*args)
+opal_client.data.pending_entries:PendingEntries.is_queued function (item)
 opal_client.data.pending_entries:PendingEntries.keep function (item)
 opal_client.data.pending_entries:PendingEntries.make_newest function (item)
 opal_client.data.pending_entries:PendingEntries.newer_than function (item)
@@ -193,10 +195,11 @@ opal_client.data.pending_entries:PendingEntries.older_than function (item)
 opal_client.data.pending_entries:PendingEntries.one_too_many function ()
 opal_client.data.pending_entries:PendingEntries.patch_before function (item)
 opal_client.data.pending_entries:PendingEntries.prepare function (item, data)
+opal_client.data.pending_entries:PendingEntries.queue function (item)
 opal_client.data.pending_entries:PendingEntries.saved function (item)
 opal_client.data.pending_entries:PendingEntries.start_config_load function ()
 opal_client.data.pending_entries:PendingEntry class ()
-opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., fetched_order=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=...)
+opal_client.data.pending_entries:PendingEntry.__init__ function (*, entry, update, write, config_load=..., deadline=..., failed_at_store=..., refused=..., fetched_order=..., reported=..., passed=..., older_gone=..., is_being_saved=..., announced=..., retries=..., task=..., gone=..., turn_over=...)
 opal_client.data.pending_entries:PendingEntry.announced attribute
 opal_client.data.pending_entries:PendingEntry.config_load attribute
 opal_client.data.pending_entries:PendingEntry.data attribute
@@ -216,6 +219,7 @@ opal_client.data.pending_entries:PendingEntry.reported attribute
 opal_client.data.pending_entries:PendingEntry.retries attribute
 opal_client.data.pending_entries:PendingEntry.task attribute
 opal_client.data.pending_entries:PendingEntry.time_limit attribute
+opal_client.data.pending_entries:PendingEntry.turn_over attribute
 opal_client.data.pending_entries:PendingEntry.update attribute
 opal_client.data.pending_entries:PendingEntry.write attribute
 opal_client.data.pending_entries:Write class ()

@@ -1,4 +1,6 @@
-"""Which late data entries newer ones replace, wait for, or are put into.
+"""Which data entries not saved yet newer ones replace, wait for, or are put into.
+
+The entries not saved yet are the late ones, and those that wait for their turn.
 
 The updates themselves, with their retries, are in data_entry_keeps_retrying_test: these are the
 cases that depend on how the paths of two entries relate, and on what their data is.
@@ -9,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from opal_client.data import pending_entries
 from opal_client.data.pending_entries import PendingEntries, PendingEntry, Write
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.schemas.store import JSONPatchAction
@@ -47,8 +50,15 @@ def _failed(entries: PendingEntries, dst_path: str, **fields: Any) -> PendingEnt
     return item
 
 
+def _queued(entries: PendingEntries, dst_path: str, **fields: Any) -> PendingEntry:
+    """An entry that comes now and waits for its turn."""
+    item = _came(entries, dst_path, **fields)
+    entries.queue(item)
+    return item
+
+
 def _save(entries: PendingEntries, item: PendingEntry) -> list[PendingEntry]:
-    """Saves an entry with its own data, and returns the late ones that it replaces."""
+    """Saves an entry with its own data, and returns the older ones that it replaces."""
     entries.prepare(item, item.entry.data)
     return entries.saved(item)
 
@@ -415,11 +425,106 @@ def test_an_entry_that_is_fetched_again_and_again_is_late_once() -> None:
 def test_a_new_configuration_drops_the_entries_of_the_one_before_that_were_never_saved() -> None:
     entries = PendingEntries()
     load = entries.start_config_load()
-    of_the_configuration = _came(entries, "/users")
-    of_the_configuration.config_load = load
+    of_the_configuration, waiting = _came(entries, "/users"), _came(entries, "/roles")
+    of_the_configuration.config_load = waiting.config_load = load
     entries.keep(of_the_configuration)
+    entries.queue(waiting)
     update = _failed(entries, "/groups")
 
     assert entries.start_config_load() == load + 1
     assert of_the_configuration not in entries
+    assert waiting not in entries
+    assert waiting.turn_over.is_set()
     assert update in entries
+
+
+def test_newer_data_is_put_into_an_entry_that_waits_for_its_turn() -> None:
+    """A later update was saved before the entry of an earlier update had its turn."""
+    entries = PendingEntries()
+    users = _queued(entries, "/users", url=URL)
+    alice = _came(entries, "/users/alice", data={"role": "new"})
+
+    assert _save(entries, alice) == []
+
+    assert entries.newer_than(users) == [alice.write]
+    merged = users.write.merged(deepcopy(_PEOPLE), entries.newer_than(users))
+    assert merged == _PEOPLE | {"alice": {"role": "new"}}
+
+
+def test_a_saved_document_replaces_an_entry_that_waits_for_its_turn() -> None:
+    entries = PendingEntries()
+    alice = _queued(entries, "/users/alice")
+
+    assert _save(entries, _came(entries, "/users")) == [alice]
+
+    assert alice not in entries
+    assert alice.gone.is_set()
+    assert alice.turn_over.is_set()
+
+
+def test_the_older_entries_are_those_that_came_before_late_or_waiting_in_order() -> None:
+    entries = PendingEntries()
+    first = _failed(entries, "/users")
+    second = _queued(entries, "/users")
+    third = _failed(entries, "/users")
+    fourth = _queued(entries, "/users/alice")
+    _queued(entries, "/users")
+
+    assert entries.older_than(fourth) == [first, second, third]
+    assert entries.older_than(second) == [first]
+    assert entries.older_than(_came(entries, "/groups")) == []
+
+
+def test_a_patch_follows_an_older_patch_that_waits_for_its_turn() -> None:
+    """And still follows it once that is late after its turn, until it is saved."""
+    entries = PendingEntries()
+    older = _patch(entries, "/users", _action("add", "/alice", {}))
+    entries.queue(older)
+    newer = _patch(entries, "/users", _action("add", "/alice/role", "admin"))
+    assert entries.patch_before(newer) is older
+
+    entries.keep(older)
+
+    assert older.turn_over.is_set()
+    assert not entries.is_queued(older)
+    assert len(entries) == 1
+    assert entries.patch_before(newer) is older
+    _save(entries, older)
+    assert entries.patch_before(newer) is None
+
+
+def test_the_entries_of_an_update_that_ends_wait_for_their_turn_no_more() -> None:
+    """Those that are late after their turn stay late."""
+    entries = PendingEntries()
+    waiting = _queued(entries, "/users", url=URL)
+    late = _queued(entries, "/groups", url=URL)
+    entries.keep(late)
+    newer = _came(entries, "/users/alice")
+    _save(entries, newer)
+    assert entries.newer_than(waiting) == [newer.write]
+
+    entries.end_turns(waiting, late)
+
+    assert waiting not in entries
+    assert waiting.gone.is_set()
+    assert waiting.passed.is_set()
+    assert waiting.turn_over.is_set()
+    assert entries.newer_than(waiting) == []
+    assert late in entries
+    assert not late.gone.is_set()
+
+
+def test_entries_that_wait_for_their_turn_are_not_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """None is given up for the room late entries take, and clearing leaves them to their update."""
+    monkeypatch.setattr(pending_entries, "MAX_LATE_ENTRIES", 0)
+    entries = PendingEntries()
+    waiting = _queued(entries, "/users", url=URL)
+    assert len(entries) == 0
+    assert entries.one_too_many() is None
+    late = _failed(entries, "/groups", url=URL)
+    assert entries.one_too_many() is late
+
+    entries.clear()
+
+    assert entries.is_queued(waiting)
+    assert late not in entries
