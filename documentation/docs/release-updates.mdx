@@ -311,6 +311,19 @@ and confirm a policy change reaches the client.
   moved to another source mid-sync, not syncing <url>`, where it was `Scope <id> was deleted
   mid-sync, skipping clone`.
 
+- **`GET /statistics` lists a quiet worker's clients again once the worker is heard.** With
+  [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled), 0.10.0
+  dropped the clients of a worker not heard from within
+  [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout),
+  and listed them again only when they connected again, also when the worker had only been quiet,
+  during a broadcaster outage for example. A worker that hears again a worker it dropped now
+  sends the records of its own clients again, spread out, and so does a worker whose keepalives
+  were that timeout or more apart. During a rolling upgrade from 0.9, a 0.9 worker lists such a
+  client twice until it is upgraded. See
+  [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
+- **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
+  of clients was on its way.** The starting worker listed it until it restarted.
+
 #### Thanks
 
 - `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of

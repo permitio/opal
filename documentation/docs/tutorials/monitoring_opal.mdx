@@ -88,6 +88,10 @@ Each record's `reporter` names the token the connection connected with: the firs
 
 Each record's `worker_id` names the server worker the connection is on. A worker that is killed cannot remove its records, so every server drops the records of a worker it has not heard a keepalive from within [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout). A record from a server of an earlier release has an empty `worker_id`, and goes only when its connection closes.
 
+A worker that was only quiet for that long, during a broadcaster outage or with its event loop held up, has its clients listed again once it is heard, without any of them connecting again. A worker that hears again a worker it dropped sends the records of its own clients again, as the other most likely dropped them too; so does a worker whose own keepalives were that timeout or more apart. It sends them after a random wait of up to 5 seconds, about 100 a second, and logs `Statistics: sending the records of this worker's <n> client channels again` (INFO). During a rolling upgrade from 0.9, a 0.9 worker lists such a client twice until it is upgraded: it keeps a record it gets again as a second one.
+
+A worker that starts takes the list of clients from another worker. A client that disconnects while that list is on its way is not listed.
+
 ### Code Reference:
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)
