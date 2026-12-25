@@ -323,6 +323,37 @@ refused source and a failure on the server's own side.
   `cedar-agent refused the data with status 400, and keeps the data it had: <reason>`, and the
   data update counts as failed. A request that does not reach the agent, or that the agent cannot
   serve then (a 5xx status, 408, 425 or 429), is made again as before.
+- **OPA: a request that OPA refuses is made once.** The client made it again, with the attempts
+  of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry):
+  data that OPA does not take (HTTP 400) was sent again and refused again, and the failure came
+  one wait later. A 4xx status other than 401, 408, 425 and 429 is now reported at once. A 401
+  is made again, with a new OAuth token if the old one has expired meanwhile, and a request
+  that does not reach OPA, or that OPA cannot serve then (a 5xx status, 408, 425 or 429), is
+  made again as before. With `OPAL_POLICY_STORE_AUTH_TYPE=oauth`, a token request that the OAuth
+  server refuses (such as 400 or 401 for client credentials it does not take) is made once too,
+  and raises `OAuthTokenError` (`opal_client.policy_store.opa_client`) instead of a
+  `RetryError`.
+- **A `~/.netrc` entry for the policy store's host no longer fails every request that carries a
+  token.** aiohttp refuses to send a request with both an `Authorization` header and
+  credentials from `~/.netrc` (or the file `NETRC` names), and a `default` entry matches every
+  host. With `OPAL_POLICY_STORE_AUTH_TYPE=token` or `oauth`, every request to OPA or
+  cedar-agent failed that way, and so did the policy bundle fetch from the server. These
+  requests now take no credentials from `~/.netrc`, and go through the proxy of `HTTP_PROXY`,
+  `HTTPS_PROXY` and `NO_PROXY` as before, with the proxy's own credentials. With `none` or
+  `tls`, the requests to the policy store still carry the `~/.netrc` credentials for its host.
+- **A `~/.netrc` entry for the OPAL server's host no longer fails the client's other requests
+  to it, or the CLI's.** The client's request for the data sources config, and for the load
+  limit pass with
+  [`OPAL_WAIT_ON_SERVER_LOAD`](/getting-started/configuration#opal_wait_on_server_load), carry
+  `OPAL_CLIENT_TOKEN`, and aiohttp refused to send them beside credentials from `~/.netrc` (or
+  the file `NETRC` names) for the server's host, or a `default` entry. The CLI's `obtain-token`,
+  and `publish-data-update` with a token, failed the same way, and so did the server's bundle
+  request to an API bundle server with
+  [`OPAL_POLICY_BUNDLE_SERVER_TOKEN`](/getting-started/configuration#opal_policy_bundle_server_token).
+  These requests now take no credentials from `~/.netrc` for the host they go to, and go
+  through the proxy of `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` as before, with the proxy's
+  own credentials. Without a token, they still carry the `~/.netrc` credentials for that host.
 - **Cedar: the log says why the data files of the policy repository are ignored, and why the
   client is not ready without a data source.** A WARNING names the `data.json` files that
   cedar-agent does not take, once for each policy update that has any. Data that is not a list of
