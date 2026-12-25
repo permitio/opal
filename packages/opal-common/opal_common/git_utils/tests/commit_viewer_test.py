@@ -1,9 +1,12 @@
-from collections.abc import Generator, Iterable
+import gc
+import weakref
+from collections.abc import Iterable
 from pathlib import Path
 from typing import cast
 
 import pytest
-from git import Repo
+from git import Actor, Repo
+from git.index.typ import BaseIndexEntry
 from git.objects import Commit, Tree
 from opal_common.git_utils.commit_viewer import CommitViewer, VersionedNode
 from opal_common.git_utils.tests.conftest import Helpers, WalkPerLookupViewer
@@ -20,44 +23,79 @@ def described(node: VersionedNode | None) -> tuple[str, Path, bytes] | None:
     return (type(node).__name__, node.path, node._node.binsha)
 
 
-class UnreadableTreeError(Exception):
-    pass
+@pytest.fixture
+def tree_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The path of each tree read from the repository while the test runs, in read order."""
+    read = Tree._set_cache_
+    reads: list[str] = []
+
+    def _read(tree: Tree, attr: str) -> None:
+        if attr == "_cache":  # a tree's entries
+            reads.append(str(tree.path))
+        read(tree, attr)
+
+    monkeypatch.setattr(Tree, "_set_cache_", _read)
+    return reads
 
 
-def test_a_viewer_walks_the_tree_once_for_every_listing_and_lookup(
+def test_a_lookup_reads_only_the_trees_on_its_way_each_once(
+    local_repo: Repo, tree_reads: list[str], root_walks: list[str]
+) -> None:
+    viewer = CommitViewer(local_repo.head.commit)
+    assert tree_reads == [], "a viewer reads no tree before it is asked"
+
+    assert not viewer.exists(Path("missing.rego"))
+    assert viewer.get_file(Path("rbac.rego")) is not None
+    assert viewer.get_directory(Path("other")) is not None
+    assert tree_reads == [""]
+
+    assert viewer.get_file(Path("some/dir/to/file.rego")) is not None
+    assert viewer.get_directory(Path("some/dir/to")) is not None
+    assert not viewer.exists(Path("some/dir/missing.rego"))
+    assert not viewer.exists(Path("some/missing/file.rego"))
+    assert tree_reads == ["", "some", "some/dir", "some/dir/to"]
+    assert root_walks == [], "no lookup walks the tree"
+
+
+def test_a_listing_walks_the_tree_and_keeps_no_node(
     local_repo: Repo, root_walks: list[str]
 ) -> None:
-    with CommitViewer(local_repo.head.commit) as viewer:
-        assert root_walks == [], "a viewer reads no tree before it is asked"
+    commit = local_repo.head.commit
+    viewer = CommitViewer(commit)
 
-        assert viewer.get_file(Path("rbac.rego")) is not None
-        assert viewer.get_file(Path("other")) is None
-        assert viewer.get_directory(Path("other")) is not None
-        assert viewer.get_directory(Path("rbac.rego")) is None
-        assert viewer.get_node(Path()) is not None
-        assert viewer.exists(Path("some/dir/to/file.rego"))
-        assert not viewer.exists(Path("missing.rego"))
-        assert not viewer.exists(Path("missing.rego"))
-        # 5 directories (the root among them) and 7 files
-        assert len(viewer.paths) == 12
-        assert len(list(viewer.files())) == 7
-        assert len(list(viewer.directories())) == 5
+    listed = list(viewer.nodes())
+    # 5 directories (the root among them) and 7 files
+    assert len(listed) == 12
+    left = [weakref.ref(node) for node in listed]
+    del listed
+    gc.collect()
 
-    assert root_walks == [local_repo.head.commit.hexsha]
+    assert [node() for node in left] == [None] * 12, "the viewer keeps no node it listed"
+    assert len(viewer.paths) == 12
+    assert root_walks == [commit.hexsha] * 2, "one walk for each listing"
 
 
 def test_a_viewer_answers_as_a_walk_per_lookup_did(local_repo: Repo) -> None:
-    commit = local_repo.head.commit
+    head = local_repo.head.commit
+    # A submodule: the walk meets no node at its path, nor under it.
+    local_repo.index.add([BaseIndexEntry((0o160000, head.binsha, 0, "vendored"))])
+    commit = local_repo.index.commit("add a submodule", author=Actor("John doe", "john@doe.com"))
     kept = CommitViewer(commit)
     walked = WalkPerLookupViewer(commit)
     asked = [
         *walked.paths,
+        Path(),
+        Path("/"),
         Path("missing.rego"),
         Path("other/missing"),
         Path("other/../rbac.rego"),
         Path("./other/"),
+        Path("other/./abac.rego"),
         Path("/rbac.rego"),
         Path("RBAC.rego"),
+        Path("rbac.rego/inside"),
+        Path("vendored"),
+        Path("vendored/rbac.rego"),
     ]
 
     for path in asked:
@@ -67,46 +105,26 @@ def test_a_viewer_answers_as_a_walk_per_lookup_did(local_repo: Repo) -> None:
         assert kept.exists(path) == walked.exists(path), path
 
 
-def test_a_listing_keeps_its_order_while_lookups_walk_ahead(local_repo: Repo) -> None:
-    commit = local_repo.head.commit
-    expected = [described(node) for node in WalkPerLookupViewer(commit).nodes()]
-    viewer = CommitViewer(commit)
-
-    listing = viewer.nodes()
-    started = [described(next(listing)) for _ in range(3)]
-    assert not viewer.exists(Path("missing.rego"))  # walks the whole tree
-    second = viewer.nodes()
-    assert [*started, *(described(node) for node in listing)] == expected
-    assert [described(node) for node in second] == expected
-
-
-@pytest.mark.parametrize("viewer_class", [CommitViewer, WalkPerLookupViewer])
-def test_a_tree_that_cannot_be_read_fails_every_lookup_that_reaches_it(
-    local_repo: Repo, monkeypatch: pytest.MonkeyPatch, viewer_class: type[CommitViewer]
+def test_a_tree_that_cannot_be_read_fails_every_lookup_that_goes_through_it(
+    local_repo: Repo,
 ) -> None:
-    """A failed walk is not taken for the end of the tree: the next lookup fails again."""
-    walk = CommitViewer._nodes_in_tree
+    """A failed read is not taken for a missing path: the next lookup fails again."""
+    unreadable = local_repo.git.rev_parse("HEAD:some/dir")
+    (Path(local_repo.git_dir) / "objects" / unreadable[:2] / unreadable[2:]).unlink()
+    viewer = CommitViewer(local_repo.head.commit)
 
-    def _walk(viewer: CommitViewer, root: Tree) -> Generator[VersionedNode]:
-        if root.path == "some/dir":
-            raise UnreadableTreeError(root.path)
-        yield from walk(viewer, root)
-
-    monkeypatch.setattr(CommitViewer, "_nodes_in_tree", _walk)
-    viewer = viewer_class(local_repo.head.commit)
-
-    # in walk order, the root's files and "other" come before "some/dir"
     assert viewer.get_file(Path("rbac.rego")) is not None
-    for _ in range(2):
-        with pytest.raises(UnreadableTreeError):
-            viewer.exists(Path("missing.rego"))
-    assert viewer.get_directory(Path("other")) is not None
     assert viewer.get_file(Path("other/abac.rego")) is not None
-    with pytest.raises(UnreadableTreeError):
-        viewer.get_file(Path("some/dir/to/file.rego"))
-    with pytest.raises(UnreadableTreeError):
+    assert not viewer.exists(Path("missing.rego"))
+    assert viewer.get_directory(Path("some/dir")) is not None
+    for _ in range(2):
+        with pytest.raises(ValueError, match=unreadable):
+            viewer.get_file(Path("some/dir/to/file.rego"))
+        with pytest.raises(ValueError, match=unreadable):
+            viewer.exists(Path("some/dir/missing.rego"))
+    with pytest.raises(ValueError, match=unreadable):
         list(viewer.files())
-    with pytest.raises(UnreadableTreeError):
+    with pytest.raises(ValueError, match=unreadable):
         _ = viewer.paths
 
 

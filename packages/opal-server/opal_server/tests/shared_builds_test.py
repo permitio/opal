@@ -6,7 +6,10 @@ the others. Each caller of a failed build gets an error of its own.
 """
 
 import asyncio
+import gc
+import weakref
 from collections.abc import Awaitable, Callable
+from functools import partial
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -39,6 +42,22 @@ class _KeywordOnlyError(Exception):
     def __init__(self, *, code: int) -> None:
         super().__init__(f"code {code}")
         self.code = code
+
+
+class _MessageMakingError(Exception):
+    """An error whose class makes its message from the argument it is given."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"code {code}")
+        self.code = code
+
+
+class _Made:
+    """What a build makes: an object a weak reference can follow."""
+
+
+class _BuildFailedError(Exception):
+    pass
 
 
 def _callers(
@@ -77,13 +96,56 @@ async def test_callers_of_different_keys_get_each_its_own_build() -> None:
 
 @pytest.mark.asyncio
 async def test_a_caller_after_a_build_ended_starts_another() -> None:
-    """Nothing is kept of a finished build."""
     shared: SharedBuilds[str, object] = SharedBuilds("thing")
     builds = _Builds()
     builds.go.set()
 
     assert await shared.run("a", builds.build) == 1
     assert await shared.run("a", builds.build) == 2
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_kept_once_builds_end() -> None:
+    """A build, and what it made or failed with, is let go once it ends, however it ends."""
+    shared: SharedBuilds[str, object] = SharedBuilds("thing")
+    go = asyncio.Event()
+    left: list[weakref.ref[object]] = []
+
+    async def build(ending: str) -> _Made:
+        task = asyncio.current_task()
+        assert task is not None
+        left.append(weakref.ref(task))
+        await go.wait()
+        if ending == "cancelled":
+            raise asyncio.CancelledError
+        if ending == "failed":
+            error = _BuildFailedError(ending)
+            left.append(weakref.ref(error))
+            raise error
+        made = _Made()
+        left.append(weakref.ref(made))
+        return made
+
+    endings = ["made", "failed", "cancelled"] * 3
+    callers = [
+        asyncio.ensure_future(shared.run(f"key {number}", partial(build, ending)))
+        for number, ending in enumerate(endings)
+    ]
+    await loop_turns()
+    go.set()
+    ended = await asyncio.gather(*callers, return_exceptions=True)
+    assert [type(end) for end in ended] == [
+        _Made,
+        _BuildFailedError,
+        asyncio.CancelledError,
+    ] * 3
+    del callers, ended
+    await loop_turns()
+    gc.collect()
+
+    # Each build's task, and what each made or failed with.
+    assert len(left) == 9 + 6
+    assert [ref() for ref in left] == [None] * len(left)
 
 
 @pytest.mark.asyncio
@@ -123,21 +185,29 @@ async def test_each_caller_of_a_failed_build_gets_its_own_copy_of_the_error() ->
 
 
 @pytest.mark.asyncio
-async def test_an_error_made_with_keyword_arguments_is_copied_with_its_attributes() -> None:
+@pytest.mark.parametrize(
+    "original",
+    [_KeywordOnlyError(code=503), _MessageMakingError(503)],
+    ids=["made with keyword arguments", "makes its message from its argument"],
+)
+async def test_an_error_is_copied_with_its_message_and_attributes(
+    original: _KeywordOnlyError | _MessageMakingError,
+) -> None:
     shared: SharedBuilds[str, object] = SharedBuilds("thing")
     builds = _Builds()
-    builds.error = _KeywordOnlyError(code=503)
+    builds.error = original
     callers = _callers(shared, "a", builds.build, 2)
     await loop_turns()
 
     builds.go.set()
     results = await asyncio.gather(*callers, return_exceptions=True)
 
-    errors = [error for error in results if isinstance(error, _KeywordOnlyError)]
+    errors = [error for error in results if isinstance(error, type(original))]
     assert len(errors) == 2
     assert errors[0] is not errors[1]
     for error in errors:
         assert error.code == 503
+        assert error.args == ("code 503",)
         assert str(error) == "code 503"
 
 

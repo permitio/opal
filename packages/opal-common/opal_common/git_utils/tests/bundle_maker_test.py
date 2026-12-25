@@ -168,13 +168,13 @@ def test_bundles_are_as_a_walk_per_lookup_made_them(
     root_walks: list[str],
     case: ManifestCase,
 ) -> None:
-    """Same bundles, same order and the same log lines, with one walk of the tree per viewer."""
+    """Same bundles, same order and the same log lines; the manifest's lookups walk no tree."""
     base = local_repo.head.commit
     head = case.commit(local_repo)
     maker = case.maker(local_repo)
 
     kept = bundles_and_logs(maker, CommitViewer, base, head)
-    assert root_walks == [head.hexsha] * 3, "one viewer for each of the three"
+    assert root_walks == [head.hexsha], "one walk: the full bundle's listing of the files"
 
     monkeypatch.setattr(bundle_maker, "CommitViewer", WalkPerLookupViewer)
     walked = bundles_and_logs(maker, WalkPerLookupViewer, base, head)
@@ -183,8 +183,8 @@ def test_bundles_are_as_a_walk_per_lookup_made_them(
 
 
 @pytest.mark.parametrize("count", [1, 30])
-def test_a_manifest_of_n_lines_walks_the_tree_once_per_bundle(
-    local_repo: Repo, monkeypatch: pytest.MonkeyPatch, root_walks: list[str], count: int
+def test_a_manifest_of_n_lines_orders_the_bundle_and_walks_no_tree(
+    local_repo: Repo, root_walks: list[str], count: int
 ) -> None:
     base = local_repo.head.commit
     case = ManifestCase(policies_in_nested_directories(count))
@@ -192,18 +192,12 @@ def test_a_manifest_of_n_lines_walks_the_tree_once_per_bundle(
     maker = case.maker(local_repo)
 
     bundle = maker.make_bundle(head)
-    assert root_walks == [head.hexsha]
+    assert root_walks == [head.hexsha], "one walk: the listing of the files"
     assert bundle.manifest[:count] == case.files[".manifest"].splitlines()
 
     root_walks.clear()
     maker.make_diff_bundle(base, head)
-    assert root_walks == [head.hexsha]
-
-    # The count is the one that changed: a walk per lookup walked twice per line.
-    root_walks.clear()
-    monkeypatch.setattr(bundle_maker, "CommitViewer", WalkPerLookupViewer)
-    assert maker.make_bundle(head) == bundle
-    assert len(root_walks) >= 2 * count
+    assert root_walks == []
 
 
 def assert_is_complete_bundle(bundle: PolicyBundle) -> None:

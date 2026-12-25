@@ -15,7 +15,6 @@ from git import Actor, Repo
 from git.objects import Commit, Tree
 from opal_common.git_utils.commit_viewer import (
     CommitViewer,
-    NodeFilter,
     VersionedDirectory,
     VersionedFile,
     VersionedNode,
@@ -100,19 +99,11 @@ class Helpers:
 
 
 class WalkPerLookupViewer(CommitViewer):
-    """CommitViewer as it was before it kept the nodes it walked.
+    """CommitViewer with the lookups of 0.10.0.
 
-    Every listing and lookup walks the commit's tree from its root. The
-    reference the tests hold CommitViewer's answers to; files(),
-    directories() and paths list through nodes(), as they always did.
+    Every lookup walks the commit's tree from its root until it meets the
+    node it asks for. The reference the tests hold CommitViewer's lookups to.
     """
-
-    @override
-    def nodes(self, predicate: NodeFilter | None = None) -> Generator[VersionedNode]:
-        walk = self._nodes_in_tree(self._root)
-        if predicate is None:
-            return walk
-        return (node for node in walk if predicate(node))
 
     @override
     def get_node(self, path: Path) -> VersionedNode | None:

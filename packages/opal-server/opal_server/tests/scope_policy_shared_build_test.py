@@ -135,10 +135,14 @@ class _Joined[K: Hashable, T](SharedBuilds[K, T]):
 
 
 class _Builds:
-    """GitPolicyFetcher.make_bundle, recorded, each held until ``go`` is set."""
+    """GitPolicyFetcher.make_bundle, recorded, each held until ``go`` is set.
+
+    Except for the scopes in ``free``: theirs runs at once, and is not recorded.
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.scopes: list[str] = []
+        self.free: set[str] = set()
         self.running = 0
         self.most = 0
         self.go = threading.Event()
@@ -148,6 +152,8 @@ class _Builds:
         make_bundle = GitPolicyFetcher.make_bundle
 
         def held(fetcher: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+            if fetcher._scope_id in self.free:
+                return make_bundle(fetcher, base_hash)
             with self._lock:
                 self.scopes.append(fetcher._scope_id)
                 self.running += 1
@@ -280,6 +286,35 @@ async def test_a_worker_builds_a_few_bundles_at_once(bed: _Bed, builds: _Builds)
     assert running == most
     assert builds.most == most
     assert len(builds.scopes) == len(asked)
+    assert {response.status_code for response in responses} == {200}
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_a_key_does_not_wait_for_a_turn(bed: _Bed, builds: _Builds) -> None:
+    """A scope with no clone gets its 503 while every build turn is taken.
+
+    Mutation: building it in a turn (_build_bundle) holds it until a turn
+    is free, past the wait below.
+    """
+    live = _scope("live", bed.url)
+    elsewhere = _scope("elsewhere", str(bed.base_dir / "other-origin"))
+    builds.free = {"elsewhere"}
+    most = scopes_api._MAX_BUNDLE_BUILDS
+    async with bed.client(live, elsewhere) as client:
+        requests = [
+            asyncio.ensure_future(
+                client.get("/scopes/live/policy", params={"base_hash": f"not-a-commit-{n}"})
+            )
+            for n in range(most)
+        ]
+        await until(lambda: builds.running == most)
+        unkeyed = await asyncio.wait_for(client.get("/scopes/elsewhere/policy"), _GIVE_UP_SECONDS)
+        running = builds.running
+        builds.go.set()
+        responses = await asyncio.gather(*requests)
+
+    assert unkeyed.status_code == 503, unkeyed.text
+    assert running == most
     assert {response.status_code for response in responses} == {200}
 
 

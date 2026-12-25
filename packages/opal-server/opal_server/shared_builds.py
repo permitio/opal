@@ -90,9 +90,10 @@ class SharedBuilds[K: Hashable, T]:
 def _own_copy[E: BaseException](error: E) -> E:
     """Return a copy of ``error`` for one caller to raise and change.
 
-    The copy has the error's attributes, notes, cause, context and traceback.
-    An error whose class does not take back the arguments it holds (one made
-    with keyword arguments) is copied without calling its class.
+    The copy has the error's args, so its message, and its attributes, notes,
+    cause, context and traceback. An error whose class does not take back the
+    arguments it holds (one made with keyword arguments) is copied without
+    calling its class.
 
     Args:
         error: The error to copy.
@@ -105,6 +106,8 @@ def _own_copy[E: BaseException](error: E) -> E:
     except Exception:  # noqa: BLE001  # its class does not take back its args; made without it below
         mine = type(error).__new__(type(error), *error.args)
         mine.__dict__.update(error.__dict__)
+    # A class that makes its message from what it is given made another one from the args.
+    mine.args = error.args
     notes = getattr(error, "__notes__", None)
     if notes is not None:
         mine.__notes__ = list(notes)
