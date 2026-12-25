@@ -99,7 +99,7 @@ const config = {
             to: "https://permit.io",
           },
         ],
-        copyright: `Copyright © ${new Date().getFullYear()} Permit, Inc.`,
+        copyright: `Copyright © ${new Date().getFullYear()} Permit.io, Ltd.`,
       },
       prism: {
         theme: require("prism-react-renderer").themes.nightOwl,

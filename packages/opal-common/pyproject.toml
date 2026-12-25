@@ -11,7 +11,8 @@ version = "0.0.0"
 description = "OPAL is an administration layer for Open Policy Agent (OPA), detecting changes to both policy and data and pushing live updates to your agents. opal-common contains common code used by both opal-client and opal-server."
 dynamic = ["readme"]
 license = "Apache-2.0"
-authors = [{ name = "Permit.io" }, { email = "support@permit.io" }]
+# Permit.io, Ltd. without its comma: an author's name must not hold one (pyproject.toml spec).
+authors = [{ name = "Permit.io Ltd." }, { email = "support@permit.io" }]
 requires-python = ">=3.14"
 classifiers = [
     "Operating System :: OS Independent",
