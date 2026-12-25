@@ -152,40 +152,6 @@ refused source and a failure on the server's own side.
   folders as `paths`, and no longer takes `repo` and `input_paths`: the route reads the clone
   only while it finds which bundle the request wants, and the build reads it on its own.
 
----
-
-## OPAL Helm chart 0.1.0
-
-[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
-Server and Client **0.10.0** images by digest. For a new deployment, follow the
-[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
-the release namespace before starting both components. If you need a client token,
-[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
-
-- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
-  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
-  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
-- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
-  of type `client`. Keep the private key on the server.
-
-The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
-OPAL authentication does not protect the OPA API. Restrict network access to that port and
-[configure OPA authorization][chart-auth] separately.
-
-**Upgrading from chart 0.0.30?** Schedule downtime and follow the
-[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
-overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
-PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
-broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
-and confirm a policy change reaches the client.
-
-[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
-[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
-
----
-
-## OPAL - 0.10.1
-
 #### cedar-agent 0.3.0
 
 - **The `permitio/opal-client-cedar` image ships cedar-agent 0.3.0**, where 0.10.0 shipped 0.2.2.
@@ -233,20 +199,6 @@ and confirm a policy change reaches the client.
   release downloads every file back from PyPI and checks that its bytes are the ones it built and
   tested. See [The packages](/overview/security#the-packages).
 
-#### Fixed
-
-- **Cedar: a policy file with a space in its name stays loaded after a full policy update.**
-  opal-client wrote the name into the URL with `+` for the space, and in a URL path a `+` is a
-  plus sign, so cedar-agent stored `a b.cedar` as `a+b.cedar`. The full update then deleted it,
-  as a policy that the repository does not have, right after it was written, so the policies in
-  such a file were not in force. Every cedar-agent version was affected. In an agent of your own, a
-  policy that an earlier version stored as `a+b.cedar` is deleted by the first full update, which
-  stores it as `a b.cedar`.
-- **OPA: a policy file with `?`, `#`, or `%` and two hex digits in its name is stored under its
-  name.** opal-client put the name into the URL as it was, so OPA stored `what?now.rego` as
-  `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
-- **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
-  with that id. It read the agent's answer as OPA's, and always returned `None`.
 #### Added
 
 - **opal-client warns of very large data from any fetch provider**
@@ -279,39 +231,33 @@ and confirm a policy change reaches the client.
   string of the URL requested; it covered no query string, and took a `;` parameter off the
   path. `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
 
----
+- **opal-client can skip data that did not change**, off by default
+  ([#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
+  `"conditional_requests": true` in its `config` is fetched with the `ETag` and `Last-Modified`
+  of its last fetch, and when the source answers `304 Not Modified`, the client writes nothing to
+  the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
+  for itself. The client fetches in full again after a failed fetch or save, after another update
+  writes over the entry's data, after it loads all data sources again or refills a store that
+  restarted, and when OPA's instance id changed, so a `304` never leaves old or missing data in
+  OPA. A `PUT` and a `PATCH` from one url keep their own validators. Servers of any version pass
+  the setting on, and with it off the requests, the writes and the update reports are as before.
+  See [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
+  and [`OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds).
 
-## OPAL Helm chart 0.1.0
+#### Fixed
 
-[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
-Server and Client **0.10.0** images by digest. For a new deployment, follow the
-[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
-the release namespace before starting both components. If you need a client token,
-[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
-
-- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
-  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
-  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
-- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
-  of type `client`. Keep the private key on the server.
-
-The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
-OPAL authentication does not protect the OPA API. Restrict network access to that port and
-[configure OPA authorization][chart-auth] separately.
-
-**Upgrading from chart 0.0.30?** Schedule downtime and follow the
-[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
-overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
-PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
-broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
-and confirm a policy change reaches the client.
-
-[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
-[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
-
----
-
-## OPAL - 0.10.1
+- **Cedar: a policy file with a space in its name stays loaded after a full policy update.**
+  opal-client wrote the name into the URL with `+` for the space, and in a URL path a `+` is a
+  plus sign, so cedar-agent stored `a b.cedar` as `a+b.cedar`. The full update then deleted it,
+  as a policy that the repository does not have, right after it was written, so the policies in
+  such a file were not in force. Every cedar-agent version was affected. In an agent of your own, a
+  policy that an earlier version stored as `a+b.cedar` is deleted by the first full update, which
+  stores it as `a b.cedar`.
+- **OPA: a policy file with `?`, `#`, or `%` and two hex digits in its name is stored under its
+  name.** opal-client put the name into the URL as it was, so OPA stored `what?now.rego` as
+  `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
+- **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
+  with that id. It read the agent's answer as OPA's, and always returned `None`.
 
 - **Cedar: a request that cedar-agent refuses is made once.** The client made it again, with the
   attempts of
@@ -351,19 +297,6 @@ and confirm a policy change reaches the client.
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
 
-- **opal-client can skip data that did not change**, off by default
-  ([#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
-  `"conditional_requests": true` in its `config` is fetched with the `ETag` and `Last-Modified`
-  of its last fetch, and when the source answers `304 Not Modified`, the client writes nothing to
-  the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
-  for itself. The client fetches in full again after a failed fetch or save, after another update
-  writes over the entry's data, after it loads all data sources again or refills a store that
-  restarted, and when OPA's instance id changed, so a `304` never leaves old or missing data in
-  OPA. A `PUT` and a `PATCH` from one url keep their own validators. Servers of any version pass
-  the setting on, and with it off the requests, the writes and the update reports are as before.
-  See [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
-  and [`OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds).
-
 #### Thanks
 
 - `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of
@@ -371,6 +304,36 @@ and confirm a policy change reaches the client.
   large data from any fetch provider, and names its `dst_path`.
 - `@3kd1000` ([#1001](https://github.com/permitio/opal/pull/1001)): opal-client skips data that
   did not change, with conditional requests.
+
+---
+
+## OPAL Helm chart 0.1.0
+
+[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
+Server and Client **0.10.0** images by digest. For a new deployment, follow the
+[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
+the release namespace before starting both components. If you need a client token,
+[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
+
+- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
+  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
+  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
+- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
+  of type `client`. Keep the private key on the server.
+
+The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
+OPAL authentication does not protect the OPA API. Restrict network access to that port and
+[configure OPA authorization][chart-auth] separately.
+
+**Upgrading from chart 0.0.30?** Schedule downtime and follow the
+[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
+overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
+PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
+broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
+and confirm a policy change reaches the client.
+
+[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
+[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
 
 ---
 
