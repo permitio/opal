@@ -83,6 +83,19 @@ class AbstractPolicyStore:
         """Return the data at ``path`` (parsed JSON)."""
         raise NotImplementedError
 
+    async def get_instance_id(self) -> str:
+        """An id of the store's process, which a restart changes, as OPA's ``labels.id``.
+
+        A store that restarts empty loses the data it was given, so a caller that compares the
+        id with the one it read before can tell when to write that data again: the client's
+        watch of an OPA it does not run (OPAL_POLICY_STORE_REHYDRATION_ENABLED), and the data
+        updater before it trusts a "not modified" answer to a conditional fetch.
+
+        Raises:
+            NotImplementedError: the store has no such id.
+        """
+        raise NotImplementedError
+
     async def get_data_with_input(
         self,
         path: str,

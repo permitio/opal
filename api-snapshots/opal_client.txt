@@ -35,6 +35,8 @@ opal_client.cli:run function (engine_type=...)
 opal_client.client module
 opal_client.client:OpalClient class ()
 opal_client.client:OpalClient.__init__ function (policy_store_type=..., policy_store=..., data_updater=..., data_topics=..., policy_updater=..., inline_opa_enabled=..., inline_opa_options=..., inline_cedar_enabled=..., inline_cedar_options=..., verifier=..., store_backup_path=..., store_backup_interval=..., offline_mode_enabled=..., shard_id=..., on_data_updater_connect=..., on_data_updater_disconnect=..., on_policy_updater_connect=..., on_policy_updater_disconnect=...)
+opal_client.client:OpalClient.add_start_hook function (hook)
+opal_client.client:OpalClient.add_stop_hook function (hook)
 opal_client.client:OpalClient.app attribute
 opal_client.client:OpalClient.backup_store async function ()
 opal_client.client:OpalClient.data_updater attribute
@@ -81,6 +83,7 @@ opal_client.config:OpalClientConfig.CLIENT_API_SERVER_WORKER_COUNT attribute
 opal_client.config:OpalClientConfig.CLIENT_TOKEN attribute
 opal_client.config:OpalClientConfig.DATA_STORE_CONN_RETRY attribute
 opal_client.config:OpalClientConfig.DATA_TOPICS attribute
+opal_client.config:OpalClientConfig.DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS attribute
 opal_client.config:OpalClientConfig.DATA_UPDATER_CONN_RETRY attribute
 opal_client.config:OpalClientConfig.DATA_UPDATER_ENABLED attribute
 opal_client.config:OpalClientConfig.DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES attribute
@@ -161,6 +164,26 @@ opal_client.connectivity.api:init_connectivity_router function (client, authenti
 opal_client.data module
 opal_client.data.api module
 opal_client.data.api:init_data_router function (data_updater)
+opal_client.data.conditional_fetches module
+opal_client.data.conditional_fetches:ConditionalFetches class ()
+opal_client.data.conditional_fetches:ConditionalFetches.__init__ function ()
+opal_client.data.conditional_fetches:ConditionalFetches.__len__ function ()
+opal_client.data.conditional_fetches:ConditionalFetches.clear function ()
+opal_client.data.conditional_fetches:ConditionalFetches.forget function (entry)
+opal_client.data.conditional_fetches:ConditionalFetches.forget_other_instances function (instance_id)
+opal_client.data.conditional_fetches:ConditionalFetches.forget_overlapping function (write)
+opal_client.data.conditional_fetches:ConditionalFetches.generation attribute
+opal_client.data.conditional_fetches:ConditionalFetches.get function (entry)
+opal_client.data.conditional_fetches:ConditionalFetches.is_current function (entry, kept)
+opal_client.data.conditional_fetches:ConditionalFetches.keep function (entry, kept)
+opal_client.data.conditional_fetches:KeptFetch class ()
+opal_client.data.conditional_fetches:KeptFetch.__init__ function (validators, data_hash, write, instance_id, fetched_at)
+opal_client.data.conditional_fetches:KeptFetch.data_hash attribute
+opal_client.data.conditional_fetches:KeptFetch.fetched_at attribute
+opal_client.data.conditional_fetches:KeptFetch.instance_id attribute
+opal_client.data.conditional_fetches:KeptFetch.validators attribute
+opal_client.data.conditional_fetches:KeptFetch.write attribute
+opal_client.data.conditional_fetches:MAX_KEPT_FETCHES attribute
 opal_client.data.dst_path module
 opal_client.data.dst_path:normalize_data_path function (path)
 opal_client.data.fetch_providers module
@@ -172,6 +195,7 @@ opal_client.data.fetcher:DataFetcher.__aenter__ async function ()
 opal_client.data.fetcher:DataFetcher.__aexit__ async function (exc_type, exc, tb)
 opal_client.data.fetcher:DataFetcher.__init__ function (*, entry_guard=..., one_attempt=...)
 opal_client.data.fetcher:DataFetcher.handle_url async function (url, config, data)
+opal_client.data.fetcher:DataFetcher.handle_url_if_modified async function (url, config, validators)
 opal_client.data.fetcher:DataFetcher.handle_urls async function (urls)
 opal_client.data.fetcher:DataFetcher.start async function ()
 opal_client.data.fetcher:DataFetcher.stop async function ()
@@ -417,6 +441,7 @@ opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_expor
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.full_import async function (reader)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data async function (path)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_data_with_input async function (path, input)
+opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_instance_id async function ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy async function (policy_id)
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy_module_ids async function ()
 opal_client.policy_store.base_policy_store_client:AbstractPolicyStore.get_policy_version async function ()

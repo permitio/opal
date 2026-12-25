@@ -1698,6 +1698,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     def _get_engine_reachable(self) -> bool:
         return self._transaction_state.engine_reachable
 
+    @override
     async def get_instance_id(self) -> str:
         """OPA's instance id: ``labels.id`` of its configuration, a new one each time OPA starts.
 

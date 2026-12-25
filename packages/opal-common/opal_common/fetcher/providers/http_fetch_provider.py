@@ -22,6 +22,7 @@ from aiohttp import (
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.fetch_targets import (
@@ -42,7 +43,7 @@ from opal_common.http_utils import (
     redact_url,
 )
 from opal_common.security.sslcontext import get_custom_ssl_context
-from pydantic import ConfigDict, field_validator
+from pydantic import ConfigDict, Field, field_validator
 from yarl import URL
 
 logger = get_logger("http_fetch_provider")
@@ -149,6 +150,11 @@ class HttpFetcherConfig(FetcherConfig):
     process_data: bool = True
     method: HttpMethods = HttpMethods.GET
     data: Any = None
+    # For a GET whose data is processed: send the validators of the last fetch (If-None-Match,
+    # If-Modified-Since), and return NotModified on a 304 and ValidatedData otherwise (see
+    # opal_common.fetcher.conditional), for a caller that keeps the validators, such as the data
+    # updater. Off by default, and then left out of a dump, so that the wire form stays as it was.
+    conditional_requests: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("method")
     @classmethod
@@ -188,6 +194,15 @@ class HttpFetchProvider(BaseFetchProvider):
         self._ssl_context_kwargs = (
             {"ssl": self._custom_ssl_context} if self._custom_ssl_context is not None else {}
         )
+        validators = self._event.validators
+        # what a conditional fetch sends: nothing without validators, as for the first fetch
+        self._validators_to_send = (
+            validators
+            if self._is_conditional and validators is not None and not validators.is_empty()
+            else None
+        )
+        # whether the last request had them: a redirect to another origin drops them
+        self._sent_validators = False
 
     @property
     def _http_config(self) -> HttpFetcherConfig:
@@ -195,6 +210,21 @@ class HttpFetchProvider(BaseFetchProvider):
         # __init__ gives an event without a config the default one, and
         # parse_event validates any other into an HttpFetcherConfig
         return cast("HttpFetcherConfig", self._event.config)
+
+    @property
+    def _is_conditional(self) -> bool:
+        """Whether the fetch is conditional: see HttpFetcherConfig.conditional_requests."""
+        config = self._http_config
+        return (
+            config.conditional_requests and config.process_data and config.method == HttpMethods.GET
+        )
+
+    @property
+    def _conditional_headers(self) -> dict[str, str]:
+        """The headers of a conditional request, if the fetch makes one."""
+        if self._validators_to_send is None:
+            return {}
+        return self._validators_to_send.request_headers()
 
     @property
     def _opened_session(self) -> httpx.AsyncClient | ClientSession:
@@ -307,13 +337,23 @@ class HttpFetchProvider(BaseFetchProvider):
             # httpx takes form fields as data= and a raw body (a callback's
             # report) as content=
             body = {"data": data} if isinstance(data, Mapping) else {"content": data}
+            conditional = self._conditional_headers
+            if conditional:
+                # the client's own headers, the entry's, go too
+                body["headers"] = conditional
             # streamed, so that _process_ can stop reading at the size limit
             request = session.build_request(
                 self._http_config.method.value.upper(), self._url, **body
             )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)
+            self._sent_validators = bool(conditional)
             result = await session.send(request, stream=self._http_config.process_data)
+            if self._sent_validators and result.status_code == HTTPStatus.NOT_MODIFIED:
+                # not an error, which httpx would raise for it as for any status that is not a
+                # success; there is no body to read
+                await result.aclose()
+                return result
             if result.is_error:
                 await result.aclose()
             result.raise_for_status()
@@ -331,11 +371,16 @@ class HttpFetchProvider(BaseFetchProvider):
         refuses, and, but through a proxy, the address each request connects to is checked: an
         IP address as written, a host name as it resolves.
 
-        aiohttp would drop only Authorization and Cookie there.
+        aiohttp would drop only Authorization and Cookie there. The headers of a conditional
+        request go with the entry's.
         """
         method = self._http_config.method
         data = self._http_config.data
         headers = self._http_config.headers or {}
+        conditional = self._conditional_headers
+        if conditional:
+            headers = {**headers, **conditional}
+        self._sent_validators = bool(conditional)
         url = URL(self._url)
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
@@ -375,6 +420,7 @@ class HttpFetchProvider(BaseFetchProvider):
                 raise FetchTargetRefusedError(msg)
             if url.origin() != origin:
                 headers = {}
+                self._sent_validators = False
         raise TooManyRedirects(
             response.request_info,
             response.history,
@@ -426,8 +472,33 @@ class HttpFetchProvider(BaseFetchProvider):
         if is_http_error_response(data):
             return data
 
+        if self._is_conditional:
+            return await self._process_conditional(data)
+
         # if we are asked to process the data before we return it
         if self._http_config.process_data:
             return await self._response_to_data(data, is_json=self._http_config.is_json)
         # return raw result
         return data
+
+    async def _process_conditional(
+        self, response: ClientResponse | httpx.Response
+    ) -> ValidatedData | NotModified:
+        """The data of a conditional fetch with its validators, or NotModified for a 304."""
+        received = CacheValidators(
+            etag=response.headers.get("ETag"), last_modified=response.headers.get("Last-Modified")
+        )
+        status = response.status if isinstance(response, ClientResponse) else response.status_code
+        sent = self._validators_to_send
+        if not self._sent_validators or sent is None or status != HTTPStatus.NOT_MODIFIED:
+            data = await self._response_to_data(response, is_json=self._http_config.is_json)
+            return ValidatedData(data=data, validators=received)
+        if isinstance(response, ClientResponse):
+            response.release()
+        # a 304 may leave out a validator that did not change
+        return NotModified(
+            validators=CacheValidators(
+                etag=received.etag or sent.etag,
+                last_modified=received.last_modified or sent.last_modified,
+            )
+        )

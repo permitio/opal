@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from opal_client.policy_store.base_policy_store_client import JsonableValue
+    from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
     from opal_common.fetcher.events import FetcherConfig
     from opal_common.fetcher.fetch_targets import EntryFetchGuard
 
@@ -75,8 +76,12 @@ class DataFetcher:
         url: str | None,
         config: FetcherConfig | dict[str, Any] | None,
         data: JsonableValue | None,
-    ) -> JsonableValue | None:
-        """Helper function wrapping self._engine.handle_url."""
+    ) -> JsonableValue | ValidatedData | None:
+        """Helper function wrapping self._engine.handle_url.
+
+        A fetch whose config asks for conditional requests returns ValidatedData: see
+        opal_common.fetcher.conditional.
+        """
         if data is not None:
             logger.info(
                 "Data provided inline for url: {url}",
@@ -91,6 +96,28 @@ class DataFetcher:
         logger.info("Fetching data from url: {url}", url=redact_url(url))
         # ask the engine to get our data
         return await self._engine.handle_url(url, config=config)
+
+    async def handle_url_if_modified(
+        self,
+        url: str,
+        config: FetcherConfig | dict[str, Any] | None,
+        validators: CacheValidators,
+    ) -> JsonableValue | ValidatedData | NotModified:
+        """Fetches ``url`` with the validators of the data last fetched from it.
+
+        Args:
+            url: where to fetch the data from.
+            config: how to fetch it. Only one that asks for conditional requests sends the
+                validators: see opal_common.fetcher.conditional.
+            validators: those of the data last fetched from ``url``.
+
+        Returns:
+            The data with its validators, or NotModified while it is the same as when it had
+            ``validators``. A fetch provider that does not make conditional requests returns
+            the data alone.
+        """
+        logger.info("Fetching data from url, if modified: {url}", url=redact_url(url))
+        return await self._engine.handle_url(url, config=config, validators=validators)
 
     async def handle_urls(
         self, urls: Sequence[tuple[str, FetcherConfig, JsonableValue | None]]

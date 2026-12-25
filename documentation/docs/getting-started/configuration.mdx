@@ -2138,6 +2138,14 @@ How many data update entries OPAL client fetches and writes to the policy store 
 
 _Added in OPAL v0.10.0_
 
+#### OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS
+
+Default: unset
+
+For data source entries with `conditional_requests` in their `config` (see [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)): how many seconds after its last full fetch of an entry the client stops sending the validators of that fetch, and fetches the entry in full again. A full fetch also writes the data to the policy store again, so this bounds how long the store may lack data that the client could not tell it lost. Unset: no such limit. It must be a number above 0.
+
+_Added in OPAL v0.10.1_
+
 #### OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES
 
 Default: `10485760` (10 MiB)
@@ -2146,7 +2154,7 @@ The size of a data entry's data, in bytes, over which OPAL client logs a WARNING
 
 The size is that of the data as JSON in UTF-8, with non-ASCII characters escaped as `\uXXXX`, or of the text itself when the fetch provider returns text. The client serializes the data that way for the hash in its update reports, and counts that serialization: it does not serialize the data a second time.
 
-Nothing is refused or changed: the data is saved as it would be without the warning. A large response from an HTTP data source can log two warnings: this one, and the HTTP fetch provider's own, which counts the response body and does not name the `dst_path` (see [`OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES`](#opal_http_fetcher_warn_response_bytes)). `0` or less turns this one off.
+Nothing is refused or changed: the data is saved as it would be without the warning. A large response from an HTTP data source can log two warnings: this one, and the HTTP fetch provider's own, which counts the response body and does not name the `dst_path` (see [`OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES`](#opal_http_fetcher_warn_response_bytes)). `0` or less turns this one off. A [conditional fetch](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests) whose source answers `304 Not Modified` saves nothing, and logs no warning.
 
 _Added in OPAL v0.10.1_
 

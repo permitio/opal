@@ -198,6 +198,17 @@ and confirm a policy change reaches the client.
   handlers after the client stopped, as before. Code that started the client's app by running
   its router's startup handlers itself, such as a parent app that mounts it, now starts nothing
   that way: enter `app.router.lifespan_context(app)` instead.
+- **A policy store can tell its instance id.** `get_instance_id()` of a policy store client raises
+  `NotImplementedError`, unless the store overrides it, as `OpaClient` does with OPA's
+  `labels.id`. A store of your own that restarts empty can return an id that each restart
+  changes: data source entries with `conditional_requests` then trust a `304` only while it
+  stays the same, and read the data at `dst_path` otherwise.
+- **`queue_url()` of the fetching engines takes `validators`**, a `CacheValidators` from
+  `opal_common.fetcher.conditional`, for a conditional fetch. A fetch provider of your own that
+  subclasses `HttpFetchProvider` and changes what `super()._process_()` returns gets a
+  `ValidatedData` or a `NotModified` there for an entry with `conditional_requests` on, and the
+  data as before otherwise; see
+  [Write your own fetch provider](/tutorials/write_your_own_fetch_provider).
 
 #### Package attestations
 
@@ -324,11 +335,26 @@ and confirm a policy change reaches the client.
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
 
+- **opal-client can skip data that did not change**, off by default
+  ([#1001](https://github.com/permitio/opal/pull/1001)). A data source entry with
+  `"conditional_requests": true` in its `config` is fetched with the `ETag` and `Last-Modified`
+  of its last fetch, and when the source answers `304 Not Modified`, the client writes nothing to
+  the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
+  for itself. The client fetches in full again after a failed fetch or save, after another update
+  writes over the entry's data, after it loads all data sources again or refills a store that
+  restarted, and when OPA's instance id changed, so a `304` never leaves old or missing data in
+  OPA. A `PUT` and a `PATCH` from one url keep their own validators. Servers of any version pass
+  the setting on, and with it off the requests, the writes and the update reports are as before.
+  See [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
+  and [`OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds).
+
 #### Thanks
 
 - `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of
   `@avosepp` ([#402](https://github.com/permitio/opal/issues/402)): opal-client warns of very
   large data from any fetch provider, and names its `dst_path`.
+- `@3kd1000` ([#1001](https://github.com/permitio/opal/pull/1001)): opal-client skips data that
+  did not change, with conditional requests.
 
 ---
 

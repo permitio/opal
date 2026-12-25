@@ -204,6 +204,15 @@ class OpalClientConfig(Confi):
         "turns the limit off.",
     )
 
+    DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS: float | None = confi.float(
+        "DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS",
+        None,
+        description="For data source entries with conditional_requests on: seconds after "
+        "which the client stops trusting a 'not modified' answer and fetches the entry in "
+        "full again. Unset (the default): no such limit.",
+        finite=True,
+        above=0,
+    )
     DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES = confi.int(
         "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES",
         10 * 1024 * 1024,

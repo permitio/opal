@@ -2,12 +2,14 @@ import asyncio
 import hashlib
 import json
 import re
+import time
 import uuid
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
 from http import HTTPStatus
 from itertools import count
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, cast
 from urllib.parse import unquote
 from weakref import WeakValueDictionary
 
@@ -17,6 +19,7 @@ from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
+from opal_client.data.conditional_fetches import ConditionalFetches, KeptFetch
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
@@ -35,6 +38,7 @@ from opal_client.pubsub_connection import (
 from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.fetch_targets import (
     EntryFetchGuard,
     FetchTargetRefusedError,
@@ -90,6 +94,8 @@ _STOP_SECONDS = 3
 _MOST_LOST_SOURCES = 100
 #: Stands for the policy store among them.
 _POLICY_STORE = ("", "")
+#: The validators of data that came with none.
+_NO_VALIDATORS = CacheValidators()
 
 
 def _source(entry: DataSourceEntry) -> tuple[str, str]:
@@ -271,6 +277,10 @@ class DataUpdater:
         # after the one that was the last when this was asked for
         self._reload_task: asyncio.Task[None] | None = None
         self._load_before_reload = 0
+        # The validators of the entries fetched with conditional requests, and whether the log
+        # said that the store's instance id, which they need, could not be read
+        self._conditional_fetches = ConditionalFetches()
+        self._told_unknown_instance_id = False
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
@@ -452,6 +462,8 @@ class DataUpdater:
 
     async def _load_base_policy_data(self, config_url: str | None, data_fetch_reason: str) -> None:
         logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
+        # every entry is fetched in full: the store may have lost its data
+        self._conditional_fetches.clear()
 
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
@@ -504,9 +516,13 @@ class DataUpdater:
         return self._config_entries_saved
 
     def forget_loaded_data(self) -> None:
-        """Has data_sources_loaded wait for every entry again, as the store lost its data."""
+        """Has data_sources_loaded wait for every entry again, as the store lost its data.
+
+        Every entry is then fetched in full, without the validators of a conditional fetch.
+        """
         self._config_entries_saved = False
         self._unsaved_config_entries = None
+        self._conditional_fetches.clear()
 
     def _wait_for_config_entries(self, entries: Sequence[DataSourceEntry]) -> None:
         self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
@@ -979,8 +995,10 @@ class DataUpdater:
         Flow:
           1. If newer data that was saved before the entry's turn replaces all it writes,
              report it as saved: the store is as if it had been saved when it came.
-          2. Attempt to fetch data via the data fetcher (e.g., HTTP).
-          3. If data is fetched successfully, store it in the policy store.
+          2. Attempt to fetch data via the data fetcher (e.g., HTTP), with the validators of
+             the last fetch for an entry whose config asks for conditional requests.
+          3. If data is fetched successfully, store it in the policy store. If it was not
+             modified since the store saved it, leave the store as it is.
           4. If either failed, and may succeed later, have the entry fetched again.
           5. Return a DataEntryReport indicating success/failure of each step.
 
@@ -1003,8 +1021,9 @@ class DataUpdater:
             return self._not_fetched(
                 entry, "an earlier update of the same data is not saved yet", store_transaction
             )
+        kept = self._kept_fetch(item)
         try:
-            result = await self._fetch_data(entry, self._data_fetcher)
+            fetched = await self._fetch_for_save(item, kept)
         except Exception as e:
             # A refusal was logged by the fetch provider, as one WARNING.
             # Otherwise logger.exception records the active traceback; don't bind
@@ -1015,11 +1034,188 @@ class DataUpdater:
                 logger.exception(
                     "Failed to fetch data for entry url {url}", url=redact_url(entry.url)
                 )
+            self._conditional_fetches.forget(entry)
             self._after_failed_fetch(item, e)
             return self._not_fetched(entry, describe_error(e, entry.url), store_transaction)
         if self._is_replaced(item.config_load):
             return DataEntryReport(entry=entry, fetched=True, saved=False)
-        return await self._save_data(item, result, store_transaction)
+        if isinstance(fetched, NotModified):
+            # only the answer to the validators of what was kept (see _fetch_for_save)
+            return self._keep_unchanged(item, cast("KeptFetch", kept), fetched, store_transaction)
+        return await self._save_validated(item, fetched, store_transaction)
+
+    def _kept_fetch(self, item: PendingEntry) -> KeptFetch | None:
+        """What was kept of the last fetch of an entry, for a conditional fetch of it.
+
+        Nothing while an older entry of the same data is not saved yet, be it late or waiting
+        for its turn: the data of this one may have to be put into what that one writes, and a
+        "not modified" answer brings no data.
+        """
+        if item.entry.data is not None or not self._conditional_fetches:
+            return None
+        kept = self._conditional_fetches.get(item.entry)
+        if kept is None or self._pending.older_than(item):
+            return None
+        return kept
+
+    async def _fetch_for_save(
+        self, item: PendingEntry, kept: KeptFetch | None
+    ) -> ValidatedData | NotModified:
+        """Fetches an entry's data to save it, conditionally with the validators of ``kept``.
+
+        Returns:
+            The data, with the validators that came with it. NotModified only for a fetch with
+            ``kept``, while the store still has what was saved with it: otherwise the entry is
+            fetched again, in full.
+        """
+        entry = item.entry
+        validators = None if kept is None else kept.validators
+        fetched = await self._fetch(entry, self._data_fetcher, validators)
+        if kept is None or not isinstance(fetched, NotModified):
+            return fetched
+        if await self._still_stored(item, kept):
+            return fetched
+        logger.info(
+            "Data for {entry} was not modified, but the policy store may not have it any "
+            "more: fetching it in full",
+            entry=self._name(entry),
+        )
+        self._conditional_fetches.forget(entry)
+        return await self._fetch(entry, self._data_fetcher, None)
+
+    async def _still_stored(self, item: PendingEntry, kept: KeptFetch) -> bool:
+        """Whether the store still has the data that was saved with ``kept``.
+
+        It does while ``kept`` was not forgotten and the store did not restart since, as its
+        instance id tells. A store that restarted lost what was saved for every entry before,
+        so all that was kept with its old id is forgotten. A store that has no instance id is
+        asked for the data instead.
+        """
+        entry = item.entry
+        if not self._conditional_fetches.is_current(entry, kept) or self._pending.older_than(item):
+            return False
+        try:
+            if kept.instance_id is None:
+                stored = bool(await self._policy_store.get_data(self._read_path(entry)))
+            else:
+                instance_id = await self._policy_store.get_instance_id()
+                stored = instance_id == kept.instance_id
+                if not stored:
+                    self._conditional_fetches.forget_other_instances(instance_id)
+        except Exception as error:  # noqa: BLE001  # any failure means that it may not
+            logger.info(
+                "Could not tell whether the policy store still has the data of {entry}: {error}",
+                entry=self._name(entry),
+                error=describe_error(error),
+            )
+            return False
+        # a reload of all data sources, or a refill of the store, may have forgotten it meanwhile
+        return stored and self._conditional_fetches.is_current(entry, kept)
+
+    @staticmethod
+    def _read_path(entry: DataSourceEntry) -> str:
+        """The path to read an entry's data at: "" for the data root, as every store reads it."""
+        path = normalize_data_path(entry.dst_path)
+        return "" if path == "/" else path
+
+    def _keep_unchanged(
+        self,
+        item: PendingEntry,
+        kept: KeptFetch,
+        not_modified: NotModified,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport:
+        """Leaves the store as it is for an entry whose data was not modified since it was saved.
+
+        It counts as saved, and its report has the hash of the data that was saved.
+        """
+        entry = item.entry
+        # a 304 has the validators of the data that was saved, maybe new ones
+        self._conditional_fetches.keep(entry, replace(kept, validators=not_modified.validators))
+        self._after_save(item)
+        store_transaction._update_remote_status(  # noqa: SLF001  # a public name would go to the store
+            url=redact_url(entry.url), status=True, error=""
+        )
+        logger.info(
+            "Data for {entry} was not modified since it was saved: the policy store keeps it",
+            entry=self._name(entry),
+        )
+        return DataEntryReport(
+            entry=entry, hash=kept.data_hash, fetched=True, saved=True, not_modified=True
+        )
+
+    async def _save_validated(
+        self,
+        item: PendingEntry,
+        fetched: ValidatedData,
+        store_transaction: PolicyStoreTransactionContextManager,
+    ) -> DataEntryReport:
+        """Saves fetched data, and keeps the validators that came with it for the next fetch.
+
+        None are kept when the data of later updates, saved before the entry's turn, is put
+        into what is written: the store then has other data than the source's. Nor when all
+        that is kept is forgotten while the data is saved, as when the store is refilled.
+        """
+        entry = item.entry
+        # those kept before are of other data
+        self._conditional_fetches.forget(entry)
+        keeps = not fetched.validators.is_empty() and not self._pending.newer_than(item)
+        generation = self._conditional_fetches.generation
+        instance_id = None
+        if keeps:
+            try:
+                # read before the data is written: once the store restarts, it has another
+                # one, whether that was before the write or after it
+                instance_id = await self._store_instance_id()
+            except Exception as error:  # noqa: BLE001  # any failure means no conditional fetch
+                keeps = False
+                self._log_unknown_instance_id(error)
+        fetched_at = time.monotonic()
+        report = await self._save_data(item, fetched.data, store_transaction)
+        if keeps and report.saved is True and self._conditional_fetches.generation == generation:
+            kept = KeptFetch(
+                validators=fetched.validators,
+                data_hash=report.hash or "",
+                write=self._written_over(entry, fetched.data),
+                instance_id=instance_id,
+                fetched_at=fetched_at,
+            )
+            self._conditional_fetches.keep(entry, kept)
+        return report
+
+    async def _store_instance_id(self) -> str | None:
+        """The policy store's instance id (see get_instance_id), or None for a store with none."""
+        try:
+            return await self._policy_store.get_instance_id()
+        except NotImplementedError:
+            return None
+
+    def _log_unknown_instance_id(self, error: Exception) -> None:
+        """Logs that the store's instance id could not be read: as a warning the first time."""
+        level = "DEBUG" if self._told_unknown_instance_id else "WARNING"
+        self._told_unknown_instance_id = True
+        logger.log(
+            level,
+            "Could not read the policy store's instance id, so data source entries with "
+            "conditional_requests are fetched in full: {error}",
+            error=describe_error(error),
+        )
+
+    @staticmethod
+    def _written_over(entry: DataSourceEntry, data: object) -> Write:
+        """What saving ``data`` for ``entry`` writes over.
+
+        For a patch, that is all at its dst_path and under it, as a move or a copy changes its
+        from path too.
+        """
+        write = Write(
+            entry.model_copy(update={"data": None}),
+            0,
+            split_root_data=opal_client_config.SPLIT_ROOT_DATA,
+        )
+        if not write.is_patch:
+            write.know(data)
+        return write
 
     async def _save_data(
         self,
@@ -1377,7 +1573,7 @@ class DataUpdater:
         return None
 
     async def _fetch_data(self, entry: DataSourceEntry, fetcher: DataFetcher) -> JsonableValue:
-        """Fetches data from a data source.
+        """Fetches data from a data source, in full.
 
         Args:
             entry (DataSourceEntry): The configuration specifying how and where to fetch data.
@@ -1390,12 +1586,35 @@ class DataUpdater:
         Returns:
             JsonableValue: The fetched data, as a JSON-serializable object.
         """
+        fetched = await self._fetch(entry, fetcher, None)
+        # a fetch without validators brings data (see _fetch)
+        return cast("ValidatedData", fetched).data
+
+    async def _fetch(
+        self, entry: DataSourceEntry, fetcher: DataFetcher, validators: CacheValidators | None
+    ) -> ValidatedData | NotModified:
+        """Fetches data from a data source, conditionally with ``validators``.
+
+        Args:
+            entry (DataSourceEntry): The configuration specifying how and where to fetch data.
+            fetcher (DataFetcher): What to fetch it with.
+            validators (CacheValidators, optional): Those of the data last fetched for the entry.
+
+        Raises:
+            Exception: for a fetch error, an HTTP error, an empty response, or a "not modified"
+                to a fetch without validators. Its message holds no credentials.
+
+        Returns:
+            The fetched data, with the validators that came with it: none but from a fetch whose
+            config asks for conditional requests. NotModified only for a fetch with validators.
+        """
         try:
-            result = await fetcher.handle_url(
-                url=entry.url,
-                config=entry.config,
-                data=entry.data,
-            )
+            if validators is None:
+                result = await fetcher.handle_url(
+                    url=entry.url, config=entry.config, data=entry.data
+                )
+            else:
+                result = await fetcher.handle_url_if_modified(entry.url, entry.config, validators)
         except Exception as e:
             msg = (
                 f"Failed to fetch data for entry {redact_url(entry.url)}: "
@@ -1403,19 +1622,31 @@ class DataUpdater:
             )
             raise Exception(msg) from e  # noqa: TRY002  # its type name is in the report
 
-        if result is None:
+        if isinstance(result, NotModified):
+            if validators is None:
+                msg = f"Fetched 'not modified' without validators for entry {redact_url(entry.url)}"
+                raise Exception(msg)  # noqa: TRY002  # its type name is in the report
+            return result
+        fetched = (
+            result
+            if isinstance(result, ValidatedData)
+            else ValidatedData(data=result, validators=_NO_VALIDATORS)
+        )
+        data = fetched.data
+
+        if data is None:
             msg = f"Fetched data is empty for entry {redact_url(entry.url)}"
             raise Exception(msg)  # noqa: TRY002  # its type name is in the report
 
-        if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(result):
-            error_content = await result.text()
+        if isinstance(data, aiohttp.ClientResponse) and is_http_error_response(data):
+            error_content = await data.text()
             msg = (
                 f"Failed to decode response from url: '{redact_url(entry.url)}', got response "
-                f"code {result.status} with response: {error_content}"
+                f"code {data.status} with response: {error_content}"
             )
-            raise Exception(msg) from UnexpectedStatusError(msg, result.status)  # noqa: TRY002  # its type name is in the report
+            raise Exception(msg) from UnexpectedStatusError(msg, data.status)  # noqa: TRY002  # its type name is in the report
 
-        return result
+        return fetched
 
     async def _store_fetched_data(
         self,
@@ -1436,6 +1667,9 @@ class DataUpdater:
         Raises:
             Exception: If storing data fails for any reason.
         """
+        if self._conditional_fetches:
+            # the validators of data that this writes over are of data the store may lack now
+            self._conditional_fetches.forget_overlapping(self._written_over(entry, result))
         policy_store_path = normalize_data_path(entry.dst_path)
 
         # If splitting root-level data is enabled and the path is "/", each top-level key
