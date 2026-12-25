@@ -23,9 +23,11 @@ from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.api import init_policy_router
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.api import init_policy_store_router
+from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
+from opal_client.policy_store.restart_watch import OpaRestartWatch
 from opal_common.api_docs import add_api_docs_pages
 from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
@@ -214,6 +216,8 @@ class OpalClient:
             inline_opa_options=inline_opa_options,
             inline_cedar_options=inline_cedar_options,
         )
+        # Refills an OPA that the client does not run after it restarts, when that is on
+        self._restart_watch = self._init_restart_watch()
 
         custom_ssl_context = get_custom_ssl_context()
         if (
@@ -382,7 +386,9 @@ class OpalClient:
         return not self._awaits_refill
 
     async def _rehydrate_store(self) -> None:
-        """Refills the inline engine after it restarts, which leaves it empty.
+        """Refills the engine after it restarts, which leaves it empty.
+
+        The inline engine, or an OPA that the client does not run (see _init_restart_watch).
 
         Loading the backup replaces all data in the engine, by what can be older than what
         the server has, so policy and data are fetched only once it is loaded, or could not be.
@@ -431,6 +437,44 @@ class OpalClient:
             return runner
 
         return False
+
+    def _init_restart_watch(self) -> OpaRestartWatch | None:
+        """The watch that refills an OPA the client does not run after it restarts, or None.
+
+        Only with POLICY_STORE_REHYDRATION_ENABLED, and only for OPA: the client refills the
+        inline engines after each restart already.
+        """
+        if not opal_client_config.POLICY_STORE_REHYDRATION_ENABLED:
+            return None
+        if self.engine_runner:
+            logger.warning(
+                "OPAL_POLICY_STORE_REHYDRATION_ENABLED is ignored: the client refills the inline "
+                "engine that it runs after each restart already"
+            )
+            return None
+        if self.policy_store_type != PolicyStoreTypes.OPA or not isinstance(
+            self.policy_store, OpaClient
+        ):
+            logger.warning(
+                "OPAL_POLICY_STORE_REHYDRATION_ENABLED is ignored: it is for an OPA policy store "
+                "only"
+            )
+            return None
+        return OpaRestartWatch(
+            self.policy_store.get_instance_id,
+            self._refill_restarted_store,
+            interval_seconds=max(1, opal_client_config.POLICY_STORE_REHYDRATION_INTERVAL_SECONDS),
+        )
+
+    async def _refill_restarted_store(self) -> None:
+        """Refills an OPA that the client does not run, which restarted, as the inline engine.
+
+        The updaters fetch the policy and the data again until they are stored: every policy
+        update is a full one until a full bundle is in the store, and the data sources are
+        loaded again until the server answers.
+        """
+        self._on_engine_restart()
+        await self._rehydrate_store()
 
     def _init_fast_api_app(self) -> FastAPI:
         """Inits the fastapi app object.
@@ -631,6 +675,10 @@ class OpalClient:
         """
         logger.info("stopping background tasks...")
         self._stop_requested.set()
+
+        # a refill now would go to updaters that stop
+        if self._restart_watch is not None:
+            await self._restart_watch.stop()
 
         # stop the policy store's background liveness probe, if any
         try:
@@ -911,6 +959,13 @@ class OpalClient:
                     "be loaded, falling back to server connection"
                 )
                 self.opal_server_connectivity_disabled = False
+
+        if self._restart_watch is not None:
+            # before the first load, so that a restart while it runs is noticed
+            await self._restart_watch.start()
+            if self._stop_requested.is_set():
+                await self._restart_watch.stop()
+                return
 
         await self._start_updaters()
 

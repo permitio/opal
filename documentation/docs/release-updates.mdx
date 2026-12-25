@@ -178,6 +178,15 @@ and confirm a policy change reaches the client.
   can log this warning and the HTTP fetch provider's own. See
   [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
 
+- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default. An
+  OPA in its own container starts again with an empty store, and opal-client did not notice:
+  decisions were made on an empty store until the next updates, while `/healthy` answered 200.
+  With `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true`, opal-client reads OPA's instance id every
+  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS` (10 by default), and when it changes, loads the
+  whole policy and all data again, as it does for the inline OPA. Under OPA's authorization
+  policy, `system.authz` must allow `GET /v1/config`. See
+  [`OPAL_POLICY_STORE_REHYDRATION_ENABLED`](/getting-started/configuration#opal_policy_store_rehydration_enabled).
+
 #### Thanks
 
 - `@officialasishkumar` ([#1029](https://github.com/permitio/opal/pull/1029)), on the report of

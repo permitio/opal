@@ -143,6 +143,22 @@ class OpalClientConfig(Confi):
         description="Per-request HTTP timeout (seconds) for liveness probes against the policy "
         "store.",
     )
+    POLICY_STORE_REHYDRATION_ENABLED = confi.bool(
+        "POLICY_STORE_REHYDRATION_ENABLED",
+        False,
+        description="For an OPA that the client does not run (INLINE_OPA_ENABLED=false): read "
+        "OPA's instance id (labels.id of GET /v1/config) every "
+        "POLICY_STORE_REHYDRATION_INTERVAL_SECONDS, and when it changes, as it does each time "
+        "OPA starts, load the whole policy and all data into OPA again. Off by default. Ignored, "
+        "with a warning, for an inline engine (refilled after each restart already) and for a "
+        "policy store that is not OPA.",
+    )
+    POLICY_STORE_REHYDRATION_INTERVAL_SECONDS = confi.int(
+        "POLICY_STORE_REHYDRATION_INTERVAL_SECONDS",
+        10,
+        description="Seconds between two reads of OPA's instance id, with "
+        "POLICY_STORE_REHYDRATION_ENABLED. At least 1.",
+    )
     POLICY_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_UPDATER_CONN_RETRY",
         ConnRetryOptions,

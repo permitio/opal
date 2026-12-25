@@ -120,6 +120,8 @@ opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_ENABLED attribut
 opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS attribute
 opal_client.config:OpalClientConfig.POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS attribute
 opal_client.config:OpalClientConfig.POLICY_STORE_POLICY_PATHS_TO_IGNORE attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_REHYDRATION_ENABLED attribute
+opal_client.config:OpalClientConfig.POLICY_STORE_REHYDRATION_INTERVAL_SECONDS attribute
 opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CA attribute
 opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CLIENT_CERT attribute
 opal_client.config:OpalClientConfig.POLICY_STORE_TLS_CLIENT_KEY attribute
@@ -519,6 +521,7 @@ opal_client.policy_store.opa_client:OpaClient.full_export async function (writer
 opal_client.policy_store.opa_client:OpaClient.full_import async function (reader)
 opal_client.policy_store.opa_client:OpaClient.get_data async function (path)
 opal_client.policy_store.opa_client:OpaClient.get_data_with_input async function (path, input)
+opal_client.policy_store.opa_client:OpaClient.get_instance_id async function ()
 opal_client.policy_store.opa_client:OpaClient.get_policies async function ()
 opal_client.policy_store.opa_client:OpaClient.get_policy async function (policy_id)
 opal_client.policy_store.opa_client:OpaClient.get_policy_module_ids async function ()
@@ -570,6 +573,12 @@ opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.CA
 opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.create classmethod function (store_type=..., url=..., *, save_to_cache=..., token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=..., data_updater_enabled=..., policy_updater_enabled=..., offline_mode_enabled=..., tls_client_cert=..., tls_client_key=..., tls_ca=...)
 opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.get classmethod function (store_type=..., url=..., *, save_to_cache=..., token=..., auth_type=..., oauth_client_id=..., oauth_client_secret=..., oauth_server=...)
 opal_client.policy_store.policy_store_client_factory:PolicyStoreClientFactory.get_cache_key staticmethod function (store_type, url, credentials)
+opal_client.policy_store.restart_watch module
+opal_client.policy_store.restart_watch:OpaRestartWatch class ()
+opal_client.policy_store.restart_watch:OpaRestartWatch.__init__ function (read_instance_id, refill, *, interval_seconds)
+opal_client.policy_store.restart_watch:OpaRestartWatch.check async function ()
+opal_client.policy_store.restart_watch:OpaRestartWatch.start async function ()
+opal_client.policy_store.restart_watch:OpaRestartWatch.stop async function ()
 opal_client.policy_store.schemas module
 opal_client.policy_store.schemas:PolicyStoreAuth class (enum.Enum)
 opal_client.policy_store.schemas:PolicyStoreAuth.NONE attribute

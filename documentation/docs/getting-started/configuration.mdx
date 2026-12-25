@@ -1773,6 +1773,46 @@ Default: `2`
 Per-request HTTP timeout (in seconds) for liveness probes against the policy
 store. A probe that exceeds this timeout is treated as an unreachable sample.
 
+#### OPAL_POLICY_STORE_REHYDRATION_ENABLED
+
+Default: `False`
+
+For an OPA that OPAL Client does not run itself (`OPAL_INLINE_OPA_ENABLED=false`, as in a
+sidecar container): load the whole policy and all data into OPA again when OPA restarts. An OPA
+that restarts starts with an empty store, and without this the client does not notice: every
+decision is made on an empty store until the next policy update and data update, while
+`/healthy` answers 200. The client refills the inline OPA after each restart without this setting.
+
+The client reads OPA's instance id (`labels.id` of
+[`GET /v1/config`](https://www.openpolicyagent.org/docs/rest-api#config-api)) before its first
+load and then every `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS`. OPA makes up a new id each
+time it starts, so another id means another OPA process. The client then loads the policy and the
+data as for the inline OPA after a restart: every policy update is a full one until a full bundle
+is stored, and the data sources configuration is loaded again. `/ready` answers 503 until the
+policy and the data are in OPA again. While refills run, further restarts lead to one more refill,
+not one each.
+
+- The request carries the credentials of `OPAL_POLICY_STORE_AUTH_TYPE`. With OPA's
+  [authorization policy](https://www.openpolicyagent.org/docs/security#authentication-and-authorization)
+  on, `system.authz` must allow `GET /v1/config` (`input.method == "GET"` and
+  `input.path == ["v1", "config"]`) for them. A read that fails, for this or any other reason, is
+  never taken for a restart: the client logs it once and does not change `/healthy`.
+- If the id is new at several reads in a row, several OPAs may answer at
+  `OPAL_POLICY_STORE_URL`, each of which needs an OPAL Client of its own. The client logs a
+  warning, and waits longer and longer between reads, up to 120 seconds.
+- Not noticed: a program that embeds OPA with a fixed instance id. An OPA that keeps its store on
+  disk across a restart gets one refill it does not need.
+
+Ignored, with a warning, for the inline OPA and Cedar agent, and for a policy store other than
+OPA.
+
+#### OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS
+
+Default: `10`
+
+Seconds between two reads of OPA's instance id, with `OPAL_POLICY_STORE_REHYDRATION_ENABLED`. At
+least 1.
+
 #### OPAL_POLICY_STORE_POLICY_PATHS_TO_IGNORE
 
 Default: `[]`

@@ -120,7 +120,8 @@ class AbstractPolicyStore:
     def forget_ready(self) -> bool:
         """Have is_ready() wait for a policy and data again, as the engine restarts empty.
 
-        The client calls it for the inline engine it runs. Default is a no-op.
+        The client calls it for the inline engine it runs, and for an OPA it does not run when
+        it notices that OPA restarted (OPAL_POLICY_STORE_REHYDRATION_ENABLED). Default is a no-op.
 
         Returns:
             Whether the store was ready until now.

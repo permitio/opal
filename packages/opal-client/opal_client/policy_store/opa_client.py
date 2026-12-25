@@ -139,6 +139,9 @@ _ASSUMED_TOKEN_LIFETIME_SECONDS = 60
 #: How long the OAuth server has to answer. A write to OPA holds the lock of its path meanwhile.
 _TOKEN_REQUEST_TIMEOUT_SECONDS = 30
 
+#: How long OPA has to answer a read of its configuration, for its instance id.
+_CONFIG_TIMEOUT_SECONDS = 10
+
 
 def _request_body(text: str) -> bytes | io.BytesIO:
     """A request body as aiohttp takes it, streamed when it is large.
@@ -1694,6 +1697,41 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     def _get_engine_reachable(self) -> bool:
         return self._transaction_state.engine_reachable
+
+    async def get_instance_id(self) -> str:
+        """OPA's instance id: ``labels.id`` of its configuration, a new one each time OPA starts.
+
+        OPA makes the id up at random when it starts and sets it itself, so its configuration
+        cannot set another. Another id is another OPA process, which starts with an empty store
+        unless it keeps it on disk. One request, with the policy store's credentials, like the
+        client's other requests to OPA.
+
+        Raises:
+            UnexpectedStatusError: OPA answered with another status than 200, as 401 when its
+                authorization policy does not allow ``GET /v1/config``.
+            ValueError: the answer is not JSON, or has no ``result.labels.id``.
+            aiohttp.ClientError: OPA did not answer.
+            TimeoutError: OPA did not answer within ``_CONFIG_TIMEOUT_SECONDS``.
+        """
+        headers = await self._get_auth_headers()
+        async with (
+            self._opa_session() as session,
+            session.get(
+                f"{self._opa_url}/config",
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=_CONFIG_TIMEOUT_SECONDS),
+                **self._ssl_context_kwargs,
+            ) as opa_response,
+        ):
+            await _refuse_other_statuses(opa_response, [status.HTTP_200_OK])
+            answer = json.loads(await opa_response.read())
+        result = answer.get("result") if isinstance(answer, dict) else None
+        labels = result.get("labels") if isinstance(result, dict) else None
+        instance_id = labels.get("id") if isinstance(labels, dict) else None
+        if not isinstance(instance_id, str) or not instance_id:
+            msg = "OPA's configuration (GET /v1/config) has no instance id in result.labels.id"
+            raise ValueError(msg)
+        return instance_id
 
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
