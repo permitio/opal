@@ -85,6 +85,7 @@ from opal_server.scopes.missing_scope import (
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
+from opal_server.shared_builds import SharedBuilds
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import PubSubEndpoint
@@ -239,6 +240,18 @@ _fresh_fetch_claims: OrderedDict[_FreshClaimKey, float] = OrderedDict()
 # and did not bring the commit shows the branch does not hold it, for every
 # request with that base_hash. Bounded as the claims are, apart from them.
 _ahead_first_held: OrderedDict[tuple[_FreshClaimKey, str], float] = OrderedDict()
+
+# How many bundles of scopes a worker builds at once (_build_bundle), as many
+# as GET /policy reads its clone for: a build reads every policy file through
+# git processes of its own, in a thread of the default pool, which has at least
+# 5. A module constant rather than a config key, for the reason
+# _CLONE_WAIT_POLL_SECONDS gives. Event-loop only.
+_MAX_BUNDLE_BUILDS = 4
+_bundle_build_slots = asyncio.Semaphore(_MAX_BUNDLE_BUILDS)
+# The builds of scope bundles under way on this worker, by what each is made of
+# (GitPolicyFetcher.bundle_key): requests for the same bundle at the same time
+# share one.
+_bundle_builds: SharedBuilds[Hashable, PolicyBundle] = SharedBuilds("scope policy bundle")
 
 # When GET /scopes/:scope_id/data answers from the external source of
 # OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
@@ -992,6 +1005,31 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
     return fetcher.make_bundle(base_hash)
 
 
+async def _shared_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
+    """``_make_bundle`` off the event loop, one build for the requests for the same bundle.
+
+    Requests whose bundle is made of the same things at the same time
+    (GitPolicyFetcher.bundle_key: the clone, the head of the branch in it,
+    ``base_hash`` and the source's settings) share one build, which takes one
+    of the worker's _MAX_BUNDLE_BUILDS turns (_build_bundle). Each gets the
+    build's error as its own copy, for its handler to shape.
+
+    A request without a key, for a clone or a branch head that cannot be
+    read, builds on its own and at once: make_bundle answers it with what is
+    missing.
+    """
+    key = await run_sync(fetcher.bundle_key, base_hash)
+    if key is None:
+        return await run_sync(_make_bundle, fetcher, base_hash)
+    return await _bundle_builds.run(key, partial(_build_bundle, fetcher, base_hash))
+
+
+async def _build_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBundle:
+    """``_make_bundle`` on a thread, for one of the worker's _MAX_BUNDLE_BUILDS turns."""
+    async with _bundle_build_slots:
+        return await run_sync(_make_bundle, fetcher, base_hash)
+
+
 def _cli_clone_running(repo_path: pathlib.Path) -> bool:
     """Whether a git command-line clone of ``repo_path`` is under way.
 
@@ -1043,8 +1081,9 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     of them but one.
 
     What is bounded is the WAIT plus at most one more bundle attempt. The
-    attempt itself runs on the loop's shared default executor, so time spent
-    queued behind other builds is outside the deadline; that queue is what
+    attempt itself (_shared_bundle) waits for one of the worker's build turns
+    and runs on the loop's shared default executor, so time spent queued
+    behind other builds is outside the deadline; that queue is what
     SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT bounds, by capping how many requests
     can be released into it at once. Excess requests are shed with the answer
     they would have got before the wait existed, and so are a ``holder``'s
@@ -1102,7 +1141,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
     # What a branch wait's sync is claimed for (_claim_key): set with its first miss.
     key: tuple[str, ...] = ()
     try:
-        return await run_sync(_make_bundle, fetcher, base_hash)
+        return await _shared_bundle(fetcher, base_hash)
     except BranchHeadObjectMissingError:
         if request_refresh is not None:
             await _request_clone_repair(
@@ -1228,7 +1267,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     fetcher.has_branch_ref
                 ):
                     try:
-                        bundle = await run_sync(_make_bundle, fetcher, base_hash)
+                        bundle = await _shared_bundle(fetcher, base_hash)
                     except (
                         CloneNotPopulatedError,
                         BranchHeadNotFoundError,
@@ -1249,7 +1288,7 @@ async def _make_bundle_waiting_for_clone(  # noqa: C901, PLR0912, PLR0915  # spl
                     continue
             else:
                 try:
-                    bundle = await run_sync(_make_bundle, fetcher, base_hash)
+                    bundle = await _shared_bundle(fetcher, base_hash)
                 except CloneNotPopulatedError as exc:
                     pending = exc
                     continue

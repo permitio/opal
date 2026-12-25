@@ -136,6 +136,22 @@ refused source and a failure on the server's own side.
 `repo_not_found`, `host_moved` or `other`. Metrics are sent with `OPAL_ENABLE_METRICS=true`
 (see [Monitoring OPAL](/tutorials/monitoring_opal#scope-git-metrics)).
 
+#### Policy bundles
+
+- **Requests for the same bundle at the same time share one build.** `GET /policy` and
+  `GET /scopes/{scope_id}/policy` build a bundle once for all the requests on a worker that ask
+  for it while it is being built: the same commit of the same branch, the same commit to diff
+  from, and the same folders and file settings. Each request gets the bytes it got before. A
+  build that fails fails each request that waited for it, and the next request builds again. A
+  client that disconnects does not stop the build for the others. Nothing is kept once a build
+  ends.
+- **A worker builds at most 4 scope bundles at once**, as it reads the policy repository's clone
+  for at most 4 `GET /policy` requests at once; the other requests wait their turn. A request
+  whose scope's clone or branch cannot be read gets its answer at once, as before.
+- **Code that imports the packages.** `get_policy` in `opal_server.policy.bundles.api` takes the
+  folders as `paths`, and no longer takes `repo` and `input_paths`: the route reads the clone
+  only while it finds which bundle the request wants, and the build reads it on its own.
+
 ---
 
 ## OPAL Helm chart 0.1.0

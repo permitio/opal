@@ -7884,6 +7884,36 @@ class GitPolicyFetcher(PolicyFetcher):
         finally:
             repo.free()
 
+    def bundle_key(self, base_hash: str | None) -> tuple[str, str, str, str | None, str] | None:
+        """Return what make_bundle would make the scope's bundle of now.
+
+        What make_bundle would make the scope's bundle of now: the clone, the
+        head of the scope's branch in it, ``base_hash``, and the source's
+        settings but its URL and credentials. Calls with equal keys get the
+        same bundle. The URL is in the clone's path, and so are the
+        credentials wherever they make a clone of their own; they change
+        nothing else in the bundle, and the key holds no secret of theirs.
+
+        None when the clone or the head of the branch in it cannot be read,
+        which make_bundle tells apart.
+
+        A fresh handle, for the reason _get_current_branch_head gives.
+        """
+        if _served_clone_problem(self._repo_path) is not None:
+            return None
+        try:
+            repo = Repository(str(self._repo_path))
+        except pygit2.GitError:
+            return None
+        try:
+            head = str(remote_branch_commit(repo, self._remote, self._source.branch).id)
+        except KeyError, ValueError, pygit2.GitError:
+            return None
+        finally:
+            repo.free()
+        settings = self._source.model_dump_json(exclude={"url", "auth"})
+        return (str(self._repo_path), self._remote, head, base_hash, settings)
+
     @tracer.wrap("git_policy_fetcher.make_bundle")
     def make_bundle(self, base_hash: str | None = None) -> PolicyBundle:
         """Make the scope's policy bundle from its branch head in the clone.

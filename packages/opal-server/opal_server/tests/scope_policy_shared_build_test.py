@@ -1,0 +1,378 @@
+"""GET /scopes/{scope_id}/policy builds a bundle once for all the requests that want it at once.
+
+Requests for the same bundle at the same time share one build: the same
+clone, the same head of the same branch in it, the same base_hash and the
+same source settings (GitPolicyFetcher.bundle_key), whichever scope they are
+for. Requests for different bundles get each its own, a worker builds a few
+at a time, and a build that fails fails every request that waited for it,
+each with its own answer, and no later one. A request that hangs up does not
+stop the build for the others.
+"""
+
+import asyncio
+import threading
+from collections.abc import Awaitable, Callable, Hashable, Iterator
+from pathlib import Path
+from typing import cast, override
+
+import httpx
+import pygit2
+import pytest
+from fastapi import FastAPI
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import loop_turns
+from opal_server.config import opal_server_config
+from opal_server.git_cli import write_clone_id_marker
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import api as scopes_api
+from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
+from opal_server.shared_builds import SharedBuilds
+from opal_server.tests.git_clone import git_clone
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT, DisabledAuthenticator, ScopeStore
+from opal_server.tests.scope_policy_clone_wait_test import until
+
+_SIG = pygit2.Signature("opal-test", "opal-test@example.com")
+# Reached only when the code under test is wrong.
+_GIVE_UP_SECONDS = 10
+
+
+def _tree(origin: pygit2.Repository, root_rego: bytes) -> pygit2.Oid:
+    blob = pygit2.enums.FileMode.BLOB
+    team = origin.TreeBuilder()
+    team.insert("team.rego", origin.create_blob(b"package team\n"), blob)
+    root = origin.TreeBuilder()
+    root.insert("root.rego", origin.create_blob(root_rego), blob)
+    root.insert("team", team.write(), pygit2.enums.FileMode.TREE)
+    tree = root.write()
+    assert isinstance(tree, pygit2.Oid)
+    return tree
+
+
+def _scope(
+    scope_id: str, url: str, branch: str = "main", directories: list[str] | None = None
+) -> Scope:
+    return Scope(
+        scope_id=scope_id,
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url=url,
+            branch=branch,
+            auth=NoAuthData(auth_type="none"),
+            directories=directories or ["."],
+        ),
+        data={"entries": []},
+    )
+
+
+class _Bed:
+    """An origin with ``main`` and ``dev``, and the server's clone of it under ``base_dir``.
+
+    Both branches have ``root.rego`` and ``team/team.rego``; ``root.rego`` says
+    which branch it is on.
+    """
+
+    def __init__(self, base_dir: Path) -> None:
+        self.base_dir = base_dir
+        self.url = str(base_dir / "origin")
+        origin = pygit2.init_repository(self.url, bare=True)
+        main = origin.create_commit(
+            "refs/heads/main", _SIG, _SIG, "main", _tree(origin, b"package main\n"), []
+        )
+        dev = origin.create_commit(
+            "refs/heads/dev", _SIG, _SIG, "dev", _tree(origin, b"package dev\n"), [main]
+        )
+        origin.set_head("refs/heads/main")
+        origin.free()
+        self.main, self.dev = str(main), str(dev)
+        self.clone = GitPolicyFetcher.repo_clone_path(base_dir, _scope("any", self.url).policy)
+        git_clone(self.url, self.clone)
+        write_clone_id_marker(self.clone / ".git", self.clone.name)
+
+    def fetcher(self, scope: Scope) -> GitPolicyFetcher:
+        assert isinstance(scope.policy, GitPolicyScopeSource)
+        return GitPolicyFetcher(self.base_dir, scope.scope_id, scope.policy)
+
+    def client(self, *scopes: Scope) -> httpx.AsyncClient:
+        """A client of the scopes routes on ``scopes``, with authentication off."""
+        store = cast(ScopeRepository, ScopeStore(scopes))
+        service = ScopesService(base_dir=self.base_dir, scopes=store, pubsub_endpoint=None)
+        app = FastAPI()
+        app.include_router(
+            init_scope_router(
+                store, cast(JWTAuthenticator, DisabledAuthenticator()), NO_PUBSUB_ENDPOINT, service
+            ),
+            prefix="/scopes",
+        )
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://opal")
+
+
+@pytest.fixture
+def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Bed:
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    # The bundle at once: these requests are about its build, not the waits before it.
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0)
+    return _Bed(tmp_path)
+
+
+class _Joined[K: Hashable, T](SharedBuilds[K, T]):
+    """SharedBuilds that counts the requests that have joined a build, or started one."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what)
+        self.joined = 0
+
+    @override
+    async def run(self, key: K, build: Callable[[], Awaitable[T]]) -> T:
+        # SharedBuilds.run joins before it first waits: in this step of the loop.
+        self.joined += 1
+        return await super().run(key, build)
+
+
+class _Builds:
+    """GitPolicyFetcher.make_bundle, recorded, each held until ``go`` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.scopes: list[str] = []
+        self.running = 0
+        self.most = 0
+        self.go = threading.Event()
+        self.fail_with: Exception | None = None
+        self._lock = threading.Lock()
+        self._shared: _Joined[Hashable, PolicyBundle] = _Joined("scope policy bundle")
+        make_bundle = GitPolicyFetcher.make_bundle
+
+        def held(fetcher: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
+            with self._lock:
+                self.scopes.append(fetcher._scope_id)
+                self.running += 1
+                self.most = max(self.most, self.running)
+            try:
+                assert self.go.wait(_GIVE_UP_SECONDS)
+                if self.fail_with is not None:
+                    raise self.fail_with
+                return make_bundle(fetcher, base_hash)
+            finally:
+                with self._lock:
+                    self.running -= 1
+
+        monkeypatch.setattr(GitPolicyFetcher, "make_bundle", held)
+        monkeypatch.setattr(scopes_api, "_bundle_builds", self._shared)
+
+    async def all_waiting(self, count: int) -> None:
+        """Wait until ``count`` requests wait for their builds."""
+        await until(lambda: self._shared.joined >= count)
+
+
+@pytest.fixture
+def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Builds]:
+    """The route's builds, held until the test lets them go, or ends."""
+    held = _Builds(monkeypatch)
+    yield held
+    held.go.set()
+
+
+def _rego(response: httpx.Response) -> dict[str, str]:
+    assert response.status_code == 200, response.text
+    return {m["path"]: m["rego"] for m in response.json()["policy_modules"]}
+
+
+@pytest.mark.asyncio
+async def test_requests_for_one_bundle_at_once_share_one_build(bed: _Bed, builds: _Builds) -> None:
+    """One build for many clients of a scope that ask at once, and the bytes of a build alone.
+
+    Mutation: building for each request builds once per request.
+    """
+    live = _scope("live", bed.url)
+    count = 3 * scopes_api._MAX_BUNDLE_BUILDS
+    async with bed.client(live) as client:
+        requests = [asyncio.ensure_future(client.get("/scopes/live/policy")) for _ in range(count)]
+        await builds.all_waiting(count)
+        builds.go.set()
+        responses = await asyncio.gather(*requests)
+        alone = await client.get("/scopes/live/policy")
+
+    assert builds.scopes == ["live", "live"]
+    assert {response.status_code for response in responses} == {200}
+    assert {response.content for response in responses} == {alone.content}
+    assert _rego(alone) == {"root.rego": "package main\n", "team/team.rego": "package team\n"}
+
+
+@pytest.mark.asyncio
+async def test_requests_for_different_bundles_at_once_get_each_its_own(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """Scopes on one clone share a build only for the same branch and settings.
+
+    Another branch, other directories, or another base_hash is another
+    bundle; two scopes with the same source share one.
+
+    Mutation: leaving the branch's head, the source's settings or base_hash
+    out of the key serves one scope another's bundle.
+    """
+    scopes = [
+        _scope("main", bed.url),
+        _scope("main-too", bed.url),
+        _scope("dev", bed.url, branch="dev"),
+        _scope("team", bed.url, directories=["team"]),
+    ]
+    asked = [
+        ("main", None),
+        ("main-too", None),
+        ("dev", None),
+        ("team", None),
+        ("dev", bed.main),
+    ]
+    async with bed.client(*scopes) as client:
+        requests = [
+            asyncio.ensure_future(
+                client.get(
+                    f"/scopes/{scope_id}/policy",
+                    params={} if base_hash is None else {"base_hash": base_hash},
+                )
+            )
+            for scope_id, base_hash in asked
+        ]
+        await builds.all_waiting(len(asked))
+        builds.go.set()
+        main, main_too, dev, team, dev_diff = await asyncio.gather(*requests)
+
+    assert len(builds.scopes) == 4
+    assert main.content == main_too.content
+    assert main.json()["hash"] == bed.main
+    assert _rego(main) == {"root.rego": "package main\n", "team/team.rego": "package team\n"}
+    assert dev.json()["hash"] == bed.dev
+    assert _rego(dev) == {"root.rego": "package dev\n", "team/team.rego": "package team\n"}
+    assert team.json()["hash"] == bed.main
+    assert _rego(team) == {"team/team.rego": "package team\n"}
+    assert dev_diff.json()["hash"] == bed.dev
+    assert dev_diff.json()["old_hash"] == bed.main
+    assert _rego(dev_diff) == {"root.rego": "package dev\n"}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_builds_a_few_bundles_at_once(bed: _Bed, builds: _Builds) -> None:
+    """The others wait their turn, and are all served.
+
+    Mutation: building without a turn builds them all at once.
+    """
+    live = _scope("live", bed.url)
+    most = scopes_api._MAX_BUNDLE_BUILDS
+    # Each base_hash another bundle (not a commit's hash: the full one).
+    asked = [f"not-a-commit-{n}" for n in range(most + 2)]
+    async with bed.client(live) as client:
+        requests = [
+            asyncio.ensure_future(client.get("/scopes/live/policy", params={"base_hash": b}))
+            for b in asked
+        ]
+        await builds.all_waiting(len(asked))
+        await until(lambda: builds.running == most)
+        await asyncio.sleep(0.1)  # what one more build, were it let in, would take to start
+        running = builds.running
+        builds.go.set()
+        responses = await asyncio.gather(*requests)
+
+    assert running == most
+    assert builds.most == most
+    assert len(builds.scopes) == len(asked)
+    assert {response.status_code for response in responses} == {200}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_fails_the_requests_that_waited_for_it_and_no_later_one(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """Each request that waited for a build that failed answers 503; the next one builds again.
+
+    Mutation: keeping a failed build for the requests after it answers the
+    last one 503 too.
+    """
+    live = _scope("live", bed.url)
+    builds.fail_with = pygit2.GitError("odb: object not found")
+    async with bed.client(live) as client:
+        requests = [asyncio.ensure_future(client.get("/scopes/live/policy")) for _ in range(3)]
+        await builds.all_waiting(3)
+        builds.go.set()
+        failed = await asyncio.gather(*requests)
+        builds.fail_with = None
+        later = await client.get("/scopes/live/policy")
+
+    assert [(r.status_code, r.headers.get("retry-after")) for r in failed] == [(503, "5")] * 3
+    assert later.status_code == 200, later.text
+    assert builds.scopes == ["live", "live"]
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_hangs_up_does_not_stop_the_build_for_the_others(
+    bed: _Bed, builds: _Builds
+) -> None:
+    """Mutation: running the build in the request that started it cancels it with that request."""
+    live = _scope("live", bed.url)
+    async with bed.client(live) as client:
+        first = asyncio.ensure_future(client.get("/scopes/live/policy"))
+        await builds.all_waiting(1)
+        second = asyncio.ensure_future(client.get("/scopes/live/policy"))
+        await builds.all_waiting(2)
+        first.cancel()
+        await loop_turns()
+        builds.go.set()
+        served = await second
+
+    assert first.cancelled()
+    assert served.status_code == 200, served.text
+    assert builds.scopes == ["live"]
+
+
+def test_the_key_is_none_without_a_clone_or_without_the_branch(tmp_path: Path) -> None:
+    bed = _Bed(tmp_path)
+    elsewhere = _scope("elsewhere", str(tmp_path / "other-origin"))
+    missing = _scope("missing", bed.url, branch="nope")
+
+    assert bed.fetcher(elsewhere).bundle_key(None) is None
+    assert bed.fetcher(missing).bundle_key(None) is None
+
+
+def test_the_key_is_what_the_bundle_is_made_of(tmp_path: Path) -> None:
+    """The same for scopes with the same source; another for anything that changes the bytes.
+
+    Not the scope: the bundle does not say which scope it is for.
+    """
+    bed = _Bed(tmp_path)
+    main = bed.fetcher(_scope("main", bed.url)).bundle_key(None)
+
+    assert main is not None
+    assert bed.fetcher(_scope("main-too", bed.url)).bundle_key(None) == main
+    others = [
+        bed.fetcher(_scope("main", bed.url)).bundle_key(bed.main),
+        bed.fetcher(_scope("main", bed.url, branch="dev")).bundle_key(None),
+        bed.fetcher(_scope("main", bed.url, directories=["team"])).bundle_key(None),
+    ]
+    assert None not in others
+    assert len({main, *others}) == 4
+
+
+def test_the_key_changes_with_the_head_of_the_branch(tmp_path: Path) -> None:
+    """A fetch that moves the branch makes another key: a request after it waits for no older build.
+
+    Mutation: leaving the head out of the key serves the bundle of the head
+    before the fetch.
+    """
+    bed = _Bed(tmp_path)
+    fetcher = bed.fetcher(_scope("main", bed.url))
+    before = fetcher.bundle_key(None)
+    clone = pygit2.Repository(str(bed.clone))
+    try:
+        clone.references["refs/remotes/origin/main"].set_target(pygit2.Oid(hex=bed.dev))
+    finally:
+        clone.free()
+
+    after = fetcher.bundle_key(None)
+
+    assert before is not None
+    assert after is not None
+    assert before != after

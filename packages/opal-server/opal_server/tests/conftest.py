@@ -1,5 +1,6 @@
 """Fixtures shared by the opal-server tests."""
 
+import asyncio
 import datetime as dt
 import functools
 import gzip
@@ -33,8 +34,11 @@ from cryptography.x509.oid import NameOID
 from opal_common.monitoring import metrics
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
+from opal_server.policy.bundles import api as bundles_api
+from opal_server.scopes import api as scopes_api
 from opal_server.scopes import missing_scope, scope_repository
 from opal_server.scopes import service as scopes_service
+from opal_server.shared_builds import SharedBuilds
 from opal_server.tests.git_clone import on_path
 
 if TYPE_CHECKING:
@@ -246,6 +250,24 @@ def fresh_host_shares(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_fetcher, "_scope_op_gone_waiters", {})
     # Never set back: an op of an earlier generation never counts again.
     git_fetcher._host_ops_generation += 1
+
+
+@pytest.fixture(autouse=True)
+def fresh_bundle_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No bundle build under way, and the turns of the clone and of the builds all free.
+
+    An earlier test's build is not shared, and a semaphore that the test waits
+    for belongs to its own event loop: one belongs to the loop of the first
+    test that waits for it.
+    """
+    monkeypatch.setattr(bundles_api, "_policy_builds", SharedBuilds("policy bundle"))
+    monkeypatch.setattr(
+        bundles_api, "_clone_readers", asyncio.Semaphore(bundles_api._MAX_CLONE_READERS)
+    )
+    monkeypatch.setattr(scopes_api, "_bundle_builds", SharedBuilds("scope policy bundle"))
+    monkeypatch.setattr(
+        scopes_api, "_bundle_build_slots", asyncio.Semaphore(scopes_api._MAX_BUNDLE_BUILDS)
+    )
 
 
 # --- local git remotes, for the git command-line fetch tests -------------------

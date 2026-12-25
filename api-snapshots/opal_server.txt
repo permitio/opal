@@ -273,6 +273,7 @@ opal_server.git_fetcher:GitPolicyFetcher.branch attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_attempts attribute
 opal_server.git_fetcher:GitPolicyFetcher.branch_behind function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
+opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
 opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
@@ -423,7 +424,7 @@ opal_server.policy.bundles.api:PolicyPullAsker class ()
 opal_server.policy.bundles.api:PolicyPullAsker.__init__ function (publish)
 opal_server.policy.bundles.api:PolicyPullAsker.ask async function ()
 opal_server.policy.bundles.api:get_input_paths_or_throw async function (repo, paths=...)
-opal_server.policy.bundles.api:get_policy async function (*, repo, input_paths, base_hash=..., asker)
+opal_server.policy.bundles.api:get_policy async function (*, base_hash=..., paths=..., asker)
 opal_server.policy.bundles.api:get_repo async function ()
 opal_server.policy.bundles.api:normalize_path function (path)
 opal_server.policy.bundles.api:policy_pull_asker function (request)
@@ -734,6 +735,10 @@ opal_server.server:OpalServer.stop_server_background_tasks async function ()
 opal_server.server:OpalServer.watcher attribute
 opal_server.server:RPC_LIBRARY_LOGGER_NAME attribute
 opal_server.server:configure_rpc_library_logs function ()
+opal_server.shared_builds module
+opal_server.shared_builds:SharedBuilds class ()
+opal_server.shared_builds:SharedBuilds.__init__ function (what)
+opal_server.shared_builds:SharedBuilds.run async function (key, build)
 opal_server.startup_checks module
 opal_server.startup_checks:WEBHOOK_SECRET_MIN_CHARS attribute
 opal_server.startup_checks:check_scopes_settings function ()
