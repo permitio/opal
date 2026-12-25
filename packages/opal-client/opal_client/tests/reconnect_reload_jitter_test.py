@@ -404,3 +404,23 @@ async def test_a_connect_callback_that_loses_the_server_logs_no_traceback(
             await updater.stop()
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert [r.getMessage() for r in errors] == ["RPC Error"] * tracebacks
+
+
+@pytest.mark.parametrize(
+    ("error", "lost"),
+    [
+        pytest.param(TimeoutError(), True, id="a-call-the-server-did-not-answer-in-time"),
+        pytest.param(ConnectionResetError(), True, id="connection-reset"),
+        pytest.param(RpcChannelClosedException("closed"), True, id="channel-closed"),
+        pytest.param(aiohttp.ServerDisconnectedError(), True, id="server-disconnected"),
+        pytest.param(
+            aiohttp.ClientSSLError(MagicMock(), OSError("bad certificate")),
+            False,
+            id="tls-is-a-fault-of-the-setup",
+        ),
+        pytest.param(KeyError("a fault"), False, id="a-fault"),
+    ],
+)
+def test_what_counts_as_losing_the_server(error: BaseException, *, lost: bool) -> None:
+    """The RPC library raises TimeoutError for a call the server does not answer in time."""
+    assert pubsub_connection.lost_server(error) is lost

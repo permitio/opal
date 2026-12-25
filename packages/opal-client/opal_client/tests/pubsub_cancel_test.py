@@ -1,10 +1,8 @@
 """Cancelling the client's pub/sub connection task stops it.
 
-The pub/sub library's PubSubClient.run catches the CancelledError of a
-connection attempt and tries again, so a cancelled connection task kept
-reconnecting. The client's pub/sub client (the updaters use it) stops on
-cancellation, makes no further attempt, and lets the CancelledError
-propagate.
+The updaters run the pub/sub library's PubSubClient with OPAL's connection arguments. A
+cancelled connection task makes no further attempt, and the CancelledError propagates, even
+while the server refuses the client and the library waits to try again.
 """
 
 import asyncio
@@ -14,7 +12,8 @@ from typing import Never
 
 import pytest
 import pytest_asyncio
-from opal_client.pubsub_connection import OpalPubSubClient, pubsub_connect_kwargs
+from fastapi_websocket_pubsub import PubSubClient
+from opal_client.pubsub_connection import pubsub_connect_kwargs
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
@@ -41,7 +40,7 @@ async def test_cancelling_the_connection_task_stops_it(
     refusing_server: tuple[str, asyncio.Event],
 ) -> None:
     url, attempted = refusing_server
-    client = OpalPubSubClient(["policy_data"], **pubsub_connect_kwargs(url))
+    client = PubSubClient(["policy_data"], **pubsub_connect_kwargs())
     before = asyncio.all_tasks()
     task = asyncio.create_task(client.run(url))
     try:

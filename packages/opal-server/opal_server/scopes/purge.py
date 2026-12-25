@@ -61,13 +61,10 @@ What that leaves on disk, for the orphan sweep to reclaim when it is on (nothing
 else does):
 
 - a DELETE's dir on every pod EXCEPT the serving one, when the broadcast is
-  lost. Since 0.9.9-rc.3 every worker keeps a backbone reader for the whole
-  process when SCOPES is on and the broadcaster is the reconnecting one
-  (server.py holds the global listening context; the default), so a
-  client-less non-leader is no longer deaf to the purge; the residual is
-  BROADCAST_RECONNECT_ENABLED=false (legacy broadcaster, reader only while a
-  client is connected) and a backbone outage, which still loses the message
-  for everyone;
+  lost. Every worker keeps a backbone reader for the whole process when
+  SCOPES is on (server.py holds the global listening context), so a
+  client-less non-leader is not deaf to the purge; the residual is a backbone
+  outage, which still loses the message for everyone;
 - a REPOINT's old dir on EVERY pod, always — there is no floor on that path;
 - a dir whose source_id is unknowable because the prior record would not parse
   (see ``scopes/api.py``).

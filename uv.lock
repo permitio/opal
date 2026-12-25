@@ -12,6 +12,11 @@ resolution-markers = [
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
+[options.exclude-newer-package]
+fastapi-websocket-pubsub = "2026-12-24T22:15:00Z"
+fastapi-websocket-rpc = "2026-12-24T21:30:00Z"
+permit-broadcaster = "2026-12-24T21:50:00Z"
+
 [manifest]
 members = [
     "opal-client",
@@ -771,18 +776,19 @@ wheels = [
 
 [[package]]
 name = "fastapi-websocket-pubsub"
-version = "1.0.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "fastapi" },
     { name = "fastapi-websocket-rpc" },
-    { name = "packaging" },
     { name = "permit-broadcaster" },
     { name = "pydantic" },
+    { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/06/aa/8be7de9892a91b40180fa32d9d4414f3e8eada987482245ed613adf1f211/fastapi_websocket_pubsub-1.0.1.tar.gz", hash = "sha256:df7f64c7b034a2d7ed99fd7b61c4f3c2befd4dd45c5f8fa5bc0a33a7a080e4bd", size = 21083, upload-time = "2025-06-26T10:08:59.968Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/88/d6623704e3838aa97360cd22b3957545b5f8813e00d20351a9bb58d61ff0/fastapi_websocket_pubsub-2.0.0.tar.gz", hash = "sha256:31aa9140080517bb5e5301d971f6dc249633c9941ba99da458bcee8786a81759", size = 47406, upload-time = "2026-12-24T22:14:30.607Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/93/555df2858f86c4336fba1999dcbb99a2c231b75bb2066e2899bbea6ffe9f/fastapi_websocket_pubsub-1.0.1-py3-none-any.whl", hash = "sha256:48f70fee785e96c1577ac4eff98439ae37af7d4141399c40966cca6245fdfcbd", size = 22475, upload-time = "2025-06-26T10:08:58.794Z" },
+    { url = "https://files.pythonhosted.org/packages/da/81/757ca018ad71ab8ff6b3508082ceee5e4b41350cd5638138a1442a2b3828/fastapi_websocket_pubsub-2.0.0-py3-none-any.whl", hash = "sha256:a92da7a8c0d8c0f324c9ee34f5bb805e02c0fd3f55893404292b0e8d0827e876", size = 47838, upload-time = "2026-12-24T22:14:29.427Z" },
 ]
 
 [package.optional-dependencies]
@@ -795,18 +801,19 @@ postgres = [
 
 [[package]]
 name = "fastapi-websocket-rpc"
-version = "0.1.29"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
-    { name = "packaging" },
     { name = "pydantic" },
+    { name = "starlette" },
     { name = "tenacity" },
+    { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/34/06/615dd2c70a1e3f6e48778247f1e588d5ee34e2019365e1e654b1a47f42c2/fastapi_websocket_rpc-0.1.29.tar.gz", hash = "sha256:1f6f860b2abf9cffc21a5d8404c0c61fa74a236ce5e57d923601d7cd8a4c4673", size = 20912, upload-time = "2025-05-14T14:24:41.059Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/08/cb/d1708b42bc392820f8a28ba00269dfa06ebd372c07db09411cd7176aecea/fastapi_websocket_rpc-0.2.0.tar.gz", hash = "sha256:f731f92e29030cd7c0064db6b47879d1c2594283cd4642522ea1de6b0ca172ec", size = 34971, upload-time = "2026-12-24T21:29:26.498Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/dc/f5ea35f9abce72d0b669dfaced34df27c7fa4ca47404c91dd5847a02a31e/fastapi_websocket_rpc-0.1.29-py3-none-any.whl", hash = "sha256:aff2a4cca3ba4af4d58e3a3036e28652cd14ae263870ac286893758aa84f47cb", size = 21671, upload-time = "2025-05-14T14:24:40.101Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/e6/0775936b9b57e6e16dc3aa51b197f0dd8d387958b49fbb0e1c28b108ff46/fastapi_websocket_rpc-0.2.0-py3-none-any.whl", hash = "sha256:faa260e4c8c96a21853d6a4b3d2efd068539c9d19785b9cfabfa8942afdb6c50", size = 38674, upload-time = "2026-12-24T21:29:25.428Z" },
 ]
 
 [[package]]
@@ -1339,8 +1346,8 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.4,<4" },
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "fastapi", specifier = ">=0.135.0,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=1.0.1,<2" },
-    { name = "fastapi-websocket-rpc", specifier = ">=0.1.29,<1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<3" },
+    { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gunicorn", specifier = ">=23.0.0" },
     { name = "idna", specifier = ">=3.15,<4" },
     { name = "jsonpatch", specifier = ">=1.33,<2" },
@@ -1352,7 +1359,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.16.0,<1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0,<1" },
     { name = "uvicorn-worker", specifier = "==0.4.0" },
-    { name = "websockets", specifier = ">=16.0" },
+    { name = "websockets", specifier = ">=17.4,<18" },
 ]
 
 [[package]]
@@ -1400,8 +1407,8 @@ requires-dist = [
     { name = "ddtrace", specifier = ">=4.15.6,<5" },
     { name = "dnspython", specifier = ">=2.9.2" },
     { name = "fastapi", specifier = ">=0.135.0,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=1.0.1,<2" },
-    { name = "fastapi-websocket-rpc", specifier = ">=0.1.29,<1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<3" },
+    { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gitpython", specifier = ">=3.2.1,<4" },
     { name = "gunicorn", specifier = ">=23.0.0" },
     { name = "httpx", specifier = ">=0.27.0" },
@@ -1417,7 +1424,7 @@ requires-dist = [
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0,<1" },
     { name = "uvicorn-worker", specifier = "==0.4.0" },
-    { name = "websockets", specifier = ">=16.0" },
+    { name = "websockets", specifier = ">=17.4,<18" },
 ]
 
 [[package]]
@@ -1454,23 +1461,23 @@ requires-dist = [
     { name = "asgiref", specifier = ">=3.5.2,<4" },
     { name = "click", specifier = ">=8.4.0,<9" },
     { name = "fastapi", specifier = ">=0.135.0,<1" },
-    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=1.0.1,<2" },
-    { name = "fastapi-websocket-rpc", specifier = ">=0.1.29,<1" },
+    { name = "fastapi-websocket-pubsub", extras = ["postgres", "kafka"], specifier = ">=2.0.0,<3" },
+    { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
     { name = "gitpython", specifier = ">=3.2.1,<4" },
     { name = "gunicorn", specifier = ">=23.0.0" },
     { name = "idna", specifier = ">=3.15,<4" },
     { name = "opal-common", editable = "packages/opal-common" },
-    { name = "permit-broadcaster", extras = ["postgres", "kafka"], specifier = "==0.2.7" },
+    { name = "permit-broadcaster", extras = ["postgres", "kafka"], specifier = "==0.3.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.12.0,<3" },
     { name = "pygit2", specifier = "==1.21.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1,<3" },
-    { name = "redis", specifier = ">=6.1.0,<9" },
+    { name = "redis", specifier = ">=8.2.0,<9" },
     { name = "slowapi", specifier = ">=0.1.5,<1" },
     { name = "starlette", specifier = ">=1.3.1,<2" },
     { name = "typer", specifier = ">=0.16.0,<1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0,<1" },
     { name = "uvicorn-worker", specifier = "==0.4.0" },
-    { name = "websockets", specifier = ">=16.0" },
+    { name = "websockets", specifier = ">=17.4,<18" },
 ]
 
 [[package]]
@@ -1514,11 +1521,11 @@ wheels = [
 
 [[package]]
 name = "permit-broadcaster"
-version = "0.2.7"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/49/a0/6cc366abbac7084d9cd9fb5f11e0fc54daf166ede3531ad9a340e25b3540/permit_broadcaster-0.2.7.tar.gz", hash = "sha256:80789e0bec0c00eb0e5c547e1c0d20c1403b50aac8cf30c1130795be7080b8a0", size = 17335, upload-time = "2026-08-23T11:23:00.267Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0d/81/819ec840c68b6bd72d8ff09ac54335a474ed00f7ba5de1d4539089ea4496/permit_broadcaster-0.3.0.tar.gz", hash = "sha256:b0df57e3409b9a845f24fdeed45b06ba87e43d10a1e41a6bc5ab07b6647455a3", size = 38608, upload-time = "2026-12-24T21:49:25.03Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/0e/addbde91912f0c2deb1722746c72a2f2e8eebf2c16e6467d9fc4b3a4e68b/permit_broadcaster-0.2.7-py3-none-any.whl", hash = "sha256:3a0740a7ce8a28e143b1f390cdbf7c0773815ce0215c57a78731b10684cb6529", size = 14760, upload-time = "2026-08-23T11:22:59.073Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/57/0d60131a8ec98b7583cd125b312fa78226ec266ec688aeb67136b09eb807/permit_broadcaster-0.3.0-py3-none-any.whl", hash = "sha256:0a400128a24aa9285c8f562de1cf653c42f79f16347ab76509b845db59b50cf7", size = 38204, upload-time = "2026-12-24T21:49:23.861Z" },
 ]
 
 [package.optional-dependencies]

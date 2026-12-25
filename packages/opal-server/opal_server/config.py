@@ -69,43 +69,45 @@ class OpalServerConfig(Confi):
     BROADCAST_RECONNECT_ENABLED = confi.bool(
         "BROADCAST_RECONNECT_ENABLED",
         True,
-        description="Reconnect the broadcaster reader on a backbone disconnect instead "
-        "of dropping all client connections. Set to False to revert to the legacy "
-        "(non-reconnecting) broadcaster.",
+        description="No effect since 0.10.1: the broadcaster always reconnects to the "
+        "backbone, and keeps the clients connected meanwhile. The server still accepts the "
+        "setting, and logs a warning at start when it is False.",
     )
     BROADCAST_RECONNECT_MAX_RETRIES = confi.int(
         "BROADCAST_RECONNECT_MAX_RETRIES",
         0,
-        description="Maximum consecutive broadcaster reconnect attempts before giving "
-        "up and letting the worker restart (0 = retry forever). A worker gives up no "
-        "sooner than BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS after its broadcaster "
-        "reader started, so while the backbone is down it restarts at most once in "
-        "that time.",
+        description="Failed attempts in a row to reach the backbone before the broadcaster "
+        "gives up: the worker then closes its clients with code 1013 and restarts (0 = "
+        "retry forever).",
     )
     BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
         0.5,
-        description="Minimum backoff in seconds between broadcaster reconnect attempts.",
+        description="Longest wait in seconds after the broadcaster's first failed attempt to "
+        "reach the backbone. It doubles with each further failure, up to "
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS, and half of each wait is random.",
     )
     BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS",
         30.0,
-        description="Maximum backoff in seconds between broadcaster reconnect attempts.",
+        description="Longest wait in seconds between two of the broadcaster's attempts to "
+        "reach the backbone.",
     )
     BROADCAST_REPLAY_BUFFER_SIZE = confi.int(
         "BROADCAST_REPLAY_BUFFER_SIZE",
         10000,
-        description="Max number of outbound broadcasts buffered while the backbone is "
-        "down and replayed on reconnect (0 disables buffering). On overflow the oldest "
-        "buffered broadcasts are dropped; the resync on reconnect still reconciles clients.",
+        description="Max number of outbound broadcasts held while the backbone is down, or "
+        "slower than 10 seconds, and sent in order once it is back (0 disables holding). On "
+        "overflow the oldest held broadcasts are dropped, with one warning; the resync on "
+        "reconnect still reconciles clients.",
     )
     BROADCAST_REPLAY_BUFFER_MAX_BYTES = confi.int(
         "BROADCAST_REPLAY_BUFFER_MAX_BYTES",
         64 * 1024 * 1024,
-        description="Max total size, in bytes, of the outbound broadcasts buffered for "
+        description="Max total size, in bytes, of the outbound broadcasts held for "
         "replay, each counted as the message it sends to the backbone. On overflow the "
-        "oldest buffered broadcasts are dropped, and a broadcast bigger than this on its "
-        "own is not buffered. 0 bounds the buffer by BROADCAST_REPLAY_BUFFER_SIZE only.",
+        "oldest held broadcasts are dropped. 0 bounds the buffer by "
+        "BROADCAST_REPLAY_BUFFER_SIZE only.",
     )
     BROADCAST_RESYNC_ON_RECONNECT = confi.bool(
         "BROADCAST_RESYNC_ON_RECONNECT",
@@ -119,13 +121,12 @@ class OpalServerConfig(Confi):
     BROADCAST_RESYNC_SETTLE_SECONDS = confi.float(
         "BROADCAST_RESYNC_SETTLE_SECONDS",
         2.0,
-        description="How long a worker waits, after a broadcaster reconnect or after "
-        "a first subscription when broadcasts that failed before it are buffered, "
-        "before it replays the buffered broadcasts and, after a reconnect, resyncs "
-        "its clients: time for peer servers to subscribe again. After a reconnect, "
-        "the worker then waits a random time up to this before it resyncs its "
-        "clients, so that the workers do not resync theirs at once. 0 or less: no "
-        "wait. inf, -inf or nan stops the server at start.",
+        description="How long a worker waits, at least, after the broadcaster subscribed "
+        "again, before it sends the broadcasts it held: time for peer servers to subscribe "
+        "again. After an outage with longer waits between the attempts it waits up to "
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS. The worker then waits a random time up to "
+        "this before it resyncs its clients, so that the workers do not resync theirs at "
+        "once. 0 or less: no wait. inf, -inf or nan stops the server at start.",
         finite=True,
     )
     BROADCAST_HEALTHCHECK_ENABLED = confi.bool(
@@ -133,7 +134,7 @@ class OpalServerConfig(Confi):
         True,
         description="Make /healthcheck (readiness) and /healthz/live (liveness) "
         "reflect the broadcaster reader's health, so a k8s probe can route away "
-        "from or restart a worker whose reader is wedged or gave up while clients "
+        "from or restart a worker whose reader gave up while clients "
         "depend on it; in scopes mode /healthcheck also waits for the worker's own "
         "backbone subscription. Set to False to drop these broadcaster checks "
         "from both routes.",
@@ -150,14 +151,13 @@ class OpalServerConfig(Confi):
         "(inline data payloads, ad-hoc fetch URLs) published during the gap are dropped, "
         "not deferred. POST /data/config and POST /scopes/{scope_id}/data/update still "
         "answer a data update frozen this way with 200, and add delivered: false to the "
-        "answer; each frozen publish counts opal_server.broadcast.frozen_publishes. A "
-        "worker freezes only after it lost a backbone connection it had: one that has not "
-        "connected since it started, as when it starts while the backbone is down, "
-        "delivers to its own clients and buffers the publish for replay. Internal "
+        "answer; each frozen publish counts opal_server.broadcast.frozen_publishes. Since "
+        "0.10.1 a worker that has not reached the backbone since it started, as when it "
+        "starts while the backbone is down, freezes too, and resyncs its clients once the "
+        "backbone is back. Internal "
         "coordination topics (statistics, keepalive, the git webhook trigger, the scopes' "
         "cache purge) are not frozen, and keep being delivered locally and buffered for "
-        "replay. It takes effect only with BROADCAST_RECONNECT_ENABLED on (without the "
-        "reconnecting broadcaster there is no gap to detect), and only with "
+        "replay. It takes effect only with "
         "BROADCAST_RESYNC_ON_RECONNECT on: with the resync off, the server does not freeze "
         "and logs a warning. Set to False for the earlier behavior, where the receiving "
         "worker's own clients get an update at once and the other workers' only after the "
@@ -1419,27 +1419,29 @@ class OpalServerConfig(Confi):
     PUBSUB_CLIENT_REPLY_TIMEOUT = confi.float(
         "PUBSUB_CLIENT_REPLY_TIMEOUT",
         60.0,
-        description="Seconds the server waits for a /ws peer to acknowledge a message it "
-        "delivers. A peer that does not acknowledge in time is disconnected (a client "
-        "connects again and fetches its policy and data). 0 waits without a limit.",
+        description="Seconds a /ws peer with messages to acknowledge may go without "
+        "acknowledging any; since 0.10.1 each acknowledgement starts the time again. A peer "
+        "that does not acknowledge in time is closed with code 1013 (a client connects again "
+        "and fetches its policy and data). 0 waits without a limit.",
     )
     PUBSUB_CLIENT_MAX_PENDING = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING",
         0,
         description="How many delivered messages a /ws peer may leave unacknowledged before "
-        "its connection is closed. 0, the default, for no limit: a client that acknowledges "
-        "slower than a burst of updates arrives (opal-client before 0.10 acknowledges one "
-        "message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
+        "its connection is closed with code 1013. 0, the default, for no limit: a client "
+        "that acknowledges slower than a burst of updates arrives (opal-client before 0.10 "
+        "acknowledges one message at a time) is not closed for it. PUBSUB_CLIENT_REPLY_TIMEOUT and "
         "PUBSUB_CLIENT_MAX_PENDING_BYTES still close a peer that stops acknowledging or "
         "holds too much data.",
     )
     PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PENDING_BYTES",
         64 * 1024 * 1024,
-        description="How many bytes of delivered data (as JSON) a /ws peer may leave "
-        "unacknowledged: a peer with messages unacknowledged whose next message would "
-        "take it past this gets a warning and its connection closed. A peer with "
-        "nothing unacknowledged always gets one message. 0 for no limit.",
+        description="How many bytes of delivered messages a /ws peer may leave "
+        "unacknowledged. Since OPAL 0.10.1 a message counts its data as JSON, its topic and "
+        "1 KiB of overhead. A peer with messages unacknowledged whose next message would "
+        "take it past this gets a warning and its connection closed with code 1013. A peer "
+        "with nothing unacknowledged always gets one message. 0 for no limit.",
     )
     PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",

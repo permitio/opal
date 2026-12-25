@@ -153,7 +153,7 @@ async def test_simple_rpc_fetch() -> None:
             ),
         )
 
-        async def callback(result: RpcResponse) -> None:
+        async def callback(result: RpcResponse[Any]) -> None:
             assert result.result == RPC_DATA_PREFIX + RPC_SUFFIX
             got_data_event.set()
 

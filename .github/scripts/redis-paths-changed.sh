@@ -25,9 +25,8 @@
 set -euo pipefail
 
 REDIS_FILES=(
-  packages/opal-server/opal_server/broadcast_redis.py
+  packages/opal-server/opal_server/backbone.py
   packages/opal-server/opal_server/pubsub.py
-  packages/opal-server/opal_server/pubsub_resilience.py
   packages/opal-server/opal_server/redis_utils.py
   packages/opal-server/opal_server/publisher.py
   app-tests/docker-compose.yml

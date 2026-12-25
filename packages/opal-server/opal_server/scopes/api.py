@@ -519,7 +519,7 @@ async def _branch_wait_claim(
     claim back: holding would wait for a fetch nobody asked for, and keeping
     the claim would answer every miss of the interval at once with no sync
     requested. "Cannot be requested" means a local failure to publish: a
-    broadcast backend outage is buffered for replay, not raised, so it counts
+    broadcast backend outage is held for the backbone, not raised, so it counts
     as requested.
 
     ``policy_branch_refresh`` counts what requests saw, so it does not sum to

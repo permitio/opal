@@ -25,6 +25,84 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.1
+
+#### Pub/sub libraries
+
+OPAL now runs on fastapi-websocket-pubsub 2.0, fastapi-websocket-rpc 0.2 and permit-broadcaster
+0.3, which reconnect to the backbone, hold broadcasts during an outage and back clients off
+after a refusal. OPAL's own code for these is gone. The wire format is unchanged: opal-client
+0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server. No
+setting must change at once.
+
+- **Broker outages.** A worker that loses the backbone, or cannot reach it when it starts,
+  keeps its clients connected, holds its broadcasts (up to
+  [`OPAL_BROADCAST_REPLAY_BUFFER_SIZE`](/getting-started/configuration#opal_broadcast_replay_buffer_size)
+  and `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES`) and sends them in order once it is subscribed
+  again. It then closes its clients with code 1012 so they fetch their policy and data again,
+  as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
+  With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
+  on, a worker that has not reached the backbone since it started now freezes its publishes as
+  well. The policy watcher's leader pulls the policy repository once after each outage, for the
+  webhooks it missed. A broadcaster that gives up
+  ([`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries))
+  closes the worker's clients with code 1013, and the worker restarts.
+- **Postgres backbone: 2 connections per worker.** The Postgres pool opens 2 connections, and
+  grows to at most 10 (`BROADCASTER_PG_MAX_POOL_SIZE`). 0.10.0 opened 10 per worker at once,
+  which could exhaust the database's `max_connections` during a rolling restart. A broadcast
+  that Postgres refuses (a NOTIFY payload of 8000 bytes or more) is dropped with a WARNING that
+  names its topics and size, and the broadcaster goes on with the next.
+- **A `%` in a Redis password must be written `%25`.** The Redis password in
+  [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri) is percent-decoded
+  again, as before 0.10 and as for Postgres; 0.10.0 sent it as written. The server warns at
+  startup when a Redis password holds a `%`. Redis query parameters other than the `ssl_*` TLS
+  options of a `rediss://` URI (such as `socket_timeout` or `max_connections`) have no effect:
+  the server drops them, with a warning that names them.
+- **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
+  peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
+  peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
+  outage. The client waits a random time of up to a second after a 1008 or 1013, twice as long
+  after each refusal that follows, 30 seconds at most; it waits up to 120 seconds after failed
+  attempts to connect, and reconnects at once after another close of a connection that lasted a
+  minute.
+- **Slow peers.** [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout)
+  is now the time a peer may go without acknowledging any message while it has some pending;
+  each acknowledgement starts it again. `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` counts each
+  message's data, its topic and 1 KiB of overhead. `opal_server.pubsub.notify_channel_closed` is
+  sent once per connection that ended with messages unacknowledged, with their number as its
+  value.
+- **Settings.** `OPAL_BROADCAST_RECONNECT_ENABLED` has no effect: the broadcaster always
+  reconnects. The server still accepts it, and logs a warning at startup when it is `false`;
+  remove it. `OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS` is the longest first wait, which
+  doubles up to `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` with half of each wait random.
+  `OPAL_BROADCAST_RESYNC_SETTLE_SECONDS` is the shortest wait after a reconnect before the held
+  broadcasts are sent. The other broadcaster settings keep their meaning.
+- **Log lines.** The libraries log the backbone and the client connections, so these lines
+  change. Update log monitors and searches built on the old ones.
+
+  | Before (0.10.0) | Since 0.10.1 |
+  | --- | --- |
+  | `Broadcaster listener connected to channel`, `Broadcaster listener subscribed to channel ... again after` | `Broadcast reader subscribed` (INFO), with `again after Ns without a subscription` after a gap |
+  | `Broadcaster listener error (attempt N)` | `Broadcast connection lost` and `Broadcast connection failed` (WARNING) |
+  | `Broadcaster gave up reconnecting` | `Broadcast reader gave up after N failed attempts` (ERROR) |
+  | `Broadcast to backbone failed (...); buffered for replay` | `Broadcasting failed (...). Holding N broadcasts, dropped N` (WARNING at the first failure of an outage, INFO after); broadcasts made once the outage is known are held without a line |
+  | `Broadcast replay buffer full` | `Dropping broadcasts that do not fit in the buffer, oldest first` (WARNING, once an outage) |
+  | `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
+  | A broadcast the backbone refused | `The broker refused a broadcast on <topics> of <size> bytes (<error>). Dropped` (WARNING) |
+  | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
+  | A slow peer's warning | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
+  | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <server> again in Ns` (INFO) |
+
+- **Code that imports the packages.** `opal_server.pubsub_resilience` and
+  `opal_server.broadcast_redis` are removed; the freeze moved to `opal_server.backbone`
+  (`FreezingPubSubEndpoint`). `opal_client.pubsub_connection.OpalPubSubClient` is removed: use
+  the library's `PubSubClient` with `pubsub_connect_kwargs()`, which takes no argument now.
+  `handshake_refused_status`, `HANDSHAKE_REFUSED_STATUSES` and `CLOSE_MESSAGE_TOO_BIG` are
+  removed. A call that the server does not answer in time raises `TimeoutError`, not
+  `RpcChannelClosedException`.
+
+---
+
 ## OPAL Helm chart 0.1.0
 
 [Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL

@@ -23,7 +23,6 @@ from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.pubsub_resilience import ReconnectCallback, ReconnectingBroadcaster
 from opal_server.scopes import task as task_module
 from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.purge import LeaderScopePurger, subscribe_worker_purge_handler
@@ -603,18 +602,18 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
 
 
 class _GapBroadcaster:
-    """A ReconnectingBroadcaster whose reconnect listeners the test fires by hand.
+    """Stands in for the library's EventBroadcaster: the test ends a gap by hand.
 
-    A ReconnectingBroadcaster whose reconnect listeners the test fires by
-    hand; nothing else of it is used.
+    Only ``on_reconnect`` of it is used, which takes a hook and returns the function that
+    removes it, as the library's does.
     """
 
     def __init__(self) -> None:
-        self.real = ReconnectingBroadcaster("memory://", notifier=None, channel="t")
+        self.listeners: list[Callable[[], Awaitable[None]]] = []
 
-    @property
-    def listeners(self) -> list[ReconnectCallback]:
-        return self.real._reconnect_listeners
+    def on_reconnect(self, callback: Callable[[], Awaitable[None]]) -> Callable[[], None]:
+        self.listeners.append(callback)
+        return lambda: self.listeners.remove(callback)
 
     async def gap(self) -> None:
         for listener in list(self.listeners):
@@ -667,13 +666,13 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(
     service = _BlockingService()
     service.release.set()
     broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster.real)
+    t = _gap_task(monkeypatch, service, broadcaster)
     await t.start()
     try:
         await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
         assert service.flags == [(False, True)]  # the boot pass
 
-        await broadcaster.real._fire_reconnect()
+        await broadcaster.gap()
         await _until(lambda: len(service.flags) == 2)
         assert service.flags[1] == (False, True)
     finally:
@@ -691,7 +690,7 @@ async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch: pytest.M
     """
     service = _BlockingService()
     broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster.real)
+    t = _gap_task(monkeypatch, service, broadcaster)
     await t.start()
     try:
         await _until(lambda: len(service.flags) == 1)  # the boot pass, blocked
@@ -716,7 +715,7 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch: pytest.Monke
     service = _BlockingService()
     service.release.set()
     broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster.real, resync=False)
+    t = _gap_task(monkeypatch, service, broadcaster, resync=False)
     await t.start()
     try:
         assert broadcaster.listeners == []
@@ -726,23 +725,13 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch: pytest.Monke
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_no_gap_resync_without_the_reconnecting_broadcaster(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The stock broadcaster has no gap signal; a server with no broadcaster has no backbone.
-
-    Neither gets a listener, and start() does not fail.
-    """
-
-    class _StockBroadcaster:
-        pass
-
-    for broadcaster in (_StockBroadcaster(), None):
-        service = _BlockingService()
-        service.release.set()
-        t = _gap_task(monkeypatch, service, broadcaster)
-        await t.start()
-        await t.stop()
+async def test_no_gap_resync_without_a_broadcaster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with no broadcaster has no backbone, and start() does not fail."""
+    service = _BlockingService()
+    service.release.set()
+    t = _gap_task(monkeypatch, service, None)
+    await t.start()
+    await t.stop()
 
 
 @pytest.mark.usefixtures("_noop_base_start")
@@ -751,7 +740,7 @@ async def test_stop_removes_the_gap_listener(monkeypatch: pytest.MonkeyPatch) ->
     service = _BlockingService()
     service.release.set()
     broadcaster = _GapBroadcaster()
-    t = _gap_task(monkeypatch, service, broadcaster.real)
+    t = _gap_task(monkeypatch, service, broadcaster)
     await t.start()
     assert len(broadcaster.listeners) == 1
     await t.stop()

@@ -54,8 +54,8 @@ CLIENT_LOADED_STATIC_DATA = "PUT /v1/data/static -> 204"
 CLIENT_UPDATERS = ("opal_client.policy.updater", "opal_client.data.updater")
 UPDATER_CONNECTED = "Connected to server"
 UPDATER_DISCONNECTED = "Disconnected from server"
-BACKBONE_CONNECTED = "Broadcaster listener connected to channel"
-BACKBONE_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
+BACKBONE_CONNECTED = "Broadcast reader subscribed"
+BACKBONE_DROPPED = ("Broadcast connection lost", "Broadcast connection failed")
 BACKBONE_RESYNCED = "Resynced this worker's clients"
 SERVER_GOT_UPDATE_REPORT = "Received update report"
 

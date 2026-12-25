@@ -35,7 +35,6 @@ from opal_server.git_fetcher import (
 )
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
@@ -382,16 +381,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         was down never reaches it, and a gap resync only reconnects
         clients, which then fetch from clones nothing advanced. A lost
         repoint's notification of every directory is the pass's too (see
-        ScopesService.sync_scope). Only with the reconnecting
-        broadcaster, which reports gaps, and with
+        ScopesService.sync_scope). Only with a broadcaster, and with
         BROADCAST_RESYNC_ON_RECONNECT on.
         """
         broadcaster = self._pubsub_endpoint.broadcaster
-        if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT or not isinstance(
-            broadcaster, ReconnectingBroadcaster
-        ):
+        if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT or broadcaster is None:
             return None
-        return broadcaster.add_reconnect_listener(self._resync_after_gap)
+        return broadcaster.on_reconnect(self._resync_after_gap)
 
     async def _resync_after_gap(self) -> None:
         # The pass is not waited for: the broadcaster's recovery waits for
@@ -569,13 +565,10 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # so none of it is inherited by forked workers. Sync (the only path
             # that populates these caches) is leader-only, so a non-leader worker
             # that inherited a handle would only ever release it through the
-            # fleet-wide purge broadcast. Since 0.9.9-rc.3 every worker keeps a
-            # backbone reader when SCOPES is on and the broadcaster is the
-            # reconnecting one, so that broadcast does reach client-less workers;
-            # with BROADCAST_RECONNECT_ENABLED=false (legacy broadcaster) the reader
-            # runs only while a client is connected and an inherited handle could
-            # still be pinned for life — clearing here keeps both cases safe. The
-            # on-disk clones remain; workers re-open handles lazily.
+            # fleet-wide purge broadcast. Every worker keeps a backbone reader
+            # when SCOPES is on, so that broadcast does reach client-less workers;
+            # clearing here also keeps a worker safe until its reader subscribed.
+            # The on-disk clones remain; workers re-open handles lazily.
             GitPolicyFetcher.reset_caches()
 
             # Each worker forked from here starts with what this saw landed.

@@ -23,7 +23,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from typing import Any, cast
 from uuid import uuid4
 
@@ -56,7 +56,7 @@ from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub import PubSub, _refuse_scope_topics_to_unscoped_tokens
-from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
+from opal_server.tests.shared_backbone import SharedBackbone
 
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"
@@ -505,9 +505,8 @@ class _Peer:
 
     async def subscribe(self, topic: str) -> bool:
         """Subscribe to one more topic; True when the server accepted it."""
-        # The library annotates a callback as a Coroutine; it takes a coroutine function.
-        callback = cast(Coroutine[Any, Any, None], self.record)
-        response = await self.client.subscribe(topic, callback)
+        response = await self.client.subscribe(topic, self.record)
+        assert response is not None
         accepted = response.result
         assert isinstance(accepted, bool)
         return accepted
@@ -945,7 +944,7 @@ async def test_the_broadcaster_relays_scope_updates_between_workers() -> None:
 
     The broadcaster's subscribe and relay carry no channel.
     """
-    bus = InMemoryBackbone()
+    bus = SharedBackbone()
     worker_1 = _pubsub(broadcaster_uri="memory://")
     worker_2 = _pubsub(broadcaster_uri="memory://")
     for worker in (worker_1, worker_2):

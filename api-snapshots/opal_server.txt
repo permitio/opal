@@ -1,32 +1,17 @@
 opal_server module
-opal_server.broadcast_redis module
-opal_server.broadcast_redis:CONNECT_TIMEOUT_SECONDS attribute
-opal_server.broadcast_redis:EndOnLossBroadcast class (broadcaster.Broadcast)
-opal_server.broadcast_redis:EndOnLossBroadcast.__init__ function (url)
-opal_server.broadcast_redis:KEEPALIVE_IDLE_SECONDS attribute
-opal_server.broadcast_redis:KEEPALIVE_INTERVAL_SECONDS attribute
-opal_server.broadcast_redis:KEEPALIVE_PROBES attribute
-opal_server.broadcast_redis:PING_INTERVAL_SECONDS attribute
-opal_server.broadcast_redis:PING_TIMEOUT_SECONDS attribute
-opal_server.broadcast_redis:POOL_CONNECTION_MAX_AGE_SECONDS attribute
-opal_server.broadcast_redis:POOL_MAX_CONNECTIONS attribute
-opal_server.broadcast_redis:PUBLISH_TIMEOUT_SECONDS attribute
-opal_server.broadcast_redis:REDIS_SCHEMES attribute
-opal_server.broadcast_redis:RESUBSCRIBE_BACKOFF_MAX_SECONDS attribute
-opal_server.broadcast_redis:RESUBSCRIBE_BACKOFF_MIN_SECONDS attribute
-opal_server.broadcast_redis:RedisBroadcastBackend class (broadcaster._backends.base.BroadcastBackend)
-opal_server.broadcast_redis:RedisBroadcastBackend.__init__ function (url, *, resubscribe=...)
-opal_server.broadcast_redis:RedisBroadcastBackend.connect async function ()
-opal_server.broadcast_redis:RedisBroadcastBackend.disconnect async function ()
-opal_server.broadcast_redis:RedisBroadcastBackend.next_published async function ()
-opal_server.broadcast_redis:RedisBroadcastBackend.publish async function (channel, message)
-opal_server.broadcast_redis:RedisBroadcastBackend.subscribe async function (group)
-opal_server.broadcast_redis:RedisBroadcastBackend.unsubscribe async function (group)
-opal_server.broadcast_redis:ResubscribingBroadcast class (opal_server.broadcast_redis.EndOnLossBroadcast)
-opal_server.broadcast_redis:check_redis_url function (url)
-opal_server.broadcast_redis:close_shared_pools async function ()
-opal_server.broadcast_redis:connection_options function (url)
-opal_server.broadcast_redis:is_redis_url function (url)
+opal_server.backbone module
+opal_server.backbone:FROZEN_PUBLISHES_METRIC attribute
+opal_server.backbone:FreezingPubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
+opal_server.backbone:FreezingPubSubEndpoint.__init__ function (*args, freeze_on_disconnect=..., freeze_exempt_topics=..., **kwargs)
+opal_server.backbone:FreezingPubSubEndpoint.publish async function (topics, data=...)
+opal_server.backbone:FreezingPubSubEndpoint.would_freeze function (topics)
+opal_server.backbone:POSTGRES_NOTIFY_MAX_BYTES attribute
+opal_server.backbone:TOPICS_SHOWN attribute
+opal_server.backbone:TOPIC_CHARS_SHOWN attribute
+opal_server.backbone:backbone_is_postgres function (uri)
+opal_server.backbone:frozen_publish_kind function (topics)
+opal_server.backbone:topic_for_log function (topic)
+opal_server.backbone:topics_for_log function (topics)
 opal_server.cli module
 opal_server.cli:app attribute
 opal_server.cli:cli function ()
@@ -492,6 +477,7 @@ opal_server.policy.webhook.deps:validate_git_secret_or_throw attribute
 opal_server.policy.webhook.deps:validate_git_secret_or_throw_factory function (webhook_secret=..., webhook_params=..., failures_per_address=..., failures_total=..., clock=...)
 opal_server.publisher module
 opal_server.publisher:password_decodes_to_control_characters function (uri)
+opal_server.publisher:redis_uri_for_the_broadcaster function (uri)
 opal_server.publisher:setup_broadcaster_keepalive_task function (publisher, time_interval, topic=...)
 opal_server.publisher:warn_on_unescaped_percent_in_uri function (uri)
 opal_server.pubsub module
@@ -524,50 +510,13 @@ opal_server.pubsub:PubSub.client_max_topics attribute
 opal_server.pubsub:PubSub.client_max_topics_per_subscribe attribute
 opal_server.pubsub:PubSub.client_reply_timeout attribute
 opal_server.pubsub:PubSub.client_tracker attribute
+opal_server.pubsub:PubSub.connection_manager attribute
 opal_server.pubsub:PubSub.endpoint attribute
 opal_server.pubsub:PubSub.notifier attribute
 opal_server.pubsub:PubSub.pubsub_router attribute
 opal_server.pubsub:PubSub.worker_id attribute
 opal_server.pubsub:current_client attribute
 opal_server.pubsub:foreign_topics_for_log function (topics, allowed_scopes)
-opal_server.pubsub_resilience module
-opal_server.pubsub_resilience:BroadcasterDownError class (ConnectionError)
-opal_server.pubsub_resilience:FIRST_SUBSCRIPTION attribute
-opal_server.pubsub_resilience:FROZEN_PUBLISHES_METRIC attribute
-opal_server.pubsub_resilience:FreezablePubSubEndpoint class (fastapi_websocket_pubsub.PubSubEndpoint)
-opal_server.pubsub_resilience:FreezablePubSubEndpoint.__init__ function (*args, freeze_on_disconnect=..., freeze_exempt_topics=..., **kwargs)
-opal_server.pubsub_resilience:FreezablePubSubEndpoint.notify attribute
-opal_server.pubsub_resilience:FreezablePubSubEndpoint.publish async function (topics, data=...)
-opal_server.pubsub_resilience:FreezablePubSubEndpoint.would_freeze function (topics)
-opal_server.pubsub_resilience:LISTEN_TIMEOUT_SECONDS attribute
-opal_server.pubsub_resilience:MIN_HELD_SUBSCRIPTION_SECONDS attribute
-opal_server.pubsub_resilience:NEW_BROADCAST attribute
-opal_server.pubsub_resilience:POSTGRES_NOTIFY_MAX_BYTES attribute
-opal_server.pubsub_resilience:ReconnectCallback attribute
-opal_server.pubsub_resilience:ReconnectingBroadcaster class (fastapi_websocket_pubsub.EventBroadcaster)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.__broadcast_notifications__ async function (subscription, data)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.__init__ function (*args, reconnect_max_retries=..., reconnect_backoff_min=..., reconnect_backoff_max=..., replay_buffer_size=..., replay_buffer_max_bytes=..., resync_settle_seconds=..., **kwargs)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.__read_notifications__ async function ()
-opal_server.pubsub_resilience:ReconnectingBroadcaster.add_reconnect_listener function (listener)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.backbone_gap_generation function ()
-opal_server.pubsub_resilience:ReconnectingBroadcaster.is_in_backbone_gap function ()
-opal_server.pubsub_resilience:ReconnectingBroadcaster.is_reader_healthy function ()
-opal_server.pubsub_resilience:ReconnectingBroadcaster.set_give_up_callback function (callback)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.set_reconnect_callback function (callback)
-opal_server.pubsub_resilience:ReconnectingBroadcaster.start_reader_task async function ()
-opal_server.pubsub_resilience:SafeConnectionManager class (fastapi_websocket_rpc.connection_manager.ConnectionManager)
-opal_server.pubsub_resilience:SafeConnectionManager.close_all_staggered async function (min_interval=..., max_interval=...)
-opal_server.pubsub_resilience:SafeConnectionManager.connect async function (websocket)
-opal_server.pubsub_resilience:SafeConnectionManager.disconnect function (websocket)
-opal_server.pubsub_resilience:StockBroadcaster class (fastapi_websocket_pubsub.EventBroadcaster)
-opal_server.pubsub_resilience:StockBroadcaster.start_reader_task async function ()
-opal_server.pubsub_resilience:TOPICS_SHOWN attribute
-opal_server.pubsub_resilience:TOPIC_CHARS_SHOWN attribute
-opal_server.pubsub_resilience:backbone_is_postgres function (uri)
-opal_server.pubsub_resilience:frozen_publish_kind function (topics)
-opal_server.pubsub_resilience:is_transport_error function (error)
-opal_server.pubsub_resilience:topic_for_log function (topic)
-opal_server.pubsub_resilience:topics_for_log function (topics)
 opal_server.redis_utils module
 opal_server.redis_utils:RedisDB class ()
 opal_server.redis_utils:RedisDB.__init__ function (redis_url)

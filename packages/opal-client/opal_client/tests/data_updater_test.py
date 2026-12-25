@@ -255,7 +255,7 @@ def trigger_update(entries: list[DataSourceEntry]) -> None:
         update = DataUpdate(reason="Test", entries=entries, callback=callback)
         async with PubSubClient(
             server_uri=UPDATES_URL,
-            methods_class=TenantAwareRpcEventClientMethods,  # ty: ignore[invalid-argument-type]  # the library takes the class; its annotation says an instance
+            methods_class=TenantAwareRpcEventClientMethods,
             additional_headers=[get_authorization_header(opal_client_config.CLIENT_TOKEN)],
         ) as client:
             # Channel must be ready before we can publish on it

@@ -41,7 +41,7 @@ from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
-from opal_server.pubsub import PubSub, _PeerNotifier
+from opal_server.pubsub import PubSub
 from opal_server.tests.pubsub_reply_timeout_test import STUCK_AFTER
 from opal_server.tests.scoped_topic_subscriptions_test import (
     _app,
@@ -71,61 +71,7 @@ def _peer_topics(pubsub: PubSub) -> list[str]:
     return sorted(topic for topic in pubsub.notifier._topics if topic != ALL_TOPICS)
 
 
-async def _nothing(_subscription: Subscription, _data: object) -> None:
-    return None
-
-
-class _Channel:
-    def __init__(self, channel_id: str) -> None:
-        self.id = channel_id
-        self.context = {"claims": {}}
-
-    def isClosed(self) -> bool:
-        return False
-
-
-def _channel(channel_id: str) -> RpcChannel:
-    return cast(RpcChannel, _Channel(channel_id))
-
-
-# --- the notifier keeps no key for a topic nobody holds ---------------------------
-
-
-@pytest.mark.asyncio
-async def test_an_unsubscribe_drops_the_topics_nobody_else_holds() -> None:
-    notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _channel("c1"))
-    await notifier.subscribe("peer-2", ["b"], _nothing, _channel("c2"))
-
-    await notifier.unsubscribe("peer-1", ["a", "b"])
-
-    assert sorted(notifier._topics) == ["b"]
-    assert list(notifier._topics["b"]) == ["peer-2"]
-
-
-@pytest.mark.asyncio
-async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own() -> None:
-    notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _channel("c1"))
-    await notifier.subscribe("peer-2", ["b", "c"], _nothing, _channel("c2"))
-
-    await notifier.unsubscribe("peer-1")
-
-    assert {topic: list(subscribers) for topic, subscribers in notifier._topics.items()} == {
-        "b": ["peer-2"],
-        "c": ["peer-2"],
-    }
-
-
-@pytest.mark.asyncio
-async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> None:
-    notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a"], _nothing, _channel("c1"))
-
-    await notifier.unsubscribe("peer-1", ["never", "a"])
-    await notifier.unsubscribe("nobody")
-
-    assert notifier._topics == {}
+# --- a peer's topics, as it leaves -------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -141,8 +87,7 @@ async def test_a_peer_that_disconnects_leaves_no_topic_behind(
         async with _peer(host, _token(peer_type="client"), topics):
             await _wait_for(lambda: _peer_topics(pubsub) == sorted(topics))
         await _wait_for(lambda: _peer_topics(pubsub) == [])
-    assert pubsub.notifier._subscriber_topics == {}
-    assert pubsub.notifier._channel_topics == {}
+    assert pubsub.client_tracker.clients() == {}
 
 
 @pytest.mark.asyncio
@@ -330,9 +275,8 @@ class _FakePeerChannel:
 
 def _methods_for(pubsub: PubSub, channel_id: str) -> RpcEventServerMethods:
     """The server's RPC methods as a ``/ws`` peer on a fake channel calls them."""
-    # The library's endpoint does not type its methods.
-    methods = cast(RpcEventServerMethods, pubsub.endpoint.methods._copy_())
-    methods._set_channel_(_FakePeerChannel(channel_id))
+    methods = pubsub.endpoint.methods._copy_()
+    methods._set_channel_(cast(RpcChannel, _FakePeerChannel(channel_id)))
     return methods
 
 
@@ -353,7 +297,7 @@ async def _delivered(pubsub: PubSub, methods: RpcEventServerMethods, topic: str)
     """
     await pubsub.endpoint.publish([topic], {"topic": topic})
     channel = _fake_channel(methods)
-    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)) == 0)
+    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)).messages == 0)
     return channel.notified
 
 

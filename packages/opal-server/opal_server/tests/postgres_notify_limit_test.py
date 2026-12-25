@@ -2,9 +2,9 @@
 
 Postgres's NOTIFY takes a payload shorter than 8000 bytes, so on a Postgres
 ``OPAL_BROADCAST_URI`` a bigger broadcast never reaches the other workers
-and pods: their clients miss the update. The broadcaster now measures each
-broadcast before it sends it and drops one of 8000 bytes or more with an
-ERROR naming its size and the limit. The data update routes check first:
+and pods: their clients miss the update. Postgres refuses it, and the
+broadcaster drops it with a WARNING naming its topics and size, and sends the
+next. The data update routes check first:
 ``POST /data/config`` and ``POST /scopes/{scope_id}/data/update`` answer 413
 naming the size and the limit, with nothing published. ``PUT /scopes``
 still stores and syncs the scope, with an ERROR, and does not publish its
@@ -18,11 +18,12 @@ Each topic of a data update is sent, in a broadcast of its own, only the
 update's entries on it, so each such part is measured: an update whose
 parts each fit is published, and one with a part too big is refused whole.
 
-With ``OPAL_BROADCAST_RECONNECT_ENABLED`` off the stock broadcaster measures
-nothing, so on a Postgres backbone the server logs a WARNING at start.
+``OPAL_BROADCAST_RECONNECT_ENABLED`` has no effect since 0.10.1: set to false, it
+logs a WARNING at start.
 """
 
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast, override
@@ -49,12 +50,11 @@ from opal_server.data.data_update_publisher import (
     largest_broadcast_bytes,
 )
 from opal_server.pubsub import PubSub
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests import scope_routes_allowed_scopes_test
-from opal_server.tests.broadcast_replay_buffer_test import (
+from opal_server.tests.pg_like_backbone import (
     PG_NOTIFY_MAX_PAYLOAD,
-    _Backbone,
-    _PgLikeChannel,
+    PgLikeBackbone,
+    PgLikeChannel,
 )
 from opal_server.tests.pubsub_topic_limits_test import _FakePeerChannel
 from opal_server.tests.scope_routes_allowed_scopes_test import _Server
@@ -290,35 +290,35 @@ def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path: Path) -> Non
 # --- the broadcaster ---------------------------------------------------------------
 
 
-class _MemoryChannel(_PgLikeChannel):
+class _MemoryChannel(PgLikeChannel):
     """A Postgres-like backbone on the in-memory broadcaster, whatever the URL says."""
 
-    def __init__(self, _url: str, backbone: _Backbone) -> None:
+    def __init__(self, _url: str, backbone: PgLikeBackbone) -> None:
         super().__init__("memory://", backbone)
 
 
 @pytest.mark.asyncio
-async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent() -> None:
+async def test_the_broadcaster_drops_a_broadcast_the_backbone_refuses_and_sends_the_next(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pub/sub library drops a broadcast that Postgres refuses, with a warning.
+
+    It is not held for a replay, which would be refused again, and the next one goes out.
+    """
     pubsub = _pubsub(broadcaster_uri=POSTGRES)
-    backbone = _Backbone()
-    sent: list[int] = []
-
-    def channel(url: str) -> _MemoryChannel:
-        sent.append(1)
-        return _MemoryChannel(url, backbone)
-
+    backbone = PgLikeBackbone()
     broadcaster = pubsub.broadcaster
-    assert isinstance(broadcaster, ReconnectingBroadcaster), "the broadcaster that measures"
-    broadcaster._broadcast_type = channel
-    with capture_records() as logs:
-        await pubsub.endpoint.publish(["t"], {"pad": "x" * 9000})
-        await pubsub.endpoint.publish(["t"], {"pad": "x" * 100})
-    assert sent == [1]
-    assert len(backbone.published) == 1
-    [line] = starting_with(logs.emitted, "Dropped a broadcast")
-    assert line["level"].name == "ERROR"
-    assert "8000" in line["message"]
-    assert list(broadcaster._outbound_buffer) == []
+    assert broadcaster is not None
+    broadcaster._broadcast_type = lambda url: _MemoryChannel(url, backbone)
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
+    await pubsub.endpoint.publish(["t"], {"pad": "x" * 9000})
+    await pubsub.endpoint.publish(["t"], {"pad": "x" * 100})
+    await _wait_for(lambda: len(backbone.published) == 1)
+    [note] = backbone.published
+    assert note["data"] == {"pad": "x" * 100}
+    [line] = [r.getMessage() for r in caplog.records if "refused a broadcast" in r.getMessage()]
+    assert "InvalidParameterValueError" in line
+    assert "x" * 100 not in line
 
 
 # --- /ws: a peer's publish ----------------------------------------------------------
@@ -350,9 +350,8 @@ def _ws_peer(
     has ``claims``, calls them.
     """
     channel.context["claims"] = claims
-    # The library's endpoint does not type its methods.
-    methods = cast(RpcEventServerMethods, pubsub.endpoint.methods._copy_())
-    methods._set_channel_(channel)
+    methods = pubsub.endpoint.methods._copy_()
+    methods._set_channel_(cast(RpcChannel, channel))
     return methods
 
 
@@ -366,7 +365,7 @@ async def _listener_on(pubsub: PubSub, topic: str) -> RpcEventServerMethods:
 async def _delivered(pubsub: PubSub, listener: RpcEventServerMethods) -> list[object]:
     """What ``listener`` was sent, once every message is acknowledged."""
     channel = cast(_Listener, listener.channel)
-    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)) == 0)
+    await _wait_for(lambda: pubsub.notifier.pending(cast(RpcChannel, channel)).messages == 0)
     return channel.received
 
 
@@ -446,49 +445,33 @@ async def test_a_big_statistics_record_over_ws_is_not_refused(
     assert published is True
 
 
-# --- the stock broadcaster: a WARNING at start ---------------------------------------
+# --- OPAL_BROADCAST_RECONNECT_ENABLED=false: accepted, with a WARNING ---------------
 
-_RECONNECT_OFF = "OPAL_BROADCAST_RECONNECT_ENABLED is off"
+_RECONNECT_OFF = "OPAL_BROADCAST_RECONNECT_ENABLED=false has no effect"
 
 
 def _start_logs(monkeypatch: pytest.MonkeyPatch, *, reconnect: bool) -> list[dict[str, Any]]:
-    """What a worker logs as it builds its pub/sub, reconnecting or not."""
+    """What a worker logs as it builds its pub/sub, with the setting on or off."""
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", reconnect)
     with capture_records() as logs:
-        _pubsub()
+        pubsub = _pubsub()
+    assert pubsub.broadcaster is not None, "the setting still builds the broadcaster"
     return logs.emitted
 
 
 @pytest.mark.usefixtures("backbone")
-def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(
+def test_with_reconnect_off_the_server_warns_that_the_setting_has_no_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     [line] = starting_with(_start_logs(monkeypatch, reconnect=False), _RECONNECT_OFF)
     assert line["level"].name == "WARNING"
-    assert "8000 bytes or more" in line["message"]
-    assert "only the clients of the worker that publishes it" in line["message"]
-    assert "secret" not in line["message"]
+    assert "Remove the setting" in line["message"]
 
 
-@pytest.mark.parametrize(
-    ("uri", "reconnect"),
-    [
-        (POSTGRES, True),
-        ("redis://redis:6379", False),
-        ("kafka://kafka:9092", False),
-        (None, False),
-    ],
-    ids=["postgres, reconnect on", "redis", "kafka", "no backbone"],
-)
-def test_no_notify_warning_at_start_otherwise(
-    backbone: Callable[[str | None], None],
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    uri: str | None,
-    reconnect: bool,
-) -> None:
-    backbone(uri)
-    logs = _start_logs(monkeypatch, reconnect=reconnect)
+@pytest.mark.usefixtures("backbone")
+def test_with_reconnect_on_nothing_is_said_about_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    logs = _start_logs(monkeypatch, reconnect=True)
+    assert not starting_with(logs, _RECONNECT_OFF)
     assert not [record for record in logs if "NOTIFY" in record["message"]]
 
 

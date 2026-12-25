@@ -13,6 +13,7 @@ from weakref import WeakValueDictionary
 
 import aiohttp
 from aiohttp.client import ClientError, ClientSession
+from fastapi_websocket_pubsub import PubSubClient
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
@@ -25,7 +26,6 @@ from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
 from opal_client.pubsub_connection import (
-    OpalPubSubClient,
     PubSubConnectCallback,
     PubSubDisconnectCallback,
     lost_server,
@@ -68,7 +68,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
     from types import TracebackType
 
-    from fastapi_websocket_pubsub import PubSubClient
     from fastapi_websocket_rpc.rpc_channel import RpcChannel
     from opal_client.policy_store.base_policy_store_client import (
         BasePolicyStoreClient,
@@ -612,16 +611,16 @@ class DataUpdater:
         callback.
         """
         logger.info("Subscribing to topics: {topics}", topics=self._data_topics)
-        self._client = OpalPubSubClient(
+        self._client = PubSubClient(
             self._data_topics,
             self._update_policy_data_callback,
-            methods_class=TenantAwareRpcEventClientMethods,  # ty: ignore[invalid-argument-type]  # the library annotates the class as an instance
+            methods_class=TenantAwareRpcEventClientMethods,
             on_connect=[self.on_connect, *self._on_connect_callbacks],
             on_disconnect=[self.on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
             server_uri=self._server_url,
-            **pubsub_connect_kwargs(self._server_url),
+            **pubsub_connect_kwargs(),
             **self._ssl_context_kwargs,
         )
         async with self._client:

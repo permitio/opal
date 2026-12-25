@@ -66,9 +66,8 @@ class Repository:
         self.repo = repo
         repo.copy(SCRIPT)
         for name in (
-            "broadcast_redis",
+            "backbone",
             "pubsub",
-            "pubsub_resilience",
             "redis_utils",
             "publisher",
         ):
@@ -131,13 +130,13 @@ def repository(throwaway_repo: ThrowawayRepo) -> Repository:
 
 
 def test_a_change_to_the_redis_broadcaster_says_yes(repository: Repository) -> None:
-    repository.change(f"{SERVER}/broadcast_redis.py", "NAME = 'changed'\n")
+    repository.change(f"{SERVER}/backbone.py", "NAME = 'changed'\n")
 
     result = repository.run_on_the_pull_request()
 
     assert result.returncode == 0, result.output
     assert result.stdout == "changed=true\n"
-    assert f"{SERVER}/broadcast_redis.py" in result.stderr
+    assert f"{SERVER}/backbone.py" in result.stderr
 
 
 def test_a_docs_only_change_says_no(repository: Repository) -> None:
@@ -152,9 +151,8 @@ def test_a_docs_only_change_says_no(repository: Repository) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        f"{SERVER}/broadcast_redis.py",
+        f"{SERVER}/backbone.py",
         f"{SERVER}/pubsub.py",
-        f"{SERVER}/pubsub_resilience.py",
         f"{SERVER}/redis_utils.py",
         f"{SERVER}/publisher.py",
         "app-tests/docker-compose.yml",
@@ -178,7 +176,7 @@ def test_another_server_module_says_no(repository: Repository) -> None:
 
 
 def test_moving_the_redis_broadcaster_away_says_yes(repository: Repository) -> None:
-    repository.git("mv", f"{SERVER}/broadcast_redis.py", f"{SERVER}/broadcast_old.py")
+    repository.git("mv", f"{SERVER}/backbone.py", f"{SERVER}/broadcast_old.py")
     repository.commit("move")
 
     result = repository.run_on_the_pull_request()
@@ -298,7 +296,7 @@ def test_counts_only_what_the_pull_request_changes(repository: Repository) -> No
     """
     repository.change("documentation/docs/index.mdx", "# OPAL, changed\n")
     repository.git("checkout", "-q", "master")
-    repository.change(f"{SERVER}/broadcast_redis.py", "NAME = 'on master'\n")
+    repository.change(f"{SERVER}/backbone.py", "NAME = 'on master'\n")
     repository.git("checkout", "-q", "pr")
 
     result = repository.run_on_the_pull_request()

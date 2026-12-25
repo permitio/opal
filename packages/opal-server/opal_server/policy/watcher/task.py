@@ -16,10 +16,6 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
     from opal_common.sources.base_policy_source import BasePolicySource
 
-# The pause before the leader tries again to listen to the other workers. It is longer
-# than a subscription takes to fail (broadcast_redis.CONNECT_TIMEOUT_SECONDS).
-_LISTEN_AGAIN_SECONDS = 30
-
 
 def _log_failed_trigger(trigger: asyncio.Task[None]) -> None:
     """Log a webhook's trigger that ended with an error; one cancelled at shutdown did not fail."""
@@ -76,37 +72,23 @@ class BasePolicyWatcherTask:
             self._on_webhook,
         )
         broadcaster = self._pubsub_endpoint.broadcaster
-        # The library's annotation leaves out None, which it takes for no broadcaster.
-        if broadcaster is None:  # ty: ignore[redundant-condition-strict]  # see above
+        if broadcaster is None:
             return
-        missed_webhooks = False
-        while True:
-            try:
-                async with broadcaster.get_listening_context():
-                    reader = broadcaster.get_reader_task()
-                    if missed_webhooks:
-                        # The reader subscribes in its own time, and ends if it cannot.
-                        await asyncio.wait({reader}, timeout=_LISTEN_AGAIN_SECONDS)
-                        if not reader.done():
-                            await self._on_webhook(
-                                opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None
-                            )
-                    await reader
+        # The webhooks that reach other workers during a backbone gap never reach this
+        # leader: after each gap, it pulls once in their place.
+        remove_hook = broadcaster.on_reconnect(self._pull_after_gap)
+        try:
+            # The library's reader reconnects by itself, and ends only when it gives up
+            # (OPAL_BROADCAST_RECONNECT_MAX_RETRIES): the watcher then stops.
+            async with broadcaster.get_listening_context():
+                await broadcaster.wait_until_done()
+        finally:
+            remove_hook()
+        self.signal_stop()
 
-                    # Stop the watcher if broadcaster disconnects
-                    self.signal_stop()
-                    return
-            except Exception as error:  # noqa: BLE001  # whatever it is, webhooks need the reader
-                # Stopping the watcher here would make each new leader stop at once,
-                # for as long as the broadcaster is down.
-                logger.warning(
-                    "The leader cannot listen to the broadcaster, so it misses the webhooks that "
-                    "reach other workers; it tries again in {seconds} seconds: {error}",
-                    seconds=_LISTEN_AGAIN_SECONDS,
-                    error=describe_error(error),
-                )
-            missed_webhooks = True
-            await asyncio.sleep(_LISTEN_AGAIN_SECONDS)
+    async def _pull_after_gap(self) -> None:
+        logger.info("Broadcaster backbone gap ended; pulling the policy repo for missed webhooks")
+        await self._on_webhook(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)
 
     async def start(self) -> None:
         """Starts the policy watcher and registers a failure callback to terminate gracefully."""

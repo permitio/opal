@@ -470,11 +470,11 @@ def worker_pids(service: str = "opal_server") -> set[int]:
 # included (scopes/task.py `_SyncPassQueue`).
 SYNC_PASS_ENDED = "Scope sync pass for "
 
-# Logged by a worker's broadcast reader each time it has connected to the
+# Logged by a worker's broadcast reader each time it has subscribed to the
 # backbone channel (at boot, and after each drop), and each time it has lost it
-# or failed to connect to it (pubsub_resilience.py `_read_and_reconnect`).
-BROADCASTER_CONNECTED = "Broadcaster listener connected to channel"
-BROADCASTER_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
+# or failed to connect to it (fastapi_websocket_pubsub's EventBroadcaster).
+BROADCASTER_CONNECTED = "Broadcast reader subscribed"
+BROADCASTER_DROPPED = ("Broadcast connection lost", "Broadcast connection failed")
 
 # A log line with OPAL_LOG_FORMAT_INCLUDE_PID on: "<time> | <pid> | <logger> | ...",
 # where the time may carry color codes.

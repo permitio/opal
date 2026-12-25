@@ -66,8 +66,8 @@ OPAL_IMAGE_TAG=test uv run --locked --group app-tests pytest --broadcaster=redis
 The service keeps its name, `broadcast_channel`, so the outage tests restart, kill and start
 Redis the way they do PostgreSQL. CI runs this lane in the E2E job of `tests.yml`, after the run
 on PostgreSQL and on the same images:
-- on a pull request that changes the Redis code: `opal_server/broadcast_redis.py`, `pubsub.py`,
-  `pubsub_resilience.py` or `redis_utils.py`, a line that names redis in a `pyproject.toml`
+- on a pull request that changes the Redis code: `opal_server/backbone.py`, `pubsub.py`,
+  `publisher.py` or `redis_utils.py`, a line that names redis in a `pyproject.toml`
   or in `uv.lock`, or `docker-compose-redis.yml`
   (`.github/scripts/redis-paths-changed.sh` decides)
 - on every push to master or a release branch, and on every manual run, since the release

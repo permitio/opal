@@ -20,8 +20,7 @@ from stack import (
 )
 
 FROZEN = "freezing publish to preserve fleet consistency"
-BUFFERED = "buffered for replay"
-REPLAYED = "Replaying"
+REPLAYED = "held broadcasts"
 FREEZE_SUMMARY = "publish(es) during the gap"
 DISCONNECT_ERROR = "list.remove(x): x not in list"
 
@@ -155,20 +154,17 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     user = "consistency_user"
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     before_gap = fleet.resync_mark()
-    before = {
-        text: fleet.server_lines(text) for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
-    }
+    before = {text: fleet.server_lines(text) for text in (FROZEN, REPLAYED, FREEZE_SUMMARY)}
 
     fleet.compose("kill", "broadcast_channel")
     fleet.wait_for_every_listener(BACKBONE_DROPPED, drops, timeout=30)
     fleet.publish_data(user)
     fleet.wait_for_servers(FROZEN, since=before[FROZEN])
-    # Internal topics are not frozen: the servers buffer them for a replay.
-    fleet.wait_for_servers(BUFFERED, since=before[BUFFERED], timeout=60)
 
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
     fleet.wait_for_resync(before_gap)
+    # Internal topics are not frozen: the servers held them, and send them now.
     fleet.wait_for_servers(REPLAYED, since=before[REPLAYED])
     # Neither during the gap nor through the replay.
     fleet.assert_not_logged("opal_client", data_applied(user))

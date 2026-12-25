@@ -1,136 +1,93 @@
-"""Broadcaster-aware /healthcheck behavior under a simulated database kill.
+"""The broadcaster's health, as /healthcheck and /healthz/live read it, when the backbone dies.
 
-These tests drive a real ``ReconnectingBroadcaster`` reader against an in-memory,
-fault-injectable backbone (``InMemoryBackbone`` from the consistency test, where
-``fault()`` == "kill the DB" and ``recover()`` restores it) and assert the
-*non-flapping* property the probe exists to provide:
+A real ``EventBroadcaster`` reader runs against a shared in-memory backbone whose ``fault()``
+stands for a killed database and ``recover()`` for its return:
 
-* A **transient** backbone/DB kill keeps the reader pending (it reconnects), so
-  ``is_reader_healthy()`` stays True and /healthcheck stays 200 — no needless pod
-  restart during a normal blip.
-* A backbone/DB kill the reader **gives up on** (reconnect attempts exhausted →
-  reader task done) flips ``is_reader_healthy()`` to False and /healthcheck to 503,
-  so k8s can act.
-* After **recovery** the reader reconnects and health returns to True / 200.
+* A backbone that comes back keeps the reader running (it reconnects), so the worker stays
+  healthy: no needless restart during a blip.
+* A backbone the reader gives up on (``BROADCAST_RECONNECT_MAX_RETRIES`` failures in a row)
+  makes the worker unhealthy, so Kubernetes can act.
 
-health_endpoints_test.py ties these predicate states to the server's routes.
+health_endpoints_test.py ties these states to the server's routes.
 """
 
 import asyncio
-import contextlib
-from typing import Any, override
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
-from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone, _Channel
+from opal_server import health
 from opal_server.tests.scope_policy_clone_wait_test import until
+from opal_server.tests.shared_backbone import CHANNEL, SharedBackbone
 
-CHANNEL = "EventNotifier"
-
-
-class _CountingBackbone(InMemoryBackbone):
-    """The backbone, which counts the connections the reader opens to it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.opened = 0
-
-    @override
-    def factory(self, _url: str) -> _Channel:
-        self.opened += 1
-        return super().factory(_url)
+if TYPE_CHECKING:
+    from opal_server.server import OpalServer
 
 
-def _make_live_broadcaster(bus: InMemoryBackbone, **kwargs: Any) -> ReconnectingBroadcaster:
-    """A ReconnectingBroadcaster wired to ``bus`` with small/zero backoff.
-
-    ``_listen_count`` is set to 1 to represent "clients depend on the reader" —
-    that is the state in which ``is_reader_healthy()`` reflects the reader task.
-    """
-    broadcaster = ReconnectingBroadcaster(
+def _broadcaster(backbone: SharedBackbone, max_retries: int) -> EventBroadcaster:
+    return EventBroadcaster(
         "memory://",
-        notifier=WebSocketRpcEventNotifier(),
+        WebSocketRpcEventNotifier(),
         channel=CHANNEL,
-        broadcast_type=bus.factory,
-        reconnect_backoff_min=0.01,
-        reconnect_backoff_max=0.02,
-        **kwargs,
+        broadcast_type=backbone.factory,
+        max_retries=max_retries,
+        backoff_min=0.01,
+        backoff_max=0.02,
+        operation_timeout=1.0,
     )
-    broadcaster._listen_count = 1
-    return broadcaster
 
 
-async def _cancel_reader(task: asyncio.Task[None] | None) -> None:
-    if task is None:
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
+def _healthy(broadcaster: EventBroadcaster) -> bool:
+    server = SimpleNamespace(pubsub=SimpleNamespace(broadcaster=broadcaster))
+    return health._reader_healthy(cast("OpalServer", cast("Any", server)))
 
 
 @pytest.mark.asyncio
-async def test_healthcheck_stays_ok_through_transient_db_kill() -> None:
-    """A transient DB kill must NOT flip the reader to unhealthy.
+async def test_the_worker_stays_healthy_through_a_backbone_that_comes_back() -> None:
+    backbone = SharedBackbone()
+    broadcaster = _broadcaster(backbone, max_retries=0)
+    async with broadcaster.get_listening_context():
+        await until(lambda: backbone.subscriber_count() >= 1)
+        assert _healthy(broadcaster)
 
-    ``reconnect_max_retries=0`` (retry forever): the reader keeps reconnecting, so
-    its task stays pending across the kill and ``is_reader_healthy()`` stays True
-    throughout — the property that stops the probe from flapping the pod during a
-    normal backbone blip. After recovery the reader re-subscribes and stays healthy.
-    """
-    bus = _CountingBackbone()
-    broadcaster = _make_live_broadcaster(bus, reconnect_max_retries=0)
-    reader = await broadcaster.start_reader_task()
-    try:
-        await until(lambda: bus.subscriber_count() >= 1)
-        assert broadcaster.is_reader_healthy() is True
+        backbone.fault()
+        opened = backbone.opened
+        await until(lambda: backbone.opened >= opened + 3)
+        assert broadcaster.in_gap
+        assert _healthy(broadcaster)
 
-        # Kill the DB: connect()/publish() now raise and active subscribers end.
-        bus.fault()
-        await until(lambda: bus.subscriber_count() == 0)
-        # Three reconnects fail (each connection opened while faulted does).
-        await until(lambda: bus.opened >= 4)
-
-        # The crucial non-flap assertion: the reader is still pending and healthy
-        # mid-reconnect, so /healthcheck would stay 200, not restart the pod.
-        assert not reader.done()
-        assert broadcaster.is_reader_healthy() is True
-
-        # Recover the DB: the reader re-subscribes and remains healthy.
-        bus.recover()
-        await until(lambda: bus.subscriber_count() >= 1)
-        assert not reader.done()
-        assert broadcaster.is_reader_healthy() is True
-    finally:
-        await _cancel_reader(reader)
+        backbone.recover()
+        await until(lambda: backbone.subscriber_count() >= 1)
+        assert not broadcaster.in_gap
+        assert _healthy(broadcaster)
 
 
 @pytest.mark.asyncio
-async def test_healthcheck_goes_503_when_reconnect_gives_up() -> None:
-    """A permanent DB kill that exhausts retries must flip the reader to unhealthy.
+async def test_the_worker_is_unhealthy_once_the_reader_gives_up() -> None:
+    backbone = SharedBackbone()
+    broadcaster = _broadcaster(backbone, max_retries=3)
+    async with broadcaster.get_listening_context():
+        await until(lambda: backbone.subscriber_count() >= 1)
+        assert _healthy(broadcaster)
 
-    ``reconnect_max_retries=3`` with tiny backoff: a permanent fault drives the
-    reconnect loop to give up; the reader task completes (done). With listeners
-    present that is exactly the wedged state ``is_reader_healthy()`` reports False
-    for, which is what makes /healthcheck return 503.
-    """
-    bus = InMemoryBackbone()
-    broadcaster = _make_live_broadcaster(bus, reconnect_max_retries=3)
-    reader = await broadcaster.start_reader_task()
-    try:
-        await until(lambda: bus.subscriber_count() >= 1)
-        assert broadcaster.is_reader_healthy() is True
+        backbone.fault()
+        reader = broadcaster.get_reader_task()
+        assert reader is not None
+        await asyncio.wait_for(asyncio.wait({reader}), timeout=30)
 
-        # Kill the DB permanently (never recover): every reconnect attempt fails.
-        bus.fault()
+        assert not _healthy(broadcaster)
 
-        # The reader exhausts its retries and completes cleanly (no escaping error).
-        await asyncio.wait_for(reader, timeout=30)
-        assert reader.done()
-        assert reader.exception() is None
-        # Listeners still depend on a now-dead reader -> unhealthy -> 503.
-        assert broadcaster.is_reader_healthy() is False
-    finally:
-        await _cancel_reader(reader)
+
+def test_the_check_is_off_without_a_broadcaster_or_with_the_setting_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = SimpleNamespace(pubsub=SimpleNamespace(broadcaster=None))
+    assert health._reader_healthy(cast("OpalServer", cast("Any", server)))
+    monkeypatch.setattr(health.opal_server_config, "BROADCAST_HEALTHCHECK_ENABLED", False)
+    broken = SimpleNamespace(is_healthy=False)
+    server = SimpleNamespace(pubsub=SimpleNamespace(broadcaster=broken))
+    assert health._reader_healthy(cast("OpalServer", cast("Any", server)))

@@ -208,14 +208,10 @@ REFUSED_SUBSCRIBES = {
 }
 
 
-def _library_logs_without_raising(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
-    """Have the pub/sub library log as it does where its log line for a refusal does not raise.
+def _library_logs(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """Have the pub/sub library log through loguru (``WS_RPC_LOGGING=LOGURU``), or not at all.
 
-    Its line for a refused subscribe passes an argument its message has no
-    place for. With ``WS_RPC_LOGGING=LOGURU`` loguru ignores the argument,
-    and with the library's server logger off nothing formats the line, so
-    the line raises nothing. Set before the server is made: the library
-    picks its logger then.
+    Set before the server is made: the library picks its logger then.
     """
     if how == "loguru":
         monkeypatch.setattr(rpc_logger.logging_config, "_mode", rpc_logger.LoggingModes.LOGURU)
@@ -249,7 +245,7 @@ async def test_a_refused_subscribe_closes_the_connection_however_the_library_log
     An opal-client 0.9 takes no heed of that answer, and would wait on a
     connection that gets none of the topics.
     """
-    _library_logs_without_raising(monkeypatch, how)
+    _library_logs(monkeypatch, how)
     token = _token(**refused.claims)
 
     async with (

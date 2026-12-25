@@ -45,7 +45,6 @@ from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 from opal_common.utils import get_authorization_header
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.pubsub import PubSub, _refuse_publishes_outside_peer_topics
-from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
 from opal_server.tests.pubsub_topic_limits_test import _fake_channel, _methods_for
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
@@ -67,6 +66,7 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
+from opal_server.tests.shared_backbone import SharedBackbone
 
 STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
 SETTING = "OPAL_WS_CLIENT_PUBLISH_IN_OWN_SCOPE"
@@ -620,7 +620,7 @@ async def test_a_refused_publish_reaches_no_worker_and_the_servers_own_reach_eac
     What the server publishes itself on one worker reaches the scoped clients
     of another through the broadcaster.
     """
-    bus = InMemoryBackbone()
+    bus = SharedBackbone()
     worker_1 = _pubsub(broadcaster_uri="memory://")
     worker_2 = _pubsub(broadcaster_uri="memory://")
     for worker in (worker_1, worker_2):

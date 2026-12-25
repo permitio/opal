@@ -1,13 +1,18 @@
 import unicodedata
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from opal_common.logger import logger
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
-from opal_server.broadcast_redis import is_redis_url
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub import Topic
+
+# The query options the Redis backend of permit-broadcaster takes: its TLS settings.
+_REDIS_URI_OPTIONS = frozenset(
+    {"ssl_ca_certs", "ssl_cert_reqs", "ssl_certfile", "ssl_check_hostname", "ssl_keyfile"}
+)
+_FALSE = frozenset({"false", "no", "0"})
 
 
 def password_decodes_to_control_characters(uri: str) -> bool:
@@ -18,7 +23,7 @@ def password_decodes_to_control_characters(uri: str) -> bool:
     ``%07`` reaches the backbone as a control character and authentication
     fails. A ``%`` written as ``%25`` reaches it as ``%``. A real password
     holds no control characters, so one after decoding means a ``%`` that
-    was not escaped. (The Redis backend sends the password as written.)
+    was not escaped. The Redis backend percent-decodes it the same way.
     """
     try:
         password = urlsplit(uri).password
@@ -32,25 +37,25 @@ def password_decodes_to_control_characters(uri: str) -> bool:
 def warn_on_unescaped_percent_in_uri(uri: str) -> None:
     """Log a warning, without the password, when the URI's password looks wrongly escaped.
 
-    Warns when ``uri`` is a Redis URI whose password holds a ``%``, or another URI
-    whose password decodes to a control character.
+    Warns when ``uri``'s password decodes to a control character. A Redis password that holds
+    a ``%`` gets a warning too: OPAL 0.10.0 sent it to Redis as written, and since 0.10.1 it
+    is percent-decoded again, as for every backbone and as before 0.10.
 
     Args:
         uri: The broadcast URI to check.
     """
-    if is_redis_url(uri):
+    if urlsplit(uri).scheme in ("redis", "rediss"):
         try:
             password = urlsplit(uri).password
         except ValueError:  # a malformed URI, such as one with unmatched brackets
             return
         if password is not None and "%" in password:
             logger.warning(
-                "The Redis password in OPAL_BROADCAST_URI holds a %: it is sent to "
-                "Redis as written, not percent-decoded (as before 0.10), so a %25 "
-                "in it reaches Redis as %25. Write the password in the URI exactly "
-                "as Redis has it."
+                "The Redis password in OPAL_BROADCAST_URI holds a %: it is percent-decoded "
+                "(as before OPAL 0.10, and unlike 0.10.0, which sent it as written). Write a "
+                "% in the password as %25 (urllib.parse.quote does it)."
             )
-        return
+            return
     if not password_decodes_to_control_characters(uri):
         return
     logger.warning(
@@ -58,6 +63,48 @@ def warn_on_unescaped_percent_in_uri(uri: str) -> None:
         "URI's password is percent-decoded, so a % in it starts an escape. Write a "
         "% in the password as %25 (urllib.parse.quote does it)."
     )
+
+
+def redis_uri_for_the_broadcaster(uri: str) -> str:
+    """``uri``, without the Redis query options the broadcaster does not take.
+
+    OPAL 0.10.0 handed every redis-py option of a Redis URI to redis-py. The Redis backend of
+    permit-broadcaster takes only its TLS options, on a ``rediss://`` URI, and refuses any
+    other, which would stop the server at start. Those others are dropped, with a warning that
+    names them: none changes what a pub/sub channel delivers. A ``rediss://`` URI that turns TLS
+    verification off gets a warning too. Other URIs are returned as they are.
+
+    Args:
+        uri: The broadcast URI.
+
+    Returns:
+        The URI to give the broadcaster.
+    """
+    parts = urlsplit(uri)
+    if parts.scheme not in ("redis", "rediss") or not parts.query:
+        return uri
+    options = parse_qsl(parts.query, keep_blank_values=True)
+    taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
+    kept = [(name, value) for name, value in options if name in taken]
+    if parts.scheme == "rediss" and any(
+        (name == "ssl_cert_reqs" and value.lower() == "none")
+        or (name == "ssl_check_hostname" and value.lower() in _FALSE)
+        for name, value in kept
+    ):
+        logger.warning(
+            "OPAL_BROADCAST_URI turns TLS verification off (ssl_cert_reqs or "
+            "ssl_check_hostname): the broadcaster does not verify that it talks to the "
+            "Redis the URI names"
+        )
+    if len(kept) == len(options):
+        return uri
+    dropped = sorted({name for name, _ in options if name not in taken})
+    logger.warning(
+        "OPAL_BROADCAST_URI has Redis options that have no effect since OPAL 0.10.1, and "
+        "the server ignores them: {names}. Remove them from the URI.",
+        names=", ".join(dropped),
+    )
+    return urlunsplit(parts._replace(query=urlencode(kept)))
 
 
 def setup_broadcaster_keepalive_task(

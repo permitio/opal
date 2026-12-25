@@ -59,10 +59,7 @@ from opal_server.policy.watcher.callbacks import (
 )
 from opal_server.pubsub import PubSub
 from opal_server.scopes.service import NewCommitsCallbacks
-from opal_server.tests.broadcast_replay_buffer_test import (
-    PG_NOTIFY_MAX_PAYLOAD,
-    _Backbone,
-)
+from opal_server.tests.pg_like_backbone import PG_NOTIFY_MAX_PAYLOAD, PgLikeBackbone
 from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 
 AUTHOR = git.Actor("test", "test@example.com")
@@ -138,17 +135,17 @@ def _changed_directories(count: int) -> list[str]:
 
 
 @pytest.fixture
-def backbone(monkeypatch: pytest.MonkeyPatch) -> _Backbone:
+def backbone(monkeypatch: pytest.MonkeyPatch) -> PgLikeBackbone:
     """A Postgres backbone.
 
     A Postgres backbone: the server's BROADCAST_URI says so, and its
     broadcasts reach an in-memory backbone that refuses what NOTIFY does.
     """
     monkeypatch.setattr(opal_server_config, "BROADCAST_URI", POSTGRES)
-    return _Backbone()
+    return PgLikeBackbone()
 
 
-def _worker(backbone: _Backbone) -> PubSub:
+def _worker(backbone: PgLikeBackbone) -> PubSub:
     """A worker that publishes through ``backbone``."""
     pubsub = _pubsub(broadcaster_uri=POSTGRES)
     broadcaster = pubsub.broadcaster
@@ -180,7 +177,7 @@ class _Client:
 
         await worker.endpoint.subscribe(self.topics, _deliver)
 
-    async def get_broadcasts(self, backbone: _Backbone) -> None:
+    async def get_broadcasts(self, backbone: PgLikeBackbone) -> None:
         """Get what reached ``backbone``, as a client of another worker."""
         for note in backbone.published:
             [topic] = note["topics"]
@@ -322,7 +319,7 @@ async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
 
 @pytest.mark.asyncio
 async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     with capture_records() as logs:
@@ -335,7 +332,7 @@ async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
 
 @pytest.mark.asyncio
 async def test_each_topic_of_a_split_update_carries_its_own_directory(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     await _publish(_worker(backbone), old, new)
@@ -350,7 +347,7 @@ async def test_each_topic_of_a_split_update_carries_its_own_directory(
 
 @pytest.mark.asyncio
 async def test_a_split_update_is_logged_once_as_a_warning(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     old, new = _push(tmp_path / "repo", MANY)
     with capture_records() as logs:
@@ -367,7 +364,7 @@ async def test_a_split_update_is_logged_once_as_a_warning(
 
 @pytest.mark.asyncio
 async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     """A repo without policy files has no topic to measure.
 
@@ -386,7 +383,7 @@ async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
 
 @pytest.mark.asyncio
 async def test_an_update_that_fits_is_not_split_and_logs_nothing(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     old, new = _push(tmp_path / "repo", FEW)
     with capture_records() as logs:
@@ -436,7 +433,11 @@ def test_the_prefix_a_scope_puts_before_its_topics_counts_toward_the_limit() -> 
 @CLIENTS
 @KINDS
 async def test_a_client_of_the_publishing_worker_fetches_what_it_did(
-    tmp_path: Path, backbone: _Backbone, count: int, subscription: str, client_kind: _ClientKind
+    tmp_path: Path,
+    backbone: PgLikeBackbone,
+    count: int,
+    subscription: str,
+    client_kind: _ClientKind,
 ) -> None:
     """This client fetches its own directory once, as on the base.
 
@@ -458,7 +459,11 @@ async def test_a_client_of_the_publishing_worker_fetches_what_it_did(
 @CLIENTS
 @KINDS
 async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_worker_does(
-    tmp_path: Path, backbone: _Backbone, count: int, subscription: str, client_kind: _ClientKind
+    tmp_path: Path,
+    backbone: PgLikeBackbone,
+    count: int,
+    subscription: str,
+    client_kind: _ClientKind,
 ) -> None:
     old, new = _push(tmp_path / "repo", count)
     client = client_kind(subscription)
@@ -473,7 +478,7 @@ async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_wor
 @SIZES
 @KINDS
 async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
-    tmp_path: Path, backbone: _Backbone, count: int, client_kind: _ClientKind
+    tmp_path: Path, backbone: PgLikeBackbone, count: int, client_kind: _ClientKind
 ) -> None:
     """It subscribes to the topic of the directory only.
 
@@ -497,7 +502,7 @@ async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
 @pytest.mark.asyncio
 @KINDS
 async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_that_fits(
-    tmp_path: Path, backbone: _Backbone, client_kind: _ClientKind
+    tmp_path: Path, backbone: PgLikeBackbone, client_kind: _ClientKind
 ) -> None:
     """Its first fetch gets every changed directory it subscribes to.
 
@@ -527,7 +532,7 @@ async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_tha
     ],
 )
 async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own_when_split(
-    tmp_path: Path, backbone: _Backbone, client_kind: _ClientKind, fetches: list[list[str]]
+    tmp_path: Path, backbone: PgLikeBackbone, client_kind: _ClientKind, fetches: list[list[str]]
 ) -> None:
     """Each directory comes in an update of its own.
 
@@ -546,7 +551,7 @@ async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own
 
 @pytest.mark.asyncio
 async def test_a_client_of_sibling_directories_loads_every_change_of_a_split_update(
-    tmp_path: Path, backbone: _Backbone
+    tmp_path: Path, backbone: PgLikeBackbone
 ) -> None:
     """The first fetch brings the changes of every directory it subscribes to.
 
@@ -596,7 +601,10 @@ async def test_other_backbones_get_every_directory_on_every_topic(
 @pytest.mark.asyncio
 @KINDS
 async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_worker(
-    tmp_path: Path, backbone: _Backbone, monkeypatch: pytest.MonkeyPatch, client_kind: _ClientKind
+    tmp_path: Path,
+    backbone: PgLikeBackbone,
+    monkeypatch: pytest.MonkeyPatch,
+    client_kind: _ClientKind,
 ) -> None:
     source = GitPolicyScopeSource(
         source_type="git",

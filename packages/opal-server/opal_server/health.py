@@ -31,7 +31,6 @@ from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import SOURCE_ID_RE, GitPolicyFetcher, cli_ops_past_bound
-from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import required_clones
 from starlette.routing import Match
 
@@ -70,19 +69,17 @@ class WorkerHealth:
         expects_scopes_leader: Scopes mode with the watcher and the
             publisher on: some worker of the pod leads and writes the
             heartbeat.
-        expects_backbone_subscription: Scopes mode with the reconnecting
-            broadcaster and the publisher on: this worker holds a backbone
-            subscription of its own.
+        expects_backbone_subscription: Scopes mode with a broadcaster and the
+            publisher on: this worker holds a backbone subscription of its own.
         started_at: When this worker's start finished (epoch seconds).
-        backbone_subscribed: True once the subscription started, False when
-            it failed to, None before.
+        backbone_subscribed: True once the subscription started.
         startup_passed: /healthz/started has answered 200.
     """
 
     expects_scopes_leader: bool = False
     expects_backbone_subscription: bool = False
     started_at: float | None = None
-    backbone_subscribed: bool | None = None
+    backbone_subscribed: bool = False
     startup_passed: bool = False
 
 
@@ -317,17 +314,15 @@ def _fetch_head_age(fetch_head: Path, now: float) -> float | None:
 
 
 def _reader_healthy(server: OpalServer) -> bool:
-    """False when this worker's reconnecting broadcaster reader is unhealthy.
+    """False when this worker's broadcaster reader is unhealthy.
 
-    That is when it gave up, died, or is missing while clients listen
-    (is_reader_healthy).
+    That is when it gave up while something listens (the library's ``is_healthy``). A reader
+    that reconnects is healthy.
     """
     broadcaster = server.pubsub.broadcaster
-    if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or not isinstance(
-        broadcaster, ReconnectingBroadcaster
-    ):
+    if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or broadcaster is None:
         return True
-    return broadcaster.is_reader_healthy()
+    return broadcaster.is_healthy
 
 
 def _pubsub_route_mounted(app: FastAPI) -> bool:
@@ -376,17 +371,12 @@ def _startup_answer(server: OpalServer) -> JSONResponse | dict[str, str]:
 
 def _broadcaster_unready(server: OpalServer) -> JSONResponse | None:
     """The 503 of /healthcheck for the broadcaster reader or subscription; None when ready."""
-    # Readiness: a wedged reader (reader task absent/dead while clients depend
-    # on it) fails this probe, so Kubernetes routes traffic away from this
-    # worker; /healthz/live fails on the same state and restarts it. Stays ok
-    # through a normal transient reconnect (see
-    # ReconnectingBroadcaster.is_reader_healthy).
-    broadcaster = server.pubsub.broadcaster
-    if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or not isinstance(
-        broadcaster, ReconnectingBroadcaster
-    ):
+    # Readiness: a reader that gave up while something listens fails this probe, so
+    # Kubernetes routes traffic away from this worker; /healthz/live fails on the same state
+    # and restarts it. Stays ok through a reconnect (see _reader_healthy).
+    if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or server.pubsub.broadcaster is None:
         return None
-    healthy = broadcaster.is_reader_healthy()
+    healthy = _reader_healthy(server)
     # Publish what the probe already decided. A wedged reader is
     # otherwise invisible outside this handler: where no liveness
     # probe runs, nothing acts on the 503 below.
@@ -402,10 +392,7 @@ def _broadcaster_unready(server: OpalServer) -> JSONResponse | None:
         )
     # Fleet purges reach this worker only through its own
     # subscription; it is entered as the worker starts.
-    if (
-        server.health.expects_backbone_subscription
-        and server.health.backbone_subscribed is not True
-    ):
+    if server.health.expects_backbone_subscription and not server.health.backbone_subscribed:
         return JSONResponse(
             status_code=503,
             content={"status": "error", "pubsub": "no backbone subscription"},

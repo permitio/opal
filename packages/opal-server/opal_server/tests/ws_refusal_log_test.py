@@ -7,6 +7,7 @@ client may connect again many times a second. The refusals between log at DEBUG.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -241,8 +242,11 @@ async def test_long_topics_and_a_long_client_id_are_cut() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", ["[]", '"text"', '{"request": {"arguments": 5}}'])
-async def test_a_message_that_is_no_rpc_message_ends_the_connection(message: str) -> None:
-    """The pub/sub library logs an ERROR for each and goes on, so one peer could fill the log."""
+async def test_a_message_that_is_no_rpc_message_ends_the_connection(
+    message: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The RPC library refuses it, with one WARNING for each connection it ends."""
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
     token = _token(**DATASOURCE)
 
     with capture_records() as logs:
@@ -252,8 +256,10 @@ async def test_a_message_that_is_no_rpc_message_ends_the_connection(message: str
                     await peer.send(message)
                     await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
 
-    assert (peer.close_code, peer.close_reason) == (1008, "a message is not a pub/sub RPC message")
-    assert _levels(logs) == ["WARNING", "DEBUG"]
+    assert (peer.close_code, peer.close_reason) == (1008, "a message is not an RPC message")
+    assert _levels(logs) == []
+    refusals = [r for r in caplog.records if r.getMessage().startswith("RPC connection refused")]
+    assert [r.levelno for r in refusals] == [logging.WARNING] * 2
 
 
 @dataclass

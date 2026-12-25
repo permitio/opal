@@ -770,7 +770,7 @@ opal_common.monitoring.metrics:decrement function (metric, tags=...)
 opal_common.monitoring.metrics:distribution function (metric, value, tags=...)
 opal_common.monitoring.metrics:event function (title, message, tags=...)
 opal_common.monitoring.metrics:gauge function (metric, value, tags=...)
-opal_common.monitoring.metrics:increment function (metric, tags=...)
+opal_common.monitoring.metrics:increment function (metric, tags=..., value=...)
 opal_common.paths module
 opal_common.paths:PathUtils class ()
 opal_common.paths:PathUtils.glob_style_match_path_to_list staticmethod function (path, match_paths)
