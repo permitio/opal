@@ -117,8 +117,9 @@ class ClosedBeforeReloadError(ConnectionError):
     """
 
 
-# What a connect callback raises when the server goes away meanwhile, or does not answer a
-# call in time (the RPC library raises TimeoutError for that).
+# What a request to the server raises when the server goes away meanwhile, or does not answer
+# in time: aiohttp raises TimeoutError at its total timeout, and the RPC library
+# RpcChannelClosedException for a connection that closed.
 _SERVER_LOST: tuple[type[Exception], ...] = (
     ConnectionError,
     TimeoutError,
@@ -130,7 +131,7 @@ _SERVER_LOST: tuple[type[Exception], ...] = (
 def lost_server(error: BaseException) -> bool:
     """Whether ``error`` is the loss of the connection to the server, not a fault.
 
-    The pub/sub library connects again after it, and logs it in one line. A TLS failure is
-    a fault of the setup.
+    The data updater logs such a failure to load the data sources configuration in one line,
+    and a fault with its traceback. A TLS failure is a fault of the setup.
     """
     return isinstance(error, _SERVER_LOST) and not isinstance(error, aiohttp.ClientSSLError)

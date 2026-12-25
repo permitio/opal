@@ -9,6 +9,8 @@ class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
 
     TOPIC_SEPARATOR = "::"
 
+    # Servers before 0.10.1 get "None" as "str", as from the library's notify. An annotation
+    # would change that reply.
     @override
     async def notify(  # noqa: ANN201  # the RPC library sends the return annotation to the server
         self, subscription: dict[str, Any] | None = None, data: object = None
@@ -18,6 +20,9 @@ class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
         Args:
             subscription: the server's subscription the event matched; its ``topic`` is read.
             data: the event's data.
+
+        Returns:
+            The text "None", which the server does not read.
 
         Raises:
             TypeError: if no subscription is given.
@@ -33,3 +38,4 @@ class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
             if len(topic_parts) > 1:
                 topic = topic_parts[1]  # index 0 holds the app id
         await self.client.trigger_topic(topic=topic, data=data)
+        return "None"

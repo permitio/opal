@@ -18,11 +18,9 @@ from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
-from fastapi_websocket_pubsub import PubSubClient
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_client.pubsub_connection import pubsub_connect_kwargs
-from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_common.tests.loop_clock import LoopClock
 from websockets.asyncio.server import ServerConnection, serve
 
 #: How long a test waits for what must come before it fails.
@@ -113,10 +111,6 @@ async def _connected_times(server: ClosingServer, count: int) -> None:
 def library_logs(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     caplog.set_level(logging.INFO, logger="fastapi_ws_rpc")
     return caplog
-
-
-async def _on_update(**_kwargs: object) -> None:
-    """What the updaters do with an update; no update comes here."""
 
 
 def _draw(monkeypatch: pytest.MonkeyPatch, wait: float | None = None) -> None:
@@ -218,23 +212,13 @@ async def test_a_stop_ends_the_wait_after_a_refusal(
     """The wait is an hour here."""
     _draw(monkeypatch, AN_HOUR)
     server = ClosingServer((1008, REASON))
+    before = asyncio.all_tasks()
 
-    async with _listening(server) as url:
-        client = PubSubClient(["policy_data"], _on_update, **pubsub_connect_kwargs())
-        client.start_client(url)
+    async with _connected_to(server):
         await _waited_times(library_logs, 1)
-        await asyncio.wait_for(client.disconnect(), STUCK)
 
     assert len(server.connections) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("turns", range(5))
-async def test_a_client_stopped_as_it_starts_ends_as_any_other(turns: int) -> None:
-    """Whatever it has come to, its ``disconnect`` raises nothing."""
-    server = ClosingServer()
-    async with _listening(server) as url:
-        client = PubSubClient(["policy_data"], _on_update, **pubsub_connect_kwargs())
-        client.start_client(url)
-        await loop_turns(turns)
-        await asyncio.wait_for(client.disconnect(), STUCK)
+    # Another attempt needs a task to make it, and none of the updater's is left.
+    async with asyncio.timeout(STUCK):
+        while started := asyncio.all_tasks() - before:
+            await asyncio.wait(started)

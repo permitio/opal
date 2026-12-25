@@ -8,13 +8,14 @@ from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
 from multiprocessing.synchronize import Event as EventType
 from unittest.mock import AsyncMock
+from weakref import WeakKeyDictionary
 
 import pytest
 import uvicorn
 from aiohttp import ClientSession
 from fastapi import FastAPI
 from fastapi_websocket_pubsub import PubSubClient
-from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc import RpcChannel, rpc_channel
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from opal_client import OpalClient
 from opal_client.config import opal_client_config
@@ -267,27 +268,50 @@ def trigger_update(entries: list[DataSourceEntry]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_client_acknowledges_an_event_with_a_text_result() -> None:
+@pytest.mark.parametrize(
+    ("typed_results", "result_type"),
+    [
+        pytest.param(False, "str", id="a-server-before-0.10.1"),
+        pytest.param(True, "Any", id="a-server-of-0.10.1"),
+    ],
+)
+async def test_the_client_acknowledges_an_event_with_a_text_result(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    typed_results: bool,
+    result_type: str,
+) -> None:
     """The frame the client answers each event with is part of the protocol with the server.
 
-    The RPC library makes its result and result_type from notify's return annotation.
+    The RPC library makes its result and result_type from notify's return annotation, and from
+    whether the server asks for typed results, which servers before 0.10.1 do not. Either way
+    the result is the text "None", as from the library's own notify, and nothing is logged.
     """
+    # The library warns once a process about a method's result: start as a new process.
+    monkeypatch.setattr(rpc_channel, "_return_types", WeakKeyDictionary())
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
     pubsub_client, socket = AsyncMock(), AsyncMock()
     channel = RpcChannel(
         TenantAwareRpcEventClientMethods(pubsub_client), JsonSerializingWebSocket(socket)
     )
     event = {"subscription": {"topic": "policy_data"}, "data": TEST_DATA}
+    request = {
+        "method": "notify",
+        "arguments": event,
+        "call_id": "event-1",
+        "typed_results": typed_results,
+    }
 
-    await channel.on_message(
-        {"request": {"method": "notify", "arguments": event, "call_id": "event-1"}}
-    )
+    await channel.on_message({"request": request})
 
     pubsub_client.trigger_topic.assert_awaited_once_with(topic="policy_data", data=TEST_DATA)
     ((frame,), _) = socket.send.await_args
     assert json.loads(frame) == {
         "request": None,
-        "response": {"result": "None", "result_type": "str", "call_id": "event-1"},
+        "response": {"result": "None", "result_type": result_type, "call_id": "event-1"},
     }
+    assert [r.getMessage() for r in caplog.records] == []
 
 
 @pytest.mark.asyncio

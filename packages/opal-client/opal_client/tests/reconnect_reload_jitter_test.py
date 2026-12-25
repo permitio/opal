@@ -434,7 +434,7 @@ async def test_a_failing_connect_callback_is_one_warning_without_a_traceback(
 @pytest.mark.parametrize(
     ("error", "lost"),
     [
-        pytest.param(TimeoutError(), True, id="a-call-the-server-did-not-answer-in-time"),
+        pytest.param(TimeoutError(), True, id="a-request-the-server-did-not-answer-in-time"),
         pytest.param(ConnectionResetError(), True, id="connection-reset"),
         pytest.param(RpcChannelClosedException("closed"), True, id="channel-closed"),
         pytest.param(aiohttp.ServerDisconnectedError(), True, id="server-disconnected"),
@@ -447,5 +447,5 @@ async def test_a_failing_connect_callback_is_one_warning_without_a_traceback(
     ],
 )
 def test_what_counts_as_losing_the_server(error: BaseException, *, lost: bool) -> None:
-    """The RPC library raises TimeoutError for a call the server does not answer in time."""
+    """A request the server does not answer in time raises TimeoutError in aiohttp."""
     assert pubsub_connection.lost_server(error) is lost
