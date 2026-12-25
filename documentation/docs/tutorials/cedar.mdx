@@ -65,6 +65,32 @@ docker compose -f docker/docker-compose-example-cedar.yml logs opal_client
 ```
 For the server and client, respectively.
 
+## Data {#data}
+
+Cedar decides with the policies and with the entities: the users, resources and other entities
+that the policies name. The client gives cedar-agent its entities only from data updates, as one
+list that replaces all the data the agent has (`PUT /v1/data`). Each data source in
+[`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources) must return
+a list of entities, such as
+`[{"uid": {"type": "User", "id": "alice"}, "attrs": {}, "parents": []}]`, and have an empty
+`dst_path`. The example above serves its entities from
+`docker/docker_files/cedar_data/data.json`.
+
+- **The data files of the policy repository are ignored.** Only OPA loads the `data.json` files of
+  a policy repository. With Cedar, the client loads the policies and logs a WARNING that names
+  the data files, once for each policy update that has any:
+  `Ignoring the data files of the policy bundle, as cedar-agent takes no data from the policy repository: ...`.
+  To give the agent their entities, serve them from a data source.
+- **Without a data source, the client is not ready.** A server without `OPAL_DATA_CONFIG_SOURCES`
+  sends its clients an empty JSON object as the data. cedar-agent refuses it, as it is not a list,
+  so no data update succeeds: `/ready` answers 503 and `/healthy` reports unhealthy although the
+  policy is loaded, and in Kubernetes the pod gets no traffic. The client logs a WARNING that
+  starts with `cedar-agent takes data only as a list of entities` and says what to set: set
+  `OPAL_DATA_CONFIG_SOURCES` on the server to a data source that returns a list of entities, or,
+  when there is no data, set
+  [`OPAL_DATA_UPDATER_ENABLED`](/getting-started/configuration#opal_data_updater_enabled) to
+  `false` on the client. The client is then ready once the policy is loaded.
+
 ## cedar-agent 0.3.0 {#cedar-agent-030}
 
 From OPAL 0.10.1, the `permitio/opal-client-cedar` image runs cedar-agent 0.3.0. OPAL 0.10.0 ran
@@ -84,8 +110,12 @@ the full list.
   under that name, if any. The update counts as failed: `/healthy` reports unhealthy until a
   policy update succeeds, and a client that starts on such a commit is not ready until then. See
   [When the engine refuses a policy file](/getting-started/running-opal/run-opal-server/policy-repo-location#when-the-engine-refuses-a-policy-file).
-- **Data.** The agent answers HTTP 400 and keeps the data it had. The client tries again, then
-  logs the error with the agent's reason, and the data update counts as failed.
+- **Data.** The agent answers HTTP 400 (422 for data that is not a list) and keeps the data it
+  had. The client sends the request once, without the attempts of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry),
+  and logs the error with the agent's reason:
+  `cedar-agent refused the data with status 400, and keeps the data it had: <reason>`. The data
+  update counts as failed.
 - **A setting or a file to load at the start.** The agent does not start. The client logs
   `Policy engine exited with return code: 1. Its errors: Error: ...`, which names the setting or
   the file, and starts the agent again after a wait.

@@ -1,5 +1,6 @@
 import json
-from typing import cast, override
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, TypedDict, cast, override
 from urllib.parse import quote
 
 import aiohttp
@@ -16,19 +17,52 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import (
     RETRY_CONFIG,
+    _error_reply_detail,
     _refuse_other_statuses,
     affects_transaction,
     proxy_response_unless_invalid,
     should_ignore_path,
 )
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_client.update_retry import store_may_recover
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import (
     PolicyBundle,  # noqa: TC002  # store method annotations are evaluated at runtime
 )
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.start_refusal import refuse_to_start
-from tenacity import retry
+from tenacity import retry, retry_if_exception
+
+if TYPE_CHECKING:
+    from opal_common.schemas.policy import DataModule
+    from tenacity.retry import retry_base
+    from tenacity.stop import stop_base
+    from tenacity.wait import wait_base
+
+
+class _RetryConfig(TypedDict):
+    wait: wait_base
+    stop: stop_base
+    retry: retry_base
+
+
+#: The attempts of OPAL_POLICY_STORE_CONN_RETRY, for a call that did not reach cedar-agent or that
+#: it could not serve then. One that it refused (a 4xx status but 408, 425 and 429), or that
+#: failed in the client, would fail again, so it is made once.
+_RETRY_CONFIG: _RetryConfig = {
+    "wait": RETRY_CONFIG["wait"],
+    "stop": RETRY_CONFIG["stop"],
+    "retry": retry_if_exception(store_may_recover),
+}
+
+#: How many of the data files that cedar-agent does not take the warning names.
+_DATA_FILES_NAMED = 10
+
+_WHERE_ENTITIES_COME_FROM = (
+    "Set OPAL_DATA_CONFIG_SOURCES on the server to a data source that returns a list of "
+    "entities, or set OPAL_DATA_UPDATER_ENABLED=false on the client when there is no data"
+)
 
 
 def _policy_path(policy_id: str) -> str:
@@ -45,6 +79,49 @@ def _raise_if_refused(policy_ids: list[str]) -> None:
     if policy_ids:
         msg = f"cedar-agent refused these policies: {', '.join(policy_ids)}"
         raise RuntimeError(msg)
+
+
+def _agent_reason(body: str) -> object:
+    """What cedar-agent's error reply says: its ``description``, else the reply as it is."""
+    detail = _error_reply_detail(body)
+    if isinstance(detail, dict) and isinstance(detail.get("description"), str):
+        return detail["description"]
+    return detail
+
+
+async def _proxy_data_reply(response: aiohttp.ClientResponse) -> Response:
+    """cedar-agent's reply to a data update, proxied.
+
+    Raises:
+        UnexpectedStatusError: the agent did not take the data. When it refused it, as it would
+            again, the message says so, with the agent's reason.
+    """
+    try:
+        return await proxy_response_unless_invalid(
+            response,
+            accepted_status_codes=[
+                status.HTTP_200_OK,
+                status.HTTP_204_NO_CONTENT,
+                status.HTTP_304_NOT_MODIFIED,
+            ],
+        )
+    except UnexpectedStatusError as error:
+        if store_may_recover(error):
+            raise
+        reason = _agent_reason(await response.text(errors="replace"))
+        msg = (
+            f"cedar-agent refused the data with status {error.status}, and keeps the data it "
+            f"had: {reason}"
+        )
+        raise UnexpectedStatusError(msg, error.status) from None
+
+
+def _data_files(modules: list[DataModule]) -> str:
+    """The data files of a bundle, by their path in the policy repository."""
+    names = [str(PurePosixPath(module.path) / "data.json") for module in modules]
+    more = len(names) - _DATA_FILES_NAMED
+    listed = ", ".join(names[:_DATA_FILES_NAMED])
+    return f"{listed} and {more} more" if more > 0 else listed
 
 
 class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
@@ -107,7 +184,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     @affects_transaction
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def set_policy(
         self,
         policy_id: str,
@@ -147,7 +224,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def get_policy(self, policy_id: str) -> str | None:
         async with aiohttp.ClientSession(
             trust_env=True,
@@ -169,7 +246,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def get_policies(self) -> dict[str, str]:
         """Return the policies in cedar-agent by id."""
         async with aiohttp.ClientSession(
@@ -190,7 +267,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     @affects_transaction
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def delete_policy(
         self, policy_id: str, transaction_id: str | None = None
     ) -> Response | None:
@@ -225,7 +302,6 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @override
     @affects_transaction
-    @retry(**RETRY_CONFIG)
     async def set_policy_data(
         self,
         policy_data: JsonableValue,
@@ -237,11 +313,12 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             raise ValueError(msg)
 
         if not isinstance(policy_data, list):
-            logger.warning(
-                "OPAL client was instructed to put something that is not a list on Cedar. "
-                "This will probably not work."
-            )
+            self._warn_not_a_list()
+        return await self._put_data(policy_data)
 
+    @retry(**_RETRY_CONFIG)
+    async def _put_data(self, policy_data: JsonableValue) -> Response:
+        """Replaces all of cedar-agent's data with ``policy_data``."""
         async with aiohttp.ClientSession(
             trust_env=True,
         ) as session:
@@ -252,21 +329,31 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     json=policy_data,
                     headers=headers,
                 ) as cedar_response:
-                    return await proxy_response_unless_invalid(
-                        cedar_response,
-                        accepted_status_codes=[
-                            status.HTTP_200_OK,
-                            status.HTTP_204_NO_CONTENT,
-                            status.HTTP_304_NOT_MODIFIED,
-                        ],
-                    )
+                    return await _proxy_data_reply(cedar_response)
             except aiohttp.ClientError as e:
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
 
+    def _warn_not_a_list(self) -> None:
+        """Says why cedar-agent refuses data that is not a list, and what to set instead.
+
+        The server's data when OPAL_DATA_CONFIG_SOURCES is not set is ``{}``: without the data
+        updater off, a client with only a policy repository is never ready.
+        """
+        waits_for_data = not (self._data_updater_disabled or self._had_successful_data_transaction)
+        logger.warning(
+            "cedar-agent takes data only as a list of entities, and refuses this data, which is "
+            "not a list{ready}. A server without OPAL_DATA_CONFIG_SOURCES sends an empty JSON "
+            "object as the data. {what_to_do}",
+            ready=": the client is not ready until it has saved a data update"
+            if waits_for_data
+            else "",
+            what_to_do=_WHERE_ENTITIES_COME_FROM,
+        )
+
     @override
     @affects_transaction
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def delete_policy_data(
         self, path: str = "", transaction_id: str | None = None
     ) -> Response:
@@ -295,7 +382,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 raise
 
     @override
-    @retry(**RETRY_CONFIG)
+    @retry(**_RETRY_CONFIG)
     async def get_data(self, path: str) -> object:
         """Wraps opa's "GET /data" api that extracts base data documents from opa cache.
 
@@ -413,6 +500,14 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @override
     @affects_transaction
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
+        if bundle.data_modules:
+            logger.warning(
+                "Ignoring the data files of the policy bundle, as cedar-agent takes no data from "
+                "the policy repository: {files}. Its entities come only from data updates. "
+                "{what_to_do}",
+                files=_data_files(bundle.data_modules),
+                what_to_do=_WHERE_ENTITIES_COME_FROM,
+            )
         refused = await self._set_each_policy(
             {policy.path: policy.rego for policy in bundle.policy_modules}
         )

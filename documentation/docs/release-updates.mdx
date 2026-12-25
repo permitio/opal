@@ -197,6 +197,27 @@ and confirm a policy change reaches the client.
   `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
 - **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
   with that id. It read the agent's answer as OPA's, and always returned `None`.
+#### Added
+
+- **opal-client warns of very large data from any fetch provider**
+  ([#402](https://github.com/permitio/opal/issues/402),
+  [#1029](https://github.com/permitio/opal/pull/1029)). An entry's data over 10 MiB logs a
+  WARNING before the client saves it, with the entry's masked URL, its `dst_path` and the size,
+  whether a custom fetch provider brought the data, the HTTP one, or the update itself. The size
+  comes from the serialization the client already makes for the entry's report, so the data is
+  not serialized again. Nothing is refused, and `0` turns the warning off. A large HTTP response
+  can log this warning and the HTTP fetch provider's own. See
+  [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
+
+- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default. An
+  OPA in its own container starts again with an empty store, and opal-client did not notice:
+  decisions were made on an empty store until the next updates, while `/healthy` answered 200.
+  With `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true`, opal-client reads OPA's instance id every
+  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS` (10 by default), and when it changes, loads the
+  whole policy and all data again, as it does for the inline OPA. Under OPA's authorization
+  policy, `system.authz` must allow `GET /v1/config`. See
+  [`OPAL_POLICY_STORE_REHYDRATION_ENABLED`](/getting-started/configuration#opal_policy_store_rehydration_enabled).
+
 - **API policy source: a signed bundle URL works**
   ([#529](https://github.com/permitio/opal/issues/529)). The server added `/bundle.tar.gz` to
   the end of [`OPAL_POLICY_BUNDLE_URL`](/getting-started/configuration#opal_policy_bundle_url),
@@ -242,26 +263,20 @@ and confirm a policy change reaches the client.
 
 ## OPAL - 0.10.1
 
-#### Added
-
-- **opal-client warns of very large data from any fetch provider**
-  ([#402](https://github.com/permitio/opal/issues/402),
-  [#1029](https://github.com/permitio/opal/pull/1029)). An entry's data over 10 MiB logs a
-  WARNING before the client saves it, with the entry's masked URL, its `dst_path` and the size,
-  whether a custom fetch provider brought the data, the HTTP one, or the update itself. The size
-  comes from the serialization the client already makes for the entry's report, so the data is
-  not serialized again. Nothing is refused, and `0` turns the warning off. A large HTTP response
-  can log this warning and the HTTP fetch provider's own. See
-  [`OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES`](/getting-started/configuration#opal_data_updater_large_payload_warning_bytes).
-
-- **opal-client can refill an OPA that it does not run after OPA restarts**, off by default. An
-  OPA in its own container starts again with an empty store, and opal-client did not notice:
-  decisions were made on an empty store until the next updates, while `/healthy` answered 200.
-  With `OPAL_POLICY_STORE_REHYDRATION_ENABLED=true`, opal-client reads OPA's instance id every
-  `OPAL_POLICY_STORE_REHYDRATION_INTERVAL_SECONDS` (10 by default), and when it changes, loads the
-  whole policy and all data again, as it does for the inline OPA. Under OPA's authorization
-  policy, `system.authz` must allow `GET /v1/config`. See
-  [`OPAL_POLICY_STORE_REHYDRATION_ENABLED`](/getting-started/configuration#opal_policy_store_rehydration_enabled).
+- **Cedar: a request that cedar-agent refuses is made once.** The client made it again, with the
+  attempts of
+  [`OPAL_POLICY_STORE_CONN_RETRY`](/getting-started/configuration#opal_policy_store_conn_retry),
+  as for an agent it could not reach: data that the agent cannot load (HTTP 400) was sent again
+  and refused again. It is now reported at once, as
+  `cedar-agent refused the data with status 400, and keeps the data it had: <reason>`, and the
+  data update counts as failed. A request that does not reach the agent, or that the agent cannot
+  serve then (a 5xx status, 408, 425 or 429), is made again as before.
+- **Cedar: the log says why the data files of the policy repository are ignored, and why the
+  client is not ready without a data source.** A WARNING names the `data.json` files that
+  cedar-agent does not take, once for each policy update that has any. Data that is not a list of
+  entities, such as the empty JSON object that a server without `OPAL_DATA_CONFIG_SOURCES` sends,
+  gets a WARNING that says the client is not ready until a data update is saved, and what to set.
+  See [Cedar data](/tutorials/cedar#data).
 
 #### Thanks
 

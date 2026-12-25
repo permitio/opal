@@ -1742,7 +1742,7 @@ _Added in OPAL v0.7.8_
 
 Default: `{"wait_strategy": "fixed", "wait_time": 2, "attempts": 2}`
 
-Retry options when connecting to the policy store (i.e., the agent that handles the policy, e.g., OPA). Keys: `wait_strategy` (`fixed`, `exponential` or `random_exponential`), `wait_time` in seconds, `attempts`, and `max_wait`, the most to wait between attempts with an exponential strategy (no limit by default).
+Retry options when connecting to the policy store (i.e., the agent that handles the policy, e.g., OPA). Keys: `wait_strategy` (`fixed`, `exponential` or `random_exponential`), `wait_time` in seconds, `attempts`, and `max_wait`, the most to wait between attempts with an exponential strategy (no limit by default). With Cedar, a request that cedar-agent refuses (a 4xx status other than 408, 425 and 429, such as 400 for data it cannot load) is made once: it would be refused again.
 
 #### OPAL_POLICY_STORE_LIVENESS_PROBE_ENABLED
 
@@ -2024,6 +2024,8 @@ The client also fetches the policy again, with the same waits, when the policy s
 Default: `True`
 
 If set to `FALSE`, OPAL Client will not listen to dynamic data updates.
+
+`/ready` then answers 200 once the policy is loaded, without waiting for data. Set it to `false` when there is no data to load, such as with Cedar and no data source: a server without `OPAL_DATA_CONFIG_SOURCES` sends an empty JSON object as the data, which cedar-agent refuses, so the client would never be ready. See [Cedar data](/tutorials/cedar#data).
 
 #### OPAL_DATA_TOPICS
 

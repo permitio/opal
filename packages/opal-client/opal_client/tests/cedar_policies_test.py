@@ -16,9 +16,9 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.policy_store.cedar_client import CedarClient
+from opal_common.http_utils import UnexpectedStatusError
 from opal_common.schemas.policy import DeletedFiles, PolicyBundle, RegoModule
 from opal_common.tests.redaction_fixtures import capture_logs
-from tenacity import RetryError
 
 PERMIT = "permit(principal, action, resource);"
 BROKEN = "permit(principal, action"
@@ -153,10 +153,15 @@ async def test_a_backup_with_a_policy_the_agent_refuses_fails_once_the_rest_is_w
 async def test_a_read_that_the_agent_refuses_names_the_status(
     tmp_path: Path, refused_path: str
 ) -> None:
-    """An export would otherwise fail on the error body, or save it as the data."""
+    """An export would otherwise fail on the error body, or save it as the data.
+
+    The read is made once: the agent would refuse it again.
+    """
+    refusals: list[str] = []
 
     async def answer(request: web.Request) -> web.Response:
         if request.path == refused_path:
+            refusals.append(request.path)
             return web.json_response({"reason": "no token", "code": 401}, status=401)
         return web.json_response([])
 
@@ -167,8 +172,10 @@ async def test_a_read_that_the_agent_refuses_names_the_status(
         aiofiles.open(tmp_path / "backup.json", "w") as backup,
     ):
         client = CedarClient(cedar_server_url=str(server.make_url("")).rstrip("/"))
-        with pytest.raises(RetryError) as refused:
+        with pytest.raises(UnexpectedStatusError) as refused:
             await client.full_export(backup)
 
-    assert "401" in str(refused.value.last_attempt.exception())
+    assert refused.value.status == 401
+    assert "401" in str(refused.value)
+    assert refusals == [refused_path]
     assert (tmp_path / "backup.json").read_text() == ""
