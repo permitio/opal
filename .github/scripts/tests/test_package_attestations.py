@@ -25,7 +25,6 @@ SECURITY_PAGE = ROOT / "documentation" / "docs" / "overview" / "security.mdx"
 
 JOB = "attest-packages"
 REF = "refs/tags/0.10.1"
-PACKAGES_ID = "${{ needs.build-packages.outputs.packages }}"
 FILES = (
     "opal-common/dist/opal_common-0.10.1-py3-none-any.whl",
     "opal-common/dist/opal_common-0.10.1.tar.gz",
@@ -105,17 +104,15 @@ def test_holds_only_what_signing_needs() -> None:
     assert steps_using(job, "actions/checkout") == []
 
 
-def test_signs_every_file_of_the_artifact_verify_compared() -> None:
-    all_jobs = jobs()
-    (download,) = steps_using(all_jobs[JOB], "actions/download-artifact")
-    (verified,) = [
-        step
-        for step in steps_using(all_jobs["verify"], "actions/download-artifact")
-        if "artifact-ids" in step["with"]
-    ]
-    (attest,) = steps_using(all_jobs[JOB], "actions/attest")
+def test_signs_and_checks_every_file_it_downloads() -> None:
+    """The download is the build's artifact, the one verify compared with PyPI.
 
-    assert download["with"]["artifact-ids"] == verified["with"]["artifact-ids"] == PACKAGES_ID
+    test_release_artifacts.py checks that, for both jobs, with every other download of a build's
+    artifact.
+    """
+    (download,) = steps_using(jobs()[JOB], "actions/download-artifact")
+    (attest,) = steps_using(jobs()[JOB], "actions/attest")
+
     assert attest["with"] == {"subject-path": f"{download['with']['path']}/opal-*/dist/*"}
     assert check_step()["env"] == {
         "GH_TOKEN": "${{ github.token }}",

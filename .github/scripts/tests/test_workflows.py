@@ -1360,6 +1360,25 @@ class TestUvLock:
         assert tests.startswith("uv run --locked pytest")
         assert (ROOT / ".python-version").read_text().strip() == PACKAGES_PYTHON
 
+    def test_a_pull_request_adds_only_releases_older_than_their_cutoff(self) -> None:
+        """lock_age.py checks the releases a pull request adds to uv.lock against its base's lock.
+
+        uv lock --check passes a lock that holds a younger file when the lock records the same
+        settings. The base's lock comes from the history, which the full checkout holds.
+        """
+        job = workflow_jobs("tests.yml")["pre-commit"]
+        (checkout,) = [
+            step for step in steps_of(job) if uses_of(step).startswith("actions/checkout@")
+        ]
+        (check,) = [step for step in steps_of(job) if ".github/scripts/lock_age.py" in run_of(step)]
+        code = code_of(run_of(check))
+
+        assert map_of(checkout, "with")["fetch-depth"] == 0
+        assert check["if"] == "github.event_name == 'pull_request'"
+        assert map_of(check, "env") == {"BASE": "${{ github.event.pull_request.base.sha }}"}
+        assert 'git show "$BASE:uv.lock" >"$base"' in code
+        assert '.github/scripts/lock_age.py "$base" uv.lock' in code
+
 
 def test_expected_hooks_counts_the_hooks_that_run_on_every_file() -> None:
     """EXPECTED_HOOKS of the pre-commit job of tests.yml counts the hooks that run on files.
@@ -2076,7 +2095,11 @@ class TestRelease:
     def test_verify_compares_pypi_with_the_files_publish_uploaded(
         self, jobs: dict[str, Job]
     ) -> None:
-        """The packages' artifact, by build-packages' ID, is what the bytes on PyPI must match."""
+        """The files the packages' artifact holds are what the bytes on PyPI must match.
+
+        That the download is build-packages' artifact is checked with every other download of a
+        build's artifact, in test_release_artifacts.py.
+        """
         job = jobs["verify"]
         (download,) = [
             map_of(step, "with")
@@ -2086,10 +2109,20 @@ class TestRelease:
         ]
         (check,) = [step for step in steps_of(job) if "verify_release.py packages" in run_of(step)]
 
-        assert "build-packages" in needs_of(job)
-        assert download["artifact-ids"] == "${{ needs.build-packages.outputs.packages }}"
         assert map_of(check, "env")["PACKAGES"] == download["path"]
         assert '--built "$PACKAGES"' in run_of(check)
+
+    def test_verify_waits_for_pypi_within_its_timeout(self, jobs: dict[str, Job]) -> None:
+        """PyPI can answer 404, or list part of the files, for a while after the upload.
+
+        The packages check reads such a project again every 15 s for up to 10 minutes; the job's
+        30 minutes leave time for the image checks before it and the last read after the wait.
+        """
+        job = jobs["verify"]
+        (check,) = [step for step in steps_of(job) if "verify_release.py packages" in run_of(step)]
+
+        assert "--wait 600 --interval 15" in run_of(check)
+        assert job["timeout-minutes"] == 30
 
     def test_the_digest_each_image_was_pushed_as_reaches_verify(self, jobs: dict[str, Job]) -> None:
         (upload,) = [
@@ -3370,11 +3403,6 @@ class TestEveryWorkflow:
             for step in steps_of(job):
                 assert "shell" not in step, f"{path.name}: a step of {job_id} sets a shell"
 
-    def test_the_docs_build_runs_in_the_documentation_directory(self) -> None:
-        job = workflow_jobs("tests.yml")["docs-build"]
-
-        assert job["defaults"] == {"run": {"working-directory": "documentation"}}
-
     @pytest.mark.parametrize(
         ("workflow", "job_id", "job"),
         list(all_jobs()),
@@ -3409,6 +3437,27 @@ class TestEveryWorkflow:
         push = map_of(triggers_of(load(path)), "push")
 
         assert set(strs_of(push, "branches")) <= PUSH_BRANCHES
+
+
+class TestDocsBuild:
+    """tests.yml: the documentation site builds from its pnpm lockfile, audited first."""
+
+    @pytest.fixture
+    def job(self) -> Job:
+        return workflow_jobs("tests.yml")["docs-build"]
+
+    def test_runs_in_the_documentation_directory(self, job: Job) -> None:
+        assert job["defaults"] == {"run": {"working-directory": "documentation"}}
+
+    def test_audits_the_lockfile_before_an_install_that_runs_no_script(self, job: Job) -> None:
+        """The audit reads the lockfile alone; the build needs no package's install script."""
+        runs = [run_of(step) for step in steps_of(job)]
+        audit = "pnpm audit --audit-level=moderate"
+        install = "pnpm install --frozen-lockfile --ignore-scripts"
+
+        assert audit in runs
+        assert [run for run in runs if run.startswith("pnpm install")] == [install]
+        assert runs.index(audit) < runs.index(install)
 
 
 def e2e_run(

@@ -3,9 +3,10 @@
 # archive to Docker Hub, and the packages to PyPI. The packages go to PyPI only after every image
 # is on Docker Hub. Nothing is published before a person approves the release in the release
 # environment, once every build passed; the publish jobs then run in the docker-hub and pypi
-# environments, which only release tags may use. Once what was published is verified, latest moves
-# to the images of a GA release, and each image and each package file gets a build provenance
-# attestation signed by this workflow.
+# environments: pypi accepts only release tags, and docker-hub release tags and master (for the
+# weekly rebuild). Once what was published is verified, latest moves to the images of a GA
+# release, and each image and each package file gets a build provenance attestation signed by this
+# workflow.
 #
 # A version is published once. When a job failed, re-run the failed jobs: they publish the same
 # builds. A re-run of every job builds new ones, and stops where the version is already published.
@@ -721,12 +722,14 @@ jobs:
   # the release commit and the image's Dockerfile target, and an SPDX SBOM that lists
   # opal-common. PyPI holds exactly the sdists and wheels build-packages made, as a user gets
   # them: each file is downloaded from PyPI, and its sha256 and the one PyPI lists are the built
-  # file's. Each has an attestation published by this workflow in the pypi environment.
+  # file's. Each has an attestation published by this workflow in the pypi environment. PyPI can
+  # answer 404, or list part of the files, for a while after the upload: the check reads such a
+  # project again for up to 10 minutes before it fails.
   verify:
     if: github.event_name == 'release'
     needs: [version, build-packages, publish-images, publish-packages]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -776,6 +779,7 @@ jobs:
           .github/scripts/verify_release.py packages "$PYPI_VERSION"
           --project opal-common --project opal-client --project opal-server --built "$PACKAGES"
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
+          --wait 600 --interval 15
 
   # On a release only, after verify, so once every image and package of the version is published:
   # latest moves to the image the version tag names. Only the latest GA release of the repository

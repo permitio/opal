@@ -699,8 +699,9 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
       # The audit reads the lockfile alone, before anything is installed, and fails on an advisory
-      # of moderate severity or more; to accept one, list its GHSA id under audit.ignore in
-      # documentation/pnpm-workspace.yaml, with the reason.
+      # of moderate severity or more; to accept one, list its GHSA id under
+      # auditConfig.ignoreGhsas in documentation/pnpm-workspace.yaml (`pnpm audit --ignore <GHSA>`
+      # writes it there), with the reason. The pinned pnpm reads no other key for it.
       - name: Audit the lockfile
         run: pnpm audit --audit-level=moderate
       # No package runs a script at install, not even one allowBuilds allows: the build needs none.

@@ -5,9 +5,19 @@
 the second lock holds and the first does not, from a package index, and fails when a file of one
 was uploaded after the cutoff that pyproject.toml's ``[tool.uv]`` sets: ``exclude-newer``, unless
 ``exclude-newer-package`` gives the package a cutoff of its own, or ``false`` for none. A cutoff is
-an RFC 3339 time, a duration before now (``7 days``, ``1 week``, ``24 hours``, or ISO 8601 such as
-``P7D``) or ``false``. The pre-commit job of tests.yml runs it on a pull request, against the
-lock of its base.
+one of these forms of uv's:
+
+- an RFC 3339 time, such as ``2026-12-18T12:00:00Z``;
+- a date, such as ``2026-12-18``, read as the start of that day in UTC: uv reads it as the end of
+  the day in the system's time zone, which is later in every zone, so the check is never laxer;
+- a duration before now, as jiff writes one: units of weeks down to seconds, largest first, each
+  once, with any of jiff's names for them (``7 days``, ``1 week 2 days``, ``7d``, ``6d, 24h``,
+  ``7 days ago``), or ISO 8601 such as ``P7D`` or ``PT168H``;
+- ``false``.
+
+uv takes a few more forms of duration (fractions, units below a second, ``HH:MM:SS``); the check
+refuses them, and so fails the job rather than guess. The pre-commit job of tests.yml runs it on a
+pull request, against the lock of its base.
 
 uv applies the same cutoff to each file when it resolves, but ``uv lock --check`` passes a lock
 that holds a younger file when the lock records the same settings, as a hand edit or another uv
@@ -24,11 +34,27 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import cast
 
-FRIENDLY = re.compile(r"(?P<count>\d+)\s*(?P<unit>week|day|hour|minute|second)s?")
+# jiff's names for each unit a cutoff may use, largest first; uv refuses months and years.
+UNIT_NAMES = {
+    "weeks": ("weeks", "week", "wks", "wk", "w"),
+    "days": ("days", "day", "d"),
+    "hours": ("hours", "hour", "hrs", "hr", "h"),
+    "minutes": ("minutes", "minute", "mins", "min", "m"),
+    "seconds": ("seconds", "second", "secs", "sec", "s"),
+}
+FRIENDLY = re.compile(
+    r"[+-]?\s*"
+    + "".join(
+        rf"(?:(?P<{unit}>\d+)\s*(?:{'|'.join(names)})(?![a-z])\s*,?\s*)?"
+        for unit, names in UNIT_NAMES.items()
+    )
+    + r"(?:ago)?"
+)
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ISO_DURATION = re.compile(
     r"P(?:(?P<weeks>\d+)W)?(?:(?P<days>\d+)D)?"
     r"(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?"
@@ -63,21 +89,28 @@ def cutoff(setting: object, now: datetime) -> datetime | None:
     """The time a setting of exclude-newer stands for, or None for false.
 
     Raises:
-        ValueError: The setting is not an RFC 3339 time, a duration or false.
+        ValueError: The setting is not an RFC 3339 time, a date, a duration or false.
     """
     if setting is False:
         return None
-    message = f"{setting!r} is not an RFC 3339 time, a duration such as '7 days' or 'P7D', or false"
+    message = (
+        f"{setting!r} is not an RFC 3339 time, a date, a duration such as '7 days', '7d' or "
+        "'P7D', or false"
+    )
     text = setting.strip() if isinstance(setting, str) else ""
-    if friendly := FRIENDLY.fullmatch(text):
-        return now - timedelta(**{friendly["unit"] + "s": int(friendly["count"])})
+    friendly = FRIENDLY.fullmatch(text)
     iso = ISO_DURATION.fullmatch(text)
-    parts = {unit: int(count) for unit, count in iso.groupdict().items() if count} if iso else {}
-    if parts and not text.endswith("T"):
-        return now - timedelta(**parts)
+    match = friendly or iso
+    parts = (
+        {unit: int(count) for unit, count in match.groupdict().items() if count} if match else {}
+    )
     try:
+        if parts and not text.endswith("T"):
+            return now - timedelta(**parts)
+        if DATE.fullmatch(text):
+            return datetime.combine(date.fromisoformat(text), time(), UTC)
         return parse_time(text)
-    except ValueError:
+    except ValueError, OverflowError:
         raise ValueError(message) from None
 
 

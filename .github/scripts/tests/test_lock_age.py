@@ -142,13 +142,34 @@ def test_a_package_of_exclude_newer_package_has_its_own_cutoff(
 
 @pytest.mark.parametrize(
     "setting",
-    ['"1 week"', '"168 hours"', '"P7D"', '"P1W"', '"PT168H"', '"2026-12-18T12:00:00Z"'],
+    [
+        '"1 week"',
+        '"168 hours"',
+        '"7d"',
+        '"1w"',
+        '"6 days 24 hours"',
+        '"6d, 23h 59m 60s"',
+        '"6 days 1440 mins"',
+        '"7 days ago"',
+        '"P7D"',
+        '"P1W"',
+        '"PT168H"',
+        '"2026-12-18T12:00:00Z"',
+    ],
 )
 def test_exclude_newer_takes_the_forms_uv_takes(lock_age: LockAge, setting: str) -> None:
     lock_age.pyproject(f"exclude-newer = {setting}\n")
 
     assert lock_age.run(release("a", "1", "2026-12-18T11:59:59Z")).returncode == 0
     assert lock_age.run(release("a", "1", "2026-12-18T12:00:01Z")).returncode == 1
+
+
+def test_a_date_is_the_start_of_that_day_in_utc(lock_age: LockAge) -> None:
+    """A date's cutoff in uv, the end of that day in the system's zone, is later in every zone."""
+    lock_age.pyproject('exclude-newer = "2026-12-18"\n')
+
+    assert lock_age.run(release("a", "1", "2026-12-17T23:59:59Z")).returncode == 0
+    assert lock_age.run(release("a", "1", "2026-12-18T00:00:01Z")).returncode == 1
 
 
 def test_a_file_without_an_upload_time_fails(lock_age: LockAge) -> None:
@@ -173,7 +194,17 @@ def test_packages_of_the_workspace_are_not_checked(lock_age: LockAge) -> None:
         pytest.param("", "sets no exclude-newer under [tool.uv]", id="no cooldown"),
         pytest.param('exclude-newer = "7 fortnights"\n', "is not an RFC 3339 time", id="unit"),
         pytest.param('exclude-newer = "P"\n', "is not an RFC 3339 time", id="empty duration"),
-        pytest.param('exclude-newer = "2026-12-18"\n', "is not an RFC 3339 time", id="date"),
+        pytest.param('exclude-newer = "ago"\n', "is not an RFC 3339 time", id="no unit"),
+        pytest.param('exclude-newer = "1 month"\n', "is not an RFC 3339 time", id="months"),
+        pytest.param('exclude-newer = "5 ms"\n', "is not an RFC 3339 time", id="milliseconds"),
+        pytest.param(
+            'exclude-newer = "2 days 1 week"\n', "is not an RFC 3339 time", id="smaller unit first"
+        ),
+        pytest.param('exclude-newer = "1.5 days"\n', "is not an RFC 3339 time", id="fraction"),
+        pytest.param(
+            'exclude-newer = "9999999999 weeks"\n', "is not an RFC 3339 time", id="too long"
+        ),
+        pytest.param('exclude-newer = "2026-02-30"\n', "is not an RFC 3339 time", id="no such day"),
         pytest.param("exclude-newer = 7\n", "is not an RFC 3339 time", id="number"),
     ],
 )

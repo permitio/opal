@@ -11,12 +11,17 @@ provenance that names the repository as its source, exactly the commit as its re
 exactly the Dockerfile target, and an SPDX SBOM that lists opal-common.
 
 ``verify_release.py packages <version> --project <name>... --built <folder> --repository
-<owner/name> --workflow <file> --environment <name>`` lists each project's files of that version
-with PyPI's JSON API, downloads each one from PyPI, and reads its provenance from PyPI's integrity
-API. It passes when PyPI holds exactly the files the release built, the ones under
-``<folder>/<project>/dist/``, each with the sha256 of the built file both in PyPI's JSON and in
-the bytes PyPI serves, and when every file has an attestation bundle published by GitHub from
-that repository, workflow and environment, as trusted publishing makes.
+<owner/name> --workflow <file> --environment <name> [--wait <seconds>] [--interval <seconds>]``
+lists each project's files of that version with PyPI's JSON API, downloads each one from PyPI, and
+reads its provenance from PyPI's integrity API. It passes when PyPI holds exactly the files the
+release built, the ones under ``<folder>/<project>/dist/``, each with the sha256 of the built file
+both in PyPI's JSON and in the bytes PyPI serves, and when every file has an attestation bundle
+published by GitHub from that repository, workflow and environment, as trusted publishing makes.
+
+PyPI can answer 404 for a while after an upload, or list only part of a version's files. With
+``--wait``, a project whose only problems are such answers (the version, a built file, a download
+or a provenance that PyPI does not have yet) is read again every ``--interval`` seconds, until it
+passes or the wait, one for all the projects, is over. Any other problem fails it at once.
 
 Exit codes: 0 when everything checked passes; 1 when a file or an attestation is missing, or names
 or holds something else; 2 when the check did not run: wrong arguments, no built files, a tool
@@ -31,9 +36,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 PLATFORMS = {"linux/amd64", "linux/arm64"}
 SBOM_PACKAGE = "opal-common"
@@ -52,6 +58,20 @@ _INSPECT_FORMAT = (
 
 class NotRunError(Exception):
     """The check did not run, for the reason in the message."""
+
+
+class Problems(NamedTuple):
+    """What is wrong with one project's files on PyPI.
+
+    Attributes:
+        final: What a later read cannot change: a file or a sha256 PyPI should not have, or an
+            attestation from someone else.
+        pending: What PyPI does not have yet: the version, a built file, a download or a
+            provenance, which can still appear.
+    """
+
+    final: list[str]
+    pending: list[str]
 
 
 def run(command: list[str], what: str) -> str:
@@ -357,7 +377,7 @@ def served_files(release: object, project: str, version: str) -> dict[str, tuple
     return files
 
 
-def byte_problems(served: dict[str, tuple[str, str]], built: dict[str, str]) -> list[str]:
+def byte_problems(served: dict[str, tuple[str, str]], built: dict[str, str]) -> Problems:
     """Return how the files PyPI serves differ from the ones the release built.
 
     Each file that both hold is downloaded from PyPI and hashed.
@@ -367,32 +387,34 @@ def byte_problems(served: dict[str, tuple[str, str]], built: dict[str, str]) -> 
         built: The sha256 of each built file, keyed by its name.
 
     Returns:
-        The problems found; empty when PyPI serves exactly the built files.
+        The problems found; both lists are empty when PyPI serves exactly the built files.
 
     Raises:
         NotRunError: A file cannot be downloaded.
     """
     missing = sorted(built.keys() - served.keys())
     extra = sorted(served.keys() - built.keys())
-    problems = [f"{name}: built by this run, not on PyPI" for name in missing]
-    problems += [f"{name}: on PyPI, not built by this run" for name in extra]
+    found = Problems(
+        final=[f"{name}: on PyPI, not built by this run" for name in extra],
+        pending=[f"{name}: built by this run, not on PyPI" for name in missing],
+    )
     for name in sorted(served.keys() & built.keys()):
         url, listed = served[name]
         if listed != built[name]:
-            problems.append(f"{name}: PyPI lists sha256 {listed}, this run built {built[name]}")
+            found.final.append(f"{name}: PyPI lists sha256 {listed}, this run built {built[name]}")
         body = fetch(url)
         if body is None:
-            problems.append(f"{name}: PyPI does not serve it (HTTP 404 from {url})")
+            found.pending.append(f"{name}: PyPI does not serve it (HTTP 404 from {url})")
             continue
         downloaded = hashlib.sha256(body).hexdigest()
         if downloaded != built[name]:
-            problems.append(
+            found.final.append(
                 f"{name}: PyPI serves sha256 {downloaded}, this run built {built[name]}"
             )
-    return problems
+    return found
 
 
-def check_package(project: str, version: str, built: Path, publisher: dict[str, str]) -> list[str]:
+def check_package(project: str, version: str, built: Path, publisher: dict[str, str]) -> Problems:
     """Return the problems with one project's files of a version.
 
     Args:
@@ -402,7 +424,7 @@ def check_package(project: str, version: str, built: Path, publisher: dict[str, 
         publisher: The publisher fields that one attestation bundle must carry.
 
     Returns:
-        The problems found; empty when there are none.
+        The problems found; both lists are empty when there are none.
 
     Raises:
         NotRunError: PyPI cannot be read, answers in an unexpected shape, or no file was built.
@@ -411,11 +433,11 @@ def check_package(project: str, version: str, built: Path, publisher: dict[str, 
     quoted = urllib.parse.quote(project)
     release = fetch_json(f"{PYPI}/pypi/{quoted}/{urllib.parse.quote(version)}/json")
     if release is None:
-        return [f"{project} {version}: not on PyPI (HTTP 404); is it published?"]
+        return Problems([], [f"{project} {version}: not on PyPI (HTTP 404); is it published?"])
     served = served_files(release, project, version)
     if not served:
-        return [f"{project} {version}: PyPI lists no files"]
-    problems = byte_problems(served, expected)
+        return Problems([], [f"{project} {version}: PyPI lists no files"])
+    found = byte_problems(served, expected)
     for filename in served:
         url = (
             f"{PYPI}/integrity/{quoted}/{urllib.parse.quote(version)}/"
@@ -423,7 +445,7 @@ def check_package(project: str, version: str, built: Path, publisher: dict[str, 
         )
         provenance = fetch_json(url)
         if provenance is None:
-            problems.append(f"{filename}: no provenance on PyPI (HTTP 404)")
+            found.pending.append(f"{filename}: no provenance on PyPI (HTTP 404)")
             continue
         bundles = provenance.get("attestation_bundles") if isinstance(provenance, dict) else None
         if not isinstance(bundles, list):
@@ -435,12 +457,72 @@ def check_package(project: str, version: str, built: Path, publisher: dict[str, 
             message = f"the provenance of {filename} is not PyPI's: {e!r}"
             raise NotRunError(message) from e
         if not any(
-            isinstance(found, dict)
-            and all(found.get(key) == value for key, value in publisher.items())
-            for found in publishers
+            isinstance(attested, dict)
+            and all(attested.get(key) == value for key, value in publisher.items())
+            for attested in publishers
         ):
-            problems.append(f"{filename}: no attestation from {publisher}; found {publishers}")
+            found.final.append(f"{filename}: no attestation from {publisher}; found {publishers}")
+    return found
+
+
+def check_packages(
+    projects: list[str],
+    version: str,
+    built: Path,
+    publisher: dict[str, str],
+    *,
+    wait: float,
+    interval: float,
+) -> list[str]:
+    """Return the problems with each project's files of a version, waiting for PyPI to catch up.
+
+    A project whose only problems are pending ones is read again every interval until the wait
+    is over, one deadline for all the projects; then its problems stand as they are.
+
+    Args:
+        projects: The PyPI project names.
+        version: The version whose files are checked.
+        built: The folder that holds each project's built files under ``<project>/dist/``.
+        publisher: The publisher fields that one attestation bundle must carry.
+        wait: The seconds to wait for PyPI in all.
+        interval: The seconds between two reads of a project.
+
+    Returns:
+        The problems found; empty when there are none.
+
+    Raises:
+        NotRunError: PyPI cannot be read, answers in an unexpected shape, or no file was built.
+    """
+    deadline = time.monotonic() + wait
+    problems: list[str] = []
+    for project in projects:
+        found = check_package(project, version, built, publisher)
+        while found.pending and not found.final and (left := deadline - time.monotonic()) > 0:
+            pause = min(interval, left)
+            sys.stdout.write(
+                f"verify-release: version {version}: PyPI does not have every file of {project}"
+                f" yet ({len(found.pending)} pending); checking again in {pause:.3g} s\n"
+            )
+            time.sleep(pause)
+            found = check_package(project, version, built, publisher)
+        problems += found.final + found.pending
     return problems
+
+
+def seconds(text: str) -> float:
+    """Read a number of seconds from the command line.
+
+    Raises:
+        argparse.ArgumentTypeError: The text is not a finite number of seconds, zero or more.
+    """
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not 0 <= value < float("inf"):
+        message = f"{text!r} is not a number of seconds"
+        raise argparse.ArgumentTypeError(message)
+    return value
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -471,9 +553,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     packages.add_argument("--repository", required=True)
     packages.add_argument("--workflow", required=True)
     packages.add_argument("--environment", required=True)
+    packages.add_argument(
+        "--wait",
+        type=seconds,
+        default=0.0,
+        help="seconds to wait in all for files PyPI does not have yet (default 0)",
+    )
+    packages.add_argument(
+        "--interval",
+        type=seconds,
+        default=15.0,
+        help="seconds between two reads of a project while waiting (default 15)",
+    )
     args = parser.parse_args(argv)
     if args.command == "image" and not _BY_DIGEST.fullmatch(args.image):
         parser.error(f"{args.image} does not name an image by digest (<repository>@sha256:...)")
+    if args.command == "packages" and args.interval == 0:
+        parser.error("--interval must be more than 0 seconds")
     return args
 
 
@@ -501,9 +597,14 @@ def main(argv: list[str] | None = None) -> int:
                 "workflow": args.workflow,
                 "environment": args.environment,
             }
-            problems = []
-            for project in args.project:
-                problems += check_package(project, args.version, args.built, publisher)
+            problems = check_packages(
+                args.project,
+                args.version,
+                args.built,
+                publisher,
+                wait=args.wait,
+                interval=args.interval,
+            )
     except NotRunError as e:
         sys.stdout.write(f"verify-release: {what}: DID NOT RUN: {e}\n")
         return 2

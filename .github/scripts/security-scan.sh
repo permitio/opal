@@ -11,9 +11,10 @@
 #                                   reads; required
 #   DEPENDABOT_ALERTS_TOKEN         a token that can read the repository's Dependabot alerts
 #                                   and its releases (security.yml passes the job's
-#                                   GITHUB_TOKEN, which vulnerability-alerts: read allows to);
-#                                   without it the alerts source is skipped, and the message says
-#                                   so, and the images are scanned at latest only
+#                                   GITHUB_TOKEN: vulnerability-alerts: read allows it the alerts,
+#                                   and contents: read the releases); without it the alerts
+#                                   source is skipped, and the message says so, and the images
+#                                   are scanned at latest only
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
 #   RESULTS_DIR                     the directory for the results, which it creates; without it
@@ -35,7 +36,9 @@
 #                      pip resolves them for an application on the Python they require (3.14)
 #   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image, and,
 #                      when the newest release is a pre-release, which latest does not name, on
-#                      its image too, for linux/amd64 and linux/arm64
+#                      its image too, for linux/amd64 and linux/arm64; a pre-release whose image
+#                      Docker Hub does not have yet (its release run has not published it) is
+#                      left out, and the source's state says so
 #   image-opal-client  the same on permitio/opal-client
 #   image-opal-client-standalone  the same on permitio/opal-client-standalone
 #   image-opal-client-cedar       the same on permitio/opal-client-cedar
@@ -238,15 +241,43 @@ newest_prerelease() {
     --jq '[.[] | select(.draft | not)][0] | select(.prerelease == true) | .tag_name'
 }
 
+# on_docker_hub <repository> <tag> asks Docker Hub whether the repository, such as
+# permitio/opal-server, has the tag. It returns 0 when it has, 1 when Docker Hub answers 404, and
+# 2 when it gives no answer or another one.
+on_docker_hub() {
+  local status
+  status=$(curl --disable --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 \
+    --retry 2 --output /dev/null --write-out '%{http_code}' \
+    "https://hub.docker.com/v2/namespaces/${1%%/*}/repositories/${1#*/}/tags/$2") || return 2
+  case $status in
+  200) return 0 ;;
+  404) return 1 ;;
+  *) return 2 ;;
+  esac
+}
+
 # scan_image <name> <repository> scans the repository's latest image, and the image of the newest
-# release when that is a pre-release, each for linux/amd64 and linux/arm64, and merges the results
-# into the source's findings: a line that more than one scan reports is listed once. A scan that
-# did not complete still leaves the findings the others reported, and the source returns 2, as it
-# does when the releases could not be read.
+# release when that is a pre-release that Docker Hub has, each for linux/amd64 and linux/arm64, and
+# merges the results into the source's findings: a line that more than one scan reports is listed
+# once. When Docker Hub does not say whether it has the pre-release, it is scanned all the same, so
+# that a pull that fails leaves the source incomplete. A scan that did not complete still leaves the
+# findings the others reported, and the source returns 2, as it does when the releases could not be
+# read.
 scan_image() {
-  local name=$1 refs=("$2:latest") index ref scan platform code incomplete=0 found=()
-  [[ -z $prerelease ]] || refs+=("$2:$prerelease")
-  echo "${refs[0]}${refs[1]:+ and ${refs[1]}} for linux/amd64 and linux/arm64" \
+  local name=$1 refs=("$2:latest") index ref scan platform code incomplete=0 found=() note=''
+  if [[ -n $prerelease ]]; then
+    code=0
+    on_docker_hub "$2" "$prerelease" || code=$?
+    if ((code == 1)); then
+      echo "security-scan: Docker Hub has no $2:$prerelease yet, so only latest is scanned"
+      note=" (the newest release, the pre-release $prerelease, has no image yet)"
+    else
+      ((code == 0)) || echo "security-scan: Docker Hub did not say whether it has" \
+        "$2:$prerelease, so it is scanned"
+      refs+=("$2:$prerelease")
+    fi
+  fi
+  echo "${refs[0]}${refs[1]:+ and ${refs[1]}} for linux/amd64 and linux/arm64$note" \
     >"$results/$name.state"
   for index in "${!refs[@]}"; do
     ref=${refs[index]}

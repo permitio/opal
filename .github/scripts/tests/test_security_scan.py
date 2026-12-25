@@ -6,8 +6,9 @@ the real releases that .github/binaries.lock pins, fetched once per test session
 TruffleHog for a fake one to reach a failure. The dependency scans are stubbed: vuln.sh prepares
 two small trees, trivy.sh writes the findings the test gives it, and a fake uv resolves the PyPI
 release and keeps the arguments it was given. A fake curl answers raw.githubusercontent.com, where
-it keeps the URL and writes a Cargo.lock for cedar-agent. A fake git answers git ls-remote with
-the commit of cedar-agent's tag, and runs the real git for everything else.
+it keeps the URL and writes a Cargo.lock for cedar-agent, and Docker Hub's tag API, which has
+every tag but those the test lists, or gives the status the test sets. A fake git answers git
+ls-remote with the commit of cedar-agent's tag, and runs the real git for everything else.
 """
 
 import json
@@ -103,6 +104,18 @@ done
 
 CURL = """\
 set -euo pipefail
+if [[ " $* " == *" https://hub.docker.com/"* ]]; then
+  url=${*: -1}
+  printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/hub-calls"
+  status=200
+  if [[ -f $STUB_FINDINGS/hub-status ]]; then
+    status=$(cat -- "$STUB_FINDINGS/hub-status")
+  elif grep -sqxF -- "$url" "$STUB_FINDINGS/hub-missing"; then
+    status=404
+  fi
+  printf '%s' "$status"
+  exit 0
+fi
 if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
   printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/curl-fetches"
   if [[ -f $STUB_FINDINGS/cedar-agent-lock.fail ]]; then
@@ -731,6 +744,16 @@ def image_targets(repository: str, tag: str) -> list[str]:
     return [f"image:{repository}:{tag}", f"image-arm64:{repository}:{tag}"]
 
 
+def repository_of(source: str) -> str:
+    return source.replace("image-", "permitio/", 1)
+
+
+def hub_url(repository: str, tag: str) -> str:
+    """Docker Hub's API for a tag of a repository, such as permitio/opal-server."""
+    namespace, name = repository.split("/")
+    return f"https://hub.docker.com/v2/namespaces/{namespace}/repositories/{name}/tags/{tag}"
+
+
 def test_the_images_of_a_newer_pre_release_are_scanned_with_latest(scan: Scan) -> None:
     """Its images are what someone who tries the pre-release runs; latest does not name them."""
     scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
@@ -745,7 +768,7 @@ def test_the_images_of_a_newer_pre_release_are_scanned_with_latest(scan: Scan) -
     )
     assert [finding["ids"] for finding in report["findings"]] == [["CVE-2026-1"]]
     for source in IMAGES:
-        repository = source.replace("image-", "permitio/", 1)
+        repository = repository_of(source)
         assert scan.report(source)["incomplete"] == [], source
         for tag in ("latest", "0.10.1-rc.1"):
             for target in image_targets(repository, tag):
@@ -754,6 +777,65 @@ def test_the_images_of_a_newer_pre_release_are_scanned_with_latest(scan: Scan) -
     assert len(releases) == 1
     assert releases[0].startswith("api repos/permitio/opal/releases?")
     assert releases[0].endswith(" a-token")
+    hub_calls = (scan.findings / "hub-calls").read_text().splitlines()
+    assert [call.split()[-2:] for call in hub_calls] == [
+        [hub_url(repository_of(source), "0.10.1-rc.1"), "unset"] for source in IMAGES
+    ], "each repository's tag, asked without a token"
+
+
+def test_a_pre_release_without_images_yet_is_left_out_and_the_scan_completes(scan: Scan) -> None:
+    """Its release run publishes the images only once it is approved and its tests pass.
+
+    Until then Docker Hub has no such tag: the scan says so and scans latest, and does not try to
+    pull an image that is not there. Docker Hub is asked per repository.
+    """
+    scan.releases(("0.10.1-rc.1", True), ("0.10.0", False))
+    missing = IMAGES[1:]
+    (scan.findings / "hub-missing").write_text(
+        "".join(hub_url(repository_of(source), "0.10.1-rc.1") + "\n" for source in missing)
+    )
+    for source in missing:
+        scan.fail(f"{source}-prerelease", "manifest unknown")
+        scan.fail(f"{source}-prerelease-arm64", "manifest unknown")
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "0"
+    assert scan.report("image-opal-server")["scanned"] == (
+        "permitio/opal-server:latest and permitio/opal-server:0.10.1-rc.1"
+        " for linux/amd64 and linux/arm64"
+    )
+    for source in missing:
+        repository = repository_of(source)
+        report = scan.report(source)
+        assert report["incomplete"] == [], source
+        assert report["scanned"] == (
+            f"{repository}:latest for linux/amd64 and linux/arm64"
+            " (the newest release, the pre-release 0.10.1-rc.1, has no image yet)"
+        )
+        for target in image_targets(repository, "0.10.1-rc.1"):
+            assert target not in scan.scanned(), target
+        assert f"Docker Hub has no {repository}:0.10.1-rc.1 yet" in result.stdout
+
+
+def test_a_pre_release_docker_hub_does_not_answer_for_is_scanned_all_the_same(
+    scan: Scan,
+) -> None:
+    """A pull that then fails leaves the source incomplete: the scan cannot tell it is not there."""
+    scan.releases(("0.10.1-rc.1", True))
+    (scan.findings / "hub-status").write_text("503")
+    scan.fail("image-opal-server-prerelease", "manifest unknown")
+    result = scan.run(trufflehog="skip", DEPENDABOT_ALERTS_TOKEN="a-token")
+
+    assert result.returncode == 0, result.output
+    assert scan.outputs["code"] == "2"
+    assert scan.report("image-opal-server")["incomplete"] == ["manifest unknown"]
+    for source in IMAGES:
+        for target in image_targets(repository_of(source), "0.10.1-rc.1"):
+            assert target in scan.scanned(), target
+    assert (
+        "Docker Hub did not say whether it has permitio/opal-server:0.10.1-rc.1, so it is scanned"
+    ) in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -774,10 +856,9 @@ def test_without_a_newer_pre_release_only_latest_is_scanned(
         "permitio/opal-server:latest for linux/amd64 and linux/arm64"
     )
     assert [target for target in scan.scanned() if target.startswith("image")] == [
-        target
-        for source in IMAGES
-        for target in image_targets(source.replace("image-", "permitio/", 1), "latest")
+        target for source in IMAGES for target in image_targets(repository_of(source), "latest")
     ]
+    assert not (scan.findings / "hub-calls").exists(), "Docker Hub is asked for a pre-release only"
 
 
 def test_without_a_token_the_releases_are_not_read_and_only_latest_is_scanned(
