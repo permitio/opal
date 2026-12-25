@@ -20,7 +20,6 @@ from aiohttp import (
     TooManyRedirects,
 )
 from aiohttp.abc import AbstractResolver, ResolveResult
-from aiohttp.helpers import get_env_proxy_for_url
 from aiohttp.resolver import DefaultResolver
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
@@ -37,6 +36,7 @@ from opal_common.http_utils import (
     aiohttp_body_encoding,
     certificate_failure,
     decode_aiohttp_json,
+    env_proxy,
     is_http_error_response,
     read_limited_body,
     redact_url,
@@ -46,18 +46,6 @@ from pydantic import ConfigDict, field_validator
 from yarl import URL
 
 logger = get_logger("http_fetch_provider")
-
-
-def _env_proxy(url: URL) -> dict[str, Any]:
-    """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives a URL.
-
-    As aiohttp's trust_env would, without trust_env's ~/.netrc lookup for the URL's own host.
-    """
-    try:
-        proxy, proxy_auth = get_env_proxy_for_url(url)
-    except LookupError:
-        return {}
-    return {"proxy": proxy, "proxy_auth": proxy_auth}
 
 
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
@@ -352,10 +340,10 @@ class HttpFetchProvider(BaseFetchProvider):
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
             http_method = self.match_http_method_from_type(self._opened_session, method)
-            proxy = _env_proxy(url)
+            proxy = env_proxy(url)
             if self._resolver is not None:
-                self._resolver.checking = not proxy
-            if not proxy:
+                self._resolver.checking = proxy is None
+            if proxy is None:
                 await self._check_ip_address(url)
             # an aiohttp session's request methods return a ClientResponse
             response = cast(
@@ -365,7 +353,7 @@ class HttpFetchProvider(BaseFetchProvider):
                     headers=headers,
                     data=data,
                     allow_redirects=False,
-                    **proxy,
+                    proxy=proxy,
                     **self._ssl_context_kwargs,
                 ),
             )

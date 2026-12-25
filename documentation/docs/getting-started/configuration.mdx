@@ -1678,6 +1678,8 @@ The authentication server OPAL client will use to authenticate against for retri
 
 The server answers with a JSON object that has the token as `access_token`, and the seconds it is valid as `expires_in`. The client gets a new token shortly before that time is over. Without `expires_in`, it uses a token for 60 seconds, and when OPA answers 401 to it sooner, it gets a new one and sends the request once more.
 
+The client sends `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID` and `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET` as HTTP Basic credentials, and no credentials from `~/.netrc` (or the file `NETRC` names). The request goes through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials from its URL or `~/.netrc`.
+
 #### OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID
 
 Default: `None`

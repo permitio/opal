@@ -46,7 +46,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
-from opal_common.http_utils import UnexpectedStatusError, redact_sensitive_text
+from opal_common.http_utils import UnexpectedStatusError, env_proxy, redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import (
@@ -768,6 +768,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     @retry(**RETRY_CONFIG)
     async def _get_oauth_token(self) -> _OAuthToken:
+        """Asks the OAuth server for a token, with the client ID and secret as Basic credentials.
+
+        The session has no ``trust_env``: aiohttp would then also read ``~/.netrc`` for the OAuth
+        server's host, and refuse the request when it has credentials there beside the
+        Authorization header. The proxy is taken from the environment, as ``trust_env`` would.
+        """
         logger.info("Retrieving a new OAuth access_token.")
         # __init__ refuses OAuth auth without these three settings
         oauth_server = cast("str", self._oauth_server)
@@ -775,7 +781,6 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         oauth_client_secret = cast("str", self._oauth_client_secret)
 
         async with aiohttp.ClientSession(
-            trust_env=True,
             timeout=aiohttp.ClientTimeout(total=_TOKEN_REQUEST_TIMEOUT_SECONDS),
         ) as session:
             try:
@@ -784,9 +789,13 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     headers={
                         "accept": "application/json",
                         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+                        # latin1, as aiohttp's deprecated BasicAuth encoded them
+                        "authorization": aiohttp.encode_basic_auth(
+                            oauth_client_id, oauth_client_secret, encoding="latin1"
+                        ),
                     },
                     data=urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
-                    auth=aiohttp.BasicAuth(oauth_client_id, oauth_client_secret),
+                    proxy=env_proxy(oauth_server),
                 ) as oauth_response:
                     return await _read_token_reply(oauth_response)
             except (aiohttp.ClientError, TimeoutError) as e:

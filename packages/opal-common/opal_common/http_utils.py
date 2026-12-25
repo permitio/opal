@@ -7,6 +7,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
+from aiohttp.helpers import get_env_proxy_for_url
 from yarl import URL
 
 if TYPE_CHECKING:
@@ -415,6 +416,30 @@ def is_http_error_response(
     )
 
     return status >= _FIRST_ERROR_STATUS
+
+
+def env_proxy(url: str | URL) -> URL | None:
+    """The proxy that HTTP_PROXY, HTTPS_PROXY and NO_PROXY give ``url``, with its credentials.
+
+    For an aiohttp session without ``trust_env``. The proxy and its credentials are those that
+    ``trust_env`` would use: from the proxy's URL, else from ``~/.netrc`` (or the file ``NETRC``
+    names) for the proxy's host. Unlike ``trust_env``, nothing is read from ``~/.netrc`` for
+    ``url``'s own host.
+
+    The credentials are returned in the proxy URL, where aiohttp reads them. aiohttp 3.14
+    deprecates its ``proxy_auth`` parameter, and the ``proxy_headers`` it names instead reach
+    the proxy only for an https URL.
+
+    Returns:
+        The proxy's URL, or None when ``url`` goes to its host directly.
+    """
+    try:
+        proxy, credentials = get_env_proxy_for_url(URL(url))
+    except LookupError:
+        return None
+    if credentials is None:
+        return proxy
+    return proxy.with_user(credentials.login).with_password(credentials.password)
 
 
 # aiohttp's test for a JSON content type (ClientResponse.json)

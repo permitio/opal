@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from aiohttp import BasicAuth, web
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from opal_client.config import opal_client_config
 from opal_client.policy_store import opa_client
@@ -30,12 +30,6 @@ from tenacity import RetryError, stop_after_attempt, wait_none
 STUCK = 10
 CLIENT_ID = "configured-client"
 CLIENT_SECRET = "configured-secret"
-
-# aiohttp 3.14 deprecates BasicAuth and the auth parameter, which the token request still uses
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning"),
-    pytest.mark.filterwarnings("ignore:The 'auth' parameter is deprecated:DeprecationWarning"),
-]
 
 
 class _TokenServer:
@@ -324,7 +318,7 @@ async def test_no_token_goes_to_another_host_that_opa_redirects_to(
     credentials: str | None,
 ) -> None:
     """Also when the request has other credentials for that host, which it refuses."""
-    basic = BasicAuth("someone", "pw").encode()
+    basic = encode_basic_auth("someone", "pw")
     other = _Opa()
     other.refused = {basic}
     async with other.server:

@@ -688,6 +688,7 @@ opal_common.http_utils:UnexpectedStatusError.status attribute
 opal_common.http_utils:aiohttp_body_encoding function (response)
 opal_common.http_utils:certificate_failure function (error, url)
 opal_common.http_utils:decode_aiohttp_json function (response, body)
+opal_common.http_utils:env_proxy function (url)
 opal_common.http_utils:is_http_error_response function (response)
 opal_common.http_utils:is_sensitive_name function (name)
 opal_common.http_utils:read_limited_body async function (response, url, limit)
