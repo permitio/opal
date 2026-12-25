@@ -117,6 +117,20 @@ setting must change at once.
   where 0.2.2 ignored them all, the token included, and opal-client logs the agent's reason. See
   [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
 
+#### Code that embeds opal-client
+
+- **`OpalClient.add_start_hook()` and `add_stop_hook()` run your code as the client's app starts
+  and stops.** Each takes an async function without arguments; hooks run in the order they were
+  added. Start hooks run once the client launched its background tasks, and do not wait for the
+  policy store or the server. Stop hooks run before the client stops, so they can still use it;
+  each one runs even if one before it raised. Use them instead of `app.on_event`, which FastAPI
+  deprecates.
+- **The client's app has a lifespan.** Handlers added with `app.on_event` or
+  `app.router.add_event_handler` still run: startup handlers after the start hooks, shutdown
+  handlers after the client stopped, as before. Code that started the client's app by running
+  its router's startup handlers itself, such as a parent app that mounts it, now starts nothing
+  that way: enter `app.router.lifespan_context(app)` instead.
+
 #### Fixed
 
 - **Cedar: a policy file with a space in its name stays loaded after a full policy update.**

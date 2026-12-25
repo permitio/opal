@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import inspect
 import logging
 import os
 import signal
@@ -48,7 +49,7 @@ from opal_common.security.sslcontext import get_custom_ssl_context
 from tenacity import RetryError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 
     from opal_client.engine.options import CedarServerOptions, OpaServerOptions
     from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
@@ -79,6 +80,17 @@ def configure_rpc_library_logs() -> None:
 # _LONGEST_STOP_SECONDS of engine/runner.py: together they have to end before gunicorn kills the
 # client, GUNICORN_GRACEFUL_TIMEOUT seconds (20 by default) after its SIGTERM.
 _LONGEST_LAST_WRITES_SECONDS = 10
+
+
+async def _run_event_handlers(handlers: Sequence[Callable[[], object]]) -> None:
+    """Runs startup or shutdown handlers in order, as FastAPI does for an app without a lifespan.
+
+    A handler may be a plain function or an async one.
+    """
+    for handler in handlers:
+        result = handler()
+        if inspect.isawaitable(result):
+            await result
 
 
 class OpalClient:
@@ -227,22 +239,7 @@ class OpalClient:
             logger.warning("OPAL client is configured to trust self-signed certificates")
 
         self.verifier = self._init_verifier(verifier)
-        if not self.verifier.enabled:
-            logger.warning(
-                "The client API's authentication is off (OPAL_AUTH_PUBLIC_KEY is not "
-                "set): anyone who can reach the client's port can trigger reloads, read "
-                "/policy-store/config, register callbacks and turn the server "
-                "connection off. Set OPAL_AUTH_PUBLIC_KEY to the OPAL server's public key."
-            )
-        if (
-            self.policy_store_type == PolicyStoreTypes.OPA
-            and not opal_client_config.POLICY_STORE_KEEP_NULLS
-        ):
-            logger.info(
-                "Null values in data are dropped before it is written to OPA; set "
-                "OPAL_POLICY_STORE_KEEP_NULLS=true to write data as its source sent it "
-                "(this can change policy decisions: see the docs)."
-            )
+        self._log_what_the_settings_imply()
         self.store_backup_path = store_backup_path or opal_client_config.STORE_BACKUP_PATH
         self.store_backup_interval = (
             store_backup_interval or opal_client_config.STORE_BACKUP_INTERVAL
@@ -257,6 +254,9 @@ class OpalClient:
         self._engine_restarts = 0
         # Whether the inline engine started empty, and may lack what the backup has since
         self._awaits_refill = False
+        # What code that embeds the client runs as the app starts and stops
+        self._start_hooks: list[Callable[[], Awaitable[None]]] = []
+        self._stop_hooks: list[Callable[[], Awaitable[None]]] = []
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
@@ -321,6 +321,24 @@ class OpalClient:
             signing_kid=opal_common_config.AUTH_SIGNING_KID,
             verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
         )
+
+    def _log_what_the_settings_imply(self) -> None:
+        if not self.verifier.enabled:
+            logger.warning(
+                "The client API's authentication is off (OPAL_AUTH_PUBLIC_KEY is not "
+                "set): anyone who can reach the client's port can trigger reloads, read "
+                "/policy-store/config, register callbacks and turn the server "
+                "connection off. Set OPAL_AUTH_PUBLIC_KEY to the OPAL server's public key."
+            )
+        if (
+            self.policy_store_type == PolicyStoreTypes.OPA
+            and not opal_client_config.POLICY_STORE_KEEP_NULLS
+        ):
+            logger.info(
+                "Null values in data are dropped before it is written to OPA; set "
+                "OPAL_POLICY_STORE_KEEP_NULLS=true to write data as its source sent it "
+                "(this can change policy decisions: see the docs)."
+            )
 
     # The rehydration callbacks read the updaters and the connectivity flag when they run, so they
     # follow an updater replaced after construction and a runtime enable/disable toggle.
@@ -494,11 +512,11 @@ class OpalClient:
             docs_url=None,
             redoc_url=None,
             openapi_url="/openapi.json" if docs_enabled else None,
+            lifespan=self._lifespan,
         )
         add_api_docs_pages(app)
         configure_middleware(app)
         self._configure_api_routes(app)
-        self._configure_lifecycle_callbacks(app)
         return app
 
     async def _is_ready(self) -> bool:
@@ -609,24 +627,82 @@ class OpalClient:
 
         return app
 
-    def _configure_lifecycle_callbacks(self, app: FastAPI) -> FastAPI:
-        """Registers callbacks on app startup and shutdown.
+    def add_start_hook(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """Adds code that runs each time the client's app starts, once the client started.
 
-        on app startup we launch our long running processes (async
-        tasks) on the event loop. on app shutdown we stop these long
-        running tasks.
+        For code that embeds the client and adds its own routes to the client's app. Start hooks
+        run in the order they were added, after the client launched its background tasks, which
+        go on starting meanwhile: a hook does not wait for the policy store or the server. A
+        hook that raises fails the app's start; the client stops then, and no stop hook runs.
+
+        Use it instead of ``app.on_event("startup")``, which FastAPI deprecates. Handlers added
+        that way, or with ``app.router.add_event_handler``, still run, after the start hooks.
+
+        Args:
+            hook: An async function without arguments.
         """
+        self._start_hooks.append(hook)
 
-        async def startup_event() -> None:
-            self._stop_requested.clear()
-            self._start_background_task(self.start_client_background_tasks())
+    def add_stop_hook(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """Adds code that runs each time the client's app stops, while the client still runs.
 
-        # Event handlers, not a lifespan: FastAPI skips event handlers once an app has a
-        # lifespan, and the PDP adds its own to this app. add_event_handler is what the
-        # deprecated on_event decorator calls.
-        app.router.add_event_handler("startup", startup_event)
-        app.router.add_event_handler("shutdown", self.stop_client_background_tasks)
-        return app
+        Stop hooks run in the order they were added, before the client stops, so they can still
+        use it. Each one runs even if one before it raised; the client stops after them in any
+        case, and the app's stop then fails with an ExceptionGroup of what they raised. They do
+        not run when the app's start failed.
+
+        Use it instead of ``app.on_event("shutdown")``, which FastAPI deprecates. Handlers added
+        that way, or with ``app.router.add_event_handler``, still run, after the client stopped.
+
+        Args:
+            hook: An async function without arguments.
+        """
+        self._stop_hooks.append(hook)
+
+    @contextlib.asynccontextmanager
+    async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[None]:
+        """The app's lifespan: the client runs while the app serves.
+
+        FastAPI runs no startup or shutdown handler of an app that has a lifespan, and code that
+        embeds the client adds its own to this app: the lifespan runs them, where the client's
+        own handlers ran before.
+        """
+        self._stop_requested.clear()
+        self._start_background_task(self.start_client_background_tasks())
+        try:
+            for hook in self._start_hooks:
+                await hook()
+            await _run_event_handlers(self.app.router.on_startup)
+        except BaseException:
+            # the app does not start: the client must not run on
+            await self.stop_client_background_tasks()
+            raise
+        try:
+            yield
+        finally:
+            try:
+                await self._run_stop_hooks()
+            finally:
+                try:
+                    await self.stop_client_background_tasks()
+                finally:
+                    await _run_event_handlers(self.app.router.on_shutdown)
+
+    async def _run_stop_hooks(self) -> None:
+        """Runs every stop hook, and raises what those that failed raised.
+
+        Raises:
+            ExceptionGroup: Of the exceptions that stop hooks raised.
+        """
+        errors: list[Exception] = []
+        for hook in self._stop_hooks:
+            try:
+                await hook()
+            except Exception as error:  # noqa: BLE001  # raised below, once the others ran
+                errors.append(error)
+        if errors:
+            msg = "opal-client stop hooks failed"
+            raise ExceptionGroup(msg, errors)
 
     def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Runs the coroutine in a task the client keeps a reference to until it is done."""
@@ -668,7 +744,7 @@ class OpalClient:
         await self._run_or_delay_for_engine_runner(self.launch_policy_store_dependent_tasks)
 
     async def stop_client_background_tasks(self) -> None:
-        """Stops all background tasks (called on shutdown event), in offline mode with a backup.
+        """Stops all background tasks (as the app stops), in offline mode with a backup.
 
         The engine is stopped last: it still takes the updates that are being written, and the
         backup has them.
@@ -1018,11 +1094,9 @@ class OpalClient:
         That makes uvicorn send "lifespan.shutdown" event to Starlette via the ASGI
         lifespan interface.
 
-        FastAPI will then run the app's "shutdown" event handler,
-        which in our case
-        (self.stop_client_background_tasks()) will gracefully shutdown
-        the background processes and only then will terminate the
-        worker.
+        The app's lifespan then stops the client (self.stop_client_background_tasks()),
+        which gracefully shuts down the background processes, and only then is the worker
+        terminated.
         """
         logger.info("triggering shutdown with SIGTERM...")
         os.kill(os.getpid(), signal.SIGTERM)
