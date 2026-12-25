@@ -563,7 +563,7 @@ async def test_a_failing_fetch_is_recorded_too(
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert GitPolicyFetcher.source_backoff[fetcher._source_id].consecutive_failures == 1
-    assert {"op": "fetch", "reason": "git_error"} in _counts(
+    assert {"op": "fetch", "reason": "git_error", "cause": "other"} in _counts(
         emitted, "opal_server.scopes.git_op_failures"
     )
 

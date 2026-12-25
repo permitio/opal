@@ -436,9 +436,10 @@ async def test_hinted_hash_line_stays_info(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_could_not_clone_line_stays_error(tmp_path: Path) -> None:
-    """Clone failures stay ERROR: alerts key on this text at error status.
+    """A source's first clone failure stays ERROR: alerts key on this text at error status.
 
-    The URL must not exist (an existing non-repo dir fails differently)
+    Its repeats are DEBUG (source_failure_log_levels_test). The URL must not
+    exist (an existing non-repo dir fails differently)
     and holds no ':' (which git reads as an SSH remote).
     """
     missing_remote = str(tmp_path / "no-such-remote")

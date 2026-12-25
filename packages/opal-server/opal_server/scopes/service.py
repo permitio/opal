@@ -638,7 +638,7 @@ class ScopesService:
                 # every directory this one owed (self._told).
                 _log_refused_sync(scope.scope_id, e, notify_all=notify_all)
             except Exception as e:  # noqa: BLE001  # one scope's failure is logged, traceback at DEBUG
-                # ERROR without the traceback: with a broken tail of dozens of
+                # Without the traceback: with a broken tail of dozens of
                 # sources this line is emitted per source per pass, and the
                 # ~40-line traceback that used to ride along rotated the
                 # container log (10 MiB) within minutes of a boot — the boot
@@ -646,8 +646,12 @@ class ScopesService:
                 # tracebacks were the bulk of the server's log output. The
                 # traceback is still there at DEBUG for anyone chasing a
                 # specific source; the source, scope and reason are in the
-                # ERROR line.
-                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
+                # line. At ERROR, but at DEBUG for a failed fetch of a source
+                # whose failure was logged at ERROR already and that has not
+                # worked since: opal_server.scopes.git_op_failures counts
+                # every one.
+                logger.log(
+                    "DEBUG" if fetcher.repeats_logged_failure(e) else "ERROR",
                     "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
                     scope_id=scope.scope_id,
                     url=redact_url(scope.policy.url),

@@ -141,8 +141,11 @@ changed. A scope's branch is looked up by its exact name,
 `refs/remotes/origin/<branch>`, so a tag of the same name is never served in
 its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
-`Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
-logs it once for each branch of each clone. A branch deleted on the remote
+`Did not find target branch on remote: <branch> (<url>)` at ERROR the first
+time for a branch of a clone, then at DEBUG until a sync finds the branch
+there again (`Found target branch on remote again: <branch> (<url>)`, at
+INFO); `opal_server.scopes.missing_branches` counts each, a sync pass once for
+each branch of each clone. A branch deleted on the remote
 after the server fetched it is still served at its last commit, unless
 [`OPAL_SCOPES_GIT_FETCH_PRUNE`](/getting-started/configuration#opal_scopes_git_fetch_prune)
 is on or a new branch needs its name: git cannot hold `release` beside
@@ -469,8 +472,12 @@ A scope's `policy.auth` says how the server signs in to its repository:
   another process holds is left for a later sync).
 - A scope whose credentials stop working (a token or key revoked, a password
   changed on the git host) is still served from its clone as its last fetch
-  left it: each sync's fetch fails (an ERROR, reason `git_error` in
-  `opal_server.scopes.git_op_failures`) and backs the source off, but
+  left it: each sync's fetch fails (counted in
+  `opal_server.scopes.git_op_failures` with reason `git_error` and cause
+  `key_rejected`, or `repo_not_found` from a host that answers so for a
+  repository the credentials may not read; an ERROR the first time, DEBUG
+  until a fetch succeeds) and
+  backs the source off, but
   `GET /scopes/<scope_id>/policy` keeps serving the policy the clone holds,
   without updates. Revoking the credentials stops new fetches, not what the
   server already has: delete the scope to stop serving its clone; a `PUT`

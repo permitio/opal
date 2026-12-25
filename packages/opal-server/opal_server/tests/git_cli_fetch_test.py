@@ -563,14 +563,19 @@ async def test_a_git_error_is_counted_and_backed_off(
     with pytest.raises(GitCliError):
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert _failures(emitted) == [{"op": "fetch", "reason": "git_error"}]
+    # git: "'<path>' does not appear to be a git repository".
+    assert _failures(emitted) == [{"op": "fetch", "reason": "git_error", "cause": "repo_not_found"}]
     entry = GitPolicyFetcher.source_backoff[fetcher.clone_source_id]
     assert entry.consecutive_failures == 1
     assert "GitCliError" in entry.last_error
 
     missing = _fetcher(tmp_path / "base2", _source(f"file://{tmp_path / 'none.git'}"))
     await missing.fetch_and_notify_on_changes()  # logged, not raised
-    assert _failures(emitted)[-1] == {"op": "clone", "reason": "git_error"}
+    assert _failures(emitted)[-1] == {
+        "op": "clone",
+        "reason": "git_error",
+        "cause": "repo_not_found",
+    }
     assert missing.clone_source_id in GitPolicyFetcher.source_backoff
     assert updates_of(missing) == []
 

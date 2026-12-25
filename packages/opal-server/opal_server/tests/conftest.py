@@ -178,6 +178,19 @@ def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_source_failure_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No source has failed or lacked a branch in this process, whatever an earlier test's did.
+
+    A source's first failed clone or fetch, and a branch's first absence from
+    its remote, are then logged at ERROR, as in a new process, even for a URL
+    an earlier test used.
+    """
+    monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "fetch_failures", {})
+    monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "failures_logged", set())
+    monkeypatch.setattr(git_fetcher.GitPolicyFetcher, "missing_branches", {})
+
+
+@pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     """Scope sources allowed wherever the tests' git remotes are, or a test says they are.
 

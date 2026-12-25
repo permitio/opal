@@ -1,0 +1,363 @@
+"""A policy source that keeps failing logs one ERROR, then its recovery; a metric counts each try.
+
+A scope's clone or fetch that fails at the remote (a git error or a timeout)
+logs at ERROR the first time since the source last worked, then at DEBUG, and
+the next success logs one INFO line. opal_server.scopes.git_op_failures counts
+every failure, a git error tagged with its ``cause``. A repository that
+readiness waits for (SCOPES_READY_REQUIRED_REPOS) logs every failure at
+ERROR. A branch the remote lacks is counted in
+opal_server.scopes.missing_branches, and logged the same way: an ERROR once,
+DEBUG while it stays missing, and INFO when a sync finds it again.
+"""
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+import pygit2
+import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError
+from opal_server.git_fetcher import GitPolicyFetcher, _git_error_cause
+from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.service import ScopesService
+from opal_server.tests.conftest import GitOrigin
+from opal_server.tests.git_clone import RecordedUpdates, fresh_fetcher_state, git_op_failures
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore, RecordingPubSub
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+_Emitted = list[tuple[str, dict[str, str] | None]]
+_CLONE_LINE = "Could not clone repo at "
+_FETCH_LINE = "Could not fetch policy for scope "
+_MISSING_LINE = "Did not find target branch on remote: "
+_MISSING_METRIC = "opal_server.scopes.missing_branches"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh_fetcher_state(monkeypatch)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [])
+
+
+def _source(url: str, branch: str = "master") -> GitPolicyScopeSource:
+    return GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData())
+
+
+def _fetcher(base: Path, source: GitPolicyScopeSource) -> GitPolicyFetcher:
+    return GitPolicyFetcher(base, "scope-1", source, callbacks=RecordedUpdates())
+
+
+def _levels(records: list[dict[str, Any]], prefix: str) -> list[str]:
+    return [r["level"].name for r in starting_with(records, prefix)]
+
+
+def _recovered(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [
+        (r["level"].name, r["message"])
+        for r in records
+        if r["message"].startswith("Source ") and " recovered after " in r["message"]
+    ]
+
+
+# --- the cause tag ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("printed", "cause"),
+    [
+        (
+            (
+                "git@github.com: Permission denied (publickey).\n"
+                "fatal: Could not read from remote repository."
+            ),
+            "key_rejected",
+        ),
+        (
+            (
+                "remote: Invalid username or password.\n"
+                "fatal: Authentication failed for 'https://github.com/org/repo.git/'"
+            ),
+            "key_rejected",
+        ),
+        (
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "key_rejected",
+        ),
+        (
+            (
+                "fatal: unable to access 'https://git.example.com/org/repo.git/': "
+                "The requested URL returned error: 403"
+            ),
+            "key_rejected",
+        ),
+        (
+            "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+            "repo_not_found",
+        ),
+        (
+            (
+                "remote: Repository not found.\n"
+                "fatal: repository 'https://github.com/org/gone.git/' not found"
+            ),
+            "repo_not_found",
+        ),
+        (
+            (
+                "remote: The project you were looking for could not be found or you don't "
+                "have permission to view it."
+            ),
+            "repo_not_found",
+        ),
+        ("fatal: '/srv/gone.git' does not appear to be a git repository", "repo_not_found"),
+        (
+            (
+                "fatal: unable to access 'https://git.example.com/org/gone.git/': "
+                "The requested URL returned error: 404"
+            ),
+            "repo_not_found",
+        ),
+        ("We have moved our SSH host to ssh.bitbucket.org", "host_moved"),
+        ("fatal: the remote end hung up unexpectedly", "other"),
+        # git's own closing lines alone say nothing of the cause.
+        (
+            (
+                "fatal: Could not read from remote repository.\n\nPlease make sure you have "
+                "the correct access rights\nand the repository exists."
+            ),
+            "other",
+        ),
+        ("fatal: remote error: refused for the test", "other"),
+        ("", "other"),
+    ],
+)
+def test_a_git_error_is_tagged_with_its_cause(printed: str, cause: str) -> None:
+    assert _git_error_cause(GitCliError(128, printed)) == cause
+
+
+def test_a_libgit2_error_is_tagged_from_its_message() -> None:
+    assert _git_error_cause(pygit2.GitError("remote: Repository not found.")) == "repo_not_found"
+
+
+# --- a clone that keeps failing ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backoff_base", [0.0, 10.0], ids=["backoff-off", "backoff-on"])
+async def test_a_clone_that_keeps_failing_logs_one_error_then_its_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_origin: Callable[[Path], GitOrigin],
+    emitted: _Emitted,
+    backoff_base: float,
+) -> None:
+    """With the backoff on or off: one ERROR, DEBUG after it, one INFO at the recovery.
+
+    Mutation: logging every failure at ERROR gives two ERROR lines; keying the
+    first failure on the backoff logs two ERROR lines with it off; not dropping
+    the record at the success logs the clone's next failure at DEBUG.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff_base)
+    origin_path = tmp_path / "origin.git"
+    url = f"file://{origin_path}"
+    fetcher = _fetcher(tmp_path / "base", _source(url))
+
+    with capture_records() as failing:
+        await fetcher.fetch_and_notify_on_changes()
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(failing.emitted, _CLONE_LINE) == ["ERROR", "DEBUG"]
+    assert len(starting_with(failing.deployed, _CLONE_LINE)) == 1
+    assert (
+        git_op_failures(emitted)
+        == [{"op": "clone", "reason": "git_error", "cause": "repo_not_found"}] * 2
+    )
+
+    make_origin(origin_path)
+    with capture_records() as recovering:
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert _recovered(recovering.emitted) == [("INFO", f"Source {url} recovered after 2 failures")]
+
+    shutil.rmtree(origin_path)
+    with pytest.raises(GitCliError) as first:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    with pytest.raises(GitCliError) as second:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert not fetcher.repeats_logged_failure(first.value)
+    assert fetcher.repeats_logged_failure(second.value)
+
+
+@pytest.mark.asyncio
+async def test_a_required_repository_logs_every_failure_at_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness waits for it, so each failure is worth an ERROR.
+
+    Mutation: leaving out the required-repository check gives ERROR, DEBUG.
+    """
+    url = f"file://{tmp_path / 'origin.git'}"
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
+    fetcher = _fetcher(tmp_path / "base", _source(url))
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes()
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR", "ERROR"]
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_goes_away_logs_its_next_failure_at_error(tmp_path: Path) -> None:
+    """A purge drops what was logged of the source: a scope that brings it back logs an ERROR.
+
+    Mutation: keeping the record past forget_source_backoff gives DEBUG.
+    """
+    fetcher = _fetcher(tmp_path / "base", _source(f"file://{tmp_path / 'origin.git'}"))
+    await fetcher.fetch_and_notify_on_changes()
+
+    GitPolicyFetcher.forget_source_backoff(fetcher.clone_source_id)
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes()
+
+    assert _levels(logs.emitted, _CLONE_LINE) == ["ERROR"]
+
+
+# --- a fetch that keeps failing, through sync_scope -------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sync_scope_logs_a_failing_fetch_at_error_once_per_source(
+    tmp_path: Path, git_origin: GitOrigin, emitted: _Emitted
+) -> None:
+    """One ERROR for the source, whichever scope fails first; INFO once it fetches again.
+
+    Two scopes share the clone. After the source's first ERROR, its next
+    failures log at DEBUG for both scopes; its recovery logs one INFO, and the
+    failure after it an ERROR again. Every failure is counted.
+
+    Mutation: deciding the level per scope logs s2's first failure at ERROR;
+    ignoring repeats_logged_failure in sync_scope logs four ERROR lines.
+    """
+    scopes = [Scope(scope_id=s, policy=_source(git_origin.url)) for s in ("s1", "s2")]
+    service = ScopesService(
+        base_dir=tmp_path / "opal",
+        scopes=cast(ScopeRepository, ReadOnlyScopeStore(scopes)),
+        pubsub_endpoint=cast(PubSubEndpoint, RecordingPubSub()),
+    )
+    await service.sync_scope(scope_id="s1")  # clones
+    moved = tmp_path / "moved.git"
+
+    shutil.move(git_origin.path, moved)
+    with capture_records() as failing:
+        await service.sync_scope(scope_id="s1", force_fetch=True)
+        await service.sync_scope(scope_id="s1", force_fetch=True)
+        await service.sync_scope(scope_id="s2", force_fetch=True)
+    shutil.move(moved, git_origin.path)
+    with capture_records() as recovering:
+        await service.sync_scope(scope_id="s1", force_fetch=True)
+    shutil.move(git_origin.path, moved)
+    with capture_records() as failing_again:
+        await service.sync_scope(scope_id="s2", force_fetch=True)
+
+    assert [
+        (r["level"].name, r["message"].split(" (", 1)[0])
+        for r in starting_with(failing.emitted, _FETCH_LINE)
+    ] == [
+        ("ERROR", f"{_FETCH_LINE}s1"),
+        ("DEBUG", f"{_FETCH_LINE}s1"),
+        ("DEBUG", f"{_FETCH_LINE}s2"),
+    ]
+    assert _recovered(recovering.emitted) == [
+        ("INFO", f"Source {git_origin.url} recovered after 3 failures")
+    ]
+    assert _levels(failing_again.emitted, _FETCH_LINE) == ["ERROR"]
+    assert (
+        git_op_failures(emitted)
+        == [{"op": "fetch", "reason": "git_error", "cause": "repo_not_found"}] * 4
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_source_logs_no_recovery(tmp_path: Path, git_origin: GitOrigin) -> None:
+    """A fetch of a source that never failed logs no "recovered" line."""
+    fetcher = _fetcher(tmp_path / "base", _source(git_origin.url))
+    await fetcher.fetch_and_notify_on_changes()  # clones
+    git_origin.commit("master")
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert _recovered(logs.emitted) == []
+
+
+# --- a missing branch -------------------------------------------------------------
+
+
+def test_a_missing_branch_logs_one_error_until_it_is_found_again(
+    tmp_path: Path, emitted: _Emitted
+) -> None:
+    """ERROR, then DEBUG, each counted; INFO once found; an ERROR when it goes again.
+
+    Per branch of the clone, outside a sync pass (a PUT's sync, a refresh).
+
+    Mutation: not dropping the branch when found logs its next absence at
+    DEBUG; keying the record on the source alone logs the other branch at
+    DEBUG.
+    """
+    url = "https://git.example.com/org/policy.git"
+    gone = GitPolicyFetcher(tmp_path, "s-gone", _source(url, "gone"))
+    other = GitPolicyFetcher(tmp_path, "s-other", _source(url, "other"))
+
+    with capture_records() as logs:
+        gone._report_missing_branch()
+        gone._report_missing_branch()
+        other._report_missing_branch()
+        gone._report_branch_found()
+        gone._report_branch_found()
+        gone._report_missing_branch()
+
+    assert [
+        (r["level"].name, r["message"])
+        for r in logs.emitted
+        if r["message"].startswith((_MISSING_LINE, "Found target branch"))
+    ] == [
+        ("ERROR", f"{_MISSING_LINE}gone ({url})"),
+        ("DEBUG", f"{_MISSING_LINE}gone ({url})"),
+        ("ERROR", f"{_MISSING_LINE}other ({url})"),
+        ("INFO", f"Found target branch on remote again: gone ({url})"),
+        ("ERROR", f"{_MISSING_LINE}gone ({url})"),
+    ]
+    assert [metric for metric, _ in emitted if metric == _MISSING_METRIC] == [_MISSING_METRIC] * 4
+
+
+def test_a_missing_branch_of_a_source_that_goes_away_logs_an_error_again(tmp_path: Path) -> None:
+    fetcher = GitPolicyFetcher(tmp_path, "s", _source("https://git.example.com/a.git", "gone"))
+    fetcher._report_missing_branch()
+
+    GitPolicyFetcher.forget_source_backoff(fetcher.clone_source_id)
+    with capture_records() as logs:
+        fetcher._report_missing_branch()
+
+    assert _levels(logs.emitted, _MISSING_LINE) == ["ERROR"]
+
+
+def test_a_missing_branch_of_a_required_repository_is_an_error_every_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://git.example.com/required.git"
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [url])
+    fetcher = GitPolicyFetcher(tmp_path, "s", _source(url, "gone"))
+
+    with capture_records() as logs:
+        fetcher._report_missing_branch()
+        fetcher._report_missing_branch()
+
+    assert _levels(logs.emitted, _MISSING_LINE) == ["ERROR", "ERROR"]

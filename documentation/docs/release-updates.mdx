@@ -113,6 +113,29 @@ setting must change at once.
   refuses it as before. A service that writes such a scope again and again now gets 422 instead
   of 201. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
 
+#### One ERROR for a broken scope repository
+
+In scopes mode, a repository that keeps failing no longer logs an ERROR on every attempt. A
+failed clone or fetch (a git error or a timeout) logs its ERROR the first time since the source
+last worked, then DEBUG; the next clone or fetch that succeeds logs
+`Source <url> recovered after <n> failures` at INFO. A branch the remote lacks logs its ERROR
+once, then DEBUG, until a sync finds it again
+(`Found target branch on remote again: <branch> (<url>)`, INFO). A repository in
+[`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
+still logs an ERROR every time, and so do a changed SSH host key, a clone that is too large, a
+refused source and a failure on the server's own side.
+
+**An alert that counts these ERROR lines must move to the metrics:**
+
+| ERROR line | Metric |
+| --- | --- |
+| `Could not clone repo at <url>`, `Could not fetch policy for scope <scope_id>`, `Timed out fetching <url>` | `opal_server.scopes.git_op_failures`, with `reason:git_error` or `reason:timeout` |
+| `Did not find target branch on remote: <branch> (<url>)` | `opal_server.scopes.missing_branches` (new, no tags) |
+
+`git_op_failures` with `reason:git_error` has a new tag, `cause`: `key_rejected`,
+`repo_not_found`, `host_moved` or `other`. Metrics are sent with `OPAL_ENABLE_METRICS=true`
+(see [Monitoring OPAL](/tutorials/monitoring_opal#scope-git-metrics)).
+
 ---
 
 ## OPAL Helm chart 0.1.0

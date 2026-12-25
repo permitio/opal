@@ -971,6 +971,42 @@ def _emit_sources_in_backoff() -> None:
 emit_sources_in_backoff = _emit_sources_in_backoff
 
 
+# What git, or the remote through it, prints for the causes of a failed fetch
+# or clone that _git_error_cause tells apart. Each host words them its own
+# way; these are the words of git itself, GitHub, GitLab and Bitbucket.
+_HOST_MOVED_RE = re.compile(r"\bmoved\b[^\n]*\bhost\b", re.IGNORECASE)
+_KEY_REJECTED_RE = re.compile(
+    r"permission denied \(publickey|authentication failed|could not read (?:username|password)"
+    r"|invalid username or password|returned error: 40[13]\b",
+    re.IGNORECASE,
+)
+_REPO_NOT_FOUND_RE = re.compile(
+    r"repository not found|repository '[^'\n]*' (?:not found|does not exist)"
+    r"|does not appear to be a git repository|project you were looking for could not be found"
+    r"|returned error: 404\b",
+    re.IGNORECASE,
+)
+
+
+def _git_error_cause(err: BaseException) -> str:
+    """Return the ``cause`` tag of a git_op_failures with reason git_error.
+
+    Read from what git printed, credentials redacted: ``host_moved`` (the git
+    host moved its SSH host, as Bitbucket's ``bitbucket.org`` did),
+    ``key_rejected`` (the remote refused the source's SSH key or its
+    credentials), ``repo_not_found`` (no such repository, or none the
+    credentials may read), else ``other``.
+    """
+    text = str(err)
+    if _HOST_MOVED_RE.search(text):
+        return "host_moved"
+    if _KEY_REJECTED_RE.search(text):
+        return "key_rejected"
+    if _REPO_NOT_FOUND_RE.search(text):
+        return "repo_not_found"
+    return "other"
+
+
 # --- hung scope git ops across a restart ----------------------------------------
 #
 # A fetch or clone that runs past SCOPES_GIT_FETCH_TIMEOUT keeps running on its
@@ -4707,6 +4743,16 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: ClassVar[dict[str, int]] = {}
+    # The ids of the sources whose failed clone or fetch was logged at ERROR
+    # since their last success: their next failures are logged at DEBUG
+    # (_failure_log_level), and their next success at INFO. Kept as
+    # fetch_failures is.
+    failures_logged: ClassVar[set[str]] = set()
+    # source id -> the branches of it whose absence from the remote was logged
+    # at ERROR (_report_missing_branch): logged at DEBUG while they stay
+    # missing, and at INFO once a sync finds one there again. Dropped with the
+    # source (forget_source_backoff).
+    missing_branches: ClassVar[dict[str, set[str]]] = {}
     # The ids of the sources whose last clone or fetch was refused because they
     # are on a private address, or redirect to one; kept as fetch_failures is.
     # A source in its backoff is skipped, and still in here.
@@ -4740,6 +4786,9 @@ class GitPolicyFetcher(PolicyFetcher):
         # The start of the failed fetch that stood in for this sync's own, as
         # _should_fetch last found it (_stood_in).
         self._failed_stand_in_at: dt.datetime | None = None
+        # The failed fetch this fetcher raised last whose source had a failure
+        # logged at ERROR already (repeats_logged_failure).
+        self._repeated_failure: BaseException | None = None
         logger.debug(
             "Initializing git fetcher: scope_id={}, url={}, branch={}, source_id={}",
             scope_id,
@@ -4855,6 +4904,36 @@ class GitPolicyFetcher(PolicyFetcher):
             err=repr(err),
         )
         _emit_sources_in_backoff()
+
+    def _is_required_repo(self) -> bool:
+        """Whether readiness waits for this source's repository (SCOPES_READY_REQUIRED_REPOS)."""
+        return self._source.url in opal_server_config.SCOPES_READY_REQUIRED_REPOS
+
+    def _failure_log_level(self) -> str:
+        """Return the level of the log line of a failed clone or fetch of this source.
+
+        ERROR for the source's first failure since its last success, and for
+        every failure of a repository readiness waits for
+        (SCOPES_READY_REQUIRED_REPOS); DEBUG for the others, which
+        opal_server.scopes.git_op_failures counts all the same. A source that
+        keeps failing thus logs one ERROR, then nothing above DEBUG until its
+        next success, which logs one INFO line (_clear_source_backoff). For a
+        timeout and a git error; the failures that need a fix on this server's
+        side or a change of the source's settings (a refused host key, a clone
+        too large, a refused source, a local failure) log at their level every
+        time.
+        """
+        first = self._source_id not in GitPolicyFetcher.failures_logged
+        GitPolicyFetcher.failures_logged.add(self._source_id)
+        return "ERROR" if first or self._is_required_repo() else "DEBUG"
+
+    def repeats_logged_failure(self, error: BaseException) -> bool:
+        """Return whether ``error`` repeats a failure of this source already logged at ERROR.
+
+        ``error`` is what this fetcher's sync raised: sync_scope logs it at
+        DEBUG when this is true (_failure_log_level), at ERROR otherwise.
+        """
+        return error is self._repeated_failure
 
     def _skip_busy(self, err: GitCliBusyError) -> None:
         """Skip the git op while another process's git op holds this clone.
@@ -5000,22 +5079,32 @@ class GitPolicyFetcher(PolicyFetcher):
             sync_pass.cloned_sources.add(self._source_id)
 
     def _clear_source_backoff(self) -> None:
-        """A git op against this source succeeded — drop its failure history."""
-        GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
+        """A git op against this source succeeded — drop its failure history.
+
+        A source that had failed logs one INFO line, with the backoff on or
+        off: after its first failure's ERROR, the line that says it works
+        again (_failure_log_level).
+        """
+        failures = GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
         GitPolicyFetcher.private_sources.discard(self._source_id)
+        GitPolicyFetcher.failures_logged.discard(self._source_id)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
-        if previous is None:
+        if previous is None and failures is None:
             return
         logger.info(
             "Source {url} recovered after {n} failures",
             url=redact_url(self._source.url),
-            n=previous.consecutive_failures,
+            n=max(failures or 0, previous.consecutive_failures if previous is not None else 0),
         )
-        _emit_sources_in_backoff()
+        if previous is not None:
+            _emit_sources_in_backoff()
 
     @staticmethod
     def forget_source_backoff(source_id: str) -> None:
-        """Drop a source's backoff entry when the source itself goes away.
+        """Drop a source's backoff entry and failure history when the source itself goes away.
+
+        Its failures and missing branches already logged at ERROR go too, so
+        a scope that brings the source back logs them at ERROR again.
 
         Called from the purge paths (delete/repoint), never from ``forget_repo``
         — that one is keyed by clone PATH and is also reached mid-sync from the
@@ -5024,6 +5113,8 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         GitPolicyFetcher.fetch_failures.pop(source_id, None)
         GitPolicyFetcher.private_sources.discard(source_id)
+        GitPolicyFetcher.failures_logged.discard(source_id)
+        GitPolicyFetcher.missing_branches.pop(source_id, None)
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
 
@@ -5892,12 +5983,14 @@ class GitPolicyFetcher(PolicyFetcher):
             # as zero failures on the dashboard.
             metrics.increment(
                 "opal_server.scopes.git_op_failures",
-                tags={"op": "fetch", "reason": "git_error"},
+                tags={"op": "fetch", "reason": "git_error", "cause": _git_error_cause(exc)},
             )
             self._record_source_failure(exc)
-            # Re-raised, not swallowed: sync_scope's
-            # per-scope handler logs it with a traceback
-            # today, and that is left exactly as it was.
+            # Re-raised, not swallowed: sync_scope's per-scope
+            # handler logs it, at DEBUG when it repeats a
+            # failure of the source already logged at ERROR.
+            repeated = self._failure_log_level() == "DEBUG"
+            self._repeated_failure = exc if repeated else None
             raise
         else:
             too_large = await self._past_size_limit()
@@ -6002,7 +6095,11 @@ class GitPolicyFetcher(PolicyFetcher):
             self._count_local_failure(op, exc)
 
     def _count_fetch_timeout(self, exc: TimeoutError) -> None:
-        """Count, back off and log a sync's fetch that timed out."""
+        """Count, back off and log a sync's fetch that timed out.
+
+        Logged at ERROR the first time, then at DEBUG until the source works
+        again (_failure_log_level).
+        """
         # Expected when a repo is unreachable: log cleanly
         # (no traceback) and skip, matching the clone path.
         # repos_last_fetched stays stale so the next cycle
@@ -6012,7 +6109,8 @@ class GitPolicyFetcher(PolicyFetcher):
             tags={"op": "fetch", "reason": "timeout"},
         )
         self._record_source_failure(exc)
-        logger.error(
+        logger.log(
+            self._failure_log_level(),
             "Timed out fetching {url}, skipping: {err}",
             url=redact_url(self._source.url),
             err=repr(exc),
@@ -7094,18 +7192,24 @@ class GitPolicyFetcher(PolicyFetcher):
         except CloneTooLargeError as exc:
             await self._refuse_too_large("clone", exc)
         except (GitCliError, TimeoutError) as exc:
-            metrics.increment(
-                "opal_server.scopes.git_op_failures",
-                tags={
-                    "op": "clone",
-                    # The distinction the log line cannot carry: a steady rate of
-                    # timeouts against known-unreachable repos is expected after
-                    # SCOPES_GIT_FETCH_TIMEOUT landed; a git_error is not.
-                    "reason": "timeout" if isinstance(exc, TimeoutError) else "git_error",
-                },
-            )
+            # The distinction the log line cannot carry: a steady rate of
+            # timeouts against known-unreachable repos is expected after
+            # SCOPES_GIT_FETCH_TIMEOUT landed; a git_error is not.
+            if isinstance(exc, TimeoutError):
+                metrics.increment(
+                    "opal_server.scopes.git_op_failures",
+                    tags={"op": "clone", "reason": "timeout"},
+                )
+            else:
+                metrics.increment(
+                    "opal_server.scopes.git_op_failures",
+                    tags={"op": "clone", "reason": "git_error", "cause": _git_error_cause(exc)},
+                )
             self._record_source_failure(exc)
-            logger.error(  # noqa: TRY400  # retried every pass: one line per try
+            # ERROR the first time, then DEBUG until the source works again:
+            # retried every pass, and the metric counts each try.
+            logger.log(
+                self._failure_log_level(),
                 "Could not clone repo at {url}: {err}",
                 url=redact_url(self._source.url),
                 err=repr(exc),
@@ -7434,6 +7538,7 @@ class GitPolicyFetcher(PolicyFetcher):
         if new_revision is None:
             self._report_missing_branch()
             return
+        self._report_branch_found()
 
         # Get the previous commit hash of the target branch
         local_branch = RepoInterface.get_local_branch(repo, self.local_branch_name)
@@ -7508,17 +7613,22 @@ class GitPolicyFetcher(PolicyFetcher):
         metrics.increment("opal_server.policy_repo.history_rewritten", tags={"repo": "scope"})
 
     def _report_missing_branch(self) -> None:
-        """Log that the remote lacks this scope's branch.
+        """Count and log that the remote lacks this scope's branch.
 
-        Log that the remote lacks this scope's branch: in a sync pass once
-        per branch, since every scope naming it reports the same fetch.
+        Count (opal_server.scopes.missing_branches) and log that the remote
+        lacks this scope's branch: in a sync pass once per branch, since
+        every scope naming it reports the same fetch. The line is an ERROR
+        the first time for the clone's branch, then DEBUG until a sync finds
+        the branch on the remote again (_report_branch_found), or the source
+        goes; for a repository readiness waits for
+        (SCOPES_READY_REQUIRED_REPOS), an ERROR every time.
 
         In a pass, only once a fetch or clone of the clone that asked for
         the branch succeeded in it: after one that failed the pass does not
         fetch the clone again, and has not reached the remote, so a branch
         the clone lacks says nothing about the remote. That is logged at
-        DEBUG; the failure was logged where it happened. A branch that
-        cannot be a ref no remote has, and no fetch asks for.
+        DEBUG, and not counted; the failure was logged where it happened. A
+        branch that cannot be a ref no remote has, and no fetch asks for.
         """
         sync_pass = _running_sync_pass()
         if sync_pass is not None:
@@ -7544,8 +7654,31 @@ class GitPolicyFetcher(PolicyFetcher):
                 )
                 return
             sync_pass.missing_branches_logged.add(key)
-        logger.error(
+        metrics.increment("opal_server.scopes.missing_branches")
+        logged = GitPolicyFetcher.missing_branches.setdefault(self._source_id, set())
+        first = self._source.branch not in logged
+        logged.add(self._source.branch)
+        logger.log(
+            "ERROR" if first or self._is_required_repo() else "DEBUG",
             "Did not find target branch on remote: {branch} ({url})",
+            branch=self._source.branch,
+            url=redact_url(self._source.url),
+        )
+
+    def _report_branch_found(self) -> None:
+        """Log at INFO that the remote has this scope's branch again, once it was logged missing.
+
+        Only for a branch _report_missing_branch logged at ERROR for the
+        clone; the next time the branch is missing logs an ERROR again.
+        """
+        logged = GitPolicyFetcher.missing_branches.get(self._source_id)
+        if logged is None or self._source.branch not in logged:
+            return
+        logged.discard(self._source.branch)
+        if not logged:
+            GitPolicyFetcher.missing_branches.pop(self._source_id, None)
+        logger.info(
+            "Found target branch on remote again: {branch} ({url})",
             branch=self._source.branch,
             url=redact_url(self._source.url),
         )

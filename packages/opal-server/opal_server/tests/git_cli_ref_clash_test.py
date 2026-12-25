@@ -443,7 +443,7 @@ async def test_a_second_fetch_that_fails_is_one_failed_fetch(
     await scopes.sync_all()
 
     assert runs.pruned == [False, True]
-    assert git_op_failures(emitted) == [{"op": "fetch", "reason": "git_error"}]
+    assert git_op_failures(emitted) == [{"op": "fetch", "reason": "git_error", "cause": "other"}]
     assert scopes.backed_off
     assert _lines(log, _HEALED_LINE) == []
     assert remote_refs(scopes.clone) == before
