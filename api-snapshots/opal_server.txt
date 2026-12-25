@@ -796,11 +796,15 @@ opal_server.statistics:held_bytes function (stats)
 opal_server.statistics:init_statistics_router function (stats, authenticator)
 opal_server.statistics:logger attribute
 opal_server.ws_refusals module
+opal_server.ws_refusals:LibraryRefusalLimit class (logging.Filter)
+opal_server.ws_refusals:LibraryRefusalLimit.filter function (record)
 opal_server.ws_refusals:PeerRefusals class ()
 opal_server.ws_refusals:PeerRefusals.__init__ function (peer, of_peers)
 opal_server.ws_refusals:PeerRefusals.is_new function (reason)
 opal_server.ws_refusals:PeerRefusals.of_peers attribute
 opal_server.ws_refusals:PeerRefusals.peer attribute
+opal_server.ws_refusals:RPC_CHANNEL_LOGGER_NAME attribute
 opal_server.ws_refusals:current_refusals attribute
 opal_server.ws_refusals:is_new_to function (memory, key, now, seconds)
+opal_server.ws_refusals:limit_library_refusal_lines function ()
 opal_server.ws_refusals:log_refusal function (reason, message, *, level=..., **kwargs)

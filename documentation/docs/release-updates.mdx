@@ -43,8 +43,12 @@ setting must change at once.
   as before. A broadcast that the backbone takes longer than 10 seconds to accept is held too.
   With [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect)
   on, a worker that has not reached the backbone since it started now freezes its publishes as
-  well. The policy watcher's leader pulls the policy repository once after each outage, for the
-  webhooks it missed. A broadcaster that gives up
+  well. Outside scopes mode, the policy watcher's leader now pulls the policy repository once
+  after each outage, for the webhooks it missed, whatever
+  [`OPAL_BROADCAST_RESYNC_ON_RECONNECT`](/getting-started/configuration#opal_broadcast_resync_on_reconnect)
+  is set to. In scopes mode the leader runs one sync pass of every scope after an outage, as in
+  0.10.0: only with `OPAL_BROADCAST_RESYNC_ON_RECONNECT` on, and a source in backoff waits for
+  its delay. A broadcaster that gives up
   ([`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries))
   closes the worker's clients with code 1013, and the worker restarts.
 - **Postgres backbone: 2 connections per worker.** The Postgres pool opens 2 connections, and
@@ -57,20 +61,26 @@ setting must change at once.
   again, as before 0.10 and as for Postgres; 0.10.0 sent it as written. The server warns at
   startup when a Redis password holds a `%`. Redis query parameters other than the `ssl_*` TLS
   options of a `rediss://` URI (such as `socket_timeout` or `max_connections`) have no effect:
-  the server drops them, with a warning that names them.
+  the server drops them, with a warning that names them. The `ssl_*` options take fewer
+  spellings: `ssl_cert_reqs` is `none`, `optional` or `required`, and `ssl_check_hostname` is
+  `true`, `false`, `yes`, `no`, `1` or `0` (0.10.0 took any value of `ssl_check_hostname`, and
+  `off`, `f` or `n` for false), and `ssl_keyfile` without `ssl_certfile` is refused. A URI the
+  broadcaster refuses stops the server at start with exit code 3, as in 0.10.0, after one ERROR
+  without the password: `Cannot start: OPAL_BROADCAST_URI cannot be used: <why>`.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
   outage. A call of a method the server does not have now gets 1008 too, with the reason
   `The requested RPC method is not available.`, and a call that fails on the server gets 1011
-  with the reason `internal error`; 0.10.0 closed both with 1000 and no reason. The client waits before it connects again: a random time of up to a second, twice as
-  long after each failure that follows, at most 30 seconds after a refusal (a 1008 or 1013) and
-  120 seconds after another failure. A failure is a refusal, a failed attempt to connect, or the
-  close of a connection that lasted less than a minute: the client keeps counting across such
-  connections, where 0.10.0 counted again from each connection and reconnected at once after a
-  close that was no refusal. So a server that keeps closing connections soon after they open is
-  tried again after up to 120 seconds. A connection that lasted a minute starts the count again,
-  and after its close the client reconnects at once, unless the server refused it.
+  with the reason `internal error`; 0.10.0 closed both with 1000 and no reason. The client waits
+  before it connects again: a random time of up to a second, twice as long after each failure
+  that follows, at most 30 seconds after a refusal (a 1008 or 1013) and 120 seconds after
+  another failure. A failure is a refusal, a failed attempt to connect, or the close of a
+  connection that lasted less than a minute: the client keeps counting across such connections,
+  where 0.10.0 counted again from each connection and reconnected at once after a close that was
+  no refusal. So a server that keeps closing connections soon after they open is tried again
+  after up to 120 seconds. A connection that lasted a minute starts the count again, and after
+  its close the client reconnects at once, unless the server refused it.
 - **Slow peers.** [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout)
   is now the time a peer may go without acknowledging any message while it has some pending;
   each acknowledgement starts it again. `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` counts each
@@ -98,6 +108,7 @@ setting must change at once.
   | `Broadcaster recovered after a gap; resyncing this worker's clients ...` | `Broadcaster recovered after a gap; resyncing this worker's N clients ...` (WARNING) |
   | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
   | `A pub/sub peer has ... it has not acknowledged ...; closing its connection`, `A pub/sub peer did not acknowledge a message on topic <topic> within N seconds; closing its connection` | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
+  | A `/ws` call the server refuses: only the server's own line | The server's line, then the RPC library's `RPC connection refused (<code>) in method '<method>': '<reason>'. Further such refusals of this token or address for 60 seconds log at DEBUG.` (WARNING once a minute for a token or address, DEBUG between, as the server's own refusal lines; not limited with `WS_RPC_LOGGING=LOGURU`). A message that is not an RPC message gets the library's line alone, without a method and with the reason `a message is not an RPC message` |
   | opal-client: `Trying to connect to Pub/Sub server - <url>`, `Connected to PubSub server <url>` (INFO) | `Connected to <host:port>` (INFO), once connected; the URL's credentials and path are left out |
   | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <host:port> again in Ns` (INFO) |
   | opal-client: `The pub/sub connection to <url> failed (<error>); retrying in Ns.`, and `The server refused the pub/sub connection to <url> (HTTP <status>); retrying in Ns. Check that OPAL_CLIENT_TOKEN is valid ...` | `RPC connection failed (<error type>)`, `RPC connection failed (InvalidStatus, HTTP <status>)` for a refused handshake (WARNING), and `Connecting to <host:port> again in Ns` (INFO) |
@@ -130,7 +141,9 @@ failed clone or fetch (a git error or a timeout) logs its ERROR the first time s
 last worked, then DEBUG; the next clone or fetch that succeeds logs
 `Source <url> recovered after <n> failures` at INFO. A branch the remote lacks logs its ERROR
 once, then DEBUG, until a sync finds it again
-(`Found target branch on remote again: <branch> (<url>)`, INFO). A repository in
+(`Found target branch on remote again: <branch> (<url>)`, INFO). A worker that becomes the
+leader logs its own first failure of each source, and its own first missing branch, at ERROR: a
+source that is still failing logs one more ERROR when the leader changes. A repository in
 [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
 still logs an ERROR every time, and so do a changed SSH host key, a clone that is too large, a
 refused source and a failure on the server's own side.
@@ -155,13 +168,15 @@ refused source and a failure on the server's own side.
   build that fails fails each request that waited for it, and the next request builds again. A
   client that disconnects does not stop the build for the others. Nothing is kept once a build
   ends.
-- **A bundle with a `.manifest` no longer walks the commit's whole tree for each manifest line**,
-  as 0.10.0 did up to twice a line, and `GET /policy` no longer walks it for each path it checks,
-  so a long manifest on a large repository builds faster. The bundles, their order and their log
-  lines are unchanged.
 - **A worker builds at most 4 scope bundles at once**, as it reads the policy repository's clone
   for at most 4 `GET /policy` requests at once; the other requests wait their turn. A request
   whose scope's clone or branch cannot be read gets its answer at once, as before.
+- **Bundles with a `.manifest` build faster on big repositories.** Each line of a `.manifest`,
+  and each path a `GET /policy?path=` request names, used to walk the commit's whole tree, up to
+  twice per line. They now read only the folders on the way to the path, each once per build,
+  and a bundle no longer walks the tree to find out that it has no `.manifest`. A build keeps
+  only the entries of the folders it read: about as much memory as in 0.10.0. The bundles, their
+  order and their log lines are unchanged.
 - **Code that imports the packages.** `get_policy` in `opal_server.policy.bundles.api` takes the
   folders as `paths`, and no longer takes `repo` and `input_paths`: the route reads the clone
   only while it finds which bundle the request wants, and the build reads it on its own.
@@ -226,7 +241,10 @@ refused source and a failure on the server's own side.
 - **websockets 17.4 or later, below 18**, where 0.10.0 took 16.0 or later with no upper bound: the
   range of fastapi-websocket-pubsub 2.0 and fastapi-websocket-rpc 0.2. The images ship 17.4.
 - **tenacity 9.** fastapi-websocket-rpc 0.2 requires tenacity 9 or later, below 10, so an
-  environment that pins tenacity 8 must move it. The images ship 9.2.1.
+  environment that pins tenacity 8 must move it. opal-common and opal-client now state that
+  floor themselves. The images ship 9.2.1.
+- **slowapi 0.1.6 or later.** opal-server now states the floor an install already had: slowapi
+  0.1.5 requires a redis below 4, which the redis-py range leaves out. No install changes.
 - **Dependencies are past published advisories.** The packages require at least these versions:
 
   | Dependency | Version | Advisories |
@@ -331,6 +349,12 @@ refused source and a failure on the server's own side.
   moved to another source mid-sync, not syncing <url>`, where it was `Scope <id> was deleted
   mid-sync, skipping clone`.
 
+- **Scopes: an [`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url) that names a Unix
+  socket (`unix:///path/to/redis.sock`) works again.** 0.10.0 asked redis-py for TCP keepalive on
+  every connection, which its Unix socket connection does not take, so each scope store command
+  failed with a TypeError. Connections over TCP keep their 5-second command and connect timeouts
+  and their keepalive, now from redis-py's own defaults.
+
 - **`GET /statistics` lists a quiet worker's clients again once the worker is heard.** With
   [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled), 0.10.0
   dropped the clients of a worker not heard from within
@@ -338,13 +362,19 @@ refused source and a failure on the server's own side.
   and listed them again only when they connected again, also when the worker had only been quiet,
   during a broadcaster outage for example. A worker that hears again a worker it dropped now
   sends the records of its own clients again, spread out, and so does a worker whose keepalives
-  were that timeout or more apart. During a rolling upgrade from 0.9, a 0.9 worker lists such a
-  client once more each time its records are sent again, up to
+  were that timeout or more apart. A worker whose own event loop was held up no longer drops the
+  workers whose keepalives waited for it meanwhile: it counts the time since it heard a worker
+  up to when its check was due, not to when the check ran. During a rolling upgrade from 0.9, a
+  0.9 worker lists such a client once more each time its records are sent again, up to
   [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client)
   records, also after the client disconnects, until that worker is upgraded. See
   [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
+
+- **The HTTP fetcher and the server's fetch of an external data config look up the environment's
+  proxy off the event loop.** The lookup reads `~/.netrc` (or the file `NETRC` names) for the
+  proxy's credentials, and ran on the event loop for every fetch and every redirect.
 
 #### Thanks
 
