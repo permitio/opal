@@ -17,17 +17,17 @@ OPAL-server can scale out both in number of worker processes per server and acro
 
 ### Broadcaster Module
 
-Support for multiple backbone solutions is provided by the Permit's port of the [Python Broadcaster package](https://pypi.org/project/permit-broadcaster/). opal-server installs it with its Postgres and Kafka backends; Apache Pulsar also needs the `pulsar-client` package, which neither `pip install opal-server` nor the official images install. Install the `pulsar` extra next to opal-server:
+Support for multiple backbone solutions is provided by the Permit's port of the [Python Broadcaster package](https://pypi.org/project/permit-broadcaster/). opal-server installs it with its Postgres and Kafka backends; Apache Pulsar also needs the `pulsar-client` package, which neither `pip install opal-server` nor the official images install. Install the `pulsar` extra next to opal-server, at the version of permit-broadcaster that your opal-server pins (0.3.0 for opal-server 0.10.1). At another version pip replaces opal-server's permit-broadcaster with one that opal-server's pub/sub library does not support.
 
 ```bash
-pip install 'permit-broadcaster[pulsar]==0.2.7'
+pip install 'permit-broadcaster[pulsar]==0.3.0'
 ```
 
 With the official image, install it in an image built on it (the image runs as the user `opal`, which installs packages in its home):
 
 ```Dockerfile
 FROM permitio/opal-server:latest
-RUN pip install --user --no-cache-dir 'permit-broadcaster[pulsar]==0.2.7'
+RUN pip install --user --no-cache-dir 'permit-broadcaster[pulsar]==0.3.0'
 ```
 
 ## Setting Up OPAL-server with Apache Pulsar

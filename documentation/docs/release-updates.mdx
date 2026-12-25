@@ -61,10 +61,14 @@ setting must change at once.
 - **Close codes.** The server closes a `/ws` peer with 1008 and a reason when it refuses the
   peer (a topic it may not use, too many topics, too much data in a publish), with 1013 when the
   peer falls behind or the broadcaster gave up, and with 1012 for the resync after a backbone
-  outage. The client waits a random time of up to a second after a 1008 or 1013, twice as long
-  after each refusal that follows, 30 seconds at most; it waits up to 120 seconds after failed
-  attempts to connect, and reconnects at once after another close of a connection that lasted a
-  minute.
+  outage. The client waits before it connects again: a random time of up to a second, twice as
+  long after each failure that follows, at most 30 seconds after a refusal (a 1008 or 1013) and
+  120 seconds after another failure. A failure is a refusal, a failed attempt to connect, or the
+  close of a connection that lasted less than a minute: the client keeps counting across such
+  connections, where 0.10.0 counted again from each connection and reconnected at once after a
+  close that was no refusal. So a server that keeps closing connections soon after they open is
+  tried again after up to 120 seconds. A connection that lasted a minute starts the count again,
+  and after its close the client reconnects at once, unless the server refused it.
 - **Slow peers.** [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout)
   is now the time a peer may go without acknowledging any message while it has some pending;
   each acknowledgement starts it again. `OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES` counts each
@@ -83,16 +87,18 @@ setting must change at once.
   | Before (0.10.0) | Since 0.10.1 |
   | --- | --- |
   | `Broadcaster listener connected to channel`, `Broadcaster listener subscribed to channel ... again after` | `Broadcast reader subscribed` (INFO), with `again after Ns without a subscription` after a gap |
-  | `Broadcaster listener error (attempt N)` | `Broadcast connection lost` and `Broadcast connection failed` (WARNING) |
-  | `Broadcaster gave up reconnecting` | `Broadcast reader gave up after N failed attempts` (ERROR) |
-  | `Broadcast to backbone failed (...); buffered for replay` | `Broadcasting failed (...). Holding N broadcasts, dropped N` (WARNING at the first failure of an outage, INFO after); broadcasts made once the outage is known are held without a line |
-  | `Broadcast replay buffer full` | `Dropping broadcasts that do not fit in the buffer, oldest first` (WARNING, once an outage) |
-  | `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
-  | A broadcast the backbone refused | `The broker refused a broadcast on <topics> of <size> bytes (<error>). Dropped` (WARNING) |
+  | `Broadcaster listener error (attempt N)` (ERROR), `Broadcast subscriber ended ...` (WARNING) | `Broadcast connection failed (<error type>)` and `Broadcast connection lost (<cause>). Reconnecting` (WARNING), then `Connecting to the broker again in Ns` (INFO) |
+  | `Broadcaster reconnect exhausted after N attempts; giving up so the worker can restart` (ERROR), and `Restarting the worker in Ns` (INFO) | `Broadcast reader gave up after N failed attempts` (ERROR). OPAL's `Broadcaster gave up reconnecting to the backbone; restarting this worker` (ERROR) follows it, as before, and the worker restarts at once |
+  | `Broadcast to backbone failed (...); buffered for replay` (WARNING) | `Broadcasting failed (...). Holding N broadcasts, dropped N` (WARNING at the first failure of an outage, INFO after); broadcasts made once the outage is known are held without a line |
+  | `Broadcast replay buffer full` (INFO) | `Dropping broadcasts that do not fit in the buffer, oldest first` (WARNING, once an outage) |
+  | `Replaying N buffered broadcast(s)`, `Replayed N of N buffered broadcasts` | `Sent N held broadcasts, dropped N` (INFO) |
+  | `Dropped a broadcast on topic ...` and `Dropped a buffered broadcast on topic ...` (WARNING), and on Postgres `Dropped a broadcast on topic ... unsent: Postgres's NOTIFY takes less than 8000 bytes` (ERROR) | `The broker refused a broadcast on <topics> of <size> bytes (<error type>). Dropped` (WARNING) |
+  | `Broadcaster recovered after a gap; resyncing this worker's clients ...` | `Broadcaster recovered after a gap; resyncing this worker's N clients ...` (WARNING) |
   | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
-  | A slow peer's warning | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
-  | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <server> again in Ns` (INFO) |
-  | opal-client: `The pub/sub connection to <url> failed (<error>); retrying in Ns.`, and `The server refused the pub/sub connection to <url> (HTTP <status>); retrying in Ns. Check that OPAL_CLIENT_TOKEN is valid ...` | `RPC connection failed (<error type>)`, `RPC connection failed (InvalidStatus, HTTP <status>)` for a refused handshake (WARNING), and `Connecting to <server> again in Ns` (INFO) |
+  | `A pub/sub peer has ... it has not acknowledged ...; closing its connection`, `A pub/sub peer did not acknowledge a message on topic <topic> within N seconds; closing its connection` | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
+  | opal-client: `Trying to connect to Pub/Sub server - <url>`, `Connected to PubSub server <url>` (INFO) | `Connected to <host:port>` (INFO), once connected; the URL's credentials and path are left out |
+  | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <host:port> again in Ns` (INFO) |
+  | opal-client: `The pub/sub connection to <url> failed (<error>); retrying in Ns.`, and `The server refused the pub/sub connection to <url> (HTTP <status>); retrying in Ns. Check that OPAL_CLIENT_TOKEN is valid ...` | `RPC connection failed (<error type>)`, `RPC connection failed (InvalidStatus, HTTP <status>)` for a refused handshake (WARNING), and `Connecting to <host:port> again in Ns` (INFO) |
   | opal-client: `RPC Error` (ERROR, with a traceback) for a connect callback that failed | `RPC connection failed (<error type>) at <file>:<line>` (WARNING, no traceback) |
 
 - **Code that imports the packages.** `opal_server.pubsub_resilience` and
@@ -147,6 +153,10 @@ refused source and a failure on the server's own side.
   build that fails fails each request that waited for it, and the next request builds again. A
   client that disconnects does not stop the build for the others. Nothing is kept once a build
   ends.
+- **A bundle with a `.manifest` no longer walks the commit's whole tree for each manifest line**,
+  as 0.10.0 did up to twice a line, and `GET /policy` no longer walks it for each path it checks,
+  so a long manifest on a large repository builds faster. The bundles, their order and their log
+  lines are unchanged.
 - **A worker builds at most 4 scope bundles at once**, as it reads the policy repository's clone
   for at most 4 `GET /policy` requests at once; the other requests wait their turn. A request
   whose scope's clone or branch cannot be read gets its answer at once, as before.
@@ -201,6 +211,28 @@ refused source and a failure on the server's own side.
   release downloads every file back from PyPI and checks that its bytes are the ones it built and
   tested. See [The packages](/overview/security#the-packages).
 
+#### Dependencies
+
+- **The pub/sub libraries.** All three packages require fastapi-websocket-pubsub 2.0 or later,
+  below 3, and fastapi-websocket-rpc 0.2 or later, below 0.3, where 0.10.0 took 1.0.1 and 0.1.29;
+  opal-server pins permit-broadcaster 0.3.0, where 0.10.0 pinned 0.2.7. A backend you install
+  beside it, such as Apache Pulsar's, must be of that version: see
+  [Run OPAL with Apache Pulsar](/tutorials/run_opal_with_pulsar).
+- **redis-py 8.2 or later.** opal-server requires redis-py 8.2 or later, below 9, where 0.10.0
+  took 6.1 or later: the Redis backend of permit-broadcaster 0.3 needs it. An opal-server
+  installed from PyPI beside your own code moves your redis-py with it. The images ship 8.2.1.
+- **websockets 17.4 or later, below 18**, where 0.10.0 took 16.0 or later with no upper bound: the
+  range of fastapi-websocket-pubsub 2.0 and fastapi-websocket-rpc 0.2. The images ship 17.4.
+- **tenacity 9.** fastapi-websocket-rpc 0.2 requires tenacity 9 or later, below 10, so an
+  environment that pins tenacity 8 must move it. The images ship 9.2.1.
+- **Dependencies are past published advisories.** The packages require at least these versions:
+
+  | Dependency | Version | Advisories |
+  | --- | --- | --- |
+  | FastAPI | 0.163.2 | CVE-2026-155328 |
+  | pydantic | 2.14.2 | CVE-2026-133424, CVE-2026-133426, CVE-2026-133428, CVE-2026-133429 |
+  | urllib3 | 2.8.1 | CVE-2026-141412, CVE-2026-141413, CVE-2026-141414, CVE-2026-141415 |
+
 #### Added
 
 - **opal-client warns of very large data from any fetch provider**
@@ -240,8 +272,10 @@ refused source and a failure on the server's own side.
   the policy store and reports the entry saved, with `not_modified: true`. Each entry turns it on
   for itself. The client fetches in full again after a failed fetch or save, after another update
   writes over the entry's data, after it loads all data sources again or refills a store that
-  restarted, and when OPA's instance id changed, so a `304` never leaves old or missing data in
-  OPA. A `PUT` and a `PATCH` from one url keep their own validators. Servers of any version pass
+  restarted, and when OPA's instance id changed, so a `304` does not leave old or missing data
+  where the client's data updates wrote. Data that they did not write, such as the data files of
+  the policy bundle, is not noticed when it lands on the entry's path. A `PUT` and a `PATCH` from
+  one url keep their own validators. Servers of any version pass
   the setting on, and with it off the requests, the writes and the update reports are as before.
   See [Skipping unchanged data](/getting-started/running-opal/run-opal-server/data-sources#skipping-unchanged-data-conditional-requests)
   and [`OPAL_DATA_UPDATER_CONDITIONAL_FETCH_MAX_AGE_SECONDS`](/getting-started/configuration#opal_data_updater_conditional_fetch_max_age_seconds).
@@ -276,6 +310,15 @@ refused source and a failure on the server's own side.
   gets a WARNING that says the client is not ready until a data update is saved, and what to set.
   See [Cedar data](/tutorials/cedar#data).
 
+- **An entry of an earlier data update no longer writes its older data over a later update.** An
+  update can hold several entries, and the client gave an entry its place in the order of updates
+  only when it reached that entry, so a later update could write a path first, and the earlier
+  update's entry then wrote its older data over it. Each entry now takes its place when its update
+  comes. Newer data saved before the entry's turn is put into what the entry writes, and an entry
+  that newer data replaced whole is neither fetched nor written: its report has `fetched: false`,
+  `saved: true` and no `hash`. See
+  [Data update callbacks](/tutorials/healthcheck_policy_and_update_callbacks#callbacks).
+
 - **Scopes: a sync of a scope deleted or moved while it waited leaves the old clone alone.** A
   sync that read the scope before a delete or a repoint, and got the clone's lock only after
   that change's purge, fetched the clone if it was still on disk and kept a lock for it that
@@ -294,7 +337,9 @@ refused source and a failure on the server's own side.
   during a broadcaster outage for example. A worker that hears again a worker it dropped now
   sends the records of its own clients again, spread out, and so does a worker whose keepalives
   were that timeout or more apart. During a rolling upgrade from 0.9, a 0.9 worker lists such a
-  client twice until it is upgraded. See
+  client once more each time its records are sent again, up to
+  [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client)
+  records, also after the client disconnects, until that worker is upgraded. See
   [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
 - **`GET /statistics` no longer lists a client that disconnected while a starting worker's list
   of clients was on its way.** The starting worker listed it until it restarted.
