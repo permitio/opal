@@ -756,6 +756,7 @@ class OpalServer:
             stats=self.opal_statistics is not None,
             scopes=bool(opal_server_config.SCOPES),
         )
+        self._backbone_reading_since = time.monotonic()
         await context.__aenter__()
         self.health.backbone_subscribed = True
 
@@ -765,13 +766,36 @@ class OpalServer:
         It gives up after ``BROADCAST_RECONNECT_MAX_RETRIES`` failed attempts in a row (0, the
         default, never gives up). Its reader then ends, which closes every client with 1013,
         and nothing reads the backbone on this worker any more: a new worker starts over.
+
+        The new worker counts its attempts from 0 and makes the first at once, so with few
+        retries and the backbone down, restarting at once restarted each worker several times
+        a second. A worker that began reading the backbone less than
+        ``BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`` ago waits out the rest first: at most one
+        restart per worker per maximum backoff. One that read it longer restarts at once.
         """
         broadcaster = self.pubsub.broadcaster
         if broadcaster is None:
             return
+        self._backbone_reading_since = time.monotonic()
+        restarting = False
 
         async def _on_broadcaster_give_up() -> None:
+            nonlocal restarting
+            if restarting:
+                return
+            restarting = True
             logger.error("Broadcaster gave up reconnecting to the backbone; restarting this worker")
+            interval = opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS
+            wait = interval - (time.monotonic() - self._backbone_reading_since)
+            if wait > 0:
+                logger.info(
+                    "Restarting the worker in {wait:.1f}s: while the backbone is down, "
+                    "a worker restarts at most once every {interval:g}s "
+                    "(OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)",
+                    wait=wait,
+                    interval=interval,
+                )
+                await asyncio.sleep(wait)
             self._graceful_shutdown()
 
         broadcaster.on_give_up(_on_broadcaster_give_up)

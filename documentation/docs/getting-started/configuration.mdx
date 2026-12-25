@@ -966,7 +966,7 @@ No effect since 0.10.1: the broadcaster always reconnects to the backbone, and k
 
 Default: `0`
 
-Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts; a subscription that comes up starts the count, and the backoff, over.
+Failed attempts in a row to reach the backbone before the broadcaster gives up (`0` = retry forever). The worker then closes its clients with code 1013 and restarts. An attempt that fails to connect or subscribe counts; a subscription that comes up starts the count, and the backoff, over. A worker restarts no sooner than [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) after it began reading the backbone: one that gives up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
 
 #### OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS
 

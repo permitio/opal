@@ -293,6 +293,7 @@ async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
     """
     shutdowns: list[int] = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", 0.0)
     backbone = SharedBackbone()
     backbone.fault()
     broadcaster = EventBroadcaster(
@@ -310,6 +311,53 @@ async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
     async with broadcaster.get_listening_context():
         await until(lambda: shutdowns)
     assert shutdowns == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_gives_up_soon_after_it_started_waits_out_the_backoff(
+    scopes_server: OpalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that gives up at once restarts only after the maximum backoff.
+
+    With the backbone down and one retry, a new worker gives up at once. It restarts once
+    BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS have passed since it began reading, and stays
+    alive meanwhile, so gunicorn does not restart it several times a second.
+    """
+    interval = 0.5
+    shutdowns: list[float] = []
+    monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1.0))
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS", interval)
+    lines: list[str] = []
+    sink = logger.add(lambda m: lines.append(m.record["message"]), level="INFO")
+    backbone = SharedBackbone()
+    backbone.fault()
+    broadcaster = EventBroadcaster(
+        "memory://",
+        scopes_server.pubsub.notifier,
+        channel=CHANNEL,
+        broadcast_type=backbone.factory,
+        max_retries=1,
+        backoff_min=0.01,
+        backoff_max=0.02,
+        operation_timeout=1.0,
+    )
+    scopes_server.pubsub.broadcaster = broadcaster
+    try:
+        started = time.monotonic()
+        scopes_server._wire_broadcaster_give_up()
+        async with broadcaster.get_listening_context():
+            await until(lambda: any(x.startswith("Restarting the worker in") for x in lines))
+            assert shutdowns == []
+            assert broadcaster.is_healthy
+            await until(lambda: shutdowns)
+            waited = time.monotonic() - started
+    finally:
+        logger.remove(sink)
+    assert waited >= interval
+    assert shutdowns == [1.0]
+    assert (
+        lines.count("Broadcaster gave up reconnecting to the backbone; restarting this worker") == 1
+    )
 
 
 def test_live_names_every_failure(scopes: OpalServer) -> None:

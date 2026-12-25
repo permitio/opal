@@ -78,7 +78,9 @@ class OpalServerConfig(Confi):
         0,
         description="Failed attempts in a row to reach the backbone before the broadcaster "
         "gives up: the worker then closes its clients with code 1013 and restarts (0 = "
-        "retry forever).",
+        "retry forever). A worker restarts no sooner than "
+        "BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS after it began reading the backbone, so "
+        "while the backbone is down it restarts at most once in that time.",
     )
     BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
