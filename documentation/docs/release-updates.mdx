@@ -32,7 +32,7 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 OPAL now runs on fastapi-websocket-pubsub 2.0, fastapi-websocket-rpc 0.2 and permit-broadcaster
 0.3, which reconnect to the backbone, hold broadcasts during an outage and back clients off
 after a refusal. OPAL's own code for these is gone. The wire format is unchanged: opal-client
-0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server. No
+0.8, 0.9 and 0.10.0 work against a 0.10.1 server, and a 0.10.1 client against a 0.10.0 server. No
 setting must change at once.
 
 - **Broker outages.** A worker that loses the backbone, or cannot reach it when it starts,
@@ -101,39 +101,6 @@ setting must change at once.
   removed. A call that the server does not answer in time raises `TimeoutError`, not
   `RpcChannelClosedException`.
 
----
-
-## OPAL Helm chart 0.1.0
-
-[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
-Server and Client **0.10.0** images by digest. For a new deployment, follow the
-[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
-the release namespace before starting both components. If you need a client token,
-[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
-
-- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
-  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
-  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
-- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
-  of type `client`. Keep the private key on the server.
-
-The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
-OPAL authentication does not protect the OPA API. Restrict network access to that port and
-[configure OPA authorization][chart-auth] separately.
-
-**Upgrading from chart 0.0.30?** Schedule downtime and follow the
-[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
-overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
-PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
-broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
-and confirm a policy change reaches the client.
-
-[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
-[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
-
----
-
-## OPAL - 0.10.1
 
 #### cedar-agent 0.3.0
 
@@ -164,6 +131,36 @@ and confirm a policy change reaches the client.
   `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
 - **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
   with that id. It read the agent's answer as OPA's, and always returned `None`.
+
+---
+
+## OPAL Helm chart 0.1.0
+
+[Chart 0.1.0](https://github.com/permitio/opal-helm-chart/releases/tag/0.1.0) pins the OPAL
+Server and Client **0.10.0** images by digest. For a new deployment, follow the
+[Kubernetes installation guide](/tutorials/helm-chart-for-kubernetes). Create both Secrets in
+the release namespace before starting both components. If you need a client token,
+[start the server first](/tutorials/helm-chart-for-kubernetes#get-the-first-client-token).
+
+- `opal-server-auth` holds `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and a random
+  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of at least 16 characters, even when polling Git. If the
+  server issues tokens via `POST /token`, keep `OPAL_AUTH_MASTER_TOKEN` in this Secret only.
+- `opal-client-auth` holds the same `OPAL_AUTH_PUBLIC_KEY` and an unexpired `OPAL_CLIENT_TOKEN`
+  of type `client`. Keep the private key on the server.
+
+The chart sets the embedded OPA listener to `0.0.0.0:8181` so the client Service can reach it.
+OPAL authentication does not protect the OPA API. Restrict network access to that port and
+[configure OPA authorization][chart-auth] separately.
+
+**Upgrading from chart 0.0.30?** Schedule downtime and follow the
+[migration and rollback guide][chart-migration]. Record the deployed Helm revision, save your
+overrides securely and prepare a fresh values file without `--reuse-values`. The built-in
+PostgreSQL 19 instance starts with an empty volume. A Helm rollback cannot recover the old
+broadcast data. Before resuming traffic, run `helm test`, verify an allow and a deny decision,
+and confirm a policy change reaches the client.
+
+[chart-auth]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/authorization.md
+[chart-migration]: https://github.com/permitio/opal-helm-chart/blob/0.1.0/docs/migration-0.1.0.md
 
 ---
 
