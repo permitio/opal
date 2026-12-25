@@ -3,7 +3,10 @@
 The clients of a worker miss the other workers' publishes during a gap. Once the backbone is
 back and the broadcaster sent what it held, the worker closes each client with code 1012
 and no reason, as before (``OPAL_BROADCAST_RESYNC_ON_RECONNECT``, on by default): a client
-connects again and fetches its policy and data. A peer that leaves with messages it did not
+connects again and fetches its policy and data, once for an outage, also one that flaps. A
+publish made during the gap reaches the other workers once the backbone is back, as the
+broadcaster held it; with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on, the server's publishes
+freeze instead, but only with the resync on. A peer that leaves with messages it did not
 acknowledge is counted.
 """
 
@@ -127,3 +130,91 @@ async def test_a_peer_that_leaves_with_messages_unacknowledged_is_counted_once(
     [line] = starting_with(logs.emitted, "Pub/sub peer")
     assert line["level"].name == "INFO"
     assert "left with 3 messages unacknowledged" in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_outage_that_flaps_before_it_settles_resyncs_the_clients_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backbone comes back and goes again within the settle time: one resync, after it."""
+    settle = 0.3
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", settle)
+    backbone = SharedBackbone()
+    pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host, _client(host) as peer:
+            await _wait_for(lambda: broadcaster.is_connected)
+            for _ in range(2):
+                backbone.fault()
+                await _wait_for(lambda: broadcaster.in_gap)
+                backbone.recover()
+                await _wait_for(lambda: broadcaster.is_connected)
+            await asyncio.wait_for(peer.wait_closed(), TIMEOUT)
+            await asyncio.sleep(settle * 2)
+    assert (peer.close_code, peer.close_reason) == (1012, "")
+    assert len(starting_with(logs.emitted, "Resynced this worker's clients")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "max_bytes", [0, 1_000_000], ids=["buffer bounded by size only", "buffer bounded by bytes"]
+)
+async def test_a_publish_in_an_outage_reaches_the_other_worker_once_the_backbone_is_back(
+    monkeypatch: pytest.MonkeyPatch, max_bytes: int
+) -> None:
+    """The broadcaster holds it, also with ``OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES=0``.
+
+    That 0 bounds the buffer by ``OPAL_BROADCAST_REPLAY_BUFFER_SIZE`` only, where the
+    library's own 0 turns the buffer off. The freeze is off: it would drop the publish.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_FREEZE_ON_DISCONNECT", False)
+    backbone = SharedBackbone()
+    publisher, other = _worker(backbone), _worker(backbone)
+    sender, receiver = publisher.broadcaster, other.broadcaster
+    assert sender is not None
+    assert receiver is not None
+    received: list[object] = []
+
+    async def record(_subscription: object, data: object) -> None:
+        received.append(data)
+
+    await other.notifier.subscribe("other-worker-clients", [A_DATA], record)
+    async with sender.get_listening_context(), receiver.get_listening_context():
+        await _wait_for(lambda: backbone.subscriber_count() == 2)
+        await publisher.endpoint.publish([A_DATA], {"update": 1})
+        await _wait_for(lambda: len(received) == 1)
+        backbone.fault()
+        await _wait_for(lambda: sender.in_gap and receiver.in_gap)
+        await publisher.endpoint.publish([A_DATA], {"update": 2})
+        backbone.recover()
+        await _wait_for(lambda: len(received) == 2)
+    assert received == [{"update": 1}, {"update": 2}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resync", [True, False], ids=["resync on", "resync off"])
+async def test_publishes_freeze_in_a_gap_only_with_the_resync_on(
+    monkeypatch: pytest.MonkeyPatch, *, resync: bool
+) -> None:
+    """A frozen publish is dropped, and the resync is what recovers it.
+
+    So with ``OPAL_BROADCAST_FREEZE_ON_DISCONNECT`` on and the resync off, publishes do not
+    freeze, and a WARNING at start says so.
+    """
+    monkeypatch.setattr(opal_server_config, "BROADCAST_FREEZE_ON_DISCONNECT", True)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", resync)
+    backbone = SharedBackbone()
+    with capture_records() as logs:
+        pubsub = _worker(backbone)
+    broadcaster = pubsub.broadcaster
+    assert broadcaster is not None
+    async with broadcaster.get_listening_context():
+        await _wait_for(lambda: broadcaster.is_connected)
+        backbone.fault()
+        await _wait_for(lambda: broadcaster.in_gap)
+        assert pubsub.endpoint.would_freeze([A_DATA]) is resync
+    warnings = starting_with(logs.emitted, "BROADCAST_FREEZE_ON_DISCONNECT is enabled")
+    assert [line["level"].name for line in warnings] == ([] if resync else ["WARNING"])

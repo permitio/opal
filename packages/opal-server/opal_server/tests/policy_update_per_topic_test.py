@@ -32,6 +32,7 @@ gets what reached the backbone, as that worker's reader hands it on.
 """
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -309,6 +310,11 @@ def _loaded_in_order(
     return loaded
 
 
+def _refused_broadcasts(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The pub/sub library's line for each broadcast the backbone refused, which it dropped."""
+    return [r.getMessage() for r in caplog.records if "refused a broadcast" in r.getMessage()]
+
+
 async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
     publisher = ServerSideTopicPublisher(worker.endpoint)
     await publish_changed_directories(old, new, publisher, [".rego"])
@@ -319,15 +325,15 @@ async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
 
 @pytest.mark.asyncio
 async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
-    tmp_path: Path, backbone: PgLikeBackbone
+    tmp_path: Path, backbone: PgLikeBackbone, caplog: pytest.LogCaptureFixture
 ) -> None:
     old, new = _push(tmp_path / "repo", MANY)
-    with capture_records() as logs:
-        await _publish(_worker(backbone), old, new)
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
+    await _publish(_worker(backbone), old, new)
 
     topics = sorted(topic for note in backbone.published for topic in note["topics"])
     assert topics == sorted(f"policy:{d}" for d in _changed_directories(MANY))
-    assert starting_with(logs.emitted, "Dropped a broadcast") == []
+    assert _refused_broadcasts(caplog) == []
 
 
 @pytest.mark.asyncio
@@ -605,6 +611,7 @@ async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_w
     backbone: PgLikeBackbone,
     monkeypatch: pytest.MonkeyPatch,
     client_kind: _ClientKind,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     source = GitPolicyScopeSource(
         source_type="git",
@@ -615,14 +622,14 @@ async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_w
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", SCOPE_ID)
     client = client_kind(".")
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, _worker(backbone).endpoint)
+    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
 
-    with capture_records() as logs:
-        # As the fetcher calls it at a first sync, through PolicyFetcherCallbacks.
-        await cast(PolicyFetcherCallbacks, callbacks).on_update(None, new.hexsha)
+    # As the fetcher calls it at a first sync, through PolicyFetcherCallbacks.
+    await cast(PolicyFetcherCallbacks, callbacks).on_update(None, new.hexsha)
     await client.get_broadcasts(backbone)
 
     topics = sorted(topic for note in backbone.published for topic in note["topics"])
     directories = _changed_directories(MANY)
     assert topics == sorted(f"{SCOPE_ID}:policy:{d}" for d in directories)
-    assert starting_with(logs.emitted, "Dropped a broadcast") == []
+    assert _refused_broadcasts(caplog) == []
     assert client.fetches == [["."]]

@@ -59,7 +59,12 @@ from opal_server.publisher import (
     redis_uri_for_the_broadcaster,
     warn_on_unescaped_percent_in_uri,
 )
-from opal_server.ws_refusals import PeerRefusals, current_refusals, log_refusal
+from opal_server.ws_refusals import (
+    PeerRefusals,
+    current_refusals,
+    limit_library_refusal_lines,
+    log_refusal,
+)
 from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
@@ -1089,6 +1094,7 @@ class PubSub:
         self.worker_id = uuid4().hex
         # See PeerRefusals.of_peers: this worker's connections share it.
         self._refusals_of_peers: dict[tuple[str, str], float] = {}
+        limit_library_refusal_lines()
         # Pub/Sub Internals
         authenticator = WebsocketPeerAuthenticator(signer)
         self.notifier = _PeerNotifier(
@@ -1157,7 +1163,8 @@ class PubSub:
         """The broadcaster for ``broadcaster_uri``; None without one.
 
         Raises:
-            ValueError: no backend takes the URI.
+            ValueError: no backend takes the URI, or its backend refuses it. The message
+                names OPAL_BROADCAST_URI, and never holds the URI's password.
             ImportError: the driver of the URI's backend is not installed.
         """
         if broadcaster_uri is None:
@@ -1170,18 +1177,23 @@ class PubSub:
             )
         logger.info("Initializing broadcaster for server<->server communication")
         buffer_max_bytes = opal_server_config.BROADCAST_REPLAY_BUFFER_MAX_BYTES
-        return EventBroadcaster(
-            redis_uri_for_the_broadcaster(broadcaster_uri),
-            self.notifier,
-            channel=opal_server_config.BROADCAST_CHANNEL_NAME,
-            max_retries=opal_server_config.BROADCAST_RECONNECT_MAX_RETRIES,
-            backoff_min=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS,
-            backoff_max=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
-            settle_seconds=max(opal_server_config.BROADCAST_RESYNC_SETTLE_SECONDS, 0.0),
-            buffer_size=opal_server_config.BROADCAST_REPLAY_BUFFER_SIZE,
-            # 0 bounds the buffer by its size only, where the library's 0 turns it off.
-            buffer_max_bytes=buffer_max_bytes if buffer_max_bytes > 0 else sys.maxsize,
-        )
+        try:
+            return EventBroadcaster(
+                redis_uri_for_the_broadcaster(broadcaster_uri),
+                self.notifier,
+                channel=opal_server_config.BROADCAST_CHANNEL_NAME,
+                max_retries=opal_server_config.BROADCAST_RECONNECT_MAX_RETRIES,
+                backoff_min=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS,
+                backoff_max=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
+                settle_seconds=max(opal_server_config.BROADCAST_RESYNC_SETTLE_SECONDS, 0.0),
+                buffer_size=opal_server_config.BROADCAST_REPLAY_BUFFER_SIZE,
+                # 0 bounds the buffer by its size only, where the library's 0 turns it off.
+                buffer_max_bytes=buffer_max_bytes if buffer_max_bytes > 0 else sys.maxsize,
+            )
+        except ValueError as error:
+            # The broadcaster's message names no setting ("the Redis URL"), and no password.
+            msg = f"OPAL_BROADCAST_URI cannot be used: {error}"
+            raise ValueError(msg) from error
 
     def _freeze_on_disconnect(self) -> bool:
         """Whether the endpoint freezes client-facing publishes during a backbone gap.

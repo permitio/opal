@@ -3,7 +3,8 @@
 A refusal is a WARNING (an ERROR for a token that is not valid, and for an update too big for the
 backbone) that says what was refused and what to change. It comes once a minute for a reason and a
 token, or an address when there is no valid token: each refusal ends the connection, and a refused
-client may connect again many times a second. The refusals between log at DEBUG.
+client may connect again many times a second. The refusals between log at DEBUG. The RPC
+library's own line for each connection it closes with a refusal is limited the same way.
 """
 
 import asyncio
@@ -38,6 +39,7 @@ from websockets.typing import Origin
 PURGE_CHANNEL = opal_server_config.SCOPES_PURGE_CHANNEL
 PERMITTED = {"peer_type": "datasource", "permitted_topics": ["policy_data", PURGE_CHANNEL]}
 DATASOURCE = {"peer_type": "datasource"}
+LIBRARY_REFUSAL = "RPC connection refused"
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +78,11 @@ async def _refused(peer: ClientConnection, method: str, topics: list[str]) -> No
     assert peer.close_code == 1008
 
 
+def _library_levels(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The level of each line the RPC library logged for a connection it refused."""
+    return [r.levelname for r in caplog.records if r.getMessage().startswith(LIBRARY_REFUSAL)]
+
+
 def _levels(logs: CapturedRecords) -> list[str]:
     """The level of each refusal that the server's own modules logged."""
     modules = ("opal_server.pubsub", "opal_server.data.data_update_publisher")
@@ -105,7 +112,11 @@ async def test_a_client_that_connects_again_at_once_logs_one_warning_a_minute(
     clock: ManualClock,
     refused: Refused,
 ) -> None:
-    """As a 0.9 client does. Another token's refusal is a WARNING of its own."""
+    """As a 0.9 client does. Another token's refusal is a WARNING of its own.
+
+    The RPC library's line for each of those connections is limited the same way.
+    """
+    caplog.set_level(logging.DEBUG, logger=ws_refusals.RPC_CHANNEL_LOGGER_NAME)
     pubsub = refused.server(monkeypatch)
     token = _token(**refused.claims)
     again = [(token, refused)]
@@ -121,6 +132,8 @@ async def test_a_client_that_connects_again_at_once_logs_one_warning_a_minute(
     assert within_the_minute == ["DEBUG"]
     assert after_it == [refused.level, "DEBUG"]
     assert of_another_token == [refused.level]
+    warning_then_debug = ["WARNING", "DEBUG", "DEBUG", "DEBUG", "WARNING", "DEBUG"]
+    assert _library_levels(caplog) == [*warning_then_debug, "WARNING"]
     # nor do the pub/sub libraries log them
     assert [record for record in caplog.records if record.levelname == "ERROR"] == []
 
@@ -245,9 +258,14 @@ async def test_long_topics_and_a_long_client_id_are_cut() -> None:
 async def test_a_message_that_is_no_rpc_message_ends_the_connection(
     message: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The RPC library refuses it, with one WARNING for each connection it ends."""
-    caplog.set_level(logging.WARNING, logger="fastapi_ws_rpc")
+    """The RPC library refuses it: a WARNING for the peer's first connection it ends, then DEBUG.
+
+    Each line says that the next ones log at DEBUG. A second server in the process, as
+    several in one test, does not limit the line twice.
+    """
+    caplog.set_level(logging.DEBUG, logger=ws_refusals.RPC_CHANNEL_LOGGER_NAME)
     token = _token(**DATASOURCE)
+    _pubsub()
 
     with capture_records() as logs:
         async with _serving(_app(_pubsub())) as host:
@@ -258,8 +276,22 @@ async def test_a_message_that_is_no_rpc_message_ends_the_connection(
 
     assert (peer.close_code, peer.close_reason) == (1008, "a message is not an RPC message")
     assert _levels(logs) == []
-    refusals = [r for r in caplog.records if r.getMessage().startswith("RPC connection refused")]
-    assert [r.levelno for r in refusals] == [logging.WARNING] * 2
+    assert _library_levels(caplog) == ["WARNING", "DEBUG"]
+    lines = [r.getMessage() for r in caplog.records]
+    refusals = [line for line in lines if line.startswith(LIBRARY_REFUSAL)]
+    assert all(line.endswith("seconds log at DEBUG.") for line in refusals), refusals
+
+
+def test_outside_a_ws_connection_the_library_line_is_left_as_it_is() -> None:
+    """As on an opal-client's connection to the server, in a process that serves ``/ws`` too."""
+    line = f"{LIBRARY_REFUSAL} (1008): 'a reason'"
+    record = logging.LogRecord(
+        ws_refusals.RPC_CHANNEL_LOGGER_NAME, logging.WARNING, __file__, 1, line, None, None
+    )
+
+    assert ws_refusals.LibraryRefusalLimit().filter(record) is True
+
+    assert (record.levelname, record.getMessage()) == ("WARNING", line)
 
 
 @dataclass
