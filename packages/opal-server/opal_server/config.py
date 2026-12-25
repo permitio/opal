@@ -254,7 +254,9 @@ class OpalServerConfig(Confi):
     POLICY_BUNDLE_URL: str | None = confi.str(
         "POLICY_BUNDLE_URL",
         None,
-        description="Set your API bundle URL, relevant only on API source type",
+        description="Set your API bundle URL, relevant only on API source type. The bundle is "
+        "requested from this URL followed by /bundle.tar.gz; a URL with a query string whose "
+        "path ends in /bundle.tar.gz already (a signed URL) is requested as written",
     )
     POLICY_REPO_CLONE_PATH = confi.str(
         "POLICY_REPO_CLONE_PATH",

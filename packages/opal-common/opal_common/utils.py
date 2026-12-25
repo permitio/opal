@@ -9,6 +9,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote, unquote
 
 from opal_common.config import opal_common_config
 from opal_common.http_utils import (
@@ -112,8 +113,25 @@ def get_authorization_header(token: str) -> tuple[str, str]:
     return "Authorization", f"Bearer {token}"
 
 
+def _aws_canonical_query(query: str) -> str:
+    """``query`` as an AWS signature (version 4) covers it.
+
+    Each name and value is percent-decoded, then encoded again with only letters, digits and
+    ``-_.~`` left as they are; the pairs are sorted by name, then by value, and a name without a
+    value gets an empty one. See
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html.
+    """
+    pairs: list[tuple[str, str]] = []
+    for pair in query.split("&"):
+        if not pair:
+            continue
+        name, _, value = pair.partition("=")
+        pairs.append((quote(unquote(name), safe=""), quote(unquote(value), safe="")))
+    return "&".join(f"{name}={value}" for name, value in sorted(pairs))
+
+
 def build_aws_rest_auth_headers(
-    key_id: str, secret_key: str, host: str, path: str, region: str
+    key_id: str, secret_key: str, host: str, path: str, region: str, *, query: str = ""
 ) -> dict[str, str]:
     """Use the AWS signature algorithm to generate the HTTP headers.
 
@@ -125,6 +143,8 @@ def build_aws_rest_auth_headers(
         host (str): S3 storage host
         path (str): path to bundle file in s3 storage (including bucket)
         region (str): region of the S3 storage
+        query (str): the query string of the request's URL, without its ``?``, which the
+            signature covers too. Defaults to none.
 
     Returns:
         http headers
@@ -153,7 +173,16 @@ def build_aws_rest_auth_headers(
 
     canonical_request = (
         "GET"
-        "\n" + path + "\n" + "\n" + canonical_headers + "\n" + signed_headers + "\n" + payload_hash
+        "\n"
+        + path
+        + "\n"
+        + _aws_canonical_query(query)
+        + "\n"
+        + canonical_headers
+        + "\n"
+        + signed_headers
+        + "\n"
+        + payload_hash
     )
 
     algorithm = "AWS4-HMAC-SHA256"

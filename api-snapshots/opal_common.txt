@@ -1077,7 +1077,7 @@ opal_common.urls module
 opal_common.urls:set_url_query_param function (url, param_name, param_value)
 opal_common.utils module
 opal_common.utils:ERROR_BODY_MAX_BYTES attribute
-opal_common.utils:build_aws_rest_auth_headers function (key_id, secret_key, host, path, region)
+opal_common.utils:build_aws_rest_auth_headers function (key_id, secret_key, host, path, region, *, query=...)
 opal_common.utils:get_authorization_header function (token)
 opal_common.utils:get_filepaths_with_glob function (root_path, file_regex)
 opal_common.utils:hash_file function (tmp_file_path)

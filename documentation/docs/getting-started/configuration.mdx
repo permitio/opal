@@ -1316,6 +1316,8 @@ Default: `None`
 
 Set your API bundle URL - relevant only for API source type.
 
+The server requests the bundle from this URL followed by `/bundle.tar.gz`. A URL with a query string whose path ends in `/bundle.tar.gz` already, such as a signed URL of Azure Blob Storage (SAS), Amazon S3 or Google Cloud Storage, is requested as written, with its query string at its end: `https://account.blob.core.windows.net/policies/bundle.tar.gz?sv=...&sig=...`. Any other URL with a query string gets `/bundle.tar.gz` added at its end, after the query string, as before 0.10.1. The logs mask the values of the query's credentials, such as `sig`, `X-Amz-Signature`, `X-Amz-Credential` and `X-Goog-Signature`. A signed URL carries its own authorization: use it with [`OPAL_POLICY_BUNDLE_SERVER_TYPE`](#opal_policy_bundle_server_type) `HTTP` and leave [`OPAL_POLICY_BUNDLE_SERVER_TOKEN`](#opal_policy_bundle_server_token) unset. With `AWS-S3`, the signature OPAL makes covers the URL's query string as well as its path.
+
 For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
 
 #### OPAL_POLICY_BUNDLE_SERVER_TYPE

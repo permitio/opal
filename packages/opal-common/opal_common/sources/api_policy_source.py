@@ -8,7 +8,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import IO, Literal, override
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import aiohttp
 from fastapi import status
@@ -45,6 +45,8 @@ FetchResult = tuple[Path | Literal[False], BundleHash | None, BundleHash | None]
 
 #: The largest bundle the source downloads unless told otherwise: 1 GiB.
 DEFAULT_MAX_BUNDLE_BYTES = 1024**3
+#: The name of the bundle's file on the bundle server.
+_BUNDLE_FILE_NAME = "bundle.tar.gz"
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
 #: Seconds the initial load waits after a failure, and after the first refusal
 #: of a bundle over a limit.
@@ -279,8 +281,10 @@ class ApiPolicySource(BasePolicySource):
 
         Args:
             token (str, optional): the token of the bundle server.
-            path (str, optional): the path of the bundle on the server, which an
-                AWS S3 server's signature covers.
+            path (str, optional): the bundle's file name, which follows the server's address
+                in the URL requested, unless that address names it already (see
+                ``fetch_policy_bundle_from_api_source``). An AWS S3 server's signature covers
+                the path and the query string of that URL.
 
         Raises:
             TypeError: an AWS S3 server's signature lacks the path, the region or the
@@ -304,17 +308,21 @@ class ApiPolicySource(BasePolicySource):
                     "address: set POLICY_BUNDLE_URL"
                 )
                 raise TypeError(msg)
-            split_url = urlparse(self.remote_source_url)
-            host = split_url.netloc
-            path = split_url.path + "/" + path
             if self.region is None:
                 msg = (
                     "An AWS S3 bundle server's signature needs its region: "
                     "set POLICY_BUNDLE_SERVER_AWS_REGION"
                 )
                 raise TypeError(msg)
-
-            return build_aws_rest_auth_headers(self.token_id, token, host, path, self.region)
+            requested = urlsplit(_bundle_url(self.remote_source_url, path))
+            return build_aws_rest_auth_headers(
+                self.token_id,
+                token,
+                requested.netloc,
+                requested.path,
+                self.region,
+                query=requested.query,
+            )
         return {}
 
     async def fetch_policy_bundle_from_api_source(
@@ -326,11 +334,16 @@ class ApiPolicySource(BasePolicySource):
         have Etag it checks it with hash on the bundle file. A bundle with the
         Etag of the one that was refused last is refused again, not downloaded.
 
+        The bundle is requested from ``url/bundle.tar.gz``. A ``url`` with a query string
+        whose path ends in ``/bundle.tar.gz`` already, such as a signed URL of a storage
+        service, is requested as written, its query string kept at its end.
+
         Read more on Etag here:
         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
 
         Args:
-            url(str | None): the base address to request the bundle.tar.gz file from
+            url(str | None): the base address to request the bundle.tar.gz file from, or
+                the bundle's own address with a query string
             token (str, optional): Auth token to include in connections to OPAL server.
                 Defaults to POLICY_BUNDLE_SERVER_TOKEN.
 
@@ -340,7 +353,7 @@ class ApiPolicySource(BasePolicySource):
             BundleHash: previous bundle hash on None if this is the initial bundle file
             BundleHash: current bundle hash
         """
-        path = "bundle.tar.gz"
+        path = _BUNDLE_FILE_NAME
 
         auth_headers = self.build_auth_headers(token=token, path=path)
         etag_headers = (
@@ -349,12 +362,12 @@ class ApiPolicySource(BasePolicySource):
             else {}
         )
 
-        full_url = f"{url}/{path}"
+        full_url = _bundle_url(url, path)
 
         async with (
             aiohttp.ClientSession(trust_env=True) as session,
             session.get(
-                f"{full_url}",
+                full_url,
                 headers={
                     "content-type": "application/gzip",
                     **auth_headers,
@@ -470,6 +483,26 @@ class ApiPolicySource(BasePolicySource):
                 new_head=latest,
             )
         await self._tell_of_new_policy()
+
+
+def _bundle_url(url: str | None, file_name: str) -> str:
+    """The URL that requests the bundle ``file_name`` from the bundle server at ``url``.
+
+    It is ``url/file_name``. A ``url`` with a query string whose path ends in ``/file_name``
+    already, as a signed URL of a storage service does, is returned as written: its query
+    string, which can hold the signature, stays at its end. Every other ``url`` keeps the
+    form it has always had, a query string included (``?path=policies`` becomes
+    ``?path=policies/bundle.tar.gz``), and so does one ``urlsplit`` cannot read, which the
+    HTTP client then refuses.
+    """
+    if url is not None:
+        try:
+            parts = urlsplit(url)
+        except ValueError:  # the HTTP client refuses such a URL, as it always has
+            return f"{url}/{file_name}"
+        if parts.query and parts.path.endswith(f"/{file_name}"):
+            return url
+    return f"{url}/{file_name}"
 
 
 def _raise_if_not_found(response: aiohttp.ClientResponse, full_url: str) -> None:

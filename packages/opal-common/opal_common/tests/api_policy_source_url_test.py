@@ -1,0 +1,339 @@
+"""Where an API policy source requests its bundle from, and what the logs show of that URL.
+
+The bundle is requested from ``OPAL_POLICY_BUNDLE_URL`` followed by ``/bundle.tar.gz``. A URL with
+a query string whose path names the bundle already, as a signed URL of a storage service does
+(Azure Blob Storage SAS, Amazon S3 or Google Cloud Storage pre-signed), is requested as written,
+its query string at its end. Every other URL is requested as before, a query string included. The
+signature in such a query never reaches the logs, and an AWS S3 server's signature covers the path
+and the query string requested.
+"""
+
+import io
+import tarfile
+from dataclasses import dataclass, field
+from datetime import datetime, tzinfo
+from pathlib import Path
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from fastapi.exceptions import HTTPException
+from opal_common import utils
+from opal_common.http_utils import UnexpectedStatusError
+from opal_common.sources.api_policy_source import ApiPolicySource
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.utils import build_aws_rest_auth_headers
+from opal_server.config import PolicyBundleServerType
+
+#: An Azure Blob Storage SAS, and the parameters the service reads from it.
+AZURE_SAS = "sv=2024-11-04&sr=b&sp=r&se=2027-01-01T00%3A00%3A00Z&spr=https&sig=FAKE%2BSAS%2Fsig%3D"
+AZURE_SAS_PARAMS = {
+    "sv": "2024-11-04",
+    "sr": "b",
+    "sp": "r",
+    "se": "2027-01-01T00:00:00Z",
+    "spr": "https",
+    "sig": "FAKE+SAS/sig=",
+}
+#: An Amazon S3 pre-signed URL's query string, and the parameters S3 reads from it.
+S3_PRESIGNED = (
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256"
+    "&X-Amz-Credential=FAKEKEYID%2F20270101%2Fus-east-1%2Fs3%2Faws4_request"
+    "&X-Amz-Date=20270101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
+    "&X-Amz-Security-Token=FAKE-SESSION-TOKEN&X-Amz-Signature=FAKE-S3-SIGNATURE"
+)
+S3_PRESIGNED_PARAMS = {
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": "FAKEKEYID/20270101/us-east-1/s3/aws4_request",
+    "X-Amz-Date": "20270101T000000Z",
+    "X-Amz-Expires": "900",
+    "X-Amz-SignedHeaders": "host",
+    "X-Amz-Security-Token": "FAKE-SESSION-TOKEN",
+    "X-Amz-Signature": "FAKE-S3-SIGNATURE",
+}
+#: What of those query strings is a credential, which no log may show.
+SECRETS = ("FAKE+SAS", "FAKE%2BSAS", "FAKEKEYID", "FAKE-SESSION-TOKEN", "FAKE-S3-SIGNATURE")
+
+
+def _bundle() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        data = b"package policy\n"
+        info = tarfile.TarInfo("policy.rego")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@dataclass
+class _Request:
+    #: The path, percent-decoded.
+    path: str
+    #: The query string's parameters, percent-decoded.
+    query: dict[str, str]
+    #: The path and the query string as the request carried them.
+    raw: str
+
+
+@dataclass
+class _BundleServer:
+    """Answers every path with ``status`` and ``body``, and records each request."""
+
+    status: int = 200
+    body: bytes = field(default_factory=_bundle)
+    requests: list[_Request] = field(default_factory=list)
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.requests.append(_Request(request.path, dict(request.query), request.raw_path))
+        return web.Response(status=self.status, body=self.body)
+
+    def test_server(self) -> TestServer:
+        app = web.Application()
+        app.router.add_get("/{tail:.*}", self.handle)
+        return TestServer(app)
+
+
+def _source(url: str, tmp_path: Path) -> ApiPolicySource:
+    return ApiPolicySource(
+        url,
+        str(tmp_path / "clone"),
+        bundle_server_type=PolicyBundleServerType.HTTP,
+        policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
+    )
+
+
+async def _requested(suffix: str, tmp_path: Path) -> _Request:
+    """The request a fetch sends for the bundle URL that is the server's address and ``suffix``."""
+    server = _BundleServer()
+    async with server.test_server() as test_server:
+        base = str(test_server.make_url("")).rstrip("/")
+        source = _source(base + suffix, tmp_path)
+        downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
+            source.remote_source_url, None
+        )
+    assert downloaded, "the bundle was not downloaded"
+    [request] = server.requests
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "params"),
+    [(AZURE_SAS, AZURE_SAS_PARAMS), (S3_PRESIGNED, S3_PRESIGNED_PARAMS)],
+    ids=["azure-sas", "s3-presigned"],
+)
+async def test_a_url_with_a_query_that_names_the_bundle_is_requested_as_written(
+    tmp_path: Path, query: str, params: dict[str, str]
+) -> None:
+    request = await _requested(f"/container/policies/bundle.tar.gz?{query}", tmp_path)
+
+    assert request.path == "/container/policies/bundle.tar.gz"
+    assert request.query == params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "path", "params"),
+    [
+        ("/download?path=policies", "/download", {"path": "policies/bundle.tar.gz"}),
+        ("/container?sig=FAKE", "/container", {"sig": "FAKE/bundle.tar.gz"}),
+        (
+            "/policies/mybundle.tar.gz?sig=FAKE",
+            "/policies/mybundle.tar.gz",
+            {"sig": "FAKE/bundle.tar.gz"},
+        ),
+        (
+            "/policies/BUNDLE.TAR.GZ?sig=FAKE",
+            "/policies/BUNDLE.TAR.GZ",
+            {"sig": "FAKE/bundle.tar.gz"},
+        ),
+    ],
+    ids=["query-only", "query-on-folder", "other-file-name", "other-case"],
+)
+async def test_a_url_with_a_query_that_does_not_name_the_bundle_is_requested_as_before(
+    tmp_path: Path, suffix: str, path: str, params: dict[str, str]
+) -> None:
+    request = await _requested(suffix, tmp_path)
+
+    assert request.path == path
+    assert request.query == params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "raw"),
+    [
+        ("", "/bundle.tar.gz"),
+        ("/policies", "/policies/bundle.tar.gz"),
+        ("/policies/bundle.tar.gz", "/policies/bundle.tar.gz/bundle.tar.gz"),
+        ("/policies/bundle.tar.gz?", "/policies/bundle.tar.gz?/bundle.tar.gz"),
+    ],
+    ids=["address-only", "folder", "names-the-bundle", "empty-query"],
+)
+async def test_a_url_without_a_query_is_requested_as_before(
+    tmp_path: Path, suffix: str, raw: str
+) -> None:
+    request = await _requested(suffix, tmp_path)
+
+    assert request.raw == raw
+
+
+@pytest.mark.asyncio
+async def test_a_url_that_cannot_be_read_is_refused_by_the_http_client_as_before(
+    tmp_path: Path,
+) -> None:
+    source = _source("http://[::1/policies/bundle.tar.gz?sig=FAKE-SAS-SIGNATURE", tmp_path)
+
+    with capture_logs() as logs, pytest.raises(aiohttp.InvalidURL) as error:
+        await source.check_for_changes()
+
+    assert str(error.value).endswith("?sig=FAKE-SAS-SIGNATURE/bundle.tar.gz")
+    assert "is made again until it works: Invalid" in logs.combined
+    assert "FAKE-SAS-SIGNATURE" not in logs.combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [(404, HTTPException), (403, UnexpectedStatusError)],
+    ids=["not-found", "forbidden"],
+)
+async def test_the_credentials_in_a_signed_url_are_not_logged(
+    tmp_path: Path, status: int, error_type: type[Exception]
+) -> None:
+    server = _BundleServer(status=status, body=b"<Error><Code>AuthenticationFailed</Code></Error>")
+    async with server.test_server() as test_server:
+        base = str(test_server.make_url("")).rstrip("/")
+        url = f"{base}/container/bundle.tar.gz?{AZURE_SAS}&{S3_PRESIGNED}"
+        source = _source(url, tmp_path)
+        with capture_logs() as logs, pytest.raises(error_type) as error:
+            await source.check_for_changes()
+
+    [request] = server.requests
+    assert request.query["sig"] == "FAKE+SAS/sig="
+    assert "/container/bundle.tar.gz?sv=2024-11-04" in logs.combined
+    assert "sig=***" in logs.combined
+    for secret in SECRETS:
+        assert secret not in logs.combined
+        assert secret not in str(error.value)
+        assert secret not in repr(error.value)
+
+
+KEY_ID = "AKIDEXAMPLE"
+SECRET_KEY = "SECRETEXAMPLE"
+HOST = "bucket.s3.example"
+REGION = "us-east-1"
+#: The signature of a GET of /policies/bundle.tar.gz from HOST, with no query, at 2026-01-02
+#: 03:04:05 UTC, as releases before the query was signed made it.
+SIGNATURE_WITHOUT_QUERY = (
+    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260102/us-east-1/s3/aws4_request, "
+    "SignedHeaders=host;x-amz-date, "
+    "Signature=520c8918e746debdd46e938b669eb997973c5bc9e1edccc3096968f2c6e06065"
+)
+
+
+class _StillClock:
+    """What the signature reads of ``datetime``: always 2026-01-02 03:04:05."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+
+@pytest.fixture
+def still_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(utils, "datetime", _StillClock)
+
+
+def _s3_source(url: str, tmp_path: Path) -> ApiPolicySource:
+    return ApiPolicySource(
+        url,
+        str(tmp_path / "clone"),
+        token_id=KEY_ID,
+        region=REGION,
+        bundle_server_type=PolicyBundleServerType.AWS_S3,
+    )
+
+
+def _signed(path: str, query: str = "") -> dict[str, str]:
+    return build_aws_rest_auth_headers(KEY_ID, SECRET_KEY, HOST, path, REGION, query=query)
+
+
+@pytest.mark.usefixtures("still_clock")
+@pytest.mark.parametrize("folder", ["/policies", "/policies;v=1"], ids=["folder", "with-params"])
+def test_an_s3_signature_of_a_url_without_a_query_signs_the_path_requested(
+    tmp_path: Path, folder: str
+) -> None:
+    headers = _s3_source(f"https://{HOST}{folder}", tmp_path).build_auth_headers(
+        SECRET_KEY, "bundle.tar.gz"
+    )
+
+    assert headers == _signed(f"{folder}/bundle.tar.gz")
+
+
+@pytest.mark.usefixtures("still_clock")
+def test_an_s3_signature_of_a_url_without_a_query_is_unchanged(tmp_path: Path) -> None:
+    headers = _s3_source(f"https://{HOST}/policies", tmp_path).build_auth_headers(
+        SECRET_KEY, "bundle.tar.gz"
+    )
+
+    assert headers["Authorization"] == SIGNATURE_WITHOUT_QUERY
+    assert headers["x-amz-date"] == "20260102T030405Z"
+
+
+@pytest.mark.usefixtures("still_clock")
+def test_an_s3_signature_covers_the_query_of_a_url_that_names_the_bundle(tmp_path: Path) -> None:
+    url = f"https://{HOST}/policies/bundle.tar.gz?versionId=7"
+
+    headers = _s3_source(url, tmp_path).build_auth_headers(SECRET_KEY, "bundle.tar.gz")
+
+    assert headers == _signed("/policies/bundle.tar.gz", "versionId=7")
+    assert headers["Authorization"] != SIGNATURE_WITHOUT_QUERY
+
+
+@pytest.mark.usefixtures("still_clock")
+def test_an_s3_signature_covers_the_query_of_a_url_requested_as_before(tmp_path: Path) -> None:
+    url = f"https://{HOST}/policies?versionId=7"
+
+    headers = _s3_source(url, tmp_path).build_auth_headers(SECRET_KEY, "bundle.tar.gz")
+
+    assert headers == _signed("/policies", "versionId=7/bundle.tar.gz")
+
+
+@pytest.mark.usefixtures("still_clock")
+@pytest.mark.parametrize(
+    ("query", "same_as"),
+    [
+        ("b=2&a=1", "a=1&b=2"),
+        ("key=a%2Fb", "key=a/b"),
+        ("key=a%20b", "key=a b"),
+        ("key=%7e", "key=~"),
+        ("acl", "acl="),
+        ("a=1&&b=2", "a=1&b=2"),
+    ],
+    ids=["order", "encoded-slash", "encoded-space", "encoded-tilde", "no-value", "empty-pair"],
+)
+def test_an_s3_signature_reads_the_query_as_s3_does(query: str, same_as: str) -> None:
+    assert _signed("/b/bundle.tar.gz", query) == _signed("/b/bundle.tar.gz", same_as)
+    assert _signed("/b/bundle.tar.gz", query) != _signed("/b/bundle.tar.gz")
+
+
+@pytest.mark.parametrize(
+    ("query", "canonical"),
+    [
+        ("", ""),
+        ("Param2=value2&Param1=value1", "Param1=value1&Param2=value2"),
+        ("b=1&B=2", "B=2&b=1"),
+        ("k=b&k=a", "k=a&k=b"),
+        ("versionId=1%2f2&acl", "acl=&versionId=1%2F2"),
+        ("a=x y~z-_.", "a=x%20y~z-_."),
+        ("x=€", "x=%E2%82%AC"),
+        ("x=%e2%82%ac", "x=%E2%82%AC"),
+    ],
+    ids=["none", "sorted", "case", "same-name", "encoding", "unreserved", "utf-8", "upper-hex"],
+)
+def test_the_query_an_s3_signature_covers_is_in_aws_canonical_form(
+    query: str, canonical: str
+) -> None:
+    assert utils._aws_canonical_query(query) == canonical

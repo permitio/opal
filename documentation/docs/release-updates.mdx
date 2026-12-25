@@ -145,6 +145,16 @@ setting must change at once.
   `what` and `a%20b.rego` as `a b.rego`, and the next full update deleted the module.
 - **`CedarClient.get_policy()` returns the policy's text**, or `None` when the agent has no policy
   with that id. It read the agent's answer as OPA's, and always returned `None`.
+- **API policy source: a signed bundle URL works**
+  ([#529](https://github.com/permitio/opal/issues/529)). The server added `/bundle.tar.gz` to
+  the end of [`OPAL_POLICY_BUNDLE_URL`](/getting-started/configuration#opal_policy_bundle_url),
+  which put it inside the query string of an Azure Blob Storage SAS URL or an S3 or Google Cloud
+  Storage pre-signed URL, and the download failed. A URL with a query string whose path ends in
+  `/bundle.tar.gz` is now requested as written; every other URL is requested as before. See
+  [signed URLs](/tutorials/track_an_api_bundle_server#signed-urls). With
+  `OPAL_POLICY_BUNDLE_SERVER_TYPE=AWS-S3`, the signature now covers the path and the query
+  string of the URL requested; it covered no query string, and took a `;` parameter off the
+  path. `opal_common.utils.build_aws_rest_auth_headers()` takes the query string as `query=`.
 
 ---
 
