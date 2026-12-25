@@ -10,6 +10,8 @@ and the query string requested.
 
 import io
 import tarfile
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -88,10 +90,22 @@ class _BundleServer:
         self.requests.append(_Request(request.path, dict(request.query), request.raw_path))
         return web.Response(status=self.status, body=self.body)
 
-    def test_server(self) -> TestServer:
+    @asynccontextmanager
+    async def serving(self) -> AsyncGenerator[TestServer]:
+        """Serves on a free port, without an access log.
+
+        It stands for a storage service, whose log is not OPAL's. Its access log would name
+        each URL requested, query included, and once a test has called ``configure_logs``,
+        which sends the standard logging to loguru, ``capture_logs`` would capture it.
+        """
         app = web.Application()
         app.router.add_get("/{tail:.*}", self.handle)
-        return TestServer(app)
+        server = TestServer(app)
+        await server.start_server(access_log=None)
+        try:
+            yield server
+        finally:
+            await server.close()
 
 
 def _source(url: str, tmp_path: Path) -> ApiPolicySource:
@@ -106,7 +120,7 @@ def _source(url: str, tmp_path: Path) -> ApiPolicySource:
 async def _requested(suffix: str, tmp_path: Path) -> _Request:
     """The request a fetch sends for the bundle URL that is the server's address and ``suffix``."""
     server = _BundleServer()
-    async with server.test_server() as test_server:
+    async with server.serving() as test_server:
         base = str(test_server.make_url("")).rstrip("/")
         source = _source(base + suffix, tmp_path)
         downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
@@ -203,7 +217,7 @@ async def test_the_credentials_in_a_signed_url_are_not_logged(
     tmp_path: Path, status: int, error_type: type[Exception]
 ) -> None:
     server = _BundleServer(status=status, body=b"<Error><Code>AuthenticationFailed</Code></Error>")
-    async with server.test_server() as test_server:
+    async with server.serving() as test_server:
         base = str(test_server.make_url("")).rstrip("/")
         url = f"{base}/container/bundle.tar.gz?{AZURE_SAS}&{S3_PRESIGNED}"
         source = _source(url, tmp_path)

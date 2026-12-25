@@ -92,6 +92,8 @@ setting must change at once.
   | `Pub/sub subscriber <id> disconnected with messages ...` (WARNING) | `Pub/sub peer <id> left with N messages unacknowledged` (INFO) |
   | A slow peer's warning | `Closing peer <id>: <reason> (N messages and N bytes pending, silent for N seconds)` (WARNING) |
   | opal-client: `The server closed the pub/sub connection to <url>: <reason>; retrying in Ns.` | `RPC connection closed (<code>): <reason>` (WARNING) and `Connecting to <server> again in Ns` (INFO) |
+  | opal-client: `The pub/sub connection to <url> failed (<error>); retrying in Ns.`, and `The server refused the pub/sub connection to <url> (HTTP <status>); retrying in Ns. Check that OPAL_CLIENT_TOKEN is valid ...` | `RPC connection failed (<error type>)`, `RPC connection failed (InvalidStatus, HTTP <status>)` for a refused handshake (WARNING), and `Connecting to <server> again in Ns` (INFO) |
+  | opal-client: `RPC Error` (ERROR, with a traceback) for a connect callback that failed | `RPC connection failed (<error type>) at <file>:<line>` (WARNING, no traceback) |
 
 - **Code that imports the packages.** `opal_server.pubsub_resilience` and
   `opal_server.broadcast_redis` are removed; the freeze moved to `opal_server.backbone`

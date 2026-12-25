@@ -19,6 +19,7 @@ from opal_client.pubsub_connection import (
     PubSubDisconnectCallback,
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
+    warn_of_a_message_too_big,
 )
 from opal_client.update_retry import retry_may_help, run_to_end, store_may_recover
 from opal_common.async_utils import TasksPool
@@ -265,11 +266,12 @@ class PolicyUpdater:
                 },
             )
 
-    async def _on_disconnect(self, _channel: RpcChannel) -> None:
+    async def _on_disconnect(self, channel: RpcChannel) -> None:
         """Pub/Sub on_disconnect callback."""
         # the client ends the connection itself when it stops
         level = "INFO" if self._stopping else "WARNING"
         logger.log(level, "Disconnected from server")
+        warn_of_a_message_too_big(channel)
 
     def reset(self) -> None:
         """Resets internal state so the updater can be started again after being stopped."""

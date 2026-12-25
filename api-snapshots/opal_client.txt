@@ -635,6 +635,7 @@ opal_client.pubsub_connection:PubSubDisconnectCallback attribute
 opal_client.pubsub_connection:lost_server function (error)
 opal_client.pubsub_connection:pubsub_connect_kwargs function ()
 opal_client.pubsub_connection:wait_before_reconnect_reload async function (stopping, channel)
+opal_client.pubsub_connection:warn_of_a_message_too_big function (channel)
 opal_client.update_retry module
 opal_client.update_retry:retry_may_help function (error)
 opal_client.update_retry:run_to_end async function (writes)

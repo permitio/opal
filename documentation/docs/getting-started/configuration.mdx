@@ -1525,7 +1525,7 @@ Default: `ws://localhost:7002/ws`
 
 The Pub/Sub URL of the OPAL server. When not set, it is `OPAL_SERVER_WS_URL` followed by `/ws`.
 
-OPAL client keeps two connections to it (policy updates and data updates). A connection that fails or is refused (HTTP 401 or 403 at the handshake: an expired, revoked or wrongly signed `OPAL_CLIENT_TOKEN`, or a proxy that answers 403) is tried again with exponential backoff and jitter: attempt n waits a random time of up to 2^(n-1) seconds, at most 2 minutes. Each refused attempt is logged at WARNING with the next wait.
+OPAL client keeps two connections to it (policy updates and data updates). A connection that fails or is refused (HTTP 401 or 403 at the handshake: an expired, revoked or wrongly signed `OPAL_CLIENT_TOKEN`, or a proxy that answers 403) is tried again with exponential backoff and jitter: attempt n waits a random time of up to 2^(n-1) seconds, at most 2 minutes. Each failed attempt is logged at WARNING with the error's type, and the HTTP status of a refused handshake (`RPC connection failed (InvalidStatus, HTTP 403)`), and the next wait at INFO (`Connecting to <server> again in <n>s`).
 
 #### OPAL_CLIENT_TOKEN
 

@@ -35,12 +35,16 @@ async def refusing_server() -> AsyncIterator[tuple[str, asyncio.Event]]:
         yield f"ws://127.0.0.1:{port}/ws", attempted
 
 
+async def _on_update(**_kwargs: object) -> None:
+    """What the updaters do with an update; no update comes here."""
+
+
 @pytest.mark.asyncio
 async def test_cancelling_the_connection_task_stops_it(
     refusing_server: tuple[str, asyncio.Event],
 ) -> None:
     url, attempted = refusing_server
-    client = PubSubClient(["policy_data"], **pubsub_connect_kwargs())
+    client = PubSubClient(["policy_data"], _on_update, **pubsub_connect_kwargs())
     before = asyncio.all_tasks()
     task = asyncio.create_task(client.run(url))
     try:

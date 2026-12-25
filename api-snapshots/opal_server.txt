@@ -276,6 +276,7 @@ opal_server.git_fetcher:GitPolicyFetcher.branch_can_be_a_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.bundle_key function (base_hash)
 opal_server.git_fetcher:GitPolicyFetcher.clone_source_id attribute
 opal_server.git_fetcher:GitPolicyFetcher.current_pass_started staticmethod function ()
+opal_server.git_fetcher:GitPolicyFetcher.failures_logged attribute
 opal_server.git_fetcher:GitPolicyFetcher.fetch_and_notify_on_changes async function (hinted_hash=..., *, force_fetch=..., req_time=..., honor_backoff=..., fresh_within=...)
 opal_server.git_fetcher:GitPolicyFetcher.fetch_failures attribute
 opal_server.git_fetcher:GitPolicyFetcher.forget_fetches staticmethod function (source_id)
@@ -286,8 +287,10 @@ opal_server.git_fetcher:GitPolicyFetcher.has_branch_ref function ()
 opal_server.git_fetcher:GitPolicyFetcher.local_branch_name attribute
 opal_server.git_fetcher:GitPolicyFetcher.lock_source async staticmethod function (source_id)
 opal_server.git_fetcher:GitPolicyFetcher.make_bundle function (base_hash=...)
+opal_server.git_fetcher:GitPolicyFetcher.missing_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.pending_branches attribute
 opal_server.git_fetcher:GitPolicyFetcher.private_sources attribute
+opal_server.git_fetcher:GitPolicyFetcher.repeats_logged_failure function (error)
 opal_server.git_fetcher:GitPolicyFetcher.repo_clone_path staticmethod function (base_dir, source)
 opal_server.git_fetcher:GitPolicyFetcher.repo_hash staticmethod function (url)
 opal_server.git_fetcher:GitPolicyFetcher.repo_locks attribute

@@ -34,6 +34,7 @@ from opal_client.pubsub_connection import (
     lost_server,
     pubsub_connect_kwargs,
     wait_before_reconnect_reload,
+    warn_of_a_message_too_big,
 )
 from opal_client.update_retry import retry_may_help, store_may_have_it, store_may_recover
 from opal_common.async_utils import TasksPool, repeated_call
@@ -590,14 +591,12 @@ class DataUpdater:
                 },
             )
 
-    async def on_disconnect(
-        self,
-        channel: RpcChannel,  # noqa: ARG002  # the pub/sub library passes it
-    ) -> None:
+    async def on_disconnect(self, channel: RpcChannel) -> None:
         """Invoked when the Pub/Sub client disconnects from the server."""
         # the client ends the connection itself when it stops
         level = "INFO" if self._stopping else "WARNING"
         logger.log(level, "Disconnected from server")
+        warn_of_a_message_too_big(channel)
 
     def reset(self) -> None:
         """Resets internal state so the updater can be started again after being stopped."""

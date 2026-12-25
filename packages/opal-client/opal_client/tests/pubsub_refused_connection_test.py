@@ -115,6 +115,10 @@ def library_logs(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     return caplog
 
 
+async def _on_update(**_kwargs: object) -> None:
+    """What the updaters do with an update; no update comes here."""
+
+
 def _draw(monkeypatch: pytest.MonkeyPatch, wait: float | None = None) -> None:
     """Have each random wait be ``wait``, or the longest it may be."""
     draws = SimpleNamespace(uniform=lambda _low, high: high if wait is None else wait)
@@ -216,7 +220,7 @@ async def test_a_stop_ends_the_wait_after_a_refusal(
     server = ClosingServer((1008, REASON))
 
     async with _listening(server) as url:
-        client = PubSubClient(["policy_data"], **pubsub_connect_kwargs())
+        client = PubSubClient(["policy_data"], _on_update, **pubsub_connect_kwargs())
         client.start_client(url)
         await _waited_times(library_logs, 1)
         await asyncio.wait_for(client.disconnect(), STUCK)
@@ -230,7 +234,7 @@ async def test_a_client_stopped_as_it_starts_ends_as_any_other(turns: int) -> No
     """Whatever it has come to, its ``disconnect`` raises nothing."""
     server = ClosingServer()
     async with _listening(server) as url:
-        client = PubSubClient(["policy_data"], **pubsub_connect_kwargs())
+        client = PubSubClient(["policy_data"], _on_update, **pubsub_connect_kwargs())
         client.start_client(url)
         await loop_turns(turns)
         await asyncio.wait_for(client.disconnect(), STUCK)

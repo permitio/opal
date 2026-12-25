@@ -15,6 +15,7 @@ from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannel, RpcChannelClosedException
 from opal_client.config import opal_client_config
 from opal_common.logger import logger
+from websockets.frames import CloseCode
 
 # what the pub/sub library calls on each connection (with the client and the
 # connection's channel) and on each disconnection (with the channel)
@@ -32,6 +33,30 @@ def pubsub_connect_kwargs() -> dict[str, Any]:
     """
     limit = opal_client_config.PUBSUB_MAX_MESSAGE_BYTES
     return {"max_size": limit if limit > 0 else None}
+
+
+def warn_of_a_message_too_big(channel: RpcChannel) -> None:
+    """Logs a WARNING that names the settings to raise when ``channel`` closed with 1009.
+
+    The client closes its connection with 1009 on a message from the server over
+    OPAL_PUBSUB_MAX_MESSAGE_BYTES, and the message is lost. On the updaters' connections a 1009
+    is the client's: it sends only its subscriptions and statistics on them, far below the
+    server's limit.
+
+    Args:
+        channel: the channel of a connection that ended.
+    """
+    if channel.close_code != CloseCode.MESSAGE_TOO_BIG:
+        return
+    logger.warning(
+        "Closed the pub/sub connection on a message from the server larger than "
+        "OPAL_PUBSUB_MAX_MESSAGE_BYTES ({limit} bytes): {reason}. The message is lost; the "
+        "client reconnects and reloads. Keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the server's "
+        "limits, OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and OPAL_DATA_UPDATE_MAX_BYTES (the limit "
+        "of datasource updates; 0 sets none), and raise them together.",
+        limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
+        reason=channel.close_reason,
+    )
 
 
 async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChannel) -> bool:
