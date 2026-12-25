@@ -31,7 +31,9 @@ from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common import retry_waits
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators, NotModified
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.schemas.data import (
     DataEntryReport,
@@ -341,22 +343,6 @@ async def test_an_empty_answer_is_refused_and_the_stored_data_kept(
 
 
 @pytest.mark.asyncio
-async def test_after_an_opa_restart_the_data_is_fetched_and_saved_again(
-    source: Source, updater: _Updater
-) -> None:
-    await updater.update(_entry(source.url))
-    updater.store.restart("opa-2")
-
-    report = await updater.update(_entry(source.url))
-
-    # the 304 to the conditional fetch, and the full fetch after it
-    assert source.requests == [None, source.etag, None]
-    assert report.saved is True
-    assert not report.not_modified
-    assert await updater.store.get_data("/users") == source.body
-
-
-@pytest.mark.asyncio
 async def test_a_restart_is_noticed_when_other_data_refilled_the_store(
     source: Source, updater: _Updater, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -473,6 +459,24 @@ async def test_a_put_and_a_patch_from_one_url_keep_their_own_validators(
     assert source.requests == [None, None]
     assert report.saved is True
     assert updater.store.patches == ["/users"]
+
+
+@pytest.mark.asyncio
+async def test_a_patch_that_was_not_modified_is_applied_again_after_a_write_under_its_path(
+    source: Source, updater: _Updater
+) -> None:
+    """Also at a key that its actions do not name: a move or a copy reads all at its path."""
+    source.body = [{"op": "add", "path": "/bob", "value": {}}]
+    await updater.update(_entry(source.url, save_method="PATCH"))
+    unchanged = await updater.update(_entry(source.url, save_method="PATCH"))
+    await updater.update(_inline("/users/carol"))
+
+    after_the_write = await updater.update(_entry(source.url, save_method="PATCH"))
+
+    assert source.requests == [None, source.etag, None]
+    assert (unchanged.saved, unchanged.not_modified) == (True, True)
+    assert not after_the_write.not_modified
+    assert updater.store.patches == ["/users", "/users"]
 
 
 @pytest.mark.asyncio
@@ -606,6 +610,33 @@ async def test_a_fetcher_without_validators_keeps_working(config: dict[str, bool
     assert len(updater.store.writes) == 2
 
 
+@pytest.mark.asyncio
+async def test_a_not_modified_answer_to_a_full_fetch_is_a_failed_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fetch provider of the caller's may answer so, though no validators were sent.
+
+    The store may lack the data, so the entry is fetched again, as after any failed fetch.
+    """
+    monkeypatch.setattr(retry_waits, "FIRST_RETRY_WAIT_SECONDS", WAIT)
+    monkeypatch.setattr(retry_waits, "MAX_RETRY_WAIT_SECONDS", WAIT)
+    url = "https://data.example/users"
+    fetcher = _OwnFetcher()
+    answers = [NotModified(validators=CacheValidators(etag='"v1"')), {"source": url}]
+    monkeypatch.setattr(fetcher, "handle_url", AsyncMock(side_effect=answers))
+    updater = _Updater(Store(instance_id="opa-1"), data_fetcher=fetcher)
+    try:
+        with capture_logs() as logs:
+            report = await updater.update(_entry(url))
+            await _wait_until(lambda: len(updater.store.writes) == 1)
+    finally:
+        await updater.stop()
+
+    assert (report.fetched, report.saved) == (False, False)
+    assert "Fetched 'not modified' without validators" in logs.combined
+    assert updater.store.writes == [("/users", {"source": url})]
+
+
 # With the order of updates, the large-data warning, and the refill of a store that restarted
 
 
@@ -700,14 +731,16 @@ async def test_a_changed_instance_id_forgets_the_validators_of_every_entry_saved
     await updater.update(_entry(source.url, dst_path="/roles"))
     updater.store.restart("opa-2")
 
-    await updater.update(_entry(source.url, dst_path="/users"))
+    after_the_restart = await updater.update(_entry(source.url, dst_path="/users"))
     roles = await updater.update(_entry(source.url, dst_path="/roles"))
     users = await updater.update(_entry(source.url, dst_path="/users"))
 
     # the 304 that tells of the restart, the full fetches after it, and a 304 to a later save
     assert source.requests == [None, None, source.etag, None, None, source.etag]
+    assert (after_the_restart.saved, after_the_restart.not_modified) == (True, False)
     assert not roles.not_modified
     assert users.not_modified
+    assert await updater.store.get_data("/users") == source.body
     assert await updater.store.get_data("/roles") == source.body
 
 

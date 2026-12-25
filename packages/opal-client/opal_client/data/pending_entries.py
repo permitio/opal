@@ -135,14 +135,15 @@ class Write:
         refused it.
 
         Args:
-            data: the entry's data. It may be changed.
+            data: the entry's data. It is left as it is: it may be the update's own, which a
+                retry writes again and the update's report carries.
             newer: what the store has already, in the order it came.
 
         Returns:
             The data to write in place of ``data``, and None when nothing of it is left.
         """
-        if self.text is not None:
-            data = json.loads(self.text)
+        text = self.text if self.text is not None else json.dumps(data, default=_as_json)
+        data = json.loads(text)
         if self._replaces_root:
             data = wrap_root_list(data)
         parts = {

@@ -451,6 +451,32 @@ def test_newer_data_is_put_into_an_entry_that_waits_for_its_turn() -> None:
     assert merged == _PEOPLE | {"alice": {"role": "new"}}
 
 
+@pytest.mark.parametrize(
+    ("save_method", "data", "expected"),
+    [
+        ("PUT", {"lines": []}, {"lines": ["x"]}),
+        (
+            "PATCH",
+            [JSONPatchAction(op="add", path="/lines", value=[])],
+            [_action("add", "/lines", ["x"])],
+        ),
+    ],
+    ids=["document", "patch"],
+)
+def test_newer_data_is_put_into_a_copy_of_the_data_of_an_update(
+    save_method: str, data: list[Any] | dict[str, Any], expected: list[Any] | dict[str, Any]
+) -> None:
+    """The update's data is written again by a retry, and its report carries it."""
+    entries = PendingEntries()
+    older = _queued(entries, "/b", save_method=save_method, data=deepcopy(data))
+    _save(entries, _patch(entries, "/b", _action("add", "/lines/-", "x")))
+
+    merged = older.write.merged(older.entry.data, entries.newer_than(older))
+
+    assert merged == expected
+    assert older.entry.data == data
+
+
 def test_a_saved_document_replaces_an_entry_that_waits_for_its_turn() -> None:
     entries = PendingEntries()
     alice = _queued(entries, "/users/alice")

@@ -1085,6 +1085,38 @@ async def test_an_entry_that_fails_in_its_turn_keeps_the_later_data_saved_before
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("quick_retries")
+async def test_an_entry_that_the_store_fails_in_its_turn_adds_the_later_item_once(
+    client: _Client,
+) -> None:
+    """Its data came in the update, and a later update added an item to its list first.
+
+    The store does not answer when the entry's turn comes. The retry puts the later item into
+    the update's data again, which still is as it came.
+    """
+    client.store.document = {"b": {"lines": []}}
+    client.sources.documents[USERS] = {"alice": {}}
+    client.sources.held[USERS].clear()
+    earlier = await client.send(_entry(USERS, "/users"), _put("/b", {"lines": []}))
+    await _until(lambda: client.sources.asked[USERS] == 1)
+    assert _saved(await client.update(_patch("/b", ("/lines/-", "x")))) == [True]
+    client.store.held_path = "/b"
+
+    client.sources.held[USERS].set()
+    async with asyncio.timeout(STUCK):
+        await client.store.holding.wait()
+    client.store.error = aiohttp.ClientConnectionError()
+    client.store.release.set()
+    first = await client.first_report(earlier)
+    client.store.error = None
+    await _until(client.has_no_retry_left)
+
+    assert client.store.document == {"users": {"alice": {}}, "b": {"lines": ["x"]}}
+    assert _saved(first) == [True, False]
+    assert first.reports[1].entry.data == {"lines": []}
+
+
 class _Mix:
     """Random entries that write /a, /b or a part of them, each with a number of its own."""
 
