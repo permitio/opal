@@ -2,8 +2,9 @@
 
 aiohttp's ``trust_env`` reads the netrc file (``NETRC``, else ``~/.netrc``) for the host of each
 request, and refuses a request with an Authorization header when the file has credentials for that
-host, or a ``default`` entry. So OPA with token or OAuth auth, cedar-agent with token auth and the
-policy bundle of the server are requested without ``trust_env``. They go through the proxy that
+host, or a ``default`` entry. So OPA with token or OAuth auth, cedar-agent with token auth, and
+the policy bundle, the load limit pass and the data sources config of the server, with the
+client's token, are requested without ``trust_env``. They go through the proxy that
 the environment names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY), with its credentials from its URL or
 from the netrc file, as ``trust_env`` would, read in a thread. The proxy's credentials go to the
 proxy only, in a Proxy-Authorization header (with the CONNECT of an https request), and into no
@@ -28,13 +29,19 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from fastapi import HTTPException
+from opal_client.config import opal_client_config
+from opal_client.data.updater import DataUpdater
+from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy.fetcher import PolicyFetcher
 from opal_client.policy_store.cedar_client import CedarClient
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OAuthTokenError, OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common import http_utils
 from opal_common.http_utils import UnexpectedStatusError
 from opal_common.tests.redaction_fixtures import capture_logs
+from tenacity import stop_after_attempt
 from yarl import URL
 
 NETRC_USER = "netrc-user"
@@ -58,6 +65,8 @@ class _Peers:
         app.router.add_get("/opa/v1/policies", self._answer)
         app.router.add_get("/cedar/v1/policies", self._answer)
         app.router.add_get("/server/policy", self._answer)
+        app.router.add_get("/server/loadlimit", self._answer)
+        app.router.add_get("/server/data/config", self._answer)
         app.router.add_post("/token", self._answer)
         self.server = TestServer(app)
 
@@ -71,6 +80,8 @@ class _Peers:
             "/opa/v1/policies": {"result": []},
             "/cedar/v1/policies": [],
             "/server/policy": BUNDLE,
+            "/server/loadlimit": {},
+            "/server/data/config": {"entries": []},
             "/token": {"access_token": "oauth-token", "expires_in": 60},
         }
         return web.json_response(answers[request.path])
@@ -122,12 +133,38 @@ def _policy_bundle(url: str) -> Awaitable[object]:
     return policy_fetcher.fetch_policy_bundle_once(["."])
 
 
+def _load_limit_pass(url: str) -> Awaitable[object]:
+    limiter = StartupLoadLimiter(backend_url=f"{url}/server", token="client-token")
+    ask_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
+    return ask_once(limiter)
+
+
+def _data_updater(url: str, token: str | None) -> DataUpdater:
+    return DataUpdater(
+        token=token,
+        pubsub_url="ws://127.0.0.1:1/ws",
+        data_sources_config_url=f"{url}/server/data/config",
+        policy_store=MockPolicyStoreClient(),
+        should_send_reports=False,
+    )
+
+
+def _data_sources_config(url: str) -> Awaitable[object]:
+    return _data_updater(url, "client-token").get_policy_data_config()
+
+
 #: Each request with the client's own Authorization header: the call, its path and the header.
 CALLS: dict[str, tuple[Callable[[str], Awaitable[object]], str, str]] = {
     "OPA with a token": (_opa_with_a_token, "/opa/v1/policies", "Bearer opa-token"),
     "OPA with OAuth": (_opa_with_oauth, "/opa/v1/policies", "Bearer oauth-token"),
     "cedar-agent with a token": (_cedar_with_a_token, "/cedar/v1/policies", "agent-token"),
     "the policy bundle": (_policy_bundle, "/server/policy", "Bearer client-token"),
+    "the load limit pass": (_load_limit_pass, "/server/loadlimit", "Bearer client-token"),
+    "the data sources config": (
+        _data_sources_config,
+        "/server/data/config",
+        "Bearer client-token",
+    ),
 }
 
 
@@ -217,6 +254,21 @@ async def test_without_a_token_the_store_gets_the_netrc_file_s_credentials_for_i
     await make_call(str(peers.server.make_url("")).rstrip("/"))
 
     assert peers.requests[path]["authorization"] == encode_basic_auth(NETRC_USER, NETRC_PASSWORD)
+
+
+@pytest.mark.asyncio
+async def test_without_a_token_the_data_sources_config_gets_the_netrc_file_s_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, peers: _Peers
+) -> None:
+    """As with ``trust_env`` before; code that embeds the client may set CLIENT_TOKEN to None."""
+    monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", None)
+    _netrc(monkeypatch, tmp_path, f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}")
+
+    await _data_updater(str(peers.server.make_url("")).rstrip("/"), None).get_policy_data_config()
+
+    assert peers.requests["/server/data/config"]["authorization"] == encode_basic_auth(
+        NETRC_USER, NETRC_PASSWORD
+    )
 
 
 @pytest.mark.parametrize("call", CALLS)
@@ -408,6 +460,8 @@ def _status(error: BaseException) -> int | None:
     while cause is not None:
         if isinstance(cause, (UnexpectedStatusError, aiohttp.ClientResponseError)):
             return cause.status
+        if isinstance(cause, HTTPException):
+            return cause.status_code
         cause = cause.__cause__
     return None
 
@@ -433,7 +487,7 @@ async def test_a_proxy_that_refuses_the_credentials_finds_them_in_no_error_and_n
     with (
         capture_logs() as logs,
         pytest.raises(
-            (UnexpectedStatusError, OAuthTokenError, aiohttp.ClientHttpProxyError)
+            (UnexpectedStatusError, OAuthTokenError, HTTPException, aiohttp.ClientResponseError)
         ) as refused,
     ):
         await make_call(f"{scheme}://{PEER_HOST}")

@@ -41,6 +41,10 @@ HTTP_PROXY=http://username:password@proxy.example.com:8080
 HTTPS_PROXY=http://username:password@proxy.example.com:8080
 ```
 
+Without credentials in its URL, the proxy's credentials are taken from the entry for the proxy's host in `~/.netrc` (or the file `NETRC` names). OPAL sends them to the proxy only, in a `Proxy-Authorization` header: with each `http://` request, and with the `CONNECT` of each `https://` request.
+
+A request that carries its own token, such as the client's requests to the server, takes no credentials from `~/.netrc` for the host it goes to, so an entry for that host, or a `default` entry, does not stop it.
+
 ## Important: Inline OPA/Cedar Configuration
 
 ⚠️ **Critical for inline setups**: If you run OPA or Cedar Agent in the same pod as OPAL Client (inline mode), you **must** exclude localhost from proxy routing:

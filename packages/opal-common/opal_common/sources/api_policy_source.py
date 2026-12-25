@@ -19,7 +19,7 @@ from opal_common.git_utils.tar_file_to_local_git_extractor import (
     EmptyBundleError,
     TarFileToLocalGitExtractor,
 )
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import env_proxy_options, redact_url
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.security.bundle_limits import (
@@ -352,6 +352,12 @@ class ApiPolicySource(BasePolicySource):
                 (False when there is no new bundle)
             BundleHash: previous bundle hash on None if this is the initial bundle file
             BundleHash: current bundle hash
+
+        With a token, the session has no ``trust_env``, which would also read ``~/.netrc`` for the
+        bundle server's host and refuse the request when it has credentials there beside the
+        Authorization header. The proxy is taken from the environment, as ``trust_env`` would.
+        Without a token, ``trust_env`` sends the netrc file's credentials for the server's host,
+        as before.
         """
         path = _BUNDLE_FILE_NAME
 
@@ -363,17 +369,13 @@ class ApiPolicySource(BasePolicySource):
         )
 
         full_url = _bundle_url(url, path)
+        proxy_options = await env_proxy_options(
+            full_url, {"content-type": "application/gzip", **auth_headers, **etag_headers}
+        )
 
         async with (
-            aiohttp.ClientSession(trust_env=True) as session,
-            session.get(
-                full_url,
-                headers={
-                    "content-type": "application/gzip",
-                    **auth_headers,
-                    **etag_headers,
-                },
-            ) as response,
+            aiohttp.ClientSession(trust_env="Authorization" not in auth_headers) as session,
+            session.get(full_url, **proxy_options) as response,
         ):
             _raise_if_not_found(response, full_url)
             if response.status == status.HTTP_304_NOT_MODIFIED:

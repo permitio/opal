@@ -7,7 +7,9 @@ request, a reply with no token, an unreachable server and options it cannot
 use, a --server-url with credentials among them, on stderr and exits with 1,
 with no traceback; publish-data-update does the same for a refused update, a
 server it cannot reach and input it cannot publish, and publishes a single
-entry given without --topic on policy_data.
+entry given without --topic on policy_data. A request with a token carries it
+whatever ``~/.netrc`` holds for the server's host; one without a token carries
+the netrc file's credentials, as before.
 """
 
 import json
@@ -20,6 +22,7 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
+from aiohttp import encode_basic_auth
 from opal_common.cli.typer_app import get_typer_app
 from typer.testing import CliRunner, Result
 
@@ -32,6 +35,13 @@ TOO_DEEP = "[" * 1_000_000
 #: The escapes that colour text: typer colours its help where it forces a
 #: terminal, as with GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS set.
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+NETRC_USER = "netrc-user"
+NETRC_PASSWORD = "FAKE-NETRC-PASSWORD-000"
+#: The entries of a netrc file that give credentials for the local server.
+NETRC_ENTRIES = {
+    "host": f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}",
+    "default": f"default login {NETRC_USER} password {NETRC_PASSWORD}",
+}
 
 
 class _Server:
@@ -81,7 +91,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
     )
     thread.start()
     recorded.url = f"http://127.0.0.1:{httpd.server_address[1]}"
-    # The CLI's aiohttp sessions honour proxy settings (trust_env).
+    # The CLI's requests honour proxy settings, as trust_env does.
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     try:
         yield recorded
@@ -99,6 +109,13 @@ def unreachable_url(monkeypatch: pytest.MonkeyPatch) -> str:
         port = probe.getsockname()[1]
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     return f"http://127.0.0.1:{port}"
+
+
+def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
+    netrc = tmp_path / "netrc"
+    netrc.write_text(f"{line}\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
 
 
 def _invoke(args: list[str], env: dict[str, str] | None = None, stdin: str | None = None) -> Result:
@@ -150,6 +167,19 @@ def test_obtain_token_prompts_for_the_master_token_without_echoing_it(server: _S
     # newline to stdout; a real terminal gets it, not stdout.
     assert result.stdout.strip() == ISSUED_TOKEN
     assert result.stderr.startswith("Master token:")
+    assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
+
+
+@pytest.mark.parametrize("entry", NETRC_ENTRIES.values(), ids=NETRC_ENTRIES.keys())
+def test_obtain_token_sends_the_master_token_whatever_the_netrc_file_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server, entry: str
+) -> None:
+    _netrc(monkeypatch, tmp_path, entry)
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{ISSUED_TOKEN}\n"
     assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
 
 
@@ -448,19 +478,6 @@ def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(
     assert "someone" not in result.output
 
 
-def test_obtain_token_reports_netrc_credentials_it_cannot_send(
-    server: _Server, tmp_path: Path
-) -> None:
-    netrc = tmp_path / "netrc"
-    netrc.write_text("machine 127.0.0.1 login someone password FAKE-NETRC-PASSWORD\n")
-
-    result = _obtain(server, "--master-token", MASTER_TOKEN, env={"NETRC": str(netrc)})
-
-    _assert_failed_without_traceback(result, f"Could not obtain a token from {server.url}/token")
-    assert "FAKE-NETRC-PASSWORD" not in result.output
-    assert server.bodies == []
-
-
 def test_obtain_token_sends_the_claims_given_as_json(server: _Server) -> None:
     result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", '{"tenant": "t1"}')
 
@@ -539,6 +556,30 @@ def test_publish_without_a_client_token_sends_no_authorization(server: _Server) 
     assert result.exit_code == 0, result.output
     assert "Event Published Successfully" in result.stdout
     assert server.authorizations == [None]
+
+
+@pytest.mark.parametrize("entry", NETRC_ENTRIES.values(), ids=NETRC_ENTRIES.keys())
+def test_publish_sends_the_client_token_whatever_the_netrc_file_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server, entry: str
+) -> None:
+    _netrc(monkeypatch, tmp_path, entry)
+
+    result = _publish(server, "--token", CLIENT_TOKEN)
+
+    assert result.exit_code == 0, result.output
+    assert "Event Published Successfully" in result.stdout
+    assert server.authorizations == [f"bearer {CLIENT_TOKEN}"]
+
+
+def test_publish_without_a_client_token_sends_the_netrc_file_s_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server
+) -> None:
+    _netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
+
+    result = _publish(server)
+
+    assert result.exit_code == 0, result.output
+    assert server.authorizations == [encode_basic_auth(NETRC_USER, NETRC_PASSWORD)]
 
 
 def test_publish_still_takes_a_positional_client_token_with_a_warning(server: _Server) -> None:

@@ -5,12 +5,14 @@ a query string whose path names the bundle already, as a signed URL of a storage
 (Azure Blob Storage SAS, Amazon S3 or Google Cloud Storage pre-signed), is requested as written,
 its query string at its end. Every other URL is requested as before, a query string included. The
 signature in such a query never reaches the logs, and an AWS S3 server's signature covers the path
-and the query string requested.
+and the query string requested. A request with a token carries its own Authorization header
+whatever ``~/.netrc`` holds for the server's host; one without carries the netrc file's
+credentials, as before.
 """
 
 import io
 import tarfile
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
@@ -18,7 +20,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
-from aiohttp import web
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from fastapi.exceptions import HTTPException
 from opal_common import utils
@@ -76,6 +78,8 @@ class _Request:
     query: dict[str, str]
     #: The path and the query string as the request carried them.
     raw: str
+    #: The Authorization header, None when absent.
+    authorization: str | None = None
 
 
 @dataclass
@@ -87,7 +91,14 @@ class _BundleServer:
     requests: list[_Request] = field(default_factory=list)
 
     async def handle(self, request: web.Request) -> web.Response:
-        self.requests.append(_Request(request.path, dict(request.query), request.raw_path))
+        self.requests.append(
+            _Request(
+                request.path,
+                dict(request.query),
+                request.raw_path,
+                request.headers.get("Authorization"),
+            )
+        )
         return web.Response(status=self.status, body=self.body)
 
     @asynccontextmanager
@@ -351,3 +362,78 @@ def test_the_query_an_s3_signature_covers_is_in_aws_canonical_form(
     query: str, canonical: str
 ) -> None:
     assert utils._aws_canonical_query(query) == canonical
+
+
+NETRC_USER = "netrc-user"
+NETRC_PASSWORD = "FAKE-NETRC-PASSWORD-000"
+#: The entries of a netrc file that give credentials for the local bundle server.
+NETRC_ENTRIES = {
+    "host": f"machine 127.0.0.1 login {NETRC_USER} password {NETRC_PASSWORD}",
+    "default": f"default login {NETRC_USER} password {NETRC_PASSWORD}",
+}
+
+
+def _netrc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
+    netrc = tmp_path / "netrc"
+    netrc.write_text(f"{line}\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+
+
+async def _fetched_by(make_source: Callable[[str], ApiPolicySource]) -> _Request:
+    """The request a source ``make_source`` makes for a local bundle server's URL sends."""
+    server = _BundleServer()
+    async with server.serving() as test_server:
+        source = make_source(str(test_server.make_url("/policies")))
+        downloaded, _previous, _current = await source.fetch_policy_bundle_from_api_source(
+            source.remote_source_url, source.token
+        )
+    assert downloaded, "the bundle was not downloaded"
+    [request] = server.requests
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", NETRC_ENTRIES.values(), ids=NETRC_ENTRIES.keys())
+@pytest.mark.parametrize(
+    ("server_type", "scheme"),
+    [
+        (PolicyBundleServerType.HTTP, "Bearer "),
+        (PolicyBundleServerType.AWS_S3, "AWS4-HMAC-SHA256 "),
+    ],
+    ids=["http", "aws-s3"],
+)
+async def test_a_request_with_a_token_carries_it_whatever_the_netrc_file_holds(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    entry: str,
+    server_type: PolicyBundleServerType,
+    scheme: str,
+) -> None:
+    _netrc(monkeypatch, tmp_path, entry)
+
+    request = await _fetched_by(
+        lambda url: ApiPolicySource(
+            url,
+            str(tmp_path / "clone"),
+            token=SECRET_KEY,
+            token_id=KEY_ID,
+            region=REGION,
+            bundle_server_type=server_type,
+            policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
+        )
+    )
+
+    assert request.authorization is not None
+    assert request.authorization.startswith(scheme)
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_a_token_carries_the_netrc_file_s_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _netrc(monkeypatch, tmp_path, NETRC_ENTRIES["host"])
+
+    request = await _fetched_by(lambda url: _source(url, tmp_path))
+
+    assert request.authorization == encode_basic_auth(NETRC_USER, NETRC_PASSWORD)

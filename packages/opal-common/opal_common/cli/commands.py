@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import typer
 from aiohttp import ClientError, ClientSession, InvalidURL, NonHttpUrlClientError
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import env_proxy_options, redact_url
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, DataSourceEntry, DataUpdate
 from opal_common.schemas.security import AccessTokenRequest, PeerType
@@ -228,17 +228,20 @@ def obtain_token(
         master_token = cast("str", typer.prompt("Master token", hide_input=True, err=True))
 
     async def fetch() -> tuple[int, str, str]:
-        async with ClientSession(
-            headers={"Authorization": f"bearer {master_token}"},
-            trust_env=True,
-        ) as session:
-            details = AccessTokenRequest(
-                type=type, ttl=ttl_delta, claims=claims_object
-            ).model_dump_json()
-            async with session.post(
-                server_url, data=details, headers={"content-type": "application/json"}
-            ) as res:
-                return res.status, res.reason or "", await res.text(errors="replace")
+        details = AccessTokenRequest(
+            type=type, ttl=ttl_delta, claims=claims_object
+        ).model_dump_json()
+        proxy_options = await env_proxy_options(
+            server_url,
+            {"Authorization": f"bearer {master_token}", "content-type": "application/json"},
+        )
+        # no trust_env: it would also read ~/.netrc for the server's host, and aiohttp refuses a
+        # request with credentials from there beside the Authorization header
+        async with (
+            ClientSession() as session,
+            session.post(server_url, data=details, **proxy_options) as res,
+        ):
+            return res.status, res.reason or "", await res.text(errors="replace")
 
     try:
         status, reason, body = asyncio.run(fetch())
@@ -260,14 +263,22 @@ def obtain_token(
 async def _post_update(
     server_url: str, update: DataUpdate, token: str | None
 ) -> tuple[int, str, str]:
-    """Posts ``update`` to ``server_url``; returns the reply's status, reason and body."""
+    """Posts ``update`` to ``server_url``; returns the reply's status, reason and body.
+
+    With a token, the session has no ``trust_env``, which would also read ``~/.netrc`` for the
+    server's host and refuse the request when it has credentials there beside the Authorization
+    header. The proxy is taken from the environment, as ``trust_env`` would. Without a token,
+    ``trust_env`` sends the netrc file's credentials for the server's host, as before.
+    """
     headers = {"content-type": "application/json"}
     if token is not None:
         headers["Authorization"] = f"bearer {token}"
-    async with ClientSession(headers=headers, trust_env=True) as session:
-        body = update.model_dump_json()
-        async with session.post(server_url, data=body) as res:
-            return res.status, res.reason or "", await res.text(errors="replace")
+    proxy_options = await env_proxy_options(server_url, headers)
+    async with (
+        ClientSession(trust_env=token is None) as session,
+        session.post(server_url, data=update.model_dump_json(), **proxy_options) as res,
+    ):
+        return res.status, res.reason or "", await res.text(errors="replace")
 
 
 def publish_data_update(

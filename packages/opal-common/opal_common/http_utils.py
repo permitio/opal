@@ -439,7 +439,8 @@ async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> Proxy
     and NO_PROXY give ``url``, and its credentials are those ``trust_env`` would use: from the
     proxy's URL, else from ``~/.netrc`` (or the file ``NETRC`` names) for the proxy's host.
     Unlike ``trust_env``, nothing is read from ``~/.netrc`` for ``url``'s own host. The lookup
-    reads that file, so it runs in a thread, as aiohttp runs it.
+    reads that file, so it runs in a thread, as aiohttp runs it. A ``url`` that is not a URL
+    is given no proxy, and aiohttp refuses it with its own InvalidURL, as it does without one.
 
     The proxy's URL is given without its credentials: aiohttp shows that URL in some errors,
     such as the ClientHttpProxyError of a CONNECT the proxy refuses. They go in a
@@ -456,11 +457,15 @@ async def env_proxy_options(url: str | URL, headers: Mapping[str, str]) -> Proxy
         The request's headers; the proxy's URL, None when ``url`` goes to its host directly;
         and the headers of the CONNECT, None when there is none or the proxy has no credentials.
     """
-    target = URL(url)
+    direct: ProxyOptions = {"headers": dict(headers), "proxy": None, "proxy_headers": None}
+    try:
+        target = URL(url)
+    except ValueError:
+        return direct
     try:
         proxy, credentials = await asyncio.to_thread(get_env_proxy_for_url, target)
     except LookupError:
-        return {"headers": dict(headers), "proxy": None, "proxy_headers": None}
+        return direct
     if credentials is None:
         return {"headers": dict(headers), "proxy": proxy, "proxy_headers": None}
     authorization = {"Proxy-Authorization": credentials.encode()}

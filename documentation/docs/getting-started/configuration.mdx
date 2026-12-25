@@ -1342,6 +1342,8 @@ Default: `None`
 
 The Secret Token (AKA password, AKA secret-key) sent to the API bundle server.
 
+With a token, the bundle request takes no credentials from `~/.netrc` (or the file `NETRC` names), which aiohttp would refuse to send beside the token: before 0.10.1, an entry for the bundle server's host, or a `default` entry, made every request fail. It goes through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials. Without a token, the request still carries the `~/.netrc` credentials for the bundle server's host.
+
 For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
 
 #### OPAL_POLICY_BUNDLE_SERVER_AWS_REGION
@@ -1535,6 +1537,8 @@ The OPAL Server Auth Token.
 
 With authentication on, opal-server checks the token when the client connects to `/ws`, and closes the connection (code 1008, `token expired`) when the token's `exp` passes; the client then connects again, which needs a token that is still valid. A token without `exp` keeps its connection.
 
+The client's HTTP requests to the server, which carry the token (the policy bundle, the data sources config and, with [`OPAL_WAIT_ON_SERVER_LOAD`](#opal_wait_on_server_load), the load limit pass), take no credentials from `~/.netrc` (or the file `NETRC` names), which aiohttp would refuse to send beside the token: before 0.10.1, an entry for the server's host, or a `default` entry, made them fail. They go through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials. The same holds for the `obtain-token` and `publish-data-update` commands of the CLI when they send a token.
+
 For more information, see [obtaining a JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
 
 #### OPAL_WAIT_ON_SERVER_LOAD
@@ -1666,7 +1670,7 @@ The authentication method for connecting to the policy store. Options: `none`, `
 
 The client does not start while a setting the method needs is unset.
 
-With `token` or `oauth`, the requests to the policy store take no credentials from `~/.netrc` (or the file `NETRC` names), which aiohttp would refuse to send beside the token: before 0.10.1, an entry for the store's host, or a `default` entry, made every request fail. They go through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials from its URL or `~/.netrc`. With `none` or `tls`, the requests still carry the `~/.netrc` credentials for the store's host, as HTTP Basic credentials. The policy bundle the client fetches from the server takes none from `~/.netrc` either, since it carries `OPAL_CLIENT_TOKEN`.
+With `token` or `oauth`, the requests to the policy store take no credentials from `~/.netrc` (or the file `NETRC` names), which aiohttp would refuse to send beside the token: before 0.10.1, an entry for the store's host, or a `default` entry, made every request fail. They go through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name, with the proxy's own credentials from its URL or `~/.netrc`. With `none` or `tls`, the requests still carry the `~/.netrc` credentials for the store's host, as HTTP Basic credentials. The client's requests to the server take none from `~/.netrc` either, since they carry [`OPAL_CLIENT_TOKEN`](#opal_client_token).
 
 #### OPAL_POLICY_STORE_AUTH_TOKEN
 

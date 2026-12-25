@@ -49,6 +49,7 @@ from opal_common.fetcher.fetch_targets import (
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
     UnexpectedStatusError,
+    env_proxy_options,
     is_http_error_response,
     read_limited_json,
     redact_url,
@@ -360,6 +361,12 @@ class DataUpdater:
             url (str, optional): The URL to fetch data sources config from. Defaults to
                                  self._data_sources_config_url if None is given.
 
+        With the client's token, the session has no ``trust_env``, which would also read
+        ``~/.netrc`` for the server's host and refuse the request when it has credentials there
+        beside the Authorization header. The proxy is taken from the environment, as
+        ``trust_env`` would. Without a token, ``trust_env`` sends the netrc file's credentials for
+        the server's host, as before.
+
         Raises:
             ClientError: If the server responds with an error status.
 
@@ -374,9 +381,11 @@ class DataUpdater:
         )
 
         limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+        headers = dict(self._extra_headers or ())
         try:
-            async with ClientSession(headers=self._extra_headers, trust_env=True) as session:
-                response = await session.get(url, **self._ssl_context_kwargs)
+            proxy_options = await env_proxy_options(url, headers)
+            async with ClientSession(trust_env="Authorization" not in headers) as session:
+                response = await session.get(url, **proxy_options, **self._ssl_context_kwargs)
                 body = await read_limited_json(response, url, limit)
                 if response.status == HTTPStatus.OK:
                     return DataSourceConfig.model_validate(body)
