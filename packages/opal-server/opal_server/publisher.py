@@ -72,11 +72,14 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     sent to Redis as written: it is percent-encoded once more, so that it reaches Redis as
     written. The user name is percent-decoded, as in 0.10.0.
 
-    OPAL 0.10.0 handed every redis-py option of a Redis URI to redis-py. The Redis backend of
-    permit-broadcaster takes only its TLS options, on a ``rediss://`` URI, and refuses any
-    other, which would stop the server at start. Those others are dropped, with a warning that
-    names them: none changes what a pub/sub channel delivers. The TLS options of redis-py that
-    the backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
+    OPAL 0.10.0 handed every redis-py option of a Redis URI's query to redis-py. A ``username``
+    or ``password`` there, which redis-py used when the URI has none before its host, moves
+    before the host, as redis-py read it. The Redis backend of permit-broadcaster takes no
+    other option but its TLS ones, on a ``rediss://`` URI, and refuses any other, or one without
+    a value (which redis-py ignored), which would stop the server at start. Those others are
+    dropped, with a warning that names them: none changes which Redis the server reaches, how
+    it authenticates, or what a pub/sub channel delivers. The TLS options of redis-py that the
+    backend does not take (``ssl_ca_path``, ``ssl_password`` and others) are dropped with a
     warning of their own, which names the options the backend takes: without them TLS can fail.
     A ``rediss://`` URI that turns TLS verification off gets a warning too. Other URIs are
     returned as they are.
@@ -90,30 +93,11 @@ def redis_uri_for_the_broadcaster(uri: str) -> str:
     parts = urlsplit(uri)
     if parts.scheme not in ("redis", "rediss"):
         return uri
-    netloc = _netloc_with_the_password_as_written(parts.netloc)
-    query = _redis_query_for_the_broadcaster(parts.scheme, parts.query)
-    if (netloc, query) == (parts.netloc, parts.query):
-        return uri
-    return urlunsplit(parts._replace(netloc=netloc, query=query))
-
-
-def _netloc_with_the_password_as_written(netloc: str) -> str:
-    """``netloc``, with its password percent-encoded, so that decoding it gives it as written."""
-    userinfo, _, host = netloc.rpartition("@")
-    username, _, password = userinfo.partition(":")
-    if not password:
-        return netloc
-    return f"{username}:{quote(password, safe='')}@{host}"
-
-
-def _redis_query_for_the_broadcaster(scheme: str, query: str) -> str:
-    """``query``, without the options the Redis backend does not take, with a warning."""
-    if not query:
-        return query
-    options = parse_qsl(query, keep_blank_values=True)
-    taken = _REDIS_URI_OPTIONS if scheme == "rediss" else frozenset()
-    kept = [(name, value) for name, value in options if name in taken]
-    if scheme == "rediss" and any(
+    options = parse_qsl(parts.query, keep_blank_values=True)
+    netloc, moved = _redis_netloc_for_the_broadcaster(parts.netloc, options)
+    taken = _REDIS_URI_OPTIONS if parts.scheme == "rediss" else frozenset()
+    kept = [(name, value) for name, value in options if name in taken and value]
+    if parts.scheme == "rediss" and any(
         (name == "ssl_cert_reqs" and value.lower() == "none")
         or (name == "ssl_check_hostname" and value.lower() in _FALSE)
         for name, value in kept
@@ -123,12 +107,60 @@ def _redis_query_for_the_broadcaster(scheme: str, query: str) -> str:
             "ssl_check_hostname): the broadcaster does not verify that it talks to the "
             "Redis the URI names"
         )
-    if len(kept) == len(options):
-        return query
-    dropped = sorted({name for name, _ in options if name not in taken})
-    tls = [name for name in dropped if scheme == "rediss" and name.startswith("ssl_")]
-    others = [name for name in dropped if name not in tls]
-    if others:
+    _warn_on_dropped_redis_options(parts.scheme, options, kept, moved)
+    query = parts.query if len(kept) == len(options) else urlencode(kept)
+    if (netloc, query) == (parts.netloc, parts.query):
+        return uri
+    return urlunsplit(parts._replace(netloc=netloc, query=query))
+
+
+def _redis_netloc_for_the_broadcaster(
+    netloc: str, options: list[tuple[str, str]]
+) -> tuple[str, set[str]]:
+    """``netloc`` for the Redis backend, and the names of the query options moved into it.
+
+    The backend percent-decodes the user name and the password. The password is percent-encoded
+    once more, so that it reaches Redis as written. The first ``username`` and ``password`` of
+    the query that have a value, as redis-py read them, move in when ``netloc`` has none.
+    """
+    userinfo, _, host = netloc.rpartition("@")
+    username, _, password = userinfo.partition(":")
+    moved: set[str] = set()
+    if not username and (value := _first_value(options, "username")):
+        username = quote(value, safe="")
+        moved.add("username")
+    if not password and (value := _first_value(options, "password")):
+        password = value
+        moved.add("password")
+    if not password and not moved:
+        return netloc, moved
+    credentials = username + (f":{quote(password, safe='')}" if password else "")
+    return f"{credentials}@{host}", moved
+
+
+def _first_value(options: list[tuple[str, str]], name: str) -> str:
+    """The first value of the option ``name`` that is not blank, else ``""``."""
+    return next((value for option, value in options if option == name and value), "")
+
+
+def _warn_on_dropped_redis_options(
+    scheme: str,
+    options: list[tuple[str, str]],
+    kept: list[tuple[str, str]],
+    moved: set[str],
+) -> None:
+    """Warn, naming them, about the query options neither ``kept`` nor ``moved``.
+
+    A TLS option of a ``rediss://`` URI that had a value, which redis-py used, gets a warning of
+    its own, which names the TLS options the backend takes.
+    """
+    dropped = {name for name, _ in options} - {name for name, _ in kept} - moved
+    tls = sorted(
+        name
+        for name in dropped
+        if scheme == "rediss" and name.startswith("ssl_") and _first_value(options, name)
+    )
+    if others := sorted(dropped.difference(tls)):
         logger.warning(
             "OPAL_BROADCAST_URI has Redis options that have no effect since OPAL 0.10.1, and "
             "the server ignores them: {names}. Remove them from the URI.",
@@ -143,7 +175,6 @@ def _redis_query_for_the_broadcaster(scheme: str, query: str) -> str:
             names=", ".join(tls),
             taken=", ".join(sorted(_REDIS_URI_OPTIONS)),
         )
-    return urlencode(kept)
 
 
 def setup_broadcaster_keepalive_task(

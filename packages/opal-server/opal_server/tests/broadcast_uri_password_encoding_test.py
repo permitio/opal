@@ -223,6 +223,38 @@ def test_the_broadcaster_the_server_builds_sends_a_redis_password_as_written(
             "redis://redis:6379/0",
             "ssl_cert_reqs",
         ),
+        (
+            "redis://redis:6379/0?ssl_ca_path=%2Fetc%2Fca&ssl_password=pw",
+            "redis://redis:6379/0",
+            "ssl_ca_path, ssl_password",
+        ),
+        (
+            "redis://:netloc@redis:6379/0?password=query",
+            "redis://:netloc@redis:6379/0",
+            "password",
+        ),
+        (
+            "redis://opal:pw@redis:6379/0?username=other&db=2",
+            "redis://opal:pw@redis:6379/0",
+            "db, username",
+        ),
+        (
+            "redis://redis:6379/0?username=opal&password=secret",
+            "redis://opal:secret@redis:6379/0",
+            None,
+        ),
+        (
+            "rediss://redis:6380?ssl_cert_reqs=required&ssl_ca_certs=&ssl_check_hostname",
+            "rediss://redis:6380?ssl_cert_reqs=required",
+            "ssl_ca_certs, ssl_check_hostname",
+        ),
+        (
+            "rediss://redis:6380?ssl_ca_certs=&ssl_ca_certs=%2Fca.pem",
+            "rediss://redis:6380?ssl_ca_certs=%2Fca.pem",
+            None,
+        ),
+        ("rediss://redis:6380?ssl_password=", "rediss://redis:6380", "ssl_password"),
+        ("redis://redis:6379?password=", "redis://redis:6379", "password"),
     ],
     ids=[
         "no-options",
@@ -231,6 +263,14 @@ def test_the_broadcaster_the_server_builds_sends_a_redis_password_as_written(
         "redis-py-options",
         "mixed",
         "tls-options-without-tls",
+        "tls-options-without-a-counterpart-without-tls",
+        "query-password-beside-one-before-the-host",
+        "query-user-beside-one-before-the-host",
+        "query-credentials-moved-before-the-host",
+        "tls-options-without-a-value",
+        "tls-option-without-a-value-beside-one-with",
+        "tls-option-without-a-counterpart-or-a-value",
+        "query-password-without-a-value",
     ],
 )
 def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
@@ -238,8 +278,11 @@ def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
 ) -> None:
     """The Redis backend refuses options other than its TLS ones; 0.10.0 passed them to redis-py.
 
-    Dropping them keeps such a URI working: none changes what a pub/sub channel delivers. TLS
-    options mean nothing without ``rediss://``, where the backend refuses them too.
+    Dropping them keeps such a URI working: none changes which Redis the server reaches, how it
+    authenticates, or what a pub/sub channel delivers. TLS options mean nothing without
+    ``rediss://``, where the backend refuses them too. A user name or password in the query is
+    used when the URI has none before its host, as redis-py did; beside one, it had no effect.
+    The backend refuses an option without a value, which redis-py's ``parse_qs`` left out.
     """
     assert redis_uri_for_the_broadcaster(uri) == expected
     warnings = [str(r["message"]) for r in captured_warnings if r["level"].name == "WARNING"]
@@ -247,7 +290,8 @@ def test_redis_options_the_broadcaster_does_not_take_are_dropped_with_a_warning(
         assert warnings == []
     else:
         [warning] = warnings
-        assert dropped in warning
+        assert f"the server ignores them: {dropped}." in warning
+        assert "have no effect" in warning
 
 
 @pytest.mark.parametrize(
@@ -294,7 +338,85 @@ def test_a_rediss_uri_that_turns_verification_off_gets_a_warning(
     assert "turns TLS verification off" in warning
 
 
-def test_pubsub_starts_with_a_redis_uri_that_has_redis_py_options() -> None:
-    """A URI that worked with 0.10.0 still starts the server."""
-    pubsub = PubSub(signer=_signer(), broadcaster_uri="redis://redis:6379/0?socket_timeout=5")
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "redis://redis:6379/0?socket_timeout=5",
+        "rediss://redis:6380?ssl_cert_reqs=",
+        "rediss://:s3cret@redis:6380?ssl_ca_path=%2Fetc%2Fopal%2Fcas&ssl_password=pass-word-41",
+        "rediss://redis:6380?ssl_ca_data=-----BEGIN+CERTIFICATE-----",
+        "redis://redis:6379/0?username=opal&password=s3cret",
+    ],
+    ids=[
+        "redis-py-option",
+        "tls-option-without-a-value",
+        "tls-options-without-a-counterpart",
+        "tls-ca-data",
+        "query-credentials",
+    ],
+)
+def test_pubsub_starts_with_a_redis_uri_that_worked_with_0_10_0(uri: str) -> None:
+    """Nothing a customer must change at once: the server does not refuse such a URI.
+
+    A TLS option that the backend has nothing for is dropped with a warning: an
+    ``ssl_ca_path`` that names CAs the system trusts already works without it.
+    """
+    pubsub = PubSub(signer=_signer(), broadcaster_uri=uri)
     assert isinstance(pubsub.broadcaster, EventBroadcaster)
+
+
+@pytest.mark.parametrize(
+    ("uri", "username", "password"),
+    [
+        ("redis://redis:6379/0?password=secret&username=opal", "opal", "secret"),
+        ("redis://redis:6379/0?password=p%2540ss%3Aw", None, "p%40ss:w"),
+        ("rediss://redis:6380?ssl_cert_reqs=required&password=s+cret", None, "s cret"),
+        ("redis://redis:6379/0?password=first&password=second", None, "first"),
+        ("redis://redis:6379/0?password=&password=second", None, "second"),
+        ("redis://opal:@redis:6379?password=pw", "opal", "pw"),
+        ("redis://us%40er@redis:6379?username=other&password=pw", "us@er", "pw"),
+        ("redis://:netloc@redis:6379?username=opal&password=query", "opal", "netloc"),
+        ("redis://redis:6379/0?username=op%40al", "op@al", None),
+    ],
+    ids=[
+        "both",
+        "percent-escapes",
+        "plus-is-a-space",
+        "first-of-two",
+        "first-with-a-value",
+        "empty-password-before-the-host",
+        "user-before-the-host",
+        "password-before-the-host",
+        "user-alone",
+    ],
+)
+def test_the_redis_client_gets_the_credentials_of_the_query_as_redis_py_did(
+    *, uri: str, username: str | None, password: str | None
+) -> None:
+    """OPAL 0.10.0 handed them to redis-py, which used them when the URI had none before its host.
+
+    redis-py read the query with ``parse_qs``: percent-decoded once, a ``+`` as a space, the first
+    value that is not blank.
+    """
+    options = connection_options(redis_uri_for_the_broadcaster(uri))
+    assert options.get("username") == username
+    assert options.get("password") == password
+
+
+def test_the_broadcaster_the_server_builds_gets_the_password_of_the_query(
+    monkeypatch: pytest.MonkeyPatch, captured_warnings: list[Record]
+) -> None:
+    """As with 0.10.0, and without a warning or the password in the log."""
+    urls: list[str] = []
+    real = pubsub_module.EventBroadcaster
+
+    def recording(url: str, *args: Any, **kwargs: Any) -> EventBroadcaster:
+        urls.append(url)
+        return real(url, *args, **kwargs)
+
+    monkeypatch.setattr(pubsub_module, "EventBroadcaster", recording)
+    PubSub(signer=_signer(), broadcaster_uri="redis://redis:6379/0?password=s3cr%25t")
+    [url] = urls
+    assert connection_options(url)["password"] == "s3cr%t"
+    assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
+    assert all("s3cr" not in str(r["message"]) for r in captured_warnings)
